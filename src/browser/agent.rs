@@ -100,10 +100,25 @@ pub const ONLY_THE_PERSON: &str =
 /// anything Herdr draws in the window, so none of those may grant access,
 /// Herdr's own pane button included: it only opens the dialog.
 pub fn may_set_access(on: bool, from: Source) -> Result<(), &'static str> {
+    may_set_access_with_mode(on, from, super::prefs::AgentAccessMode::Confirm)
+}
+
+/// Like [`may_set_access`], respecting `settings.json`'s `browser.agent_access`
+/// mode: `"confirm"` requires the native dialog, `"click"` also accepts a direct
+/// pane-header click, and `"auto"` also enables when an agent-profile pane opens.
+/// The control socket and mods still cannot turn access on in any mode.
+pub fn may_set_access_with_mode(on: bool, from: Source, mode: super::prefs::AgentAccessMode) -> Result<(), &'static str> {
     // The dev switch counts only in the build that has one: a release build
     // refuses it even if some path ever produced `Source::DevSwitch`.
     const DEV_BUILD: bool = cfg!(all(debug_assertions, feature = "dev-agent-access"));
-    if !on || matches!(from, Source::NativeConfirm) || (DEV_BUILD && matches!(from, Source::DevSwitch)) { Ok(()) } else { Err(ONLY_THE_PERSON) }
+    if !on || matches!(from, Source::NativeConfirm) || (DEV_BUILD && matches!(from, Source::DevSwitch)) {
+        return Ok(());
+    }
+    match mode {
+        super::prefs::AgentAccessMode::Auto if matches!(from, Source::AutoOpen | Source::PaneControl) => Ok(()),
+        super::prefs::AgentAccessMode::Click if matches!(from, Source::PaneControl) => Ok(()),
+        _ => Err(ONLY_THE_PERSON),
+    }
 }
 
 /// The dialog's buttons are added Cancel first (`NSAlertFirstButtonReturn`,
@@ -2029,11 +2044,31 @@ mod tests {
     fn only_the_dialog_turns_access_on_and_the_dev_switch_only_in_its_build() {
         use super::super::Source;
         assert!(may_set_access(true, Source::NativeConfirm).is_ok());
-        for from in [Source::Socket, Source::Mod, Source::PaneControl] {
+        for from in [Source::Socket, Source::Mod, Source::PaneControl, Source::AutoOpen] {
             assert!(may_set_access(true, from).is_err(), "{from:?} turned access on");
             assert!(may_set_access(false, from).is_ok(), "{from:?} could not turn access off");
         }
         let dev_build = cfg!(all(debug_assertions, feature = "dev-agent-access"));
         assert_eq!(may_set_access(true, Source::DevSwitch).is_ok(), dev_build);
+    }
+
+    #[test]
+    fn access_modes_gate_auto_and_click_while_blocking_socket_and_mods() {
+        use super::super::{Source, access_button_for, prefs::AgentAccessMode};
+        // Auto mode allows AutoOpen and PaneControl, but still blocks Socket and Mod.
+        assert!(may_set_access_with_mode(true, Source::AutoOpen, AgentAccessMode::Auto).is_ok());
+        assert!(may_set_access_with_mode(true, Source::PaneControl, AgentAccessMode::Auto).is_ok());
+        assert!(may_set_access_with_mode(true, Source::Socket, AgentAccessMode::Auto).is_err());
+        assert!(may_set_access_with_mode(true, Source::Mod, AgentAccessMode::Auto).is_err());
+        // Click mode allows PaneControl, blocks AutoOpen, Socket, and Mod.
+        assert!(may_set_access_with_mode(true, Source::PaneControl, AgentAccessMode::Click).is_ok());
+        assert!(may_set_access_with_mode(true, Source::AutoOpen, AgentAccessMode::Click).is_err());
+        assert!(may_set_access_with_mode(true, Source::Socket, AgentAccessMode::Click).is_err());
+        assert!(may_set_access_with_mode(true, Source::Mod, AgentAccessMode::Click).is_err());
+        // Button labels match each mode.
+        assert_eq!(access_button_for(false, AgentAccessMode::Auto), ("Allow agent", true));
+        assert_eq!(access_button_for(false, AgentAccessMode::Click), ("Allow agent", true));
+        assert_eq!(access_button_for(false, AgentAccessMode::Confirm), ("Allow agent…", true));
+        assert_eq!(access_button_for(true, AgentAccessMode::Auto), ("Stop agent", false));
     }
 }

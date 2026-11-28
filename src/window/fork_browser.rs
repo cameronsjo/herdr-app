@@ -356,15 +356,27 @@ impl AppWindow {
     /// Allow. "Stop agent" turns access off at once.
     fn agent_bar(&self, node: &str, browser: &str, cx: &mut Context<Self>) -> AnyElement {
         let (on, last) = self.fork.browsers.agent_state(browser).unwrap_or((false, None));
+        let mode = crate::browser::prefs::get().agent_access;
         // The id, so the person can match the native dialog ("Browser b3, …") to this pane.
         let id = crate::browser::log_safe(browser);
         let state = match (on, last) {
-            (false, _) => format!("Agent access off · {id}"),
-            (true, None) => format!("Agent access ON · {id}"),
-            (true, Some(t)) => format!("Agent access ON · {id} · last: terminal {t} (claimed)"),
+            (false, _) => format!("Agent off · {id}"),
+            (true, None) => format!("Agent ON · {id}"),
+            (true, Some(t)) => format!("Agent ON · {id} · {t}"),
         };
         let b = browser.to_owned();
-        let (label, sets) = crate::browser::access_button(on);
+        let (label, sets) = crate::browser::access_button_for(on, mode);
+        let btn = div()
+            .id(SharedString::from(format!("agent-access-{node}")))
+            .px_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .child(label);
+        let btn = if on {
+            btn.bg(c("surface")).border_1().border_color(c("border")).text_color(c("foreground"))
+        } else {
+            btn.bg(c("accent")).text_color(c("accent_foreground"))
+        };
         div()
             .flex_none()
             .flex()
@@ -373,33 +385,34 @@ impl AppWindow {
             .gap_2()
             .px_2()
             .h(settings::z(AGENT_HEADER))
-            .bg(if on { c("blocked") } else { c("raised") })
+            .bg(c("raised"))
+            .border_b_1()
+            .border_color(c("border"))
             .text_size(settings::z(12.0))
             .text_color(c("foreground"))
-            .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(crate::browser::dev_switch_note().unwrap_or("Test profile: don't sign into real accounts.")))
-            .child(div().whitespace_nowrap().child(state))
+            .child(div().flex_none().size(settings::z(7.0)).rounded_full().bg(if on { c("working") } else { c("dim") }))
+            .child(div().flex_1().overflow_hidden().whitespace_nowrap().text_color(c("muted")).child(crate::browser::dev_switch_note().unwrap_or("Agent profile")))
+            .child(div().whitespace_nowrap().text_color(if on { c("foreground") } else { c("dim") }).child(state))
             .child(
-                div()
-                    .id(SharedString::from(format!("agent-access-{node}")))
-                    .px_2()
-                    .rounded_sm()
-                    .bg(c("accent"))
-                    .text_color(c("accent_foreground"))
-                    .cursor_pointer()
-                    .child(label)
-                    // It does what the label said, not a toggle of the live state.
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        if sets {
+                // It does what the label said, not a toggle of the live state.
+                btn.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if sets {
+                        if mode == crate::browser::prefs::AgentAccessMode::Confirm {
                             // A double click's second click opens nothing.
                             if ev.click_count() <= 1 {
                                 this.ask_agent_access(&b, window, cx);
                             }
                             return;
                         }
-                        let _ = this.set_agent_access(&b, false, crate::browser::Source::PaneControl);
+                        let _ = this.set_agent_access(&b, true, crate::browser::Source::PaneControl);
                         this.publish(cx);
                         cx.notify();
-                    })),
+                        return;
+                    }
+                    let _ = this.set_agent_access(&b, false, crate::browser::Source::PaneControl);
+                    this.publish(cx);
+                    cx.notify();
+                })),
             )
             .into_any_element()
     }
@@ -438,6 +451,9 @@ impl AppWindow {
     /// hide it. It is informational: a mod, a theme or a page can still
     /// cover or recolor it.
     fn agent_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !crate::browser::prefs::get().agent_strip {
+            return None;
+        }
         let on = self.fork.browsers.agents_on();
         if on.is_empty() {
             return None;
@@ -453,7 +469,9 @@ impl AppWindow {
             .px_2()
             .h(settings::z(24.0))
             .overflow_hidden()
-            .bg(c("blocked"))
+            .bg(c("raised"))
+            .border_t_1()
+            .border_color(c("border"))
             .text_size(settings::z(12.0))
             .text_color(c("foreground"));
         if let Some(note) = crate::browser::dev_switch_note() {
@@ -461,25 +479,30 @@ impl AppWindow {
         }
         for (browser, last) in on {
             let label = match last {
-                Some(t) => format!("Agent access ON: {browser} · last: terminal {t} (claimed)"),
-                None => format!("Agent access ON: {browser}"),
+                Some(t) => format!("Agent ON: {browser} · {t}"),
+                None => format!("Agent ON: {browser}"),
             };
             let b = browser.clone();
-            strip = strip.child(div().whitespace_nowrap().child(label)).child(
-                div()
-                    .id(SharedString::from(format!("agent-watch-stop-{browser}")))
-                    .px_2()
-                    .rounded_sm()
-                    .bg(c("accent"))
-                    .text_color(c("accent_foreground"))
-                    .cursor_pointer()
-                    .child("Stop agent")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this.set_agent_access(&b, false, crate::browser::Source::PaneControl);
-                        this.publish(cx);
-                        cx.notify();
-                    })),
-            );
+            strip = strip
+                .child(div().flex_none().size(settings::z(7.0)).rounded_full().bg(c("working")))
+                .child(div().whitespace_nowrap().child(label))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("agent-watch-stop-{browser}")))
+                        .px_2()
+                        .rounded_sm()
+                        .bg(c("surface"))
+                        .border_1()
+                        .border_color(c("border"))
+                        .text_color(c("foreground"))
+                        .cursor_pointer()
+                        .child("Stop agent")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = this.set_agent_access(&b, false, crate::browser::Source::PaneControl);
+                            this.publish(cx);
+                            cx.notify();
+                        })),
+                );
         }
         Some(strip.into_any_element())
     }

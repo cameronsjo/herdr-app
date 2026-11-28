@@ -728,14 +728,19 @@ The main ones:
   browser; an agent's own Emulation override replaces it, last one wins). `herdr-app ls` and `browsers()` list them
   (with `zoom` and `viewport`);
   a pane's `browser` names its page. Click a page to type in it; global keys still work.
-  Pages are http, https or about:blank. `profile: "agent"` opens a separate test
-  profile; the person can let agents drive it (`agent-browser`): the pane header's
-  "Allow agent…" opens a macOS dialog, and only its Allow turns access on. An agent-profile
+  Pages are http, https or about:blank. `profile: "agent"` opens a separate
+  agent profile (persistent on macOS 14+ WebKit when `browser.persistent_agent_profile`
+  is true, isolated from the person's profile). In `settings.json`, the `"browser"`
+  object configures fork defaults: `agent_access` (`"auto"` default: agent-profile
+  panes start with agent access on; `"click"`: one-click header toggle; `"confirm"`:
+  macOS dialog), `agent_strip` (`false` default: hides the global bottom strip),
+  `persistent_agent_profile` (`true` default), and `block_trackers` (`true` default:
+  blocks third-party trackers via WebKit content rules). An agent-profile
   browser needs an id shaped like Herdr's (`b` and 1-9 digits): a layout block with another id
   doesn't open. Only the shape is checked; any such id opens.
-  `browser.agent_access {browser, on: false}` turns it off; nothing else turns it on
-  (not `run()`, not the socket, not the header alone; a `dev-agent-access` test build,
-  which says so in the pane, also takes the socket). The header is a status marker only.
+  `browser.agent_access {browser, on: false}` turns it off; the control socket and mods
+  never turn it on (a `dev-agent-access` test build, which says so in the pane, also takes
+  the socket). The header is a status marker only.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`

@@ -58,7 +58,7 @@ browser-webkit = [
     "objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep",
     "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError",
     "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest",
-    "objc2-foundation/NSValue",
+    "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
 ]
 # Automated tests of agent access only: a debug build with this feature,
 # launched with HERDR_DEV_AGENT_ACCESS=1, lets the control socket turn agent
@@ -111,7 +111,7 @@ raw-window-handle = { version = "0.6", optional = true }
 # The `browser-webkit` feature only: WKWebView, from the OS.
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation",
-    "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse",
+    "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse",
     "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSnapshotConfiguration", "WKUIDelegate",
     "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures",
 ], optional = true }
