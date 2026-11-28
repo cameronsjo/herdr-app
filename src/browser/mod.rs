@@ -275,6 +275,7 @@ pub fn access_line(on: bool, browser: &str, by: Source) -> String {
 /// never showed (the socket turned access off) means off. Toggling the live
 /// state instead would turn access back on. "Allow agent…" only opens the
 /// native dialog (`Browsers::ask`); access turns on only from its answer.
+#[cfg(test)]
 pub fn access_button(shown_on: bool) -> (&'static str, bool) {
     access_button_for(shown_on, prefs::AgentAccessMode::Confirm)
 }
