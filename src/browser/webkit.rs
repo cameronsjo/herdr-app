@@ -34,16 +34,16 @@ use std::time::Duration;
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
+use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView};
 use objc2_foundation::{
     NSArray, NSData, NSDataBase64EncodingOptions, NSDictionary, NSError, NSJSONSerialization, NSJSONWritingOptions, NSKeyValueObservingOptions,
-    NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate,
-    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration,
+    WKUIDelegate, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
 use serde_json::{Value, json};
@@ -114,8 +114,13 @@ struct State {
     down: bool,
     pages: HashMap<String, Wk>,
     next_generation: u64,
-    /// The agent profile's store: in memory, one for every agent page.
+    /// The agent profile's store: dedicated persistent store (macOS 14+) or
+    /// non-persistent store depending on `browser.persistent_agent_profile`.
     agent_store: Option<Retained<WKWebsiteDataStore>>,
+    /// Compiled third-party tracker blocker (`privacy::TRACKER_RULES_JSON`).
+    tracker_rules: Option<Retained<WKContentRuleList>>,
+    /// Whether compilation of `tracker_rules` has already been started.
+    tracker_rules_started: bool,
     /// The isolated world agents' DOM calls run in (`isolated_world`).
     world: Option<Retained<WKContentWorld>>,
     fg: Option<gpui::ForegroundExecutor>,
@@ -269,16 +274,85 @@ fn after(wait: Duration, f: impl FnOnce() + 'static) {
     .detach();
 }
 
-/// The agent profile's store, made once.
+/// The agent profile's store, made once. Uses a dedicated named persistent
+/// store (`WKWebsiteDataStore.dataStoreForIdentifier:`, macOS 14+) when
+/// `browser.persistent_agent_profile` is enabled, keeping agent cookies and
+/// logins isolated from the person's default store while surviving restarts.
 fn agent_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
     if let Some(s) = STATE.with_borrow(|s| s.agent_store.clone()) {
         return s;
     }
-    // SAFETY: a main-thread WebKit constructor.
-    let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
-    tracing::info!("browser: agent profile in memory (WebKit non-persistent store)");
+    let persistent = super::prefs::get().persistent_agent_profile;
+    let store = if persistent {
+        // SAFETY: runtime selector check for macOS 14+ `dataStoreForIdentifier:`.
+        let supported: bool = unsafe { msg_send![objc2::class!(WKWebsiteDataStore), respondsToSelector: sel!(dataStoreForIdentifier:)] };
+        if supported {
+            let uuid = NSUUID::initWithUUIDString(NSUUID::alloc(), &ns(super::privacy::AGENT_STORE_UUID));
+            if let Some(uuid) = uuid {
+                tracing::info!("browser: agent profile persistent (WebKit dataStoreForIdentifier)");
+                // SAFETY: main-thread WebKit constructor with a valid non-nil UUID.
+                unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) }
+            } else {
+                // SAFETY: fallback main-thread WebKit constructor.
+                unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+            }
+        } else {
+            tracing::info!("browser: agent profile in memory (macOS < 14 lacks dataStoreForIdentifier)");
+            // SAFETY: main-thread WebKit constructor.
+            unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+        }
+    } else {
+        tracing::info!("browser: agent profile in memory (WebKit non-persistent store)");
+        // SAFETY: a main-thread WebKit constructor.
+        unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) }
+    };
     STATE.with_borrow_mut(|s| s.agent_store = Some(store.clone()));
     store
+}
+
+/// Compiles the built-in third-party tracker blocker once and attaches it to
+/// every open page (and any page opened afterward).
+fn ensure_tracker_rules(mtm: MainThreadMarker) {
+    if !super::prefs::get().block_trackers {
+        return;
+    }
+    let start = STATE.with_borrow_mut(|s| {
+        if s.tracker_rules_started {
+            false
+        } else {
+            s.tracker_rules_started = true;
+            true
+        }
+    });
+    if !start {
+        return;
+    }
+    // SAFETY: main-thread WebKit store lookup and async rule compilation.
+    unsafe {
+        let Some(store) = WKContentRuleListStore::defaultStore(mtm) else { return };
+        let done = RcBlock::new(|list: *mut WKContentRuleList, err: *mut NSError| {
+            if !err.is_null() {
+                let msg = (*err).localizedDescription().to_string();
+                tracing::warn!("browser: tracker rule list failed to compile: {msg}");
+                return;
+            }
+            if let Some(list) = Retained::retain(list) {
+                tracing::info!("browser: WebKit third-party tracker blocker active");
+                let webs: Vec<Retained<WKWebView>> = STATE.with_borrow_mut(|s| {
+                    s.tracker_rules = Some(list.clone());
+                    s.pages.values().map(|p| p.web.clone()).collect()
+                });
+                for web in webs {
+                    web.configuration().userContentController().addContentRuleList(&list);
+                }
+            }
+        });
+        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+            Some(&ns(super::privacy::TRACKER_RULES_ID)),
+            Some(&ns(super::privacy::TRACKER_RULES_JSON)),
+            Some(&done),
+        );
+    }
 }
 
 /// Opens browser `id` in `parent` at `url` (a reopen replaces its page).
@@ -306,14 +380,21 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         // SAFETY: a main-thread WebKit constructor.
         unsafe { WKWebsiteDataStore::defaultDataStore(mtm) }
     };
+    ensure_tracker_rules(mtm);
+    let tracker_rules = STATE.with_borrow(|s| s.tracker_rules.clone());
     // SAFETY: WebKit's own configuration and view constructors, on the main
     // thread; the delegate outlives the view's weak references to it (both
     // live in STATE until `close` detaches them).
     let web = unsafe {
         let config = WKWebViewConfiguration::new(mtm);
         config.setWebsiteDataStore(&store);
+        config.setUpgradeKnownHostsToHTTPS(true);
+        config.preferences().setFraudulentWebsiteWarningEnabled(true);
+        let ucc = config.userContentController();
+        if let Some(rules) = &tracker_rules {
+            ucc.addContentRuleList(rules);
+        }
         if agent_profile {
-            let ucc = config.userContentController();
             let page_world = WKContentWorld::pageWorld(mtm);
             let relay = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                 WKUserScript::alloc(mtm),

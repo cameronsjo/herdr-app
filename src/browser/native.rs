@@ -104,10 +104,16 @@ impl Browsers {
             self.error = Some(format!("{e:#}"));
             return;
         }
+        let auto_access = super::prefs::get().agent_access == super::prefs::AgentAccessMode::Auto;
         for (id, url) in changes.open {
             let agent_profile = self.registry.get(&id).is_some_and(|e| e.agent_profile);
             match view::container(&id, window) {
-                Ok(parent) => engine::open(&id, parent, url, agent_profile),
+                Ok(parent) => {
+                    engine::open(&id, parent, url, agent_profile);
+                    if agent_profile && auto_access {
+                        let _ = self.set_agent_access(&id, true, Source::AutoOpen);
+                    }
+                }
                 Err(e) => tracing::error!("browser: no view for {id}: {e:#}", id = super::log_safe(&id)),
             }
         }
@@ -229,7 +235,7 @@ impl Browsers {
     /// pane's own control). Off ends the agent's token and connection; the
     /// connection's end reopens the page (engine::agent_gone).
     pub fn set_agent_access(&mut self, browser: &str, on: bool, from: Source) -> Result<(), String> {
-        agent::may_set_access(on, from).map_err(str::to_owned)?;
+        agent::may_set_access_with_mode(on, from, super::prefs::get().agent_access).map_err(str::to_owned)?;
         let e = self.registry.get(browser).ok_or_else(|| format!("no open browser {browser:?}: see `herdr-app ls`"))?;
         if on {
             agent::needs_agent_profile(e.agent_profile).map_err(str::to_owned)?;

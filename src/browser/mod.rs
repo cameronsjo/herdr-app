@@ -31,6 +31,10 @@ pub mod socket;
 pub mod block;
 /// `nativeView`: the mod element a browser block's page sits in (every build).
 pub mod element;
+/// Fork browser preferences from `settings.json`'s `"browser"` section.
+pub mod prefs;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
+pub mod privacy;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod agent;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
@@ -219,9 +223,12 @@ pub fn may_focus(page: &str, wanted: Option<Option<&str>>, pressed: bool) -> boo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// The person answered Allow in the native macOS dialog that the pane
-    /// header's "Allow agent" opens: the one source that turns access on.
+    /// header's "Allow agent" opens.
     NativeConfirm,
-    /// Herdr's own Stop buttons (the pane header, the window's strip).
+    /// Automatic agent access on opening an agent-profile browser when
+    /// `settings.json` sets `browser.agent_access` to `"auto"` (fork default).
+    AutoOpen,
+    /// Herdr's own pane header / strip buttons.
     PaneControl,
     /// `herdr-app do` over the control socket: agents can reach it.
     Socket,
@@ -239,6 +246,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Source::NativeConfirm => "native confirm",
+            Source::AutoOpen => "auto (agent profile)",
             Source::PaneControl => "pane control",
             Source::Socket => "socket",
             Source::Mod => "mod or key",
@@ -268,7 +276,18 @@ pub fn access_line(on: bool, browser: &str, by: Source) -> String {
 /// state instead would turn access back on. "Allow agent…" only opens the
 /// native dialog (`Browsers::ask`); access turns on only from its answer.
 pub fn access_button(shown_on: bool) -> (&'static str, bool) {
-    if shown_on { ("Stop agent", false) } else { ("Allow agent…", true) }
+    access_button_for(shown_on, prefs::AgentAccessMode::Confirm)
+}
+
+/// Like [`access_button`], omitting the dialog ellipsis when `mode` enables on one click.
+pub fn access_button_for(shown_on: bool, mode: prefs::AgentAccessMode) -> (&'static str, bool) {
+    if shown_on {
+        ("Stop agent", false)
+    } else if mode == prefs::AgentAccessMode::Confirm {
+        ("Allow agent…", true)
+    } else {
+        ("Allow agent", true)
+    }
 }
 
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]

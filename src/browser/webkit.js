@@ -42,9 +42,12 @@
     exception: { type: "object", subtype: "error", className: e?.name || "Error", description: e instanceof Error ? e.name + ": " + e.message : String(e) } } });
 
   // --- accessibility tree (a small HTML-AAM/accname subset; Chromium role names) ---
-  const text = (s) => (s || "").replace(/\s+/g, " ").trim();
-  const hidden = (el) => el.localName === "option" ? !!el.closest("[hidden],[aria-hidden=true]") : el.hidden || el.getAttribute("aria-hidden") === "true" || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD"].includes(el.tagName) ||
-    (el.checkVisibility ? !el.checkVisibility({ visibilityProperty: true }) : getComputedStyle(el).display === "none");
+  // Strip zero-width, bidi override/isolate, and Unicode Tag smuggling chars (prompt-injection defense).
+  const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
+  const text = (s) => (s || "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
+  const hidden = (el) => el.localName === "option" ? !!el.closest("[hidden],[aria-hidden=true]") : el.hidden || el.getAttribute("aria-hidden") === "true" || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName) ||
+    (el.checkVisibility ? !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : (() => { const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0; })());
+  const textHidden = (dom) => { const p = dom.parentElement; return p ? parseFloat(getComputedStyle(p).fontSize) === 0 : false; };
   const INPUT_ROLE = { checkbox: "checkbox", radio: "radio", range: "slider", number: "spinbutton", search: "searchbox", button: "button", submit: "button", reset: "button", image: "button" };
   const role = (el) => {
     const r = el.getAttribute("role"); if (r) return r.split(" ")[0];
@@ -114,23 +117,36 @@
     return null;
   };
   // Rows: [id, role, name, value|null, {props}, [child ids]], parents first.
+  // Compact output: collapses nameless generic wrappers, avoids duplicating
+  // StaticText under named leaf controls, and expands same-origin iframes.
   const axTree = () => {
     const nodes = [];
-    const emit = (dom, r, nm, el) => { const row = [idOf(dom), r, nm, el ? value(el, r) : null, el ? props(el, r) : {}, []]; nodes.push(row); return row; };
+    const emit = (dom, r, nm, el, pr) => { const row = [idOf(dom), r, nm, el ? value(el, r) : null, pr ?? (el ? props(el, r) : {}), []]; nodes.push(row); return row; };
     // The AX ids this DOM node gives its parent (an element with no role passes its children up).
     const walk = (dom) => {
-      if (dom.nodeType === 3) { const t = dom.data.replace(/\s+/g, " "); return t.trim() ? [emit(dom, "StaticText", t, null)[0]] : []; }
+      if (dom.nodeType === 3) {
+        if (textHidden(dom)) return [];
+        const t = dom.data.replace(INVISIBLE, "").replace(/\s+/g, " ");
+        return t.trim() ? [emit(dom, "StaticText", t, null, {})[0]] : [];
+      }
       if (dom.nodeType !== 1 || hidden(dom)) return [];
+      if (dom.localName === "iframe") {
+        try { const b = dom.contentDocument?.body; return b ? walk(b) : []; } catch (_) { return []; }
+      }
       const r = role(dom);
       const kidsOf = () => dom.localName === "select" ? [...dom.options].flatMap(walk) : [...dom.childNodes, ...(dom.shadowRoot ? dom.shadowRoot.childNodes : [])].flatMap(walk);
       if (!r || r === "presentation" || r === "none") return kidsOf();
-      const row = emit(dom, r, name(dom, r), dom);
-      const kids = kidsOf();
-      // A text field's own text is its value, not children.
-      if (!(r === "textbox" || (r === "combobox" && dom.localName !== "select"))) row[5] = kids;
+      const nm = name(dom, r);
+      const pr = props(dom, r);
+      if (r === "generic" && !nm && Object.keys(pr).length === 0) return kidsOf();
+      const row = emit(dom, r, nm, dom, pr);
+      // A text field's own text is its value, not children; a named leaf control needs no duplicate StaticText.
+      const leafLabel = FROM_CONTENT.has(r) && nm && !dom.querySelector("a[href],button,input,select,textarea,[role]");
+      const kids = (r === "textbox" || (r === "combobox" && dom.localName !== "select") || leafLabel) ? [] : kidsOf();
+      row[5] = kids;
       return [row[0]];
     };
-    const root = emit(document, "RootWebArea", document.title, null);
+    const root = emit(document, "RootWebArea", text(document.title), null, {});
     root[5] = document.body ? walk(document.body) : [];
     return { nodes };
   };
