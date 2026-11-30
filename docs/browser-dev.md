@@ -150,9 +150,11 @@ of what is installed (a first install takes a release at most 5 commits behind
 app is the fork's notarized Developer ID build. On a network that blocks
 Apple's CloudKit, `stapler validate` cannot check the ticket; the build is
 then installed on `spctl`'s notarization result, with a log line saying so
-(the Signing paragraph under § Agents drive a page has the trade-off). Anything else is refused, logged, and notified once; a GitHub API
-that does not answer is logged and tried again at the next check. Like the main Mac, it installs only while Herdr
-Browser is not running; quit it and the next check installs.
+(the Signing paragraph under § Agents drive a page has the trade-off).
+Anything else is refused, logged, and notified once; a GitHub API that does
+not answer is logged and tried again at the next check. Like the main Mac,
+it installs only while Herdr Browser is not running; quit it and the next
+check installs.
 
 It does not update its own script on its own. A newer `daily-update` from a
 release is verified, staged and announced; `bash
@@ -540,10 +542,10 @@ bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
 `scripts/browser-daily on` install it without re-signing once
 `codesign` passes, `spctl` accepts it as a notarized Developer ID app, and
 `stapler validate` passes. When `stapler validate` fails only because it
-cannot reach Apple's CloudKit (`CloudKit's response is inconsistent with
-expections`, herdr-app#84), the build is installed on `spctl`'s result and
-the log says so; a ticket Apple revoked after stapling then goes unnoticed
-until a check that can reach Apple. A build with the fork's signature that
+cannot reach Apple's CloudKit (herdr-app#84; stapler prints
+`CloudKit's response is inconsistent with expections`), the build is
+installed on `spctl`'s result and the log says so; a ticket Apple revoked
+after stapling then goes unnoticed until a check that can reach Apple. A build with the fork's signature that
 fails `spctl`, or `stapler` for any other reason, is held: `daily-update`
 leaves the installed app and tries again at its next check, while
 `browser-daily on` (which has already quit the app) re-signs it ad hoc.

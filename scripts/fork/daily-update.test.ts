@@ -125,6 +125,91 @@ test.skipIf(skip)("a gated commit refreshes the script before the download, even
   expect(notified).not.toContain("check failed");
 });
 
+// codesign, spctl and xcrun stand in for genuine_devid's checks, as in the
+// download-only tests: every STUB_SIGN value here is the fork's Developer ID
+// signature; spctl accepts it, and stapler passes (devid), cannot reach
+// Apple's CloudKit (stapler-offline), or finds no ticket (stapler-invalid).
+function signStubs() {
+  stub("codesign", `echo "codesign $*" >> "$HOME/codesign.log"`);
+  stub("spctl", `printf '%s: accepted\\nsource=Notarized Developer ID\\n' "$5"`);
+  stub("xcrun", `
+case "\${STUB_SIGN:-devid}" in
+  devid) exit 0 ;;
+  stapler-offline) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\nThe validate action failed! Error 68.\\n' "$3"; exit 68 ;;
+  *) printf 'Processing: %s\\n%s does not have a ticket stapled to it.\\n' "$3" "$3"; exit 1 ;;
+esac`);
+  stub("pgrep", `exit 1`);
+  stub("ditto", `cp -R "$1" "$2"`);
+}
+
+// A build already in the build worktree for fork/master: check goes straight
+// to install_bundle (not strict, so rc 2 holds the build instead of refusing).
+function builtAndWaiting(): string {
+  const app = join(dir, "herdr-app-worktrees/daily/target/browser-dev-webkit/Herdr Dev.app/Contents/MacOS");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
+  writeFileSync(join(state, "built"), gatedSha + "\n");
+  signStubs();
+  return join(home, "Applications/Herdr Browser.app");
+}
+
+function checkWith(env: Record<string, string>) {
+  const r = spawnSync(BASH, [self, "check"], { encoding: "utf8", env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", ...env } });
+  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+test.skipIf(skip)("checkout mode installs a stapler-offline build as is and logs why", () => {
+  const daily = builtAndWaiting();
+  const r = checkWith({ STUB_SIGN: "stapler-offline" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`${gatedSha.slice(0, 8)}: stapler validate could not reach Apple (CloudKit); installed on spctl's notarization result`);
+  expect(r.out).toContain("(Developer ID signed)");
+  expect(readFileSync(join(state, "installed"), "utf8").trim()).toBe(gatedSha);
+  expect(existsSync(join(daily, "Contents/MacOS/herdr"))).toBe(true);
+  expect(readFileSync(join(home, "codesign.log"), "utf8")).not.toContain("--sign");
+});
+
+test.skipIf(skip)("checkout mode holds a build that fails stapler for another reason", () => {
+  const daily = builtAndWaiting();
+  const r = checkWith({ STUB_SIGN: "stapler-invalid" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("not installed: signed by the fork's Developer ID, but stapler validate fails (exit 1)");
+  expect(existsSync(daily)).toBe(false);
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(readFileSync(join(state, "devid-held"), "utf8").trim()).toBe(gatedSha);
+  expect(readFileSync(join(home, "notified.log"), "utf8")).toContain("did not pass its notarization check");
+});
+
+// browser-daily on (what `daily-update apply` runs) under DRY_RUN: it checks the
+// source bundle and prints what it would do, so nothing is copied or opened.
+function browserDailyOn(env: Record<string, string>) {
+  const bd = join(dir, "bd");
+  mkdirSync(join(bd, "scripts"), { recursive: true });
+  copyFileSync(join(import.meta.dir, "../browser-daily"), join(bd, "scripts/browser-daily"));
+  const app = join(bd, "target/browser-dev-webkit/Herdr Dev.app/Contents/MacOS");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, "Herdr"), "#!/bin/sh\n");
+  chmodSync(join(app, "Herdr"), 0o755);
+  signStubs();
+  const r = spawnSync(BASH, [join(bd, "scripts/browser-daily"), "on"], { encoding: "utf8", env: { HOME: home, PATH: `${join(home, ".cargo/bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`, DRY_RUN: "1", ...env } });
+  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+test.skipIf(skip)("browser-daily on keeps the Developer ID signature when stapler cannot reach Apple", () => {
+  const r = browserDailyOn({ STUB_SIGN: "stapler-offline" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("keeping its Developer ID signature");
+  expect(r.out).toContain("browser-daily: stapler validate could not reach Apple (CloudKit)");
+  expect(r.out).not.toContain("--sign");
+});
+
+test.skipIf(skip)("browser-daily on re-signs ad hoc when stapler fails for another reason", () => {
+  const r = browserDailyOn({ STUB_SIGN: "stapler-invalid" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("stapler validate fails (exit 1); signing it ad hoc instead");
+  expect(r.out).toContain("--sign -");
+});
+
 // The CI leg on macos-latest exists for this: if /bin/bash there stops being
 // 3.2, the tests above no longer cover what launchd runs.
 test.skipIf(process.platform !== "darwin")("on macOS the tests run under /bin/bash 3.2", () => {

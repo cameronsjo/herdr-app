@@ -252,16 +252,20 @@ genuine_devid() {
   devid_why="signed by the fork's Developer ID, but spctl does not accept it as notarized"
   out=$(spctl -a -t exec -vv "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
   rc=${out##*rc=}
+  [[ $rc =~ ^[0-9]+$ ]] || rc="none"
   if [[ $rc != 0 || $out != *": accepted"* || $out != *"source=Notarized Developer ID"* ]]; then
     devid_why="$devid_why (spctl exit $rc)"
     return 2
   fi
   out=$(xcrun stapler validate "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
   rc=${out##*rc=}
+  [[ $rc =~ ^[0-9]+$ ]] || rc="none"
   if [[ $rc != 0 ]]; then
     # Only the one network failure seen (herdr-app#84): stapler could not get
     # the ticket from Apple's CloudKit. spctl has already accepted the app as
-    # notarized from its staple. Any other stapler failure still holds it.
+    # a notarized Developer ID app (from the stapled ticket or an online
+    # lookup; its output does not say which). Any other stapler failure still
+    # holds it.
     if [[ $out != *"CloudKit's response is inconsistent"* ]]; then
       devid_why="signed by the fork's Developer ID, but stapler validate fails (exit $rc)"
       return 2
