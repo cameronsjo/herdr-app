@@ -182,8 +182,9 @@ jobs:
           gk_rc=0
           gk=$(spctl -a -t exec -vv "$APP" 2>&1) || gk_rc=$?
           echo "$gk"
-          if [[ $gk == *"security disabled"* ]]; then
+          if [[ $gk_rc -eq 0 && $gk == *": accepted"* && $gk == *"security disabled"* ]]; then
             # Gatekeeper off on this runner: stapler validate above is the check.
+            # A rejection never takes this branch, whatever its output says.
             echo "::warning::Gatekeeper is disabled on this runner; spctl could not assess the app"
           # The verdict, not only the label: exit 0, "accepted" and the notarized
           # source, as genuine_devid requires on install (herdr-app#85).
