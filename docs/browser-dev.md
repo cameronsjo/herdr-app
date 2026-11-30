@@ -545,10 +545,11 @@ bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
 cannot reach Apple's CloudKit (herdr-app#84; stapler prints
 `CloudKit's response is inconsistent with expections`), the build is
 installed on `spctl`'s result and the log says so; a ticket Apple revoked
-after stapling then goes unnoticed until a check that can reach Apple. A build with the fork's signature that
-fails `spctl`, or `stapler` for any other reason, is held: `daily-update`
-leaves the installed app and tries again at its next check, while
-`browser-daily on` (which has already quit the app) re-signs it ad hoc.
+after stapling then goes unnoticed until a check that can reach Apple. A
+build with the fork's signature that fails `spctl`, or `stapler` for any
+other reason, is held: `daily-update` leaves the installed app and tries
+again at its next check, while `browser-daily on` (which has already quit
+the app) re-signs it ad hoc.
 Anything else is re-signed ad hoc, except in `daily-update`'s download-only
 mode, which refuses it and never re-signs (§ Another Mac).
 

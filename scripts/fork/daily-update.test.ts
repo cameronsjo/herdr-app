@@ -1,7 +1,9 @@
 // FORK(browser): tests for scripts/fork/daily-update's `check`, run against
 // stand-ins for gh, pmset and osascript in a temporary HOME, and a fixture repo
-// whose fork/master commit carries a changed copy of the script. Nothing here
-// touches the network, ~/Applications or the real agent.
+// whose fork/master commit carries a changed copy of the script. The signing
+// tests add stand-ins for codesign, spctl, xcrun, pgrep and ditto, and also
+// run scripts/browser-daily `on` under DRY_RUN. Nothing here touches the
+// network, the real ~/Applications or the real agent.
 //
 // On macOS the script runs under /bin/bash (3.2), as launchd runs it: bash 3.2
 // fires the ERR trap for a failing `command grep` inside an `if`, which bash 5
