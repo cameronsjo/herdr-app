@@ -96,7 +96,10 @@ case "${1:-}" in
       echo "browser-daily: no build at $src; build it first: just browser-build$([ "$bundle" = browser-dev-webkit ] && echo ' --webkit')" >&2
       exit 1
     fi
-    [ -x "$stock/Contents/MacOS/Herdr" ] || { echo "browser-daily: no $stock to switch back to; install Herdr first." >&2; exit 1; }
+    # The stock app is only needed to switch back, and `off` checks for it
+    # itself. A machine that runs only the browser build (daily-update's
+    # `apply` on a fresh Mac) must still get it (CAM-1564).
+    [ -x "$stock/Contents/MacOS/Herdr" ] || echo "browser-daily: no $stock, so \`off\` has nothing to switch back to until you install Herdr; continuing." >&2
     quit_herdr "$daily"
     quit_herdr "$stock"
     was=$(signature_kind "$daily")
