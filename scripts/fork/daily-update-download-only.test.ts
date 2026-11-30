@@ -135,7 +135,7 @@ if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
-case "\${STUB_SIGN:-devid}" in devid|unnotarized|stapler-offline|stapler-invalid|stapler-cloudkit-exit1|spctl-*) exit 0 ;; *) exit 1 ;; esac`);
+case "\${STUB_SIGN:-devid}" in devid|unnotarized|stapler-*|spctl-*) exit 0 ;; *) exit 1 ;; esac`);
   // spctl -a -t exec -vv <app>: the app is $5. spctl-label-only names the
   // notarized source but rejects the app, so only the label matches.
   stub("spctl", `
@@ -153,6 +153,7 @@ esac`);
   stub("xcrun", `
 case "\${STUB_SIGN:-devid}" in
   devid|spctl-*) exit 0 ;;
+  stapler-other-68) printf 'Processing: %s\\nsome other stapler failure\\n' "$3"; exit 68 ;;
   stapler-cloudkit-exit1) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\n' "$3"; exit 1 ;;
   stapler-offline) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\nThe validate action failed! Error 68.\\n' "$3"; exit 68 ;;
   stapler-invalid) printf 'Processing: %s\\n%s does not have a ticket stapled to it.\\n' "$3" "$3"; exit 1 ;;
@@ -382,6 +383,13 @@ test.skipIf(skip)("the CloudKit text with an exit other than 68 is still refused
   expect(existsSync(daily)).toBe(false);
 });
 
+test.skipIf(skip)("exit 68 without the CloudKit text is still refused", () => {
+  const r = run(["check"], { STUB_SIGN: "stapler-other-68" });
+  expect(r.out).toContain("stapler validate fails (exit 68)");
+  expect(r.out).toContain("refused");
+  expect(existsSync(daily)).toBe(false);
+});
+
 // Text only, so it runs on every platform: the two copies must not drift.
 test("genuine_devid is byte-identical in daily-update and browser-daily", () => {
   const fn = (p: string) => {
@@ -390,7 +398,7 @@ test("genuine_devid is byte-identical in daily-update and browser-daily", () => 
     return m?.[0] ?? "";
   };
   const ours = fn(SCRIPT);
-  expect(ours).toContain("CloudKit's response is inconsistent");
+  expect(ours).toContain("devid_note=");
   expect(fn(join(import.meta.dir, "../browser-daily"))).toBe(ours);
 });
 

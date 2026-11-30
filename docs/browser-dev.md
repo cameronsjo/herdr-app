@@ -148,9 +148,10 @@ It installs that release only when the tag points at `<sha>`, `<sha>` is ahead
 of what is installed (a first install takes a release at most 5 commits behind
 `master`), its CI passed, `gh attestation verify` passes with every pin, and the
 app is the fork's notarized Developer ID build. On a network that blocks
-Apple's CloudKit, `stapler validate` cannot check the ticket; the build is
-then installed on `spctl`'s notarization result, with a log line saying so
-(the Signing paragraph under § Agents drive a page has the trade-off).
+Apple's CloudKit, `stapler validate` cannot check the ticket (exit 68 with
+the CloudKit error); the build is then installed on `spctl`'s notarization
+result, with a log line saying so (the Signing paragraph under § Agents drive
+a page has the trade-off).
 Anything else is refused, logged, and notified once; a GitHub API that does
 not answer is logged and tried again at the next check. Like the main Mac,
 it installs only while Herdr Browser is not running; quit it and the next
@@ -211,8 +212,10 @@ Behind an intercepting proxy, seen on one network on 2026-11-30:
 reachable only through it. Clearing the proxy breaks the attestation check, so
 exempt only the asset host:
 `no_proxy=release-assets.githubusercontent.com` (append it to an existing
-`no_proxy` with a comma). This helps only a run from a shell that has the
-proxy set (`bootstrap-download-only`, or `check` by hand). The launchd agent
+`no_proxy` with a comma), exported or on the command itself:
+`no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" bash
+~/.local/share/herdr-fork/daily-update check`. This helps only a run from a
+shell that has the proxy set (`bootstrap-download-only`, or `check` by hand). The launchd agent
 gets no proxy settings, so on such a network it refuses every release as "did
 not verify" (herdr-app#87).
 
@@ -545,7 +548,7 @@ bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
 `scripts/browser-daily on` install it without re-signing once
 `codesign` passes, `spctl` accepts it as a notarized Developer ID app, and
 `stapler validate` passes. When `stapler validate` fails only because it
-cannot reach Apple's CloudKit (herdr-app#84; stapler prints
+cannot reach Apple's CloudKit (herdr-app#84; stapler exits 68 and prints
 `CloudKit's response is inconsistent with expections`), the build is
 installed on `spctl`'s result and the log says so; a ticket Apple revoked
 after stapling is then not detected, and the build stays installed until a
