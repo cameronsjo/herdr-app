@@ -246,7 +246,8 @@ impl AppWindow {
 
     /// After `sync`: pages follow the model, and the keyboard follows them.
     pub(super) fn fork_after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.fork.browsers.reconcile(&self.model, &self.chrome, window, cx);
+        // The shown layout: a block a layout option set hides has no page.
+        self.fork.browsers.reconcile(&self.model, self.shown_chrome(), window, cx);
         self.sync_browser_keys(window);
     }
 
@@ -263,7 +264,7 @@ impl AppWindow {
             self.fork.control_focus = None;
         }
         if let Some(b) = &self.fork.layout_page
-            && !self.chrome.visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
+            && !self.shown_chrome().visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
         {
             self.fork.layout_page = None;
         }
@@ -280,7 +281,7 @@ impl AppWindow {
     /// The focused pane's page, while its tab shows and no layout terminal
     /// block has the focus.
     fn pane_page(&self) -> Option<String> {
-        let block = terminal_block(&self.chrome, self.focused_pane.as_deref()).is_some();
+        let block = terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some();
         (!block && self.shows_tab())
             .then(|| self.model.focused_pane())
             .flatten()

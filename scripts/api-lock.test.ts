@@ -20,6 +20,7 @@ const { releasedKit, releasedHerdr, currentKit, currentHerdr } = loadRepoApi();
  */
 const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   // GPUI's headless TestWindow leaves these two OS window manager actions unimplemented!().
+  ["herdr::browsers", "fork-only reader the kitchen-sink stub does not provide; src/browser tests cover it"], // FORK(browser)
   ["gpui-kit::Window.minimize_window", "unimplemented in GPUI TestWindow; needs a real OS window"],
   ["gpui-kit::Window.zoom_window", "unimplemented in GPUI TestWindow; needs a real OS window"],
   // Named slot for custom host-registered components; no built-in component declares a footer slot.
