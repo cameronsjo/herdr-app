@@ -14,7 +14,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-18 | `5b32e12` (synced) | 951 | 30 | 85 | 148 |
 | 2026-11-23 | `a751b75` (synced) | 1077 | 32 | 97 | 157 |
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
-| 2026-11-30 | `f166966` (synced) | 1177 | 35 | 101 | 174 |
+| 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 
 ## Unmarked seams
 
@@ -49,11 +49,11 @@ No upstream renames of fork-touched files. 5 conflicted files (10 hunks). `log_s
 | `src/mods.rs` | `Snapshot` gained `layout_options`, `unavailable_layout_options`, `program_backgrounds` | `Snapshot.browsers` | all fields |
 | `src/window.rs` | `publish` → `publish_model` after sync; `adopt` → `adopt_layout(...)`; program background behind pane headers; `render_block` gained `scope: corners::Scope`; root tree from `shown_chrome()` | `fork_after_sync`; `space_for_adoption`; `fork_browser::header_over`; browser block early return; `fork_with_agent_watch` | upstream's code with every fork line re-applied (`space_for_adoption` now feeds `adopt_layout`) |
 | `api/herdr.d.ts` (new upstream file, no conflict) | upstream's declarations | the fork's `defaults/herdr.d.ts` adds browser and attention declarations, so gate 1 would fail | regenerated from the fork's `defaults/herdr.d.ts`; `sync-upstream` now does this on every sync (§ Unmarked seams) |
-| `scripts/api-lock.test.ts` (no conflict) | the kitchen-sink fixture must use every `herdr` export | `browsers()`, which the fixture's stub host doesn't provide | one `KITCHEN_SINK_ALLOWLIST` entry, `FORK(browser)` |
+| `tests/kitchen_sink.rs`, `tests/fixtures/kitchen-sink/main.js` (no conflict) | the stub host must register, and the fixture must call, every `herdr` export | `browsers()` | the stub returns `[]` and the fixture calls it, `FORK(browser)` (3 lines) |
 | `src/window/fork_browser.rs` (fork-only, no conflict) | visibility now reads `shown_chrome()`, the layout after option sets | page reconcile, the layout-page check and `pane_page` read `self.chrome` | those three read `shown_chrome()`, so a browser block an option set hides gets no page; `prepare_open` and the `browser.close` error still read the written layout |
 | `Cargo.lock`, `THIRD-PARTY-NOTICES` | | | upstream's, then regenerated |
 
-Footprint: 1177 lines in 35 upstream files, up from 1125 in 33. The growth is `api/herdr.d.ts` (52 lines: the fork's declarations, generated) and the allowlist line. Tests: `bun test scripts/api-lock.test.ts` passes (46), and the other bun suites fail the same 16 tests before and after the merge (cameronsjo/herdr-app#39's harness). No Rust build here (no Zig), so CI is the compile check.
+Footprint: 1179 lines in 36 upstream files, up from 1125 in 33. The growth is `api/herdr.d.ts` (52 lines: the fork's declarations, generated) and the kitchen-sink stub and fixture lines for `browsers()`. Tests: `bun test scripts/api-lock.test.ts` passes (46), and the other bun suites fail the same 16 tests before and after the merge (cameronsjo/herdr-app#39's harness). No Rust build here (no Zig), so CI is the compile check.
 
 ### 2026-11-27: `a751b75` → `4c14b47` (47 commits, upstream 0.1.18)
 

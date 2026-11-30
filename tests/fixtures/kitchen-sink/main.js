@@ -106,6 +106,7 @@ import {
   playSound,
   run,
   machines,
+  browsers, // FORK(browser)
   spaces,
   agents,
   panes,
@@ -437,6 +438,7 @@ export default class KitchenSink extends View {
     void spaces();
     void agents();
     void panes();
+    void browsers(); // FORK(browser)
     setAgentOrder(["t1"]);
     void terminals();
     void terminalRows("t1", 0, 5);
