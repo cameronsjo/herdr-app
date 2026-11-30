@@ -147,9 +147,11 @@ published, so a re-run of an old commit can neither roll it back nor stall it.
 It installs that release only when the tag points at `<sha>`, `<sha>` is ahead
 of what is installed (a first install takes a release at most 5 commits behind
 `master`), its CI passed, `gh attestation verify` passes with every pin, and the
-app is the fork's notarized Developer ID build. Anything else is refused,
-logged, and notified once; a GitHub API that does not answer is logged and
-tried again at the next check. Like the main Mac, it installs only while Herdr
+app is the fork's notarized Developer ID build. On a network that blocks
+Apple's CloudKit, `stapler validate` cannot check the ticket; the build is
+then installed on `spctl`'s notarization result, with a log line saying so
+(the Signing paragraph under § Agents drive a page has the trade-off). Anything else is refused, logged, and notified once; a GitHub API
+that does not answer is logged and tried again at the next check. Like the main Mac, it installs only while Herdr
 Browser is not running; quit it and the next check installs.
 
 It does not update its own script on its own. A newer `daily-update` from a
@@ -200,6 +202,14 @@ that file and its sha256, renames those same bytes into
 `~/.local/share/herdr-fork/daily-update`, and runs `install --download-only
 <sha>` (which verifies its copy again), `check` and `status`. It runs as its own
 process and exports nothing, so the token never lands in your shell.
+
+Behind an intercepting proxy, seen on one network on 2026-11-30:
+`release-assets.githubusercontent.com` answered 403 through the proxy, while
+`tuf-repo-cdn.sigstore.dev` (which `gh attestation verify` needs) was
+reachable only through it. Clearing the proxy breaks the attestation check, so
+exempt only the asset host:
+`no_proxy=release-assets.githubusercontent.com` (append it to an existing
+`no_proxy` with a comma).
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
@@ -528,8 +538,13 @@ hardened runtime (the four entitlements in
 `scripts/fork/macos-entitlements.plist`), notarized and stapled, with the
 bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
 `scripts/browser-daily on` install it without re-signing once
-`codesign`, `spctl` and `stapler validate` pass. A build with the fork's
-signature that fails the `spctl` or `stapler` check is held: `daily-update`
+`codesign` passes, `spctl` accepts it as a notarized Developer ID app, and
+`stapler validate` passes. When `stapler validate` fails only because it
+cannot reach Apple's CloudKit (`CloudKit's response is inconsistent with
+expections`, herdr-app#84), the build is installed on `spctl`'s result and
+the log says so; a ticket Apple revoked after stapling then goes unnoticed
+until a check that can reach Apple. A build with the fork's signature that
+fails `spctl`, or `stapler` for any other reason, is held: `daily-update`
 leaves the installed app and tries again at its next check, while
 `browser-daily on` (which has already quit the app) re-signs it ad hoc.
 Anything else is re-signed ad hoc, except in `daily-update`'s download-only
