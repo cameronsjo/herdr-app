@@ -199,6 +199,13 @@ Added 2026-11-16 (Linear CAM-877). A native pane for cadence:ask-questions slate
 - Keys work only when no field has the keyboard (`a`-`h` pick, `n`/`p` move, `s` skip, `r` take the recommended options on the review page). Send has no key.
 - `scripts/fork/decisions.test.ts` (fork-only) runs the slate logic and the mod against stand-ins; `.github/workflows/fork-mods.yml` (fork-only) runs it, since upstream's CI runs only its own Bun tests. The shipped-mod render test in `src/mods/render_tests.rs` loads the mod with no `dir`, which draws the empty pane and reads nothing.
 
+## Pane close refuses a tab id
+
+Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
+
+- Seams: `src/window.rs`, the guard at the top of the `pane.close` arm, plus the window test `pane_close_refuses_a_tab_id` and its `in_own_process` runner. All marked `FORK(pane-close-id)`.
+- If upstream adds the same check, drop the fork's guard and test.
+
 ## Ported from the TUI fork
 
 Features carried over from `cameronsjo/herdr` (archived). One entry per feature when it lands, naming the original ledger section and whether it shipped as a mod or Rust.

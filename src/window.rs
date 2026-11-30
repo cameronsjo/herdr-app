@@ -3359,6 +3359,11 @@ impl AppWindow {
             "pane.close" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to close") };
                 let Some(c) = self.model.tab_of(&pane) else { return self.fail(format!("no pane {pane:?}")) };
+                // FORK(pane-close-id): a tab or split id is not a pane; refuse it rather than answer ok.
+                if !c.root.find(&pane).is_some_and(|n| n.is_pane()) {
+                    let hint = if c.id == pane { " (that is a tab: use tab.close)" } else { "" };
+                    return self.fail(format!("no pane {pane:?}{hint}"));
+                }
                 if c.root.find(&pane).is_some_and(|n| !n.closable()) {
                     return;
                 }
@@ -7123,6 +7128,41 @@ mod tests {
                 assert_eq!(this.model.focused_pane().as_deref(), Some("p1"), "invalid index {index} leaves focus alone");
             }
         }));
+    }
+
+    #[test]
+    fn pane_close_refuses_ids_that_are_not_panes() {
+        in_own_process("pane_close_refuses_a_tab_id");
+    }
+
+    // FORK(pane-close-id): cameronsjo/herdr-app#69.
+    #[gpui::test]
+    fn pane_close_refuses_a_tab_id(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("pane_close_refuses_a_tab_id") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({
+            "id": "root", "type": "block", "content": { "tab": "active" }
+        }));
+        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(600.0)));
+        let mut split = crate::model::Tab::new("tb1", "", "p1", "t1");
+        split.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "row".into());
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("sp1", "", "/tmp", split);
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
+            let panes = |this: &super::AppWindow| this.model.tab("tb1").map(|c| c.root.panes().len());
+            let r = this.run_as("pane.close", json!({ "pane": "tb1" }), false, window, cx);
+            assert!(r["error"].as_str().is_some_and(|e| e.contains("tab.close")), "{r}");
+            assert_eq!(panes(this), Some(2), "a tab id closes nothing");
+            let r = this.run_as("pane.close", json!({ "pane": "nope" }), false, window, cx);
+            assert!(r.get("error").is_some(), "{r}");
+            assert_eq!(panes(this), Some(2));
+        });
     }
 
     #[test]
