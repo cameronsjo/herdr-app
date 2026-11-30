@@ -970,9 +970,9 @@ mod window_tests {
     #[test]
     fn the_panes_list_asks_for_a_browser_before_a_mod() {
         let source = window_rs();
-        let publish = fn_body(&source, "publish");
-        let browser = once(publish, "if let Some(v) = self.fork_pane_json(", "the panes-list seam in fn publish");
-        let mod_pane = once(publish, "if let Some(Content::Mod { name, .. }) = p.content() {", "upstream's mod-pane branch in fn publish");
+        let publish = fn_body(&source, "publish_model");
+        let browser = once(publish, "if let Some(v) = self.fork_pane_json(", "the panes-list seam in fn publish_model");
+        let mod_pane = once(publish, "if let Some(Content::Mod { name, .. }) = p.content() {", "upstream's mod-pane branch in fn publish_model");
         assert!(browser < mod_pane, "fork_pane_json must come before the mod-pane branch in the panes list");
     }
 
