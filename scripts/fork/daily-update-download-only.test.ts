@@ -135,9 +135,24 @@ if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
-case "\${STUB_SIGN:-devid}" in devid|unnotarized) exit 0 ;; *) exit 1 ;; esac`);
-  stub("spctl", `[ "\${STUB_SIGN:-devid}" = devid ] && echo "source=Notarized Developer ID" || { echo rejected; exit 3; }`);
-  stub("xcrun", `[ "\${STUB_SIGN:-devid}" = devid ]`);
+case "\${STUB_SIGN:-devid}" in devid|unnotarized|stapler-offline|stapler-invalid|spctl-label-only) exit 0 ;; *) exit 1 ;; esac`);
+  // spctl -a -t exec -vv <app>: the app is $5. spctl-label-only names the
+  // notarized source but rejects the app, so only the label matches.
+  stub("spctl", `
+case "\${STUB_SIGN:-devid}" in
+  devid|stapler-offline|stapler-invalid) printf '%s: accepted\\nsource=Notarized Developer ID\\n' "$5" ;;
+  spctl-label-only) printf '%s: rejected\\nsource=Notarized Developer ID\\n' "$5"; exit 3 ;;
+  *) echo rejected; exit 3 ;;
+esac`);
+  // xcrun stapler validate <app>. stapler-offline is the failure herdr-app#84
+  // saw on a network that blocks Apple's CloudKit.
+  stub("xcrun", `
+case "\${STUB_SIGN:-devid}" in
+  devid|spctl-label-only) exit 0 ;;
+  stapler-offline) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\nThe validate action failed! Error 68.\\n' "$3"; exit 68 ;;
+  stapler-invalid) printf 'Processing: %s\\n%s does not have a ticket stapled to it.\\n' "$3" "$3"; exit 1 ;;
+  *) exit 1 ;;
+esac`);
   stub("xattr", `exit 0`);
   stub("pgrep", `[ -n "\${STUB_RUNNING:-}" ]`);
   stub("security", `
@@ -315,6 +330,43 @@ test.skipIf(skip)("a Developer ID build that fails the notarization check is ref
   const r = run(["check"], { STUB_SIGN: "unnotarized" });
   expect(r.out).toContain("refused");
   expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("stapler unable to reach Apple installs the notarized build and logs why", () => {
+  const r = run(["check"], { STUB_SIGN: "stapler-offline" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`${SHA.slice(0, 8)}: stapler validate could not reach Apple (CloudKit); installed on spctl's notarization result`);
+  expect(r.out).toContain("(Developer ID signed)");
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "codesign.log"))).not.toContain("--sign");
+  expect(notified()).not.toContain("check failed");
+});
+
+test.skipIf(skip)("any other stapler failure is still refused", () => {
+  const r = run(["check"], { STUB_SIGN: "stapler-invalid" });
+  expect(r.out).toContain("stapler validate fails (exit 1)");
+  expect(r.out).toContain("refused");
+  expect(existsSync(daily)).toBe(false);
+  expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+test.skipIf(skip)("spctl must accept the app, not only name a notarized source", () => {
+  const r = run(["check"], { STUB_SIGN: "spctl-label-only" });
+  expect(r.out).toContain("spctl does not accept it as notarized (spctl exit 3)");
+  expect(r.out).toContain("refused");
+  expect(existsSync(daily)).toBe(false);
+});
+
+// Text only, so it runs on every platform: the two copies must not drift.
+test("genuine_devid is byte-identical in daily-update and browser-daily", () => {
+  const fn = (p: string) => {
+    const m = readFileSync(p, "utf8").match(/^genuine_devid\(\) \{\n[\s\S]*?^\}$/m);
+    expect(m).not.toBeNull();
+    return m?.[0] ?? "";
+  };
+  const ours = fn(SCRIPT);
+  expect(ours).toContain("CloudKit's response is inconsistent");
+  expect(fn(join(import.meta.dir, "../browser-daily"))).toBe(ours);
 });
 
 test.skipIf(skip)("red CI installs nothing", () => {
