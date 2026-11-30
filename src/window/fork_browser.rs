@@ -247,7 +247,9 @@ impl AppWindow {
     /// After `sync`: pages follow the model, and the keyboard follows them.
     pub(super) fn fork_after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The shown layout: a block a layout option set hides has no page.
-        self.fork.browsers.reconcile(&self.model, self.shown_chrome(), window, cx);
+        // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
+        let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
+        self.fork.browsers.reconcile(&self.model, shown, window, cx);
         self.sync_browser_keys(window);
     }
 
