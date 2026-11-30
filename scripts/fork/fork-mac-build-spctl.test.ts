@@ -67,6 +67,7 @@ for (const [why, out, exit] of [
     const r = runWith(out, exit);
     expect(r.code).toBe(1);
     expect(r.out).toContain("::error::Gatekeeper does not accept a notarized Developer ID app");
+    expect(r.out).toContain(`(spctl exit ${exit})`);
     expect(r.out).not.toContain("STEP-PASSED");
   });
 }
