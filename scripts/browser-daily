@@ -69,11 +69,11 @@ genuine_devid() {
   [[ $rc =~ ^[0-9]+$ ]] || rc="none"
   if [[ $rc != 0 ]]; then
     # Only the one network failure seen (herdr-app#84): stapler could not get
-    # the ticket from Apple's CloudKit. spctl has already accepted the app as
+    # the ticket from Apple's CloudKit (that text, exit 68). spctl has already accepted the app as
     # a notarized Developer ID app (from the stapled ticket or an online
     # lookup; its output does not say which). Any other stapler failure still
     # holds it.
-    if [[ $out != *"CloudKit's response is inconsistent"* ]]; then
+    if [[ $rc != 68 || $out != *"CloudKit's response is inconsistent"* ]]; then
       devid_why="signed by the fork's Developer ID, but stapler validate fails (exit $rc)"
       return 2
     fi

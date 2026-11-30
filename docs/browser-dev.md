@@ -211,7 +211,10 @@ Behind an intercepting proxy, seen on one network on 2026-11-30:
 reachable only through it. Clearing the proxy breaks the attestation check, so
 exempt only the asset host:
 `no_proxy=release-assets.githubusercontent.com` (append it to an existing
-`no_proxy` with a comma).
+`no_proxy` with a comma). This helps only a run from a shell that has the
+proxy set (`bootstrap-download-only`, or `check` by hand). The launchd agent
+gets no proxy settings, so on such a network it refuses every release as "did
+not verify" (herdr-app#87).
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
@@ -545,7 +548,9 @@ bundle id `dev.herdr.app.browser-daily`; `scripts/fork/daily-update` and
 cannot reach Apple's CloudKit (herdr-app#84; stapler prints
 `CloudKit's response is inconsistent with expections`), the build is
 installed on `spctl`'s result and the log says so; a ticket Apple revoked
-after stapling then goes unnoticed until a check that can reach Apple. A
+after stapling is then not detected, and the build stays installed until a
+newer one replaces it (herdr-app#88 tracks whether that text can also mean a
+revoked ticket). A
 build with the fork's signature that fails `spctl`, or `stapler` for any
 other reason, is held: `daily-update` leaves the installed app and tries
 again at its next check, while `browser-daily on` (which has already quit

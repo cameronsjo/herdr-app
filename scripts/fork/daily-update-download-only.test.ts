@@ -135,20 +135,25 @@ if [ "$1" = -x ]; then mkdir -p "$4" && cd "$4" && unzip -q "$3"; else cp -R "$1
   stub("codesign", `
 echo "codesign $*" >> "$HOME/codesign.log"
 case " $* " in *" --sign "*) exit 0 ;; esac
-case "\${STUB_SIGN:-devid}" in devid|unnotarized|stapler-offline|stapler-invalid|spctl-label-only) exit 0 ;; *) exit 1 ;; esac`);
+case "\${STUB_SIGN:-devid}" in devid|unnotarized|stapler-offline|stapler-invalid|stapler-cloudkit-exit1|spctl-*) exit 0 ;; *) exit 1 ;; esac`);
   // spctl -a -t exec -vv <app>: the app is $5. spctl-label-only names the
   // notarized source but rejects the app, so only the label matches.
   stub("spctl", `
 case "\${STUB_SIGN:-devid}" in
-  devid|stapler-offline|stapler-invalid) printf '%s: accepted\\nsource=Notarized Developer ID\\n' "$5" ;;
+  devid|stapler-*) printf '%s: accepted\\nsource=Notarized Developer ID\\n' "$5" ;;
   spctl-label-only) printf '%s: rejected\\nsource=Notarized Developer ID\\n' "$5"; exit 3 ;;
+  # One condition fails at a time, so each of genuine_devid's three is pinned.
+  spctl-exit0-rejected) printf '%s: rejected\\nsource=Notarized Developer ID\\n' "$5" ;;
+  spctl-exit3-accepted) printf '%s: accepted\\nsource=Notarized Developer ID\\n' "$5"; exit 3 ;;
+  spctl-other-source) printf '%s: accepted\\nsource=Unnotarized Developer ID\\n' "$5" ;;
   *) echo rejected; exit 3 ;;
 esac`);
   // xcrun stapler validate <app>. stapler-offline is the failure herdr-app#84
   // saw on a network that blocks Apple's CloudKit.
   stub("xcrun", `
 case "\${STUB_SIGN:-devid}" in
-  devid|spctl-label-only) exit 0 ;;
+  devid|spctl-*) exit 0 ;;
+  stapler-cloudkit-exit1) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\n' "$3"; exit 1 ;;
   stapler-offline) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\nThe validate action failed! Error 68.\\n' "$3"; exit 68 ;;
   stapler-invalid) printf 'Processing: %s\\n%s does not have a ticket stapled to it.\\n' "$3" "$3"; exit 1 ;;
   *) exit 1 ;;
@@ -353,6 +358,26 @@ test.skipIf(skip)("any other stapler failure is still refused", () => {
 test.skipIf(skip)("spctl must accept the app, not only name a notarized source", () => {
   const r = run(["check"], { STUB_SIGN: "spctl-label-only" });
   expect(r.out).toContain("spctl does not accept it as notarized (spctl exit 3)");
+  expect(r.out).toContain("refused");
+  expect(existsSync(daily)).toBe(false);
+});
+
+for (const [kind, why] of [
+  ["spctl-exit0-rejected", "exit 0 but rejected"],
+  ["spctl-exit3-accepted", "accepted but a non-zero exit"],
+  ["spctl-other-source", "accepted, but not as notarized"],
+] as const) {
+  test.skipIf(skip)(`spctl ${why} is refused`, () => {
+    const r = run(["check"], { STUB_SIGN: kind });
+    expect(r.out).toContain("spctl does not accept it as notarized");
+    expect(r.out).toContain("refused");
+    expect(existsSync(daily)).toBe(false);
+  });
+}
+
+test.skipIf(skip)("the CloudKit text with an exit other than 68 is still refused", () => {
+  const r = run(["check"], { STUB_SIGN: "stapler-cloudkit-exit1" });
+  expect(r.out).toContain("stapler validate fails (exit 1)");
   expect(r.out).toContain("refused");
   expect(existsSync(daily)).toBe(false);
 });
