@@ -33,8 +33,10 @@
 # --webkit), the same one `just browser-build --webkit` and browser-daily use;
 # a download lands where that build would, in the build worktree's target/.
 # A download from a signed release is already Developer ID signed, notarized
-# and stapled with the everyday bundle id, and is installed as is; anything
-# else (a local build, an ad hoc release) gets that id and an ad hoc signature.
+# and stapled with the everyday bundle id, and is installed as is (when
+# stapler validate cannot reach Apple, on spctl's notarization result, logged);
+# anything else (a local build, an ad hoc release) gets that id and an ad hoc
+# signature.
 # The agent runs a copy of this script (~/.local/share/herdr-fork/); `check`
 # refreshes that copy from the build worktree by an atomic rename, so a
 # running copy is never rewritten, as soon as the worktree is at a commit that
@@ -228,22 +230,48 @@ fetch_release() {
 }
 
 # A release fork-mac-build signed with the fork's Developer ID, notarized and
-# stapled for the everyday bundle id. Kept in step with browser-daily's copy.
-# Returns 0 for that build; 1 when the app is not signed by the fork's
-# Developer ID for that id; 2 when it is, but spctl or stapler does not
-# confirm the notarization (devid_why says which).
+# stapled for the everyday bundle id. Kept byte-identical to browser-daily's
+# copy (a test compares them). Returns 0 for that build; 1 when the app is not
+# signed by the fork's Developer ID for that id; 2 when it is, but spctl does
+# not accept it as a notarized Developer ID app, or stapler validate fails for
+# any reason other than not reaching Apple (devid_why says which). On rc 0,
+# devid_note is set when stapler could not reach Apple, for the caller to log.
 fork_team=5H883FMW6H
 daily_id=dev.herdr.app.browser-daily
 devid_why=
+devid_note=
 genuine_devid() {
-  local app=$1
+  local app=$1 out rc
+  devid_note=
   devid_why="not signed by the fork's Developer ID for $daily_id"
   codesign --verify --deep --strict \
     -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$fork_team\" and identifier \"$daily_id\"" "$app" >/dev/null 2>&1 || return 1
-  devid_why="signed by the fork's Developer ID, but spctl does not report it notarized"
-  [[ "$(spctl -a -t exec -vv "$app" 2>&1 || true)" == *"source=Notarized Developer ID"* ]] || return 2
-  devid_why="signed by the fork's Developer ID, but stapler validate fails"
-  xcrun stapler validate "$app" >/dev/null 2>&1 || return 2
+  # Each capture ends in a line rc=<exit status>. The `&& ... ||` sits inside
+  # the $(...): under /bin/bash 3.2 a command that fails there runs
+  # daily-update's ERR trap in the subshell, even inside an `if`.
+  devid_why="signed by the fork's Developer ID, but spctl does not accept it as notarized"
+  out=$(spctl -a -t exec -vv "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
+  rc=${out##*rc=}
+  [[ $rc =~ ^[0-9]+$ ]] || rc="none"
+  if [[ $rc != 0 || $out != *": accepted"* || $out != *"source=Notarized Developer ID"* ]]; then
+    devid_why="$devid_why (spctl exit $rc)"
+    return 2
+  fi
+  out=$(xcrun stapler validate "$app" 2>&1 && echo "rc=0" || echo "rc=$?")
+  rc=${out##*rc=}
+  [[ $rc =~ ^[0-9]+$ ]] || rc="none"
+  if [[ $rc != 0 ]]; then
+    # Only the one network failure seen (herdr-app#84): stapler could not get
+    # the ticket from Apple's CloudKit (that text, with exit 68, which is
+    # sysexits' EX_NOHOST). spctl has already accepted the app as a notarized
+    # Developer ID app (from the stapled ticket or an online lookup; its
+    # output does not say which). Any other stapler failure still holds it.
+    if [[ $rc != 68 || $out != *"CloudKit's response is inconsistent"* ]]; then
+      devid_why="signed by the fork's Developer ID, but stapler validate fails (exit $rc)"
+      return 2
+    fi
+    devid_note="stapler validate could not reach Apple (CloudKit); installed on spctl's notarization result"
+  fi
   devid_why=
 }
 # The installed copy's code identity, which is what macOS keys camera,
@@ -256,9 +284,11 @@ signature_kind() {
 }
 
 # Same steps as browser-daily on, minus quitting and opening. A genuine
-# Developer ID build is installed as is. One signed by the fork's Developer ID
-# that spctl or stapler does not confirm is left for the next check (a
-# transient failure must not turn a notarized build into an ad hoc one).
+# Developer ID build (genuine_devid rc 0) is installed as is, with devid_note
+# logged when stapler could not reach Apple. One signed by the fork's Developer
+# ID that spctl, or stapler for any other reason, does not confirm is left for
+# the next check (a transient failure must not turn a notarized build into an
+# ad hoc one).
 # Anything else gets its own bundle id and an ad hoc signature, as before.
 # With `strict` (download-only), anything but a genuine Developer ID build
 # (rc 0) is refused: the installed app stays, and nothing is re-signed.
@@ -288,6 +318,7 @@ install_bundle() {
   fi
   if [[ $rc -eq 0 ]]; then
     now="Developer ID"
+    if [[ -n $devid_note ]]; then say "${sha:0:8}: $devid_note"; fi
   else
     if ! { /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $daily_id" "$daily.next/Contents/Info.plist" &&
       codesign --force --deep --sign - --preserve-metadata=entitlements "$daily.next"; }; then
