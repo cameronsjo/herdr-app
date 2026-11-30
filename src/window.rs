@@ -7145,11 +7145,16 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "", json!({
             "id": "root", "type": "block", "content": { "tab": "active" }
         }));
+        cx.simulate_resize(gpui::size(gpui::px(1000.0), gpui::px(600.0)));
         let mut split = crate::model::Tab::new("tb1", "", "p1", "t1");
         split.root.split("p1", super::Axis::Row, crate::model::pane("p2", "t2"), "row".into());
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("sp1", "", "/tmp", split);
+            this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
             let panes = |this: &super::AppWindow| this.model.tab("tb1").map(|c| c.root.panes().len());
             let r = this.run_as("pane.close", json!({ "pane": "tb1" }), false, window, cx);
             assert!(r["error"].as_str().is_some_and(|e| e.contains("tab.close")), "{r}");
