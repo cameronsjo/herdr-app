@@ -210,14 +210,19 @@ Behind an intercepting proxy, seen on one network on 2026-11-30:
 `release-assets.githubusercontent.com` answered 403 through the proxy, while
 `tuf-repo-cdn.sigstore.dev` (which `gh attestation verify` needs) was
 reachable only through it. Clearing the proxy breaks the attestation check, so
-exempt only the asset host:
-`no_proxy=release-assets.githubusercontent.com` (append it to an existing
-`no_proxy` with a comma), exported or on the command itself:
-`no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" bash
-~/.local/share/herdr-fork/daily-update check`. This helps only a run from a
-shell that has the proxy set (`bootstrap-download-only`, or `check` by hand). The launchd agent
-gets no proxy settings, so on such a network it refuses every release as "did
-not verify" (herdr-app#87).
+exempt only the asset host, in both spellings: `gh` reads `NO_PROXY` first
+and ignores `no_proxy` when `NO_PROXY` is set.
+
+```sh
+NO_PROXY="${NO_PROXY:+$NO_PROXY,}release-assets.githubusercontent.com" \
+no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
+  bash ~/.local/share/herdr-fork/daily-update check
+```
+
+The same prefix works for `bootstrap-download-only`. It helps only a run from
+a shell that has the proxy set: the launchd agent gets no proxy settings, so
+on such a network it refuses every release as "did not verify"
+(herdr-app#87).
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
