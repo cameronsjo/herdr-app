@@ -154,6 +154,7 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
+    ("astrolabe", include_str!("../defaults/layouts/astrolabe.json")), // FORK(astrolabe)
 ];
 
 /// Pictures shipped layouts name as their `preview`, written beside them.

@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Needs You",
+  "commands": [
+    { "command": "needs-you.refresh", "title": "Astrolabe: Refresh Needs You queue", "words": "astrolabe refresh approvals egress" }
+  ]
+}
