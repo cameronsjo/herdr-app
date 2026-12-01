@@ -196,7 +196,7 @@ End a terminal and its sub-agents. Spare branches whose first sub-agent has a pa
 
 ## `browser.open`
 
-Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the focused one), or as a new "tab" in its space. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. Says its browser id and pane.
+Open a web page (http, https or about:blank) in a browser pane (macOS builds with the browser feature): "right" (default) or "down" of a pane (default: the focused one), or as a new "tab" in its space. profile "agent": a separate test profile, the only kind an agent can drive once the person allows it. chrome "none": hide browser toolbar and test-profile banner (strictly restricted to trusted loopback http://127.0.0.1:<port>/session/* and /doc/*; external URLs always keep full chrome). Says its browser id and pane.
 
 | Argument | Required |
 |---|---|
@@ -204,6 +204,7 @@ Open a web page (http, https or about:blank) in a browser pane (macOS builds wit
 | `place` | no |
 | `pane` | no |
 | `profile` | no |
+| `chrome` | no |
 
 ## `browser.navigate`
 
