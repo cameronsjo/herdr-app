@@ -179,13 +179,17 @@ jobs:
           want=$(plutil -convert json -o - "$GITHUB_WORKSPACE/scripts/fork/macos-entitlements.plist" | jq -S .)
           [[ $got == "$want" ]] || { echo "::error::entitlements differ from scripts/fork/macos-entitlements.plist: $got"; exit 1; }
           xcrun stapler validate "$APP"
-          gk=$(spctl -a -t exec -vv "$APP" 2>&1) || true
+          gk_rc=0
+          gk=$(spctl -a -t exec -vv "$APP" 2>&1) || gk_rc=$?
           echo "$gk"
-          if [[ $gk == *"security disabled"* ]]; then
+          if [[ $gk_rc -eq 0 && $gk == *": accepted"* && $gk == *"security disabled"* ]]; then
             # Gatekeeper off on this runner: stapler validate above is the check.
+            # A rejection never takes this branch, whatever its output says.
             echo "::warning::Gatekeeper is disabled on this runner; spctl could not assess the app"
-          elif [[ $gk != *"source=Notarized Developer ID"* ]]; then
-            echo "::error::Gatekeeper does not see a notarized Developer ID app"; exit 1
+          # The verdict, not only the label: exit 0, "accepted" and the notarized
+          # source, as genuine_devid requires on install (herdr-app#85).
+          elif [[ $gk_rc -ne 0 || $gk != *": accepted"* || $gk != *"source=Notarized Developer ID"* ]]; then
+            echo "::error::Gatekeeper does not accept a notarized Developer ID app (spctl exit $gk_rc)"; exit 1
           fi
       - name: Pack
         id: pack
