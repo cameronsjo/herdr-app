@@ -125,6 +125,8 @@ function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
       title: cleanLine(agent.title || agent.program?.name) || "Blocked agent",
       detail: formatReason(agent.reason, agent.attention),
       options: [],
+      pane: agent.pane ?? null,
+      address: agent.address ?? null,
       tab: agent.tab ?? null,
       remainingAwakeMs: 0,
     });
@@ -147,6 +149,13 @@ function buildCtlArgs(action, id, option) {
   }
   if (action === "pane-url") return ["pane-url", "session", id];
   return ["status"];
+}
+
+function buildFocusCommand(item) {
+  if (item?.pane) return { command: "pane.focus", args: { pane: item.pane } };
+  if (item?.address) return { command: "pane.focus", args: { terminal: item.address } };
+  if (item?.tab) return { command: "tab.select", args: { id: item.tab } };
+  return null;
 }
 
 function formatRemainingAwake(ms) {
@@ -236,6 +245,7 @@ export default class NeedsYou extends View {
     const isBusy = this.busyId === item.id;
     const title = cleanLine(item.title) || "Approval needed";
     const detail = cleanLine(item.detail);
+    const focusCmd = item.source === "herdr-agent" ? buildFocusCommand(item) : null;
 
     return v_flex()
       .id(`ny-${item.id}`)
@@ -367,7 +377,7 @@ export default class NeedsYou extends View {
             ),
         ),
       )
-      .when(item.source === "herdr-agent" && Boolean(item.tab), (el) =>
+      .when(Boolean(focusCmd), (el) =>
         el.child(
           h_flex()
             .w_full()
@@ -390,7 +400,7 @@ export default class NeedsYou extends View {
                 .text_color(t.foreground)
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover))
-                .on_click(() => run("tab.focus", { id: item.tab }))
+                .on_click(() => run(focusCmd.command, focusCmd.args))
                 .child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none().text_color(t.muted))
                 .child("Jump to terminal"),
             ),

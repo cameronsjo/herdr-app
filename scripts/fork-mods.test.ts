@@ -793,6 +793,24 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
 });
 
+test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {
+  const { dedupeNeedsYou, buildFocusCommand } = await load("needs-you", ["dedupeNeedsYou", "buildFocusCommand"]);
+  const items = dedupeNeedsYou([], [], [
+    { status: "blocked", address: "t1", pane: "p1", tab: "c1", space: "s2", title: "Claude", reason: "question" },
+    { status: "blocked", address: "t2", tab: "c2", space: "s2", title: "Codex", reason: "permission" },
+    { status: "blocked", tab: "c3", space: "s2", title: "Pi", reason: "auth" },
+    { status: "blocked", title: "Orphan", reason: "error" },
+  ]);
+
+  expect(buildFocusCommand(items[0])).toEqual({ command: "pane.focus", args: { pane: "p1" } });
+  expect(buildFocusCommand(items[1])).toEqual({ command: "pane.focus", args: { terminal: "t2" } });
+  expect(buildFocusCommand(items[2])).toEqual({ command: "tab.select", args: { id: "c3" } });
+  expect(buildFocusCommand(items[3])).toBeNull();
+
+  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  expect(source).not.toContain("tab.focus");
+});
+
 test("astrolabe-channel enforces Coordinator read-only policy and dirty-worktree protection", async () => {
   const { defaultChannel, compileCoordinatorPolicy, createThreadRecord, evaluateWorktreeCleanup } = await load(
     "astrolabe-channel",
