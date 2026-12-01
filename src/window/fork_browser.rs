@@ -80,6 +80,47 @@ pub(super) fn header_over(hover: bool, content: Option<&Content>) -> bool {
     hover && !content.is_some_and(block::is_browser)
 }
 
+/// Whether a browser block should hide its pane header (URL bar / toolbar) and
+/// agent/test-profile banner.
+///
+/// When the browser is open (`live_chromeless` is `Some`), the live page's
+/// `effective_chromeless` is authoritative so navigating away from a trusted
+/// loopback Astrolabe URL immediately restores full browser chrome and the
+/// agent/test-profile banner. Before the browser opens (`None`), falls back to
+/// the block's saved `chrome` and `url`, still gated by
+/// `block::is_trusted_chromeless_url`.
+pub(super) fn should_hide_chrome(b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
+    match live_chromeless {
+        Some(live) => live,
+        None => block::is_chromeless_requested(b.chrome.as_deref()) && block::is_trusted_chromeless_url(&b.url),
+    }
+}
+
+/// Whether an agent-profile browser block should show its agent/test-profile
+/// banner (`agent_bar`). Hidden ONLY when chromeless is active on a trusted
+/// loopback Astrolabe URL; external URLs always keep the banner.
+pub(super) fn should_show_agent_bar(has_agent_state: bool, b: &block::BrowserBlock, live_chromeless: Option<bool>) -> bool {
+    has_agent_state && !should_hide_chrome(b, live_chromeless)
+}
+
+/// Validates the `chrome` option of `browser.open` against the normalized `url`.
+/// Returns `Ok(Some("none"))` only when `chrome == Some("none")` AND `url` is a
+/// trusted loopback Astrolabe URL; returns `Ok(None)` for default/`"full"`;
+/// returns `Err` for unknown values or `chrome: "none"` on any untrusted URL.
+pub(super) fn validate_open_chrome(chrome: Option<&str>, url: &str) -> Result<Option<String>, String> {
+    match chrome {
+        None | Some("full") => Ok(None),
+        Some("none") => {
+            if block::is_trusted_chromeless_url(url) {
+                Ok(Some("none".to_owned()))
+            } else {
+                Err("browser.open chrome \"none\" is only allowed for trusted loopback URLs (http://127.0.0.1:<port>/session/* or /doc/*)".into())
+            }
+        }
+        Some(other) => Err(format!("browser.open chrome is \"full\" or \"none\", not {other:?}")),
+    }
+}
+
 /// Whether a command changes the tab document (`dispatch`'s structural list).
 pub(super) fn structural(name: &str) -> bool {
     matches!(name, "browser.open" | "browser.close")
@@ -588,15 +629,19 @@ impl AppWindow {
     /// `browser.open`: a browser pane beside a pane, or as a new tab in its space.
     /// `profile`: `"agent"` (a separate Chromium profile, the only kind an
     /// agent may drive) or `"person"` (default).
-    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>) -> Result<Value, String> {
+    /// `chrome`: `"full"` (default) or `"none"` (chromeless embedded surface,
+    /// strictly restricted to trusted loopback `http://127.0.0.1:<port>/session/*`
+    /// and `/doc/*`).
+    fn open_browser(&mut self, url: &str, place: &str, pane: Option<String>, profile: Option<&str>, chrome: Option<&str>) -> Result<Value, String> {
         let profile = match profile {
             None | Some("person") => None,
             Some("agent") => Some("agent".to_owned()),
             Some(other) => return Err(format!("browser.open profile is \"agent\" or \"person\", not {other:?}")),
         };
         let (browser, url) = self.fork.browsers.prepare_open(url, &self.model, &self.chrome)?;
+        let chrome = validate_open_chrome(chrome, &url)?;
         let target = pane.or_else(|| self.model.focused_pane());
-        let block = |id: &str| Node::block(id, block::content(&browser, &url, profile.as_deref()));
+        let block = |id: &str| Node::block(id, block::content_with_chrome(&browser, &url, profile.as_deref(), chrome.as_deref()));
         match place {
             "right" | "down" => {
                 let target = target.ok_or("no pane to open the browser beside: make a space first (space.new), or use place \"tab\"")?;
@@ -630,7 +675,13 @@ impl AppWindow {
     pub(super) fn fork_dispatch(&mut self, name: &str, a: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match name {
             "browser.open" => {
-                let r = self.open_browser(Self::arg(a, "url").unwrap_or_default(), Self::arg(a, "place").unwrap_or("right"), Self::owned(a, "pane"), Self::arg(a, "profile"));
+                let r = self.open_browser(
+                    Self::arg(a, "url").unwrap_or_default(),
+                    Self::arg(a, "place").unwrap_or("right"),
+                    Self::owned(a, "pane"),
+                    Self::arg(a, "profile"),
+                    Self::arg(a, "chrome"),
+                );
                 self.answer(r);
                 return false;
             }
@@ -690,10 +741,18 @@ impl AppWindow {
         true
     }
 
+    /// Whether a pane's header (the URL bar / toolbar) should be omitted
+    /// because it is an approved chromeless trusted loopback Astrolabe surface.
+    pub(super) fn fork_hide_pane_header(&self, content: Option<&Content>) -> bool {
+        let Some(b) = content.and_then(block::block) else { return false };
+        should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser))
+    }
+
     /// A browser pane in the mods' `panes` list: its page, no terminal.
     pub(super) fn fork_pane_json(&self, p: &Node, tab: &str, focused: bool, zoomed: bool) -> Option<Value> {
-        let block::BrowserBlock { browser, url, .. } = p.content().and_then(block::block)?;
-        let (browser, url) = (&browser, &url);
+        let b = p.content().and_then(block::block)?;
+        let chromeless = should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser));
+        let (browser, url) = (&b.browser, &b.url);
         // A browser that isn't open: its saved url, without query or fragment
         // (codes and magic links stay in the tab document only; an open one's
         // comes from `info`).
@@ -702,6 +761,7 @@ impl AppWindow {
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
         let title = field("title").or_else(|| field("url")).unwrap_or_else(|| url.clone());
         Some(json!({ "pane": p.id, "terminal": null, "browser": browser, "url": field("url").unwrap_or_else(|| url.clone()),
+            "chrome": if chromeless { "none" } else { "full" },
             "tab": tab, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }))
     }
 
@@ -743,7 +803,12 @@ impl AppWindow {
     /// can't show here (`Browsers::drawn_by_mod`).
     pub(super) fn fork_render_browser(&self, n: &Node, browser: &str, url: &str, cx: &mut Context<Self>) -> AnyElement {
         let id = n.id.clone();
-        let bar = self.fork.browsers.agent_state(browser).map(|_| self.agent_bar(&n.id, browser, cx));
+        let has_agent = self.fork.browsers.agent_state(browser).is_some();
+        let show_agent_bar = n
+            .content()
+            .and_then(block::block)
+            .map_or(has_agent, |b| should_show_agent_bar(has_agent, &b, self.fork.browsers.is_chromeless(browser)));
+        let bar = show_agent_bar.then(|| self.agent_bar(&n.id, browser, cx));
         let look = crate::browser::Look { surface: c("surface"), text: c("foreground"), dim: c("dim") };
         let root = self.copies.get(&n.id).and_then(|c| c.root.clone());
         let owns = self.fork.browsers.owns(&n.id, browser);
@@ -815,7 +880,7 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
-    use super::{browser_status, header_over, needs_model_pane, structural};
+    use super::{browser_status, header_over, needs_model_pane, should_hide_chrome, should_show_agent_bar, structural, validate_open_chrome};
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
@@ -848,6 +913,73 @@ mod tests {
         assert!(!needs_model_pane("browser.open", &json!({ "place": "tab" })));
         assert!(!needs_model_pane("browser.open", &json!({ "pane": "p1" })));
         assert!(!needs_model_pane("browser.close", &json!({})));
+    }
+
+    #[test]
+    fn chromeless_hides_url_bar_and_test_profile_banner_only_for_trusted_loopback() {
+        for trusted in [
+            "http://127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110/doc/architecture.md",
+        ] {
+            assert_eq!(validate_open_chrome(Some("none"), trusted), Ok(Some("none".to_owned())));
+            assert_eq!(validate_open_chrome(Some("full"), trusted), Ok(None));
+            assert_eq!(validate_open_chrome(None, trusted), Ok(None));
+
+            let b = block::BrowserBlock {
+                browser: "b1".into(),
+                url: trusted.into(),
+                profile: Some("agent".into()),
+                chrome: Some("none".into()),
+            };
+            // Before open (saved URL) and while open on trusted loopback:
+            // both the URL bar (pane header) and the agent/test-profile banner are hidden.
+            assert!(should_hide_chrome(&b, None), "trusted loopback should hide URL bar before open: {trusted}");
+            assert!(!should_show_agent_bar(true, &b, None), "trusted loopback should hide test-profile banner before open: {trusted}");
+            assert!(should_hide_chrome(&b, Some(true)), "trusted loopback should hide URL bar when live: {trusted}");
+            assert!(!should_show_agent_bar(true, &b, Some(true)), "trusted loopback should hide test-profile banner when live: {trusted}");
+
+            // If the pane later navigates to an external URL, live_chromeless flips to false:
+            // both the URL bar and the test-profile banner MUST immediately reappear.
+            assert!(!should_hide_chrome(&b, Some(false)), "navigating away must restore URL bar");
+            assert!(should_show_agent_bar(true, &b, Some(false)), "navigating away must restore test-profile banner");
+
+            // Without chrome: "none", trusted loopback keeps full browser chrome + banner.
+            let default_chrome = block::BrowserBlock { chrome: None, ..b.clone() };
+            assert!(!should_hide_chrome(&default_chrome, None));
+            assert!(should_show_agent_bar(true, &default_chrome, None));
+        }
+
+        // Unknown chrome values are rejected.
+        assert!(validate_open_chrome(Some("minimal"), "http://127.0.0.1:48110/session/pi-live").is_err());
+
+        // Arbitrary external or non-allowlisted URLs can NEVER strip browser chrome or the test-profile banner.
+        for untrusted in [
+            "https://example.com/",
+            "https://example.com/session/pi-live",
+            "http://evil.test:48110/session/pi-live",
+            "https://127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110@evil.test/session/pi-live",
+            "http://localhost:48110/session/pi-live",
+            "http://127.0.0.1:48110/other",
+            "http://127.0.0.1:48110/session/../admin",
+        ] {
+            assert!(
+                validate_open_chrome(Some("none"), untrusted).is_err(),
+                "browser.open must reject chrome=none for untrusted URL: {untrusted}"
+            );
+            // Even if hand-edited into a layout file on disk with chrome: "none",
+            // both the URL bar and the test-profile banner remain visible.
+            let injected = block::BrowserBlock {
+                browser: "b2".into(),
+                url: untrusted.into(),
+                profile: Some("agent".into()),
+                chrome: Some("none".into()),
+            };
+            assert!(!should_hide_chrome(&injected, None), "external URL must never hide URL bar: {untrusted}");
+            assert!(should_show_agent_bar(true, &injected, None), "external URL must never hide test-profile banner: {untrusted}");
+            assert!(!should_hide_chrome(&injected, Some(false)), "external URL live must never hide URL bar: {untrusted}");
+            assert!(should_show_agent_bar(true, &injected, Some(false)), "external URL live must never hide test-profile banner: {untrusted}");
+        }
     }
 }
 

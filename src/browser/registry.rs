@@ -27,6 +27,8 @@ pub struct Block {
     pub pane: Option<String>,
     /// Opened with `profile: "agent"` (a separate Chromium profile).
     pub agent_profile: bool,
+    /// Opened with `chrome: "none"` (chromeless only while on a trusted loopback Astrolabe URL).
+    pub chromeless: bool,
 }
 
 /// `profile: "agent"`; anything else (absent, `"person"`) is the person's profile.
@@ -65,6 +67,9 @@ pub struct Entry {
     /// Off until the person turns it on; never saved.
     pub agent_access: bool,
     pub agent_profile: bool,
+    /// Requested `chrome: "none"` when opened; effective only while `page.url`
+    /// is a trusted loopback Astrolabe URL (`effective_chromeless`).
+    pub chromeless: bool,
     /// The terminal that last attached an agent, as it claimed (`HC_TERMINAL_ID`).
     pub last_agent: Option<String>,
     /// When the page last took the keyboard, ms since the epoch (0: never).
@@ -72,6 +77,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether this open browser currently hides browser chrome and the
+    /// agent/test-profile banner. True ONLY when chromeless was requested at
+    /// open AND the live page URL is a trusted loopback Astrolabe URL.
+    pub fn effective_chromeless(&self) -> bool {
+        self.chromeless && block::is_trusted_chromeless_url(&self.page.url)
+    }
+
     /// One browser as mods and `herdr-app ls` see it.
     /// The url keeps its userinfo, query and fragment only while agent access
     /// is on (codes and magic links in a url stay out of `herdr-app ls`
@@ -84,6 +96,7 @@ impl Entry {
         };
         json!({
             "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" },
+            "chrome": if self.effective_chromeless() { "none" } else { "full" },
             "last_agent": self.last_agent,
             "loading": self.page.loading, "can_go_back": self.page.can_go_back, "can_go_forward": self.page.can_go_forward,
             "space": self.space, "pane": self.pane, "agent_access": self.agent_access, "focused": focused,
@@ -144,6 +157,7 @@ impl Registry {
                         pane: b.pane.clone(),
                         agent_access: false,
                         agent_profile: b.agent_profile,
+                        chromeless: b.chromeless,
                         last_agent: None,
                         focused_at: 0,
                     });
@@ -225,11 +239,12 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
     for space in &model.spaces {
         for tab in &space.tabs {
             for n in tab.root.walk() {
-                if let Some(BrowserBlock { browser, url, profile }) = n.content().and_then(block::block) {
+                if let Some(BrowserBlock { browser, url, profile, chrome }) = n.content().and_then(block::block) {
                     out.push(Block {
                         browser,
                         url,
                         agent_profile: is_agent(profile.as_deref()),
+                        chromeless: block::is_chromeless_requested(chrome.as_deref()),
                         node: n.id.clone(),
                         space: Some(space.id.clone()),
                         pane: Some(n.id.clone()),
@@ -239,8 +254,16 @@ pub fn blocks(model: &Model, chrome: &Node) -> Vec<Block> {
         }
     }
     for n in chrome.walk() {
-        if let Some(BrowserBlock { browser, url, profile }) = n.content().and_then(block::block) {
-            out.push(Block { browser, url, agent_profile: is_agent(profile.as_deref()), node: n.id.clone(), space: None, pane: None });
+        if let Some(BrowserBlock { browser, url, profile, chrome }) = n.content().and_then(block::block) {
+            out.push(Block {
+                browser,
+                url,
+                agent_profile: is_agent(profile.as_deref()),
+                chromeless: block::is_chromeless_requested(chrome.as_deref()),
+                node: n.id.clone(),
+                space: None,
+                pane: None,
+            });
         }
     }
     // An agent-profile block with an id not shaped like Herdr's never opens.
@@ -325,7 +348,7 @@ mod tests {
     }
 
     fn block(browser: &str, url: &str, node: &str, space: Option<&str>) -> Block {
-        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false }
+        Block { browser: browser.into(), url: url.into(), node: node.into(), space: space.map(Into::into), pane: space.map(|_| node.into()), agent_profile: false, chromeless: false }
     }
 
     #[test]
@@ -529,5 +552,57 @@ mod tests {
         for bad in ["about:blank", "", "file:///etc/hosts", "javascript:alert(1)", "data:text/html,hi", "x-apple-helpviewer://a", "-a Calculator", "https://a/ b", "https://a/\nb"] {
             assert!(external_url(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn chromeless_is_active_only_on_trusted_loopback_and_restores_chrome_on_navigation() {
+        let mut r = Registry::default();
+        let trusted = Block {
+            agent_profile: true,
+            chromeless: true,
+            ..block("b1", "http://127.0.0.1:48110/session/pi-live", "p1", Some("sp1"))
+        };
+        let injected_external = Block {
+            agent_profile: true,
+            chromeless: true,
+            ..block("b2", "https://example.com/session/pi-live", "p2", Some("sp1"))
+        };
+        let regular_local = Block {
+            agent_profile: true,
+            chromeless: false,
+            ..block("b3", "http://127.0.0.1:48110/doc/readme.md", "p3", Some("sp1"))
+        };
+        r.reconcile(&[trusted.clone(), injected_external, regular_local.clone()]);
+
+        // Trusted loopback with chrome: "none" is chromeless.
+        assert!(r.get("b1").unwrap().effective_chromeless());
+        assert_eq!(r.get("b1").unwrap().json(false)["chrome"], "none");
+
+        // External URL with chrome: "none" is NEVER chromeless.
+        assert!(!r.get("b2").unwrap().effective_chromeless());
+        assert_eq!(r.get("b2").unwrap().json(false)["chrome"], "full");
+
+        // Trusted loopback without chrome: "none" keeps full chrome.
+        assert!(!r.get("b3").unwrap().effective_chromeless());
+        assert_eq!(r.get("b3").unwrap().json(false)["chrome"], "full");
+
+        // Navigating a chromeless pane away from a trusted loopback URL immediately restores chrome.
+        assert!(r.page("b1", Page { url: "https://evil.example/".into(), ..Page::default() }));
+        assert!(!r.get("b1").unwrap().effective_chromeless());
+        assert_eq!(r.get("b1").unwrap().json(false)["chrome"], "full");
+
+        // Navigating to a non-allowlisted loopback path keeps full chrome.
+        assert!(r.page("b1", Page { url: "http://127.0.0.1:48110/admin".into(), ..Page::default() }));
+        assert!(!r.get("b1").unwrap().effective_chromeless());
+
+        // Navigating back to a trusted loopback /doc/* URL re-enables chromeless.
+        assert!(r.page("b1", Page { url: "http://127.0.0.1:48110/doc/plan.md".into(), ..Page::default() }));
+        assert!(r.get("b1").unwrap().effective_chromeless());
+        assert_eq!(r.get("b1").unwrap().json(false)["chrome"], "none");
+
+        // Editing a layout block after open to flip chromeless on does not strip chrome of an already-open browser.
+        let edited = Block { chromeless: true, ..regular_local };
+        r.reconcile(&[trusted, edited]);
+        assert!(!r.get("b3").unwrap().effective_chromeless());
     }
 }

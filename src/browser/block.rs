@@ -41,6 +41,8 @@ pub struct BrowserBlock {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<String>,
 }
 
 /// The browser a block's content shows, if it is a browser block: a
@@ -83,9 +85,71 @@ pub fn is_browser(content: &Content) -> bool {
     block(content).is_some()
 }
 
+/// `chrome: "none"`; anything else (absent, `"full"`) keeps full browser chrome.
+pub fn is_chromeless_requested(chrome: Option<&str>) -> bool {
+    chrome == Some("none")
+}
+
+/// Whether `url` is a trusted loopback Astrolabe surface eligible for chromeless
+/// mode (`chrome: "none"`): strictly `http://127.0.0.1:<port>/session/*` or
+/// `http://127.0.0.1:<port>/doc/*`.
+///
+/// Any external host, non-`http` scheme, missing/invalid port, userinfo (`@`),
+/// path traversal (`..`, `.`, `\`, encoded `%2e`/`%2f`/`%5c`), or other path
+/// returns `false` so arbitrary URLs can NEVER strip the browser toolbar or
+/// agent/test-profile banner.
+pub fn is_trusted_chromeless_url(url: &str) -> bool {
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case("http") {
+        return false;
+    }
+    let Some((authority, tail)) = rest.split_once('/') else { return false };
+    if authority.contains('@') || authority.contains('?') || authority.contains('#') || authority.contains('\\') {
+        return false;
+    }
+    let Some(port_str) = authority.strip_prefix("127.0.0.1:") else { return false };
+    if port_str.is_empty() || port_str.starts_with('0') || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
+        return false;
+    }
+    let path_without_fragment = tail.split('#').next().unwrap_or_default();
+    let path_without_query = path_without_fragment.split('?').next().unwrap_or_default();
+    let path = format!("/{path_without_query}");
+    if !(path.starts_with("/session/") || path.starts_with("/doc/")) {
+        return false;
+    }
+    if path.contains('\\') {
+        return false;
+    }
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    true
+}
+
 /// A browser block's content.
+#[cfg(test)]
 pub fn content(browser: &str, url: &str, profile: Option<&str>) -> Content {
-    let b = BrowserBlock { browser: browser.to_owned(), url: url.to_owned(), profile: profile.map(str::to_owned) };
+    content_with_chrome(browser, url, profile, None)
+}
+
+/// A browser block's content with an optional `chrome` mode (`"none"`).
+pub fn content_with_chrome(browser: &str, url: &str, profile: Option<&str>, chrome: Option<&str>) -> Content {
+    let b = BrowserBlock {
+        browser: browser.to_owned(),
+        url: url.to_owned(),
+        profile: profile.map(str::to_owned),
+        chrome: chrome.map(str::to_owned),
+    };
     // A struct of strings always converts.
     Content::Mod { name: BROWSER_MOD.to_owned(), props: serde_json::to_value(b).unwrap_or_default() }
 }
@@ -124,7 +188,7 @@ mod tests {
         let json = r#"{ "id": "p1", "type": "block", "content": { "mod": "browser-prototype", "props": { "browser": "b1", "url": "https://example.com/" } } }"#;
         let n: Node = serde_json::from_str(json).unwrap();
         let b = block(n.content().unwrap()).unwrap();
-        assert_eq!(b, BrowserBlock { browser: "b1".into(), url: "https://example.com/".into(), profile: None });
+        assert_eq!(b, BrowserBlock { browser: "b1".into(), url: "https://example.com/".into(), profile: None, chrome: None });
         assert!(n.is_pane());
         assert_eq!(n.browser(), Some("b1"));
         let back: Node = serde_json::from_str(&serde_json::to_string(&n).unwrap()).unwrap();
@@ -206,5 +270,77 @@ mod tests {
         assert_eq!(n.floating.len(), 2);
         // Browsers open only from blocks in the tree, which never includes floats.
         assert!(n.walk().iter().all(|x| x.browser().is_none()));
+    }
+
+    #[test]
+    fn chromeless_url_allowlist_permits_only_trusted_loopback_astrolabe_paths() {
+        for ok in [
+            "http://127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110/doc/readme.md",
+            "http://127.0.0.1:1/session/a/b?k=v#top",
+            "HTTP://127.0.0.1:65535/doc/notes/plan.md?view=edit",
+            "http://127.0.0.1:48110/session/",
+            "http://127.0.0.1:48110/doc/",
+        ] {
+            assert!(is_trusted_chromeless_url(ok), "expected trusted loopback URL to be allowed: {ok}");
+        }
+        for bad in [
+            "",
+            "about:blank",
+            "https://example.com/",
+            "https://example.com/session/pi-live",
+            "http://example.com:48110/session/pi-live",
+            "https://127.0.0.1:48110/session/pi-live",
+            "http://localhost:48110/session/pi-live",
+            "http://[::1]:48110/session/pi-live",
+            "http://127.0.0.1/session/pi-live",
+            "http://127.0.0.1:0/session/pi-live",
+            "http://127.0.0.1:048110/session/pi-live",
+            "http://127.0.0.1:65536/session/pi-live",
+            "http://127.0.0.1:48110@evil.com/session/pi-live",
+            "http://user@127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110/",
+            "http://127.0.0.1:48110/other",
+            "http://127.0.0.1:48110/session",
+            "http://127.0.0.1:48110/doc",
+            "http://127.0.0.1:48110/session-evil/foo",
+            "http://127.0.0.1:48110/doc2/foo",
+            "http://127.0.0.1:48110/session/../admin",
+            "http://127.0.0.1:48110/doc/./secret",
+            "http://127.0.0.1:48110/session/%2e%2e/admin",
+            "http://127.0.0.1:48110/doc/%2E%2E/admin",
+            "http://127.0.0.1:48110/session/a%2fb",
+            "http://127.0.0.1:48110/session/a\\b",
+            "http://127.0.0.1:48110/session/a%5cb",
+            " http://127.0.0.1:48110/session/pi-live",
+            "http://127.0.0.1:48110/session/pi live",
+            "file:///session/pi-live",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_trusted_chromeless_url(bad), "expected untrusted URL to be rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn chromeless_block_round_trips_and_omits_default_chrome() {
+        let chromeless = Node::block("p1", content_with_chrome("b1", "http://127.0.0.1:48110/session/pi-live", Some("agent"), Some("none")));
+        let saved = serde_json::to_value(&chromeless).unwrap();
+        assert_eq!(
+            saved["content"],
+            serde_json::json!({
+                "mod": "browser-prototype",
+                "props": {
+                    "browser": "b1",
+                    "url": "http://127.0.0.1:48110/session/pi-live",
+                    "profile": "agent",
+                    "chrome": "none"
+                }
+            })
+        );
+        assert_eq!(serde_json::from_value::<Node>(saved).unwrap(), chromeless);
+
+        let full = Node::block("p2", content("b2", "https://example.com/", None));
+        let saved_full = serde_json::to_value(&full).unwrap();
+        assert!(saved_full["content"]["props"].get("chrome").is_none());
     }
 }

@@ -48,6 +48,10 @@ impl Browsers {
         Vec::new()
     }
 
+    pub fn is_chromeless(&self, _browser: &str) -> Option<bool> {
+        None
+    }
+
     pub fn agent_state(&self, _browser: &str) -> Option<(bool, Option<String>)> {
         None
     }
