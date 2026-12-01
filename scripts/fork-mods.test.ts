@@ -711,3 +711,159 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
   expect((await markdownTarget({ file: "~/a.md", on: "vps" })).file).toBeNull();
   expect((await markdownTarget({ file: "/a.md", on: "" })).on).toBeNull();
 });
+
+// FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
+// Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
+test("astrolabe layout JSON defines spaces, needs-you, main, panel, and astrolabe-status", async () => {
+  const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
+  const doc = JSON.parse(raw);
+  const mods: string[] = [];
+  const walk = (node: any) => {
+    if (node?.content?.mod) mods.push(node.content.mod);
+    for (const c of node?.children ?? []) walk(c);
+  };
+  walk(doc);
+  expect(mods).toContain("spaces");
+  expect(mods).toContain("needs-you");
+  expect(mods).toContain("astrolabe-status");
+  expect(mods).toContain("files");
+  expect(mods).toContain("changes");
+});
+
+test("astrolabe-status formats Space network posture pills accurately", async () => {
+  const { formatNetworkPosture, activeSpacePosture } = await load("astrolabe-status", [
+    "formatNetworkPosture",
+    "activeSpacePosture",
+  ]);
+  expect(formatNetworkPosture("off")).toEqual({ label: "Net: Off", tone: "muted" });
+  expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
+  expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
+  expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
+  expect(
+    activeSpacePosture({ spaces: { sp1: { networkPosture: "allowlist", allowedDomains: ["a.com", "b.com"] } } }, "sp1"),
+  ).toEqual({ label: "Net: Allowlist (2)", tone: "accent" });
+  expect(activeSpacePosture(null, "sp1")).toEqual({ label: "Net: Off", tone: "muted" });
+});
+
+test("needs-you deduplicates relay approvals, forms, and blocked herdr agents and builds operator.sock ctl args", async () => {
+  const { parseStateSnapshot, dedupeNeedsYou, badgeTextForCount, buildCtlArgs } = await load("needs-you", [
+    "parseStateSnapshot",
+    "dedupeNeedsYou",
+    "badgeTextForCount",
+    "buildCtlArgs",
+  ]);
+
+  expect(parseStateSnapshot("{bad")).toBeNull();
+  const snap = parseStateSnapshot(
+    JSON.stringify({
+      schemaVersion: 1,
+      relayPid: 42,
+      port: 48110,
+      pendingCount: 2,
+      needsYou: [
+        { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Allow api.example.com", options: [{ id: "allow", label: "Allow" }] },
+        { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Duplicate ignored", options: [] },
+      ],
+      pendingForms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", prompt: "Proceed?" }],
+    }),
+  );
+  expect(snap.relayPid).toBe(42);
+
+  const items = dedupeNeedsYou(snap.needsYou, snap.pendingForms, [
+    // Already represented by relay approval on ses_1 -> must not double-count.
+    { status: "blocked", sessionId: "ses_1", title: "Pi", reason: "waiting" },
+    // Independent blocked terminal agent -> included.
+    { status: "blocked", sessionId: "ses_raw", title: "Claude", reason: "Needs bash approval", tab: "t9" },
+    // Non-blocked agent -> ignored.
+    { status: "working", sessionId: "ses_ok", title: "Working" },
+  ]);
+  expect(items.map((i: any) => i.id)).toEqual(["apr_1", "frm_1", "agent:ses_raw"]);
+  expect(badgeTextForCount(0)).toBeNull();
+  expect(badgeTextForCount(3)).toBe("3");
+  expect(badgeTextForCount(120)).toBe("99+");
+
+  expect(buildCtlArgs("approve", "apr_1", { id: "allow_session", scope: "session" })).toEqual([
+    "approve",
+    "apr_1",
+    "allow_session",
+    "--scope",
+    "session",
+  ]);
+  expect(buildCtlArgs("deny", "apr_1")).toEqual(["deny", "apr_1"]);
+  expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
+});
+
+test("astrolabe-channel enforces Coordinator read-only policy and dirty-worktree protection", async () => {
+  const { defaultChannel, compileCoordinatorPolicy, createThreadRecord, evaluateWorktreeCleanup } = await load(
+    "astrolabe-channel",
+    ["defaultChannel", "compileCoordinatorPolicy", "createThreadRecord", "evaluateWorktreeCleanup"],
+  );
+
+  const ch = defaultChannel("sp_1", "Astrolabe", "/Users/cameron/Projects/astrolabe");
+  // Even if channel JSON is tampered to enable writes, compiled Coordinator policy remains strictly read-only.
+  ch.coordinator.readOnly = false;
+  ch.coordinator.sandboxMode = "workspace-write";
+  ch.coordinator.disabledTools = [];
+
+  const compiled = compileCoordinatorPolicy(ch);
+  expect(compiled.readOnly).toBe(true);
+  expect(compiled.sandboxMode).toBe("read-only");
+  expect(compiled.disabledTools).toEqual(["write", "edit", "bash", "bg_run"]);
+
+  const childThread = createThreadRecord({ threadId: "th_1", harness: "pi", worktreePath: "/wt/1", threadChild: true });
+  expect(childThread.threadChild).toBe(true);
+  expect(childThread.approvalTtlMs).toBe(15 * 60 * 1000);
+
+  ch.ownedTreePaths.push("/wt/1");
+  expect(evaluateWorktreeCleanup(ch, "/wt/1", true).action).toBe("keep_dirty");
+  expect(evaluateWorktreeCleanup(ch, "/wt/1", false).action).toBe("discard");
+  expect(evaluateWorktreeCleanup(ch, "/wt/other", false).action).toBe("ignore");
+});
+
+test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flags punycode, and enforces profile: agent", async () => {
+  const { inspectAgentUrl, openAgentUrl } = await load("astrolabe-channel", ["inspectAgentUrl", "openAgentUrl"]);
+
+  // Disallowed schemes.
+  for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "ssh://example.com"]) {
+    const res = inspectAgentUrl(bad, { toolName: "open_url", serverName: "mcp-web" });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe("disallowed_scheme");
+  }
+
+  // Loopback, RFC1918, link-local, and CGNAT targets.
+  for (const ssrf of [
+    "http://127.0.0.1:48110/session/1",
+    "http://localhost:3000/",
+    "http://[::1]:8080/",
+    "https://100.64.0.5/admin",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://192.168.1.1/",
+    "http://10.0.0.1/",
+  ]) {
+    const res = inspectAgentUrl(ssrf, { toolName: "open_url", serverName: "mcp-web" });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe("blocked_host");
+  }
+
+  // Punycode / IDN homograph requires confirmation and includes attribution.
+  const opened: any[] = [];
+  const notices: any[] = [];
+  const puny = openAgentUrl(
+    "https://xn--pple-43d.com/login",
+    { toolName: "browser_open", serverName: "github-mcp" },
+    { open: (p: any) => opened.push(p), notify: (n: any) => notices.push(n) },
+  );
+  expect(puny.opened).toBe(false);
+  expect(puny.verdict.requiresConfirmation).toBe(true);
+  expect(puny.verdict.punycodeWarning).toContain("browser_open/github-mcp");
+  expect(opened.length).toBe(0);
+
+  // Safe external URL opens strictly in profile: "agent".
+  const safe = openAgentUrl(
+    "https://docs.rs/tokio/latest/tokio/",
+    { toolName: "browser_open", serverName: "docs-mcp" },
+    { open: (p: any) => opened.push(p), notify: (n: any) => notices.push(n) },
+  );
+  expect(safe.opened).toBe(true);
+  expect(opened).toEqual([{ url: "https://docs.rs/tokio/latest/tokio/", profile: "agent" }]);
+});
