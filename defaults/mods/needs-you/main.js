@@ -6,7 +6,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, exec, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "TOOL",
@@ -131,6 +131,8 @@ export default class NeedsYou extends View {
     this.stateDir = "~/.local/state/astrolabe";
     this.statePath = "~/.local/state/astrolabe/state.json";
     this.watch = null;
+
+    if (checking()) return;
 
     cx.spawn(async (cx) => {
       await this.reload();
