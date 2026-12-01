@@ -10,6 +10,13 @@ use crate::browser::block::{self, BrowserNode};
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
 
+/// The height of a chromeless trusted loopback pane's slim native header strip
+/// (`AppWindow::fork_chromeless_header`): tall enough to house the 18px
+/// `pane_grip` strictly above the native webview (`(24 - 18) / 2 = 3px` top
+/// margin, `21px < 24px`) so hovering never covers/hides the WKWebView, and
+/// giving right-click access to Herdr's native pane context menu.
+const CHROMELESS_HEADER: f32 = 24.0;
+
 /// The window's browser state: one field on `AppWindow` (`fork`).
 pub(super) struct ForkBrowser {
     /// Browser blocks' pages (`browser/`): placeholders where browsers aren't built in.
@@ -748,6 +755,71 @@ impl AppWindow {
         should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser))
     }
 
+    /// The top header row height for `pane_grip`: chromeless panes use the
+    /// slim native strip height (`CHROMELESS_HEADER`) so the 18px hover grip
+    /// sits strictly above the webview and never covers/hides it.
+    pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
+        if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
+    }
+
+    /// Slim native Herdr header strip for an approved chromeless trusted
+    /// loopback pane. Replaces the browser URL bar + toolbar with a 24px
+    /// native strip above the webview that hosts `pane_grip` (drag-to-move)
+    /// without overlapping the WKWebView and opens Herdr's pane context menu
+    /// (Rename, Split, Zoom, Close) on right-click.
+    pub(super) fn fork_chromeless_header(&self, n: &Node, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = n.content().and_then(block::block)?;
+        if !should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser)) {
+            return None;
+        }
+        let pane_id = n.id.clone();
+        let focus_id = pane_id.clone();
+        let menu_id = pane_id.clone();
+        let title = n
+            .title
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.fork
+                    .browsers
+                    .info(&b.browser, false)
+                    .and_then(|i| i.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+            })
+            .unwrap_or_else(|| "Astrolabe".to_owned());
+        Some(
+            div()
+                .id(SharedString::from(format!("chromeless-head-{pane_id}")))
+                .flex_none()
+                .h(settings::z(CHROMELESS_HEADER))
+                .w_full()
+                .px(settings::z(10.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .bg(c("background"))
+                .border_b_1()
+                .border_color(c("border"))
+                .text_size(settings::z(11.0))
+                .text_color(c("dim"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.run_as("pane.focus", json!({ "pane": focus_id }), true, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.open_menu("pane", json!({ "pane": menu_id }), Some(ev.position), window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(title))
+                .into_any_element(),
+        )
+    }
+
     /// A browser pane in the mods' `panes` list: its page, no terminal.
     pub(super) fn fork_pane_json(&self, p: &Node, tab: &str, focused: bool, zoomed: bool) -> Option<Value> {
         let b = p.content().and_then(block::block)?;
@@ -880,7 +952,7 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
-    use super::{browser_status, header_over, needs_model_pane, should_hide_chrome, should_show_agent_bar, structural, validate_open_chrome};
+    use super::{CHROMELESS_HEADER, browser_status, header_over, needs_model_pane, should_hide_chrome, should_show_agent_bar, structural, validate_open_chrome};
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
@@ -980,6 +1052,26 @@ mod tests {
             assert!(!should_hide_chrome(&injected, Some(false)), "external URL live must never hide URL bar: {untrusted}");
             assert!(should_show_agent_bar(true, &injected, Some(false)), "external URL live must never hide test-profile banner: {untrusted}");
         }
+    }
+
+    #[test]
+    fn chromeless_header_strip_keeps_pane_grip_strictly_above_webview_so_hover_never_covers_it() {
+        // `pane_grip` is 18px tall, centered vertically in `row`:
+        // top = (row - 18) / 2, bottom = top + 18.
+        let grip_h = 18.0_f32;
+        let grip_top = (CHROMELESS_HEADER - grip_h) / 2.0;
+        let grip_bottom = grip_top + grip_h;
+        assert!(
+            grip_bottom < CHROMELESS_HEADER,
+            "pane_grip bottom ({grip_bottom}) must be strictly above webview top ({CHROMELESS_HEADER})"
+        );
+        // Verify directly against `browser::covered`: hovering the grip over a
+        // chromeless pane (webview starts at y = CHROMELESS_HEADER) must NOT cover it.
+        let webview = crate::browser::Rect { x: 0.0, y: CHROMELESS_HEADER, w: 600.0, h: 800.0 };
+        let grip = crate::browser::Rect { x: 286.0, y: grip_top, w: 28.0, h: grip_h };
+        let covers = [("pane grip (p1)".into(), grip)];
+        let result = crate::browser::covered(&[("b1", webview)], &covers);
+        assert_eq!(result, vec![("b1", None)], "hovering pane_grip must never cover/hide the WKWebView");
     }
 }
 
