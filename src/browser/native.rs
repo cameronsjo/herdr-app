@@ -220,6 +220,12 @@ impl Browsers {
         }
     }
 
+    /// Whether an open browser is currently running chromeless (requested
+    /// `chrome: "none"` AND its live URL is a trusted loopback Astrolabe URL).
+    pub fn is_chromeless(&self, browser: &str) -> Option<bool> {
+        self.registry.get(browser).map(registry::Entry::effective_chromeless)
+    }
+
     /// An agent-profile browser's (access on, last attaching terminal).
     /// None: no such browser, or the person's profile.
     pub fn agent_state(&self, browser: &str) -> Option<(bool, Option<String>)> {

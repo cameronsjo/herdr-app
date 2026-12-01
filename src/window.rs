@@ -4656,6 +4656,7 @@ impl AppWindow {
             body = body.child(div().absolute().inset_0().bg(crate::terminal::hsla(crate::vt::theme().bg).opacity(v)));
         }
         let Some(h) = &f.header else { return el.child(body).into_any_element() };
+        if self.fork_hide_pane_header(n.content()) { return el.child(body).into_any_element(); } // FORK(browser): chromeless trusted loopback surface
         let head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex()
             .child(self.render_slot(&format!("{}#frame", n.id), cx));
         if fork_browser::header_over(h.hover(), n.content()) { // FORK(browser): never over a page
@@ -4736,7 +4737,7 @@ impl AppWindow {
                 }
             }
         };
-        let row = frame.and_then(|f| f.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
+        let row = frame.and_then(|f| f.header.as_ref()).filter(|h| !h.bottom() && !h.hover() && !self.fork_hide_pane_header(n.content())).map(pane_size::header_height); // FORK(browser): no header row for chromeless panes
         el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx)).into_any_element()
     }
 

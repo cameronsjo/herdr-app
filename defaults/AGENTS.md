@@ -716,7 +716,8 @@ The main ones:
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 <!-- FORK(browser): every browser command, in one block (cargo test checks each is named). -->
 - Browsers (macOS builds with the `browser` feature; elsewhere a placeholder):
-  `browser.open {url, place?, pane?, profile?}` (place `"right"` default, `"down"`, `"tab"`;
+  `browser.open {url, place?, pane?, profile?, chrome?}` (place `"right"` default, `"down"`, `"tab"`;
+  chrome `"full"` default or `"none"` for chromeless trusted loopback `http://127.0.0.1:<port>/session/*` and `/doc/*`;
   says `{browser, pane}`), `browser.navigate {browser, url}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
