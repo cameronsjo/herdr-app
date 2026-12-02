@@ -5,6 +5,8 @@
 pub mod approval;
 pub mod astrolabe;
 pub mod astrolabe_card;
+pub mod astrolabe_modal;
+pub mod hardware;
 pub mod attention;
 pub mod spaces;
 pub mod untrusted;

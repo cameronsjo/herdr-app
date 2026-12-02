@@ -175,6 +175,8 @@ pub fn send(_sock: &Path, _line: &str) -> Result<Value, String> {
 }
 
 /// Sends `line` to this account's relay. Blocking: call it off the UI thread.
+/// Tests never call it: the card records its lines instead.
+#[cfg_attr(test, allow(dead_code))]
 pub fn send_to_relay(line: &str) -> Result<Value, String> {
     #[cfg(unix)]
     return operator_socket_path().and_then(|sock| send(&sock, line));

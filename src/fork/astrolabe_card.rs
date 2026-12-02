@@ -1,34 +1,24 @@
-//! FORK(astrolabe): the native Astrolabe approval card (Linear CAM-1902).
+//! FORK(astrolabe): the in-list Astrolabe approval card (Linear CAM-1902), and
+//! the approval model the review modal (`astrolabe_modal.rs`) draws.
 //!
-//! A mod draws it with the approval id and nothing else:
+//! A mod draws the card with the approval id and nothing else:
 //!
 //! ```js
 //! import { approvalCard } from "herdr-native";
 //! div().w_full().child(approvalCard(item.id))
 //! ```
 //!
-//! Everything else is Rust. The card reads `<home>/.local/state/astrolabe/state.json`
-//! itself (the home from the password database, never `$HOME`), finds the
-//! item by id, and draws the session, harness, kind, title, the whole detail and
-//! one button per option. A click on one of those buttons is the only way an
-//! Approve or Deny leaves this app: no host function, global or component
-//! method lets mod JavaScript send one, so replacing a JS builtin in the shared
-//! VM (the round-1 finding) reaches nothing.
+//! The card reads `<home>/.local/state/astrolabe/state.json` itself (the home
+//! from the password database, never `$HOME`), finds the item by id and draws
+//! a read-only summary: kind, harness, session, title and the detail's size.
+//! It has two buttons, Review and Deny. It has no Approve: a mod draws this
+//! card inside its own block, where the mod's opacity, overlays and popups
+//! can hide or cover it. Review opens the review modal, which Rust draws from
+//! the window root above every layer a mod can reach; Approve exists only
+//! there. Opening it from a covered card is harmless.
 //!
-//! What an Approve sends as `shown` is the raw strings the card drew, from the
-//! same [`Card`] value the click handler captured, so the relay compares what
-//! was on screen with its own record (contract v2, cameronsjo/astrolabe#7).
-//! Control characters and bidi or zero-width format characters are drawn as
-//! visible escapes ([`visible`]), so the display hides no content.
-//!
-//! Approve buttons stay disabled until every row of the detail has been inside
-//! the visible area (the window's content mask at paint time, which includes
-//! every clipping ancestor) at least once ([`Coverage`]); Deny is always
-//! enabled. The click handler checks the same state again, so a stale frame
-//! cannot approve.
-//!
-//! The mod's style and children for the element are dropped: a mod cannot
-//! restyle, resize or fade the card itself.
+//! No host function, global or component method lets mod JavaScript send an
+//! Approve or a Deny: only a click on a button Rust drew sends one.
 
 use std::{
     cell::RefCell,
@@ -40,12 +30,13 @@ use std::{
     time::SystemTime,
 };
 
-use gpui::{AnyElement, App, Bounds, ElementId, FontWeight, Pixels, SharedString, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, App, Bounds, ElementId, FontWeight, Pixels, SharedString, Stateful, Window, div, prelude::*, px};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload, ComponentRegistry,
     ConstructorDescriptor, MaterializeRequest, RegistryError,
 };
 use serde_json::Value;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use super::astrolabe::{self, Decision, Shown};
 
@@ -54,9 +45,6 @@ pub const CONSTRUCTOR: &str = "approvalCard";
 
 /// The registered component's name.
 pub const COMPONENT: &str = "AstrolabeApproval";
-
-/// Tallest the detail box grows before it scrolls.
-const DETAIL_MAX_HEIGHT: f32 = 240.0;
 
 /// Layout rounding allowed when deciding a row was on screen (px).
 const SLACK: f32 = 1.0;
@@ -105,7 +93,7 @@ pub enum Action {
     Deny,
 }
 
-/// A button the card draws: its raw label and what it does.
+/// A button the review modal draws: its raw label and what it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Button {
     pub label: String,
@@ -177,7 +165,7 @@ pub fn buttons(card: &Card) -> Vec<Button> {
 }
 
 /// The line a button sends: an approve carries the card's own raw strings as
-/// `shown` (the ones it drew), a deny carries none.
+/// `shown` (the ones the modal drew), a deny carries none.
 pub fn request(card: &Card, action: &Action) -> Result<String, String> {
     match action {
         Action::Deny => astrolabe::request_line(Decision::Deny, &card.id, None, None),
@@ -196,16 +184,32 @@ pub fn request(card: &Card, action: &Action) -> Result<String, String> {
     }
 }
 
-/// Characters a text run draws as nothing, or that reorder what follows:
-/// C0/C1 controls and Unicode format characters (bidi controls, zero-width
-/// joiners and spaces, line and paragraph separators, the BOM, soft hyphen,
-/// variation selectors, tags).
+/// Why the option at `index` can't be approved at all, said up front: a
+/// `shown` string over the relay's 4096-byte limit, or a bad id.
+pub fn approve_blocked(card: &Card, index: usize) -> Option<String> {
+    request(card, &Action::Approve(index)).err().map(|e| format!("Approve is unavailable: {e}"))
+}
+
+/// Characters a text run may draw as nothing, as blank, or that reorder what
+/// follows: controls, format characters (General_Category Cf: bidi controls,
+/// zero-width characters, the BOM, Arabic number signs, musical format
+/// controls, tags, ...), line and paragraph separators, private-use and
+/// unassigned code points, and the blank-looking letters, marks and symbols
+/// listed below (Hangul fillers, variation selectors, the braille blank, the
+/// object replacement character).
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c,
-            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    matches!(
+        c.general_category(),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+            | GeneralCategory::PrivateUse
+            | GeneralCategory::Surrogate
+            | GeneralCategory::Unassigned
+    ) || matches!(c,
+        '\u{034f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fffc}' | '\u{e0100}'..='\u{e01ef}')
 }
 
 /// `text` as drawn: every [`hidden`] character becomes a visible escape
@@ -285,18 +289,7 @@ pub fn visible_rows(content: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<(f3
     (bottom > top).then_some((top - cy0, bottom - cy0))
 }
 
-/// Whether a click on `action` may send now.
-pub fn allowed(action: &Action, coverage_complete: bool, busy: bool) -> Result<(), &'static str> {
-    if busy {
-        return Err("a decision for this approval is already being sent");
-    }
-    if matches!(action, Action::Approve(_)) && !coverage_complete {
-        return Err("read the whole detail first: scroll it to the end");
-    }
-    Ok(())
-}
-
-/// The relay's answer as the card's status line.
+/// The relay's answer as a status line.
 pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     let answer = answer?;
     if answer.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -306,20 +299,19 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     Err(answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned())
 }
 
-/// What the card shows that an Approve vouches for. The time left is left out:
-/// the relay rewrites it as it counts down, and that must not undo the reading.
-fn fingerprint(card: &Card) -> u64 {
+/// What the modal shows that an Approve vouches for. The time left is left
+/// out: the relay rewrites it as it counts down, and that must not close the
+/// modal or undo the reading.
+pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options).hash(&mut h);
     h.finish()
 }
 
-/// One card's live state: keyed by approval id, reset when the item's content
-/// changes under the same id.
-#[derive(Default)]
-struct CardState {
-    fingerprint: u64,
-    coverage: Coverage,
+/// A decision in flight or answered, per approval id: what the summary card's
+/// status line says. Never consulted to allow an Approve.
+#[derive(Clone, Default)]
+struct Status {
     busy: bool,
     outcome: Option<Result<String, String>>,
 }
@@ -328,19 +320,24 @@ struct CardState {
 type StateCache = Option<(PathBuf, Option<(SystemTime, u64)>, Rc<str>)>;
 
 thread_local! {
-    static CARDS: RefCell<HashMap<String, CardState>> = RefCell::default();
+    static STATUS: RefCell<HashMap<String, Status>> = RefCell::default();
     static STATE: RefCell<StateCache> = const { RefCell::new(None) };
+    /// Tests: the state.json text to use instead of the account's.
+    #[cfg(test)]
+    pub(super) static TEST_STATE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Tests: every line that would have gone to the relay.
+    #[cfg(test)]
+    pub(super) static SENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn with_card<R>(card: &Card, body: impl FnOnce(&mut CardState) -> R) -> R {
-    let print = fingerprint(card);
-    CARDS.with_borrow_mut(|cards| {
-        let state = cards.entry(card.id.clone()).or_default();
-        if state.fingerprint != print {
-            *state = CardState { fingerprint: print, ..CardState::default() };
-        }
-        body(state)
-    })
+fn status_of(id: &str) -> Status {
+    STATUS.with_borrow(|s| s.get(id).cloned().unwrap_or_default())
+}
+
+fn set_status(id: &str, busy: bool, outcome: Option<Result<String, String>>) {
+    STATUS.with_borrow_mut(|s| {
+        s.insert(id.to_owned(), Status { busy, outcome });
+    });
 }
 
 #[cfg(unix)]
@@ -356,6 +353,10 @@ fn state_path() -> Result<PathBuf, String> {
 /// `state.json`'s text, re-read only when its mtime or length changed. A
 /// missing file is empty text.
 fn read_state() -> Result<Rc<str>, String> {
+    #[cfg(test)]
+    if let Some(text) = TEST_STATE.with_borrow(Clone::clone) {
+        return Ok(text.into());
+    }
     let path = state_path()?;
     let stamp = match std::fs::metadata(&path) {
         Ok(m) if m.len() > STATE_MAX => return Err(format!("{} is over {STATE_MAX} bytes", path.display())),
@@ -370,14 +371,75 @@ fn read_state() -> Result<Rc<str>, String> {
         None => Rc::from(""),
         Some(_) => std::fs::read_to_string(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?.into(),
     };
-    // Forget the state of cards whose items are gone.
+    // Forget the status of items that are gone.
     let live: Vec<String> = serde_json::from_str::<Value>(&text)
         .ok()
         .and_then(|v| v.get("needsYou").and_then(Value::as_array).map(|items| items.iter().filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_owned)).collect()))
         .unwrap_or_default();
-    CARDS.with_borrow_mut(|cards| cards.retain(|id, _| live.contains(id)));
+    STATUS.with_borrow_mut(|s| s.retain(|id, _| live.contains(id)));
     STATE.with_borrow_mut(|s| *s = Some((path, stamp, text.clone())));
     Ok(text)
+}
+
+/// The approval `id` as `state.json` has it now.
+pub fn current(id: &str) -> Lookup {
+    read_state().map_or_else(Lookup::Unreadable, |text| lookup(&text, id))
+}
+
+/// Writes `line` to the relay off the UI thread, then calls `done` with the
+/// status line, on the UI thread. Tests record the line instead.
+pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, done: impl FnOnce(Result<String, String>) + 'static) {
+    let verb = if line.starts_with("{\"op\":\"approve\"") { "approve" } else { "deny" };
+    tracing::info!("astrolabe: sending {verb} for approval {id}");
+    let (tx, rx) = async_channel::bounded(1);
+    #[cfg(not(test))]
+    std::thread::spawn(move || {
+        // The socket blocks (connect, write and read each up to 2 s).
+        let _ = tx.send_blocking(astrolabe::send_to_relay(&line));
+    });
+    #[cfg(test)]
+    {
+        SENT.with_borrow_mut(|s| s.push(line));
+        let _ = tx.try_send(Err("tests send nothing".into()));
+    }
+    window
+        .spawn(cx, async move |cx| {
+            let answer = rx.recv().await.unwrap_or_else(|_| Err("the Astrolabe request was lost".into()));
+            let result = outcome(answer);
+            if let Err(e) = &result {
+                tracing::warn!("astrolabe: approval {id} was not resolved: {e}");
+            }
+            let _ = cx.update(|window, _| {
+                done(result);
+                window.refresh();
+            });
+        })
+        .detach();
+}
+
+/// Sends a Deny for `card` (from the summary card or the modal).
+pub(super) fn deny(card: &Card, window: &mut Window, cx: &mut App) {
+    if status_of(&card.id).busy {
+        return;
+    }
+    let line = match request(card, &Action::Deny) {
+        Ok(line) => line,
+        Err(e) => return set_status(&card.id, false, Some(Err(e))),
+    };
+    set_status(&card.id, true, None);
+    let id = card.id.clone();
+    send(line, card.id.clone(), window, cx, move |result| set_status(&id, false, Some(result)));
+    window.refresh();
+}
+
+/// The modal's Approve went to the relay: the summary shows it busy, then the answer.
+pub(super) fn approve_sent(id: &str) {
+    set_status(id, true, None);
+}
+
+/// The relay answered the modal's Approve.
+pub(super) fn approve_answered(id: &str, result: Result<String, String>) {
+    set_status(id, false, Some(result));
 }
 
 /// Registers `approvalCard(id)` in `herdr-native`'s catalog (`src/browser/element.rs`).
@@ -387,8 +449,8 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
             .with_constructors(vec![ConstructorDescriptor::new(CONSTRUCTOR, vec![ArgumentDescriptor::new("id", ArgumentSchema::String)], payload)])
             .with_methods(Vec::new())
             .with_documentation(
-                "An Astrolabe approval card, drawn and answered by Herdr: `approvalCard(id)` with the relay's approval id. \
-                 Herdr reads the item from state.json, shows it in full and sends the operator's click to the relay. \
+                "An Astrolabe approval's summary, drawn by Herdr: `approvalCard(id)` with the relay's approval id. \
+                 It shows the item read-only with Review and Deny; Review opens Herdr's own review window, the only place Approve exists. \
                  The id is the only input; the card ignores styles and children, and no API approves on a mod's behalf.",
             ),
     )?;
@@ -412,12 +474,11 @@ struct Materializer;
 impl ComponentMaterializer for Materializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
         let id = request.payload().downcast_ref::<Named>().map(|n| n.id.clone()).ok_or_else(|| anyhow::anyhow!("approvalCard: no id"))?;
-        // The mod's style and children are not the card's: dropped, so a mod cannot restyle it.
+        // The mod's style and children are not the card's: dropped.
         let _ = request.take_style();
         let _ = request.take_children()?;
-        let found = read_state().map_or_else(Lookup::Unreadable, |text| lookup(&text, &id));
-        Ok(match found {
-            Lookup::Found(card) => render(card),
+        Ok(match current(&id) {
+            Lookup::Found(card) => summary(card),
             Lookup::NotFound => notice(&format!("approval not found: {}", visible(&id, false)), false),
             Lookup::Malformed(e) | Lookup::Unreadable(e) => notice(&visible(&e, false), true),
         })
@@ -429,7 +490,7 @@ fn notice(text: &str, error: bool) -> AnyElement {
     frame().child(div().w_full().text_size(px(11.5)).text_color(color).child(SharedString::from(text.to_owned()))).into_any_element()
 }
 
-fn frame() -> gpui::Div {
+pub(super) fn frame() -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -457,11 +518,12 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
-fn small(text: String) -> gpui::Div {
+pub(super) fn small(text: String) -> gpui::Div {
     div().text_size(px(10.5)).text_color(crate::settings::color("dim")).child(SharedString::from(text))
 }
 
-fn header(card: &Card) -> gpui::Div {
+/// Kind, harness, session, space and time left, each escaped.
+pub(super) fn header(card: &Card) -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -483,36 +545,25 @@ fn header(card: &Card) -> gpui::Div {
         .when_some(card.remaining_awake_ms.filter(|ms| *ms > 0), |el, ms| el.child(small(format!("{}m left", ms.div_ceil(60_000)))))
 }
 
-fn detail_box(card: &Rc<Card>) -> impl IntoElement {
-    let text = if card.detail.is_empty() { "(empty)".to_owned() } else { visible(&card.detail, true) };
-    let watched = card.clone();
+pub(super) fn title(card: &Card) -> gpui::Div {
     div()
-        .id(ElementId::Name(format!("astrolabe-card-{}-detail", card.id).into()))
         .w_full()
-        .max_h(px(DETAIL_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .rounded(px(5.))
-        .bg(crate::settings::color("raised"))
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .px(px(6.))
-                .py(px(4.))
-                .font_family(SharedString::from(crate::settings::terminal_font()))
-                .text_size(px(11.5))
-                .text_color(crate::settings::color("foreground"))
-                .child(SharedString::from(text))
-                .child(canvas(|_, _, _| {}, move |bounds, (), window, _| painted(&watched, bounds, window)).absolute().top_0().left_0().size_full()),
-        )
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(crate::settings::color("foreground"))
+        .child(SharedString::from(visible(&card.title, false)))
 }
 
-fn button(card: &Rc<Card>, index: usize, button: Button, enabled: bool) -> impl IntoElement {
-    let deny = button.action == Action::Deny;
-    let clicked = card.clone();
-    let action = button.action.clone();
+/// "detail: N bytes, M lines".
+pub(super) fn size_line(card: &Card) -> String {
+    let lines = card.detail.split('\n').count();
+    format!("detail: {} bytes, {} line{}", card.detail.len(), lines, if lines == 1 { "" } else { "s" })
+}
+
+/// A button; `label` is drawn as given (escape it first).
+pub(super) fn button(id: String, label: String, primary: bool, enabled: bool) -> Stateful<gpui::Div> {
     div()
-        .id(ElementId::Name(format!("astrolabe-card-{}-button-{index}", card.id).into()))
+        .id(ElementId::Name(id.into()))
         .h(px(24.))
         .px(px(8.))
         .flex()
@@ -520,117 +571,59 @@ fn button(card: &Rc<Card>, index: usize, button: Button, enabled: bool) -> impl 
         .rounded(px(6.))
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .when(deny, |b| b.bg(crate::settings::color("raised")).border_1().border_color(crate::settings::color("border")).text_color(crate::settings::color("foreground")))
-        .when(!deny, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
+        .when(!primary, |b| b.bg(crate::settings::color("raised")).border_1().border_color(crate::settings::color("border")).text_color(crate::settings::color("foreground")))
+        .when(primary, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
         .when(enabled, |b| b.cursor_pointer())
         .when(!enabled, |b| b.opacity(0.45))
-        .on_click(move |_, window, cx| click(&clicked, &action, window, cx))
-        .child(SharedString::from(visible(&button.label, false)))
+        .child(SharedString::from(label))
 }
 
-fn render(card: Card) -> AnyElement {
-    let (complete, busy, status) = with_card(&card, |s| (s.coverage.complete(), s.busy, s.outcome.clone()));
+pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
+    status.map(|status| {
+        let (text, color) = match status {
+            Ok(t) => (t, crate::settings::color("dim")),
+            Err(e) => (e, crate::settings::color("blocked")),
+        };
+        div().w_full().text_size(px(11.)).text_color(color).child(SharedString::from(visible(&text, false)))
+    })
+}
+
+/// The read-only summary: no detail, no Approve.
+fn summary(card: Card) -> AnyElement {
+    let status = status_of(&card.id);
     let card = Rc::new(card);
-    let lines = card.detail.split('\n').count();
+    let reviewed = card.clone();
+    let denied = card.clone();
     let row = div()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(6.))
-        .children(buttons(&card).into_iter().enumerate().map(|(i, b)| {
-            let enabled = allowed(&b.action, complete, busy).is_ok();
-            button(&card, i, b, enabled)
-        }));
+        .child(
+            button(format!("astrolabe-card-{}-review", card.id), "Review".into(), true, !status.busy)
+                .on_click(move |_, window, cx| super::astrolabe_modal::open((*reviewed).clone(), window, cx)),
+        )
+        .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
     frame()
         .child(header(&card))
-        .child(
-            div()
-                .w_full()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(crate::settings::color("foreground"))
-                .child(SharedString::from(visible(&card.title, false))),
-        )
-        .child(small(format!("detail: {} bytes, {} line{}", card.detail.len(), lines, if lines == 1 { "" } else { "s" })))
-        .child(detail_box(&card))
-        .when(!complete, |el| el.child(small("Scroll the detail to its end to enable Approve.".to_owned())))
+        .child(title(&card))
+        .child(small(size_line(&card)))
         .child(row)
-        .when_some(status, |el, status| {
-            let (text, color) = match status {
-                Ok(t) => (t, crate::settings::color("dim")),
-                Err(e) => (e, crate::settings::color("blocked")),
-            };
-            el.child(div().w_full().text_size(px(11.)).text_color(color).child(SharedString::from(visible(&text, false))))
-        })
+        .children(status_line(status.outcome))
         .into_any_element()
 }
 
-/// The detail's text was painted at `bounds`: count the rows inside the visible
-/// area, and redraw once when that completes the coverage (the Approve buttons
-/// were drawn disabled this frame).
-fn painted(card: &Card, bounds: Bounds<Pixels>, window: &mut Window) {
-    let Some((top, bottom)) = visible_rows(bounds, window.content_mask().bounds) else {
-        return;
-    };
-    if with_card(card, |s| s.coverage.observe(f32::from(bounds.size.height), top, bottom)) {
-        window.on_next_frame(|window, _| window.refresh());
-    }
-}
-
-/// A native click on one of the card's buttons. The only caller of
-/// [`request`] outside tests.
-fn click(card: &Card, action: &Action, window: &mut Window, cx: &mut App) {
-    // State is keyed by the drawn card's content: if the item changed under
-    // this id since the frame was drawn, this resets it and an Approve is refused.
-    let sending = with_card(card, |s| {
-        let line = allowed(action, s.coverage.complete(), s.busy).map_err(str::to_owned).and_then(|()| request(card, action));
-        match &line {
-            Ok(_) => {
-                s.busy = true;
-                s.outcome = None;
-            }
-            Err(e) => s.outcome = Some(Err(e.clone())),
-        }
-        line
-    });
-    window.refresh();
-    let Ok(line) = sending else {
-        return;
-    };
-    tracing::info!("astrolabe: sending {} for approval {}", if *action == Action::Deny { "deny" } else { "approve" }, card.id);
-    let (tx, rx) = async_channel::bounded(1);
-    // The socket blocks (connect, write and read each up to 2 s): off the UI thread.
-    std::thread::spawn(move || {
-        let _ = tx.send_blocking(astrolabe::send_to_relay(&line));
-    });
-    let card = card.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let answer = rx.recv().await.unwrap_or_else(|_| Err("the Astrolabe request was lost".into()));
-            let result = outcome(answer);
-            if let Err(e) = &result {
-                tracing::warn!("astrolabe: approval {} was not resolved: {e}", card.id);
-            }
-            with_card(&card, |s| {
-                s.busy = false;
-                s.outcome = Some(result);
-            });
-            let _ = cx.update(|window, _| window.refresh());
-        })
-        .detach();
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use gpui::{point, size};
 
-    fn state(items: Value) -> String {
+    pub(in crate::fork) fn state(items: Value) -> String {
         serde_json::json!({"version": 1, "relayPid": 1, "port": 48110, "pendingCount": 1, "needsYou": items, "forms": [], "spaces": {}}).to_string()
     }
 
-    fn item(detail: &str) -> Value {
+    pub(in crate::fork) fn item(detail: &str) -> Value {
         serde_json::json!({
             "id": "apr_1", "spaceId": "sp", "sessionId": "cc-1", "harness": "claude-code", "kind": "tool",
             "title": "Bash", "detail": detail,
@@ -639,19 +632,19 @@ mod tests {
         })
     }
 
-    fn found(json: &str, id: &str) -> Card {
+    pub(in crate::fork) fn found(json: &str, id: &str) -> Card {
         match lookup(json, id) {
             Lookup::Found(card) => card,
             other => panic!("{other:?}"),
         }
     }
 
-    fn shown_of(line: &str) -> Value {
+    pub(in crate::fork) fn shown_of(line: &str) -> Value {
         serde_json::from_str::<Value>(line.trim_end()).unwrap()["shown"].clone()
     }
 
-    /// (b): the approve line carries exactly the strings the card drew from
-    /// state.json, raw; the display escapes them and hides nothing.
+    /// The approve line carries exactly the strings drawn from state.json,
+    /// raw; the display escapes them and hides nothing.
     #[test]
     fn the_request_carries_exactly_the_rendered_strings() {
         let detail = "rm -rf build\n\tcd /\u{1b}[2K \u{202e}gnp.exe";
@@ -663,17 +656,25 @@ mod tests {
             serde_json::json!({"title": "Bash", "detail": detail, "option_label": "Allow once", "session_id": "cc-1", "harness": "claude-code", "kind": "tool"})
         );
         assert_eq!(visible(detail, true), "rm -rf build\n\\tcd /\\u{1b}[2K \\u{202e}gnp.exe");
-        // A listed deny option denies, with no shown.
         assert_eq!(request(&card, &Action::Deny).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
         assert_eq!(buttons(&card), [Button { label: "Allow once".into(), action: Action::Approve(0) }, Button { label: "Deny".into(), action: Action::Deny }]);
     }
 
     #[test]
     fn display_escapes_every_hidden_character_and_cannot_be_spoofed() {
-        for c in ['\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200d}', '\u{200e}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{e0041}'] {
+        let blanks = [
+            '\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{85}', '\u{ad}', '\u{600}', '\u{605}', '\u{6dd}', '\u{70f}', '\u{200b}', '\u{200d}', '\u{200e}', '\u{2028}',
+            '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{2800}', '\u{3164}', '\u{feff}', '\u{fffc}', '\u{e000}', '\u{1d173}', '\u{1d17a}',
+            '\u{e0041}', '\u{e0100}', '\u{10ffff}',
+        ];
+        for c in blanks {
             let shown = visible(&format!("a{c}b"), true);
             assert!(!shown.contains(c), "{c:?} drawn raw: {shown:?}");
             assert!(shown.contains("\\u{"), "{c:?}: {shown:?}");
+        }
+        // Every format character (General_Category Cf) in the Basic Multilingual Plane and beyond.
+        for c in (0..=0x10ffff).filter_map(char::from_u32).filter(|c| c.general_category() == GeneralCategory::Format) {
+            assert!(!visible(&c.to_string(), true).contains(c), "Cf {c:?} drawn raw");
         }
         // A literal backslash-u in the text is doubled, so it never looks like an escape the card made.
         assert_eq!(visible("a\\u{202e}b", true), "a\\\\u{202e}b");
@@ -693,55 +694,49 @@ mod tests {
         assert!(request(&card, &Action::Approve(5)).is_err());
     }
 
-    /// (c): Approve stays refused until every row of a long detail was on screen; Deny never waits.
+    /// A detail over the relay's 4096-byte shown limit: Approve is unavailable, and says why.
     #[test]
-    fn a_long_detail_keeps_approve_disabled_until_fully_shown() {
+    fn an_oversized_detail_blocks_approve_with_the_reason() {
+        let card = found(&state(serde_json::json!([item(&"x".repeat(5000))])), "apr_1");
+        let reason = approve_blocked(&card, 0).expect("blocked");
+        assert!(reason.contains("5000 bytes") && reason.contains("4096"), "{reason}");
+        let fits = found(&state(serde_json::json!([item(&"x".repeat(4096))])), "apr_1");
+        assert_eq!(approve_blocked(&fits, 0), None);
+    }
+
+    #[test]
+    fn coverage_needs_every_row() {
         let mut c = Coverage::default();
-        assert!(allowed(&Action::Approve(0), c.complete(), false).is_err());
-        assert!(allowed(&Action::Deny, c.complete(), false).is_ok());
-        // 600 px of detail in a 240 px box: top, then a jump to the end skips the middle.
         assert!(!c.observe(600.0, 0.0, 240.0));
         assert!(!c.observe(600.0, 360.0, 600.0));
         assert!(!c.complete(), "the middle rows were never on screen");
-        assert!(allowed(&Action::Approve(0), c.complete(), false).is_err());
         assert!(c.observe(600.0, 200.0, 440.0), "the middle completes it");
-        assert!(allowed(&Action::Approve(0), c.complete(), false).is_ok());
         assert!(!c.observe(600.0, 0.0, 240.0), "already complete: no second redraw");
-        // Rewrapped (a new height): start over.
         c.observe(900.0, 0.0, 240.0);
-        assert!(!c.complete());
-        // A short detail that fits is complete on its first paint.
-        let mut short = Coverage::default();
-        assert!(short.observe(40.0, 0.0, 40.0));
-        // Busy refuses everything.
-        assert!(allowed(&Action::Deny, true, true).is_err());
+        assert!(!c.complete(), "rewrapped: start over");
+        assert!(Coverage::default().observe(40.0, 0.0, 40.0), "a short detail is complete on its first counted paint");
     }
 
-    /// The relay rewrites the time left as it counts down; the reading stands.
-    /// A changed detail under the same id starts over.
+    /// The relay rewrites the time left as it counts down; that is not a new item.
     #[test]
-    fn a_countdown_keeps_the_reading_and_a_new_detail_resets_it() {
+    fn the_countdown_is_not_part_of_the_fingerprint() {
         let card = found(&state(serde_json::json!([item("x")])), "apr_1");
-        with_card(&card, |s| s.coverage.observe(40.0, 0.0, 40.0));
         let mut later = card.clone();
         later.remaining_awake_ms = Some(30_000);
-        assert!(with_card(&later, |s| s.coverage.complete()));
+        assert_eq!(fingerprint(&card), fingerprint(&later));
         later.detail = "y".into();
-        assert!(!with_card(&later, |s| s.coverage.complete()));
+        assert_ne!(fingerprint(&card), fingerprint(&later));
     }
 
     #[test]
     fn rows_count_only_inside_the_mask_and_only_at_full_width() {
         let r = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) };
-        // Content scrolled up 100 px inside a 240 px box.
         assert_eq!(visible_rows(r(10.0, -100.0, 200.0, 600.0), r(10.0, 0.0, 200.0, 240.0)), Some((100.0, 340.0)));
-        // Clipped on the right (a narrow sidebar): nothing counts.
         assert_eq!(visible_rows(r(10.0, 0.0, 200.0, 600.0), r(10.0, 0.0, 150.0, 240.0)), None);
-        // Entirely below the visible area.
         assert_eq!(visible_rows(r(10.0, 500.0, 200.0, 600.0), r(10.0, 0.0, 200.0, 240.0)), None);
     }
 
-    /// (d): an id that is not pending draws no buttons.
+    /// An id that is not pending draws no buttons.
     #[test]
     fn an_unknown_id_or_a_bad_item_is_not_a_card() {
         let json = state(serde_json::json!([item("x")]));
@@ -754,9 +749,8 @@ mod tests {
         assert!(matches!(lookup(&state(serde_json::json!([item("x"), item("y")])), "apr_1"), Lookup::Malformed(_)), "a duplicated id");
     }
 
-    /// (e): a forged state.json card still sends what it displayed, so the
-    /// relay, which holds the real item, refuses it (shown_mismatch). Nothing
-    /// here can make the request carry text other than what was drawn.
+    /// A forged state.json item still sends what it displayed, so the relay,
+    /// which holds the real item, refuses it (shown_mismatch).
     #[test]
     fn a_forged_card_sends_the_forged_text_it_displayed() {
         let mut forged = item("echo harmless");
@@ -776,10 +770,10 @@ mod tests {
         assert_eq!(outcome(Err("no relay".into())), Err("no relay".into()));
     }
 
-    /// (a): mod JavaScript has no function that sends an approval. The herdr
-    /// module registers exactly what DECLARATIONS declares (`HostModule::validate`,
-    /// run by `mod_policy`), so its exports are read here; herdr-native's
-    /// components have no methods, and the mod host never names this code.
+    /// Mod JavaScript has no function that sends an approval. The herdr
+    /// module registers exactly what DECLARATIONS declares
+    /// (`HostModule::validate`, run by `mod_policy`), so its exports are read
+    /// here; herdr-native's components have no methods.
     #[test]
     fn no_js_api_sends_an_approval() {
         let exports: Vec<&str> = crate::mods::DECLARATIONS
@@ -799,6 +793,8 @@ mod tests {
         for d in catalog.descriptors() {
             assert!(d.methods().is_empty(), "{} has methods", d.name());
         }
+        // A tripwire, not a proof: the mod host's sources never name this code.
+        // A comment that mentions it there turns this red too; reword the comment.
         assert!(!include_str!("../mods.rs").contains("astrolabe"));
         assert!(!include_str!("../../crates/herdr-shell/src/lib.rs").contains("astrolabe"));
     }

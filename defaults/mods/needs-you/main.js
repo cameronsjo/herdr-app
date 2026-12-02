@@ -2,8 +2,8 @@
 // Watches ~/.local/state/astrolabe/state.json via watchFolder, deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates,
 // owns the macOS Dock setBadge count exclusively. A relay approval is drawn by the app's native
-// approvalCard (src/fork/astrolabe_card.rs), given only the item's id: the card reads state.json,
-// shows the item in full and sends the operator's click itself. No mod API approves or denies.
+// approvalCard (src/fork/astrolabe_card.rs), given only the item's id: a read-only summary with Review
+// and Deny. Approve exists only in the review window the app draws itself. No mod API approves or denies.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -147,8 +147,8 @@ function buildCtlArgs(action, id) {
   return ["status"];
 }
 
-// A relay approval: the app's native card, named by id and nothing else. The card draws the
-// session, title, full detail and buttons from state.json itself and answers the click.
+// A relay approval: the app's native summary card, named by id and nothing else. Its Review
+// opens the app's own review window, where Approve is.
 function renderRelayCard(item) {
   return div().id(`ny-${item.id}`).w_full().min_w(0).flex_none().child(approvalCard(item.id));
 }
