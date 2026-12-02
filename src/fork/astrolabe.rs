@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
 /// The only mod that may call `astrolabeResolve`.
@@ -26,6 +27,7 @@ pub const NEEDS_YOU: &str = "needs-you";
 const ID_MAX: usize = 128;
 
 /// Connect, write and read each give up after this long.
+#[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The relay answers with one short JSON line; anything longer is cut here.
