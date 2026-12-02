@@ -23,7 +23,9 @@ trap 'trap_rc=$?; echo "error: line $LINENO: \`$BASH_COMMAND\` exited $trap_rc" 
 FORK_OWNED=()
 
 # Generated files: take upstream's, then regenerate on top of the merge.
-REGENERATED=("Cargo.lock" "THIRD-PARTY-NOTICES")
+# api/herdr.d.ts is upstream's mod API lock (`just api-update`): the fork's
+# defaults/herdr.d.ts adds declarations, so it is regenerated from that.
+REGENERATED=("Cargo.lock" "THIRD-PARTY-NOTICES" "api/herdr.d.ts")
 
 ORIGIN_REPO="herdrdev/herdr-app"
 FORK_REPO="cameronsjo/herdr-app"
@@ -154,6 +156,8 @@ echo "==> regenerating ${REGENERATED[*]}"
 command -v bun >/dev/null 2>&1 || { echo "error: bun not found: THIRD-PARTY-NOTICES can't be regenerated (bun scripts/notices.ts, cargo-about 0.9.3 built with --features cli)" >&2; exit 2; }
 cargo metadata --format-version 1 >/dev/null
 bun scripts/notices.ts
+# What `just api-update` writes for herdr.d.ts (tests/api_lock.rs: LF endings).
+sed 's/\r$//' defaults/herdr.d.ts > api/herdr.d.ts
 git add -- "${REGENERATED[@]}"
 git commit --no-edit
 

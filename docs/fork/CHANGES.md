@@ -14,6 +14,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-18 | `5b32e12` (synced) | 951 | 30 | 85 | 148 |
 | 2026-11-23 | `a751b75` (synced) | 1077 | 32 | 97 | 157 |
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
+| 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 
 ## Unmarked seams
 
@@ -22,6 +23,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
+- `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 
 ## Widened upstream types
 
@@ -32,6 +34,26 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-11-30: `4c14b47` → `f166966` (17 commits)
+
+Scheduled sync. Supply-chain review: **HELD (workflow change only)**. Upstream added a mod API lock: `api/` and `api/released/` copies of `gpui-kit.d.ts` and `herdr.d.ts`, `tests/api_lock.rs` (gate 1, the generated declarations match `api/`), `scripts/api-lock.ts` and its test (gate 2, the TypeScript compiler checks `api/` stays compatible with `api/released/` and that `tests/fixtures/kitchen-sink/main.js` exercises every symbol), plus `package.json` and `bun.lock` pinning `typescript` 5.9.3 (integrity hash). `.github/workflows/ci.yml` gains a Linux step, `bun install --frozen-lockfile` then `bun test scripts/api-lock.test.ts`, and `just test` now runs `bun install --frozen-lockfile` first: a pinned npm download at test time, not build time. Also layout option sets (`src/layout/option_sets.rs`, Settings › Look), rounded layout and pane corners (`src/window/corners.rs`), program backgrounds carried into pane headers (`src/vt.rs` reads the active screen through the same two ghostty calls as before), bare Files and Changes panels, a vendored GPUI `refresh_view_in_prepaint`, and an `AGENTS.md` note on the API lock (data about upstream's process, read as such). No changes to `build.rs`, signing files, agent configuration (`CLAUDE.md`, `.claude/`, `.mcp.json`), or network or credential code.
+
+No upstream renames of fork-touched files. 5 conflicted files (10 hunks). `log_safe`, `log_escaped` and `public_url` call sites in `src/` and `crates/`: 112 before, 112 after.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `justfile` | `bun install --frozen-lockfile`; `scripts/api-lock.test.ts` added to `test` | `bun test scripts/fork-mods.test.ts` | both |
+| `defaults/mods/files/main.js` | `props` import and the `bare` look | `TextView` and `run` imports, the markdown **Open** button | upstream's `bare` header with the fork's button appended; the button's local `props` renamed `md` so it no longer shadows the new `props` import |
+| `defaults/frame/settings/main.js` | `layout`, `layoutOptions`, `unavailableLayoutOptions` imports | `fork-font-list.js` import | both |
+| `src/mods.rs` | `Snapshot` gained `layout_options`, `unavailable_layout_options`, `program_backgrounds` | `Snapshot.browsers` | all fields |
+| `src/window.rs` | `publish` → `publish_model` after sync; `adopt` → `adopt_layout(...)`; program background behind pane headers; `render_block` gained `scope: corners::Scope`; root tree from `shown_chrome()` | `fork_after_sync`; `space_for_adoption`; `fork_browser::header_over`; browser block early return; `fork_with_agent_watch` | upstream's code with every fork line re-applied (`space_for_adoption` now feeds `adopt_layout`) |
+| `api/herdr.d.ts` (new upstream file, no conflict) | upstream's declarations | the fork's `defaults/herdr.d.ts` adds browser and attention declarations, so gate 1 would fail | regenerated from the fork's `defaults/herdr.d.ts`; `sync-upstream` now does this on every sync (§ Unmarked seams) |
+| `tests/kitchen_sink.rs`, `tests/fixtures/kitchen-sink/main.js` (no conflict) | the stub host must register, and the fixture must call, every `herdr` export | `browsers()` | the stub returns `[]` and the fixture calls it, `FORK(browser)` (3 lines) |
+| `src/window/fork_browser.rs` (fork-only, no conflict) | visibility now reads `shown_chrome()`, the layout after option sets | page reconcile, the layout-page check and `pane_page` read `self.chrome` | those three read `shown_chrome()`, so a browser block an option set hides gets no page; `prepare_open` and the `browser.close` error still read the written layout |
+| `Cargo.lock`, `THIRD-PARTY-NOTICES` | | | upstream's, then regenerated |
+
+Footprint: 1179 lines in 36 upstream files, up from 1125 in 33. The growth is `api/herdr.d.ts` (52 lines: the fork's declarations, generated) and the kitchen-sink stub and fixture lines for `browsers()`. Tests: `bun test scripts/api-lock.test.ts` passes (46), and the other bun suites fail the same 16 tests before and after the merge (cameronsjo/herdr-app#39's harness). No Rust build here (no Zig), so CI is the compile check.
 
 ### 2026-11-27: `a751b75` → `4c14b47` (47 commits, upstream 0.1.18)
 
