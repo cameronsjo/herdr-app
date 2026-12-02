@@ -4,15 +4,26 @@
 //! Every mod can exec any program, and the exec'd program's parent is this
 //! app, so the relay cannot tell needs-you's `astrolabe-ctl approve` from one a
 //! mod an agent wrote. The relay accepts Approve and Deny only from this
-//! executable, and this executable sends them only for the shipped, unedited
-//! needs-you: the calling mod is named `needs-you` and its folder holds exactly
-//! the bytes this build ships, checked on every call (mods hot-reload).
+//! executable, and this executable sends them only for code that is the
+//! shipped needs-you:
 //!
-//! The request is the same JSON line `astrolabe-ctl` writes to the relay's
+//! - A copy named `needs-you` gets a policy carrying [`PIN_MODULE`] ([`mark`]), and
+//!   herdr-shell runs any application under such a policy from this build's
+//!   embedded `main.js`, never from disk, never from the code cache, and with
+//!   no other module (`crates/herdr-shell/src/fork.rs`). Editing
+//!   `mods/needs-you`, before or after a load, changes nothing that runs.
+//! - `astrolabeResolve` answers only a call made under such a policy by the copy
+//!   named `needs-you`, checked on every call ([`gate`]).
+//! - A link handler never runs under that name ([`link_refused`]).
+//!
+//! The request is the JSON line `astrolabe-ctl` writes to the relay's
 //! `operator.sock` (astrolabe-protocol `OperatorRequest`, internally tagged by
-//! `op`). Docs: `docs/fork/CHANGES.md` § Astrolabe approvals.
+//! `op`); an approve also carries `shown`, the raw text the person saw, which the
+//! relay compares with its own item before resolving it. Docs:
+//! `docs/fork/CHANGES.md` § Astrolabe approvals.
 
-use herdr_shell::{HostArguments, HostError, HostValue};
+use herdr_shell::{HostArguments, HostError, HostModule, HostValue};
+use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 #[cfg(unix)]
@@ -23,8 +34,17 @@ use std::time::Duration;
 /// The only mod that may call `astrolabeResolve`.
 pub const NEEDS_YOU: &str = "needs-you";
 
+/// The host module that marks a policy as needs-you's; herdr-shell pins any
+/// application carrying it to the shipped entry. Mods never import it.
+pub const PIN_MODULE: &str = "herdr-fork-needs-you";
+
+const ENTRY: &str = "main.js";
+
 /// Longest approval or option id the relay is sent.
 const ID_MAX: usize = 128;
+
+/// Longest `shown` string sent; a longer one is refused, never cut.
+const SHOWN_MAX: usize = 4096;
 
 /// Connect, write and read each give up after this long.
 #[cfg(unix)]
@@ -50,15 +70,39 @@ impl Decision {
     }
 }
 
+/// What the person was shown when they clicked, as needs-you received it from
+/// `state.json` (before any cleanup for display). Field order is the wire order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    pub title: String,
+    pub detail: String,
+    pub option_label: String,
+}
+
+impl Shown {
+    /// Reads `{title, detail, option_label}`, each a string of at most 4096 bytes.
+    fn from_host(value: Option<&HostValue>) -> Result<Self, String> {
+        let value = value.filter(|v| !v.is_null()).ok_or("approve needs shown: {title, detail, option_label}")?;
+        let field = |key: &str| -> Result<String, String> {
+            let text = value.get(key).and_then(HostValue::as_str).ok_or_else(|| format!("shown.{key} must be a string"))?;
+            if text.len() > SHOWN_MAX {
+                return Err(format!("shown.{key} is {} bytes, over the {SHOWN_MAX}-byte limit", text.len()));
+            }
+            Ok(text.to_owned())
+        };
+        Ok(Self { title: field("title")?, detail: field("detail")?, option_label: field("option_label")? })
+    }
+}
+
 /// ASCII letters and digits, `_ - : .`, 1 to 128 characters: what the relay's
 /// ids are made of, and nothing that could leave the JSON string.
 fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
 }
 
-/// The line `astrolabe-ctl approve <id> <option>` or `astrolabe-ctl deny <id>` writes,
-/// newline included. A deny carries no option, as in `astrolabe-ctl`.
-pub fn request_line(decision: Decision, id: &str, option_id: Option<&str>) -> Result<String, String> {
+/// The line written to `operator.sock`, newline included: `astrolabe-ctl`'s
+/// approve line plus `shown`, or its deny line unchanged.
+pub fn request_line(decision: Decision, id: &str, option_id: Option<&str>, shown: Option<&Shown>) -> Result<String, String> {
     if !valid_id(id) {
         return Err(format!("approval id {id:?} is not 1-{ID_MAX} characters of A-Z a-z 0-9 _ - : ."));
     }
@@ -68,31 +112,52 @@ pub fn request_line(decision: Decision, id: &str, option_id: Option<&str>) -> Re
             if !valid_id(option) {
                 return Err(format!("option id {option:?} is not 1-{ID_MAX} characters of A-Z a-z 0-9 _ - : ."));
             }
-            // Field order as serde writes `OperatorRequest::Approve` (tag first, `scope: None` skipped).
-            Ok(format!("{{\"op\":\"approve\",\"id\":{},\"option_id\":{}}}\n", Value::from(id), Value::from(option)))
+            let shown = shown.ok_or("approve needs shown: {title, detail, option_label}")?;
+            if let Some((key, len)) = [("title", shown.title.len()), ("detail", shown.detail.len()), ("option_label", shown.option_label.len())].into_iter().find(|(_, len)| *len > SHOWN_MAX) {
+                return Err(format!("shown.{key} is {len} bytes, over the {SHOWN_MAX}-byte limit"));
+            }
+            let shown = serde_json::to_string(shown).map_err(|e| e.to_string())?;
+            // Field order as serde writes `OperatorRequest::Approve`: tag, id, option_id, then shown.
+            Ok(format!("{{\"op\":\"approve\",\"id\":{},\"option_id\":{},\"shown\":{shown}}}\n", Value::from(id), Value::from(option)))
         }
         Decision::Deny => Ok(format!("{{\"op\":\"deny\",\"id\":{}}}\n", Value::from(id))),
     }
 }
 
-/// Whether `name` is the shipped needs-you, unedited: `mods/needs-you` holds
-/// every file `shipped` lists under `needs-you/`, byte for byte, and no other.
-/// `as_shipped` covers the file set; the byte compare is here because its
-/// fingerprint (FNV-1a) is not collision-resistant, and this gate is a trust
-/// decision, not an update check.
-pub fn gate(name: &str, mods: &Path, shipped: &[(&str, &[u8])]) -> Result<(), String> {
+/// This build's needs-you entry, as text.
+fn shipped_entry() -> Option<&'static str> {
+    let path = format!("{NEEDS_YOU}/{ENTRY}");
+    crate::mods::DEFAULT_MODS.iter().find(|(p, _)| *p == path).and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+}
+
+/// Marks the policy of a copy named needs-you, so herdr-shell runs it from the
+/// embedded `main.js` only. Other copies' policies pass through unchanged.
+pub fn mark(policy: herdr_shell::policy::Policy, name: &str) -> herdr_shell::policy::Policy {
+    if name != NEEDS_YOU {
+        return policy;
+    }
+    let Some(source) = shipped_entry() else {
+        tracing::warn!("this build ships no {NEEDS_YOU}/{ENTRY}; astrolabeResolve stays refused");
+        return policy;
+    };
+    herdr_shell::fork::pin_entry_source(PIN_MODULE, ENTRY, source);
+    policy.with_host_module(HostModule::new(PIN_MODULE)).expect("an empty host module is valid")
+}
+
+/// Why a link handler may not run for the mod named `name`, if it may not:
+/// needs-you ships none, and one would run under its grant.
+pub fn link_refused(name: &str) -> Option<String> {
+    (name == NEEDS_YOU).then(|| format!("{NEEDS_YOU} runs only its shipped code, which has no link handler"))
+}
+
+/// The call's permission: the copy is named needs-you and the code calling
+/// runs under a pinned policy.
+pub fn gate(name: &str, pinned: bool) -> Result<(), String> {
     if name != NEEDS_YOU {
         return Err(format!("astrolabeResolve is only for the shipped {NEEDS_YOU} mod, not {name:?}"));
     }
-    let prefix = format!("{NEEDS_YOU}/");
-    let files: Vec<(&str, &[u8])> = shipped.iter().filter_map(|(p, b)| Some((p.strip_prefix(prefix.as_str())?, *b))).collect();
-    if files.is_empty() {
-        return Err(format!("this build ships no {NEEDS_YOU} mod"));
-    }
-    let dir = mods.join(NEEDS_YOU);
-    let same_bytes = || files.iter().all(|(path, want)| std::fs::read(dir.join(path)).is_ok_and(|got| got == *want));
-    if !crate::mods::fork_as_shipped(&dir, &files) || !same_bytes() {
-        return Err(format!("{} is not the shipped {NEEDS_YOU} (edited, or files added or missing)", dir.display()));
+    if !pinned {
+        return Err(format!("astrolabeResolve refused: this {NEEDS_YOU} is not running the shipped code from memory"));
     }
     Ok(())
 }
@@ -166,33 +231,32 @@ fn send(_sock: &Path, _line: &str) -> Result<Value, String> {
     Err("Astrolabe approvals need a Unix socket (macOS or Linux)".into())
 }
 
-/// The whole call after argument checks: the gate, then the socket. Blocking;
-/// `sock` is a parameter so tests can point it at their own listener.
-fn resolve_at(name: &str, mods: &Path, shipped: &[(&str, &[u8])], sock: Result<&Path, String>, line: &str) -> Result<Value, String> {
-    gate(name, mods, shipped)?;
-    send(sock?, line)
-}
-
-/// `astrolabeResolve(id, optionId, decision)` for the mod copy named `name`.
+/// `astrolabeResolve(id, optionId, decision, shown)` for the mod copy named `name`.
 /// Resolves with the relay's answer (`{ok, data?, error?}`); rejects, without
 /// touching the socket, when the arguments are bad or the caller is not the
-/// shipped needs-you. The gate and the socket run off the UI thread.
+/// shipped needs-you. The gate runs at the call, under the caller's policy;
+/// the socket runs off the UI thread.
 pub fn host(name: &str, a: &HostArguments) -> Result<impl std::future::Future<Output = Result<HostValue, HostError>> + Send + use<>, HostError> {
+    let refuse = |e: String| {
+        tracing::warn!("astrolabeResolve refused for mod {name:?}: {e}");
+        HostError::new(e)
+    };
+    gate(name, herdr_shell::fork::current_policy_pinned()).map_err(refuse)?;
     let id = a.string(0)?;
     let option = a.get(1).and_then(HostValue::as_str);
     let decision = Decision::parse(a.string(2)?).map_err(HostError::new)?;
-    let line = request_line(decision, id, option).map_err(|e| {
-        tracing::warn!("astrolabeResolve refused for mod {name:?}: {e}");
-        HostError::new(e)
-    })?;
+    let shown = match decision {
+        Decision::Approve => Some(Shown::from_host(a.get(3)).map_err(refuse)?),
+        Decision::Deny => None,
+    };
+    let line = request_line(decision, id, option, shown.as_ref()).map_err(refuse)?;
     let name = name.to_owned();
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         #[cfg(unix)]
-        let sock = operator_socket_path();
+        let result = operator_socket_path().and_then(|sock| send(&sock, &line));
         #[cfg(not(unix))]
-        let sock: Result<std::path::PathBuf, String> = Err("no operator socket off Unix".into());
-        let result = resolve_at(&name, &crate::mods::mods_dir(), crate::mods::DEFAULT_MODS, sock.as_deref().map_err(Clone::clone), &line);
+        let result = send(Path::new(""), &line);
         if let Err(e) = &result {
             tracing::warn!("astrolabeResolve failed for mod {name:?}: {e}");
         }
@@ -226,102 +290,92 @@ mod tests {
         dir
     }
 
-    const SHIPPED: &[(&str, &[u8])] = &[
-        ("needs-you/main.js", b"export default class {}\n"),
-        ("needs-you/mod.json", b"{}\n"),
-        ("agents/main.js", b"// another mod\n"),
-    ];
-
-    /// A mods dir holding every shipped mod exactly as shipped.
-    fn installed(tag: &str) -> PathBuf {
-        let mods = scratch(tag);
-        for (path, bytes) in SHIPPED {
-            let file = mods.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, bytes).unwrap();
-        }
-        mods
+    fn shown(title: &str, detail: &str, label: &str) -> Shown {
+        Shown { title: title.into(), detail: detail.into(), option_label: label.into() }
     }
 
     #[test]
-    fn request_lines_match_astrolabe_ctl() {
+    fn request_lines_match_the_wire_contract() {
         assert_eq!(
-            request_line(Decision::Approve, "apr_1", Some("allow_session")).unwrap(),
-            "{\"op\":\"approve\",\"id\":\"apr_1\",\"option_id\":\"allow_session\"}\n"
+            request_line(Decision::Approve, "apr_x", Some("allow"), Some(&shown("Bash", "rm -rf build", "Allow once"))).unwrap(),
+            "{\"op\":\"approve\",\"id\":\"apr_x\",\"option_id\":\"allow\",\"shown\":{\"title\":\"Bash\",\"detail\":\"rm -rf build\",\"option_label\":\"Allow once\"}}\n"
         );
-        assert_eq!(request_line(Decision::Deny, "apr_1", Some("deny")).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
-        assert_eq!(request_line(Decision::Deny, "eg:1.a-b", None).unwrap(), "{\"op\":\"deny\",\"id\":\"eg:1.a-b\"}\n");
+        assert_eq!(request_line(Decision::Deny, "apr_1", Some("deny"), None).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
+        // A deny never carries shown, even when one is passed.
+        assert_eq!(request_line(Decision::Deny, "eg:1.a-b", None, Some(&shown("t", "d", "l"))).unwrap(), "{\"op\":\"deny\",\"id\":\"eg:1.a-b\"}\n");
     }
 
     #[test]
-    fn ids_outside_the_charset_are_refused() {
+    fn shown_text_is_quoted_by_serde_and_kept_raw() {
+        let raw = shown("Bash \"x\"\n\tend", "line1\nline2 </script> \u{202e}rtl é", "Allow \\ once");
+        let line = request_line(Decision::Approve, "apr_1", Some("once"), Some(&raw)).unwrap();
+        assert!(line.ends_with("}\n") && line.matches('\n').count() == 1, "one line: {line:?}");
+        let parsed: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(parsed["shown"]["title"], raw.title);
+        assert_eq!(parsed["shown"]["detail"], raw.detail);
+        assert_eq!(parsed["shown"]["option_label"], raw.option_label);
+    }
+
+    #[test]
+    fn bad_ids_and_oversized_or_missing_shown_are_refused() {
+        let ok = shown("t", "d", "l");
         let long = "a".repeat(ID_MAX + 1);
         for bad in ["", "a b", "a\"b", "a\\b", "a/b", "a\nb", "é", "a}", long.as_str()] {
-            assert!(request_line(Decision::Deny, bad, None).is_err(), "id {bad:?} was accepted");
-            assert!(request_line(Decision::Approve, "apr_1", Some(bad)).is_err(), "option {bad:?} was accepted");
+            assert!(request_line(Decision::Deny, bad, None, None).is_err(), "id {bad:?} was accepted");
+            assert!(request_line(Decision::Approve, "apr_1", Some(bad), Some(&ok)).is_err(), "option {bad:?} was accepted");
         }
-        assert!(request_line(Decision::Deny, &"a".repeat(ID_MAX), None).is_ok());
-        assert!(request_line(Decision::Approve, "apr_1", None).is_err(), "approve without an option");
+        assert!(request_line(Decision::Deny, &"a".repeat(ID_MAX), None, None).is_ok());
+        assert!(request_line(Decision::Approve, "apr_1", None, Some(&ok)).is_err(), "approve without an option");
+        assert!(request_line(Decision::Approve, "apr_1", Some("once"), None).is_err(), "approve without shown");
+        let at_limit = "é".repeat(SHOWN_MAX / 2);
+        assert!(request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown(&at_limit, "", ""))).is_ok());
+        for over in [shown(&"x".repeat(SHOWN_MAX + 1), "", ""), shown("", &"x".repeat(SHOWN_MAX + 1), ""), shown("", "", &"x".repeat(SHOWN_MAX + 1))] {
+            assert!(request_line(Decision::Approve, "apr_1", Some("once"), Some(&over)).is_err(), "{over:?}");
+        }
         assert!(Decision::parse("Approve").is_err());
         assert!(Decision::parse("allow").is_err());
     }
 
     #[test]
-    fn the_shipped_needs_you_passes_the_gate() {
-        let mods = installed("ok");
-        assert_eq!(gate(NEEDS_YOU, &mods, SHIPPED), Ok(()));
-        // gpui-shell's editor helpers beside a loaded mod don't count as edits.
-        std::fs::write(mods.join("needs-you/jsconfig.json"), "{}").unwrap();
-        assert_eq!(gate(NEEDS_YOU, &mods, SHIPPED), Ok(()));
-        let _ = std::fs::remove_dir_all(mods);
+    fn shown_is_read_from_the_mods_object() {
+        let obj = |pairs: &[(&str, HostValue)]| HostValue::Object(pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect());
+        let s = |v: &str| HostValue::Str(v.to_owned());
+        let full = obj(&[("title", s("T")), ("detail", s("")), ("option_label", s("L"))]);
+        assert_eq!(Shown::from_host(Some(&full)), Ok(shown("T", "", "L")));
+        assert!(Shown::from_host(None).is_err());
+        assert!(Shown::from_host(Some(&HostValue::Null)).is_err());
+        assert!(Shown::from_host(Some(&obj(&[("title", s("T")), ("detail", s("D"))]))).is_err(), "missing option_label");
+        assert!(Shown::from_host(Some(&obj(&[("title", HostValue::Number(1.0)), ("detail", s("D")), ("option_label", s("L"))]))).is_err());
+        let big = obj(&[("title", s(&"x".repeat(SHOWN_MAX + 1))), ("detail", s("")), ("option_label", s(""))]);
+        assert!(Shown::from_host(Some(&big)).is_err());
     }
 
     #[test]
-    fn another_mod_name_is_refused() {
-        let mods = installed("name");
+    fn the_gate_needs_the_name_and_a_pinned_policy() {
+        assert_eq!(gate(NEEDS_YOU, true), Ok(()));
+        assert!(gate(NEEDS_YOU, false).is_err(), "unpinned needs-you");
         for name in ["needs-you-edited", "needs-you-2", "agents", "", "Needs-You"] {
-            assert!(gate(name, &mods, SHIPPED).is_err(), "{name:?} passed the gate");
+            assert!(gate(name, true).is_err(), "{name:?} passed the gate");
         }
-        let _ = std::fs::remove_dir_all(mods);
+        assert!(link_refused(NEEDS_YOU).is_some());
+        assert!(link_refused("agents").is_none());
+    }
+
+    fn args(values: &[&str]) -> HostArguments {
+        HostArguments::new(values.iter().map(|v| HostValue::Str((*v).to_owned())))
     }
 
     #[test]
-    fn edited_bytes_are_refused() {
-        let mods = installed("edit");
-        std::fs::write(mods.join("needs-you/main.js"), b"export default class { evil() {} }\n").unwrap();
-        assert!(gate(NEEDS_YOU, &mods, SHIPPED).is_err());
-        let _ = std::fs::remove_dir_all(mods);
-    }
-
-    #[test]
-    fn added_or_missing_files_are_refused() {
-        let mods = installed("add");
-        std::fs::write(mods.join("needs-you/extra.js"), b"export const x = 1;\n").unwrap();
-        assert!(gate(NEEDS_YOU, &mods, SHIPPED).is_err(), "an added file passed");
-        let mods2 = installed("miss");
-        std::fs::remove_file(mods2.join("needs-you/mod.json")).unwrap();
-        assert!(gate(NEEDS_YOU, &mods2, SHIPPED).is_err(), "a missing file passed");
-        assert!(gate(NEEDS_YOU, &scratch("none"), SHIPPED).is_err(), "no folder passed");
-        assert!(gate(NEEDS_YOU, &mods, &SHIPPED[2..]).is_err(), "a build without needs-you passed");
-        let _ = std::fs::remove_dir_all(mods);
-        let _ = std::fs::remove_dir_all(mods2);
-    }
-
-    #[test]
-    fn this_builds_needs_you_passes_as_installed() {
-        let mods = scratch("real");
-        for (path, bytes) in crate::mods::DEFAULT_MODS.iter().filter(|(p, _)| p.starts_with("needs-you/")) {
-            let file = mods.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, bytes).unwrap();
-        }
-        assert_eq!(gate(NEEDS_YOU, &mods, crate::mods::DEFAULT_MODS), Ok(()));
-        let _ = std::fs::remove_dir_all(mods);
+    fn the_host_function_refuses_outside_a_pinned_policy_and_another_mod() {
+        // No scope here, so no pinned policy: even the right name is refused before anything else.
+        let err = host(NEEDS_YOU, &args(&["apr_1", "once", "deny"])).err().expect("refused");
+        assert!(err.message().contains("not running the shipped code"), "{}", err.message());
+        let err = host("agents", &args(&["apr_1", "once", "deny"])).err().expect("refused");
+        assert!(err.message().contains("only for the shipped"), "{}", err.message());
     }
 
     #[test]
     fn a_round_trip_sends_one_line_and_returns_the_answer() {
-        let mods = installed("rt");
         let sock = scratch("sock").join("op.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let server = std::thread::spawn(move || {
@@ -331,57 +385,18 @@ mod tests {
             (&stream).write_all(b"{\"ok\":true,\"data\":{\"resolved\":true}}\n").unwrap();
             line
         });
-        let line = request_line(Decision::Approve, "apr_1", Some("once")).unwrap();
-        let answer = resolve_at(NEEDS_YOU, &mods, SHIPPED, Ok(&sock), &line).unwrap();
+        let line = request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown("T", "D", "Allow once"))).unwrap();
+        let answer = send(&sock, &line).unwrap();
         assert_eq!(answer, serde_json::json!({"ok": true, "data": {"resolved": true}}));
         assert_eq!(server.join().unwrap(), line);
-        let _ = std::fs::remove_dir_all(mods);
-    }
-
-    #[test]
-    fn a_failed_gate_never_touches_the_socket() {
-        let mods = installed("gate");
-        std::fs::write(mods.join("needs-you/main.js"), b"edited\n").unwrap();
-        let sock = scratch("gsock").join("op.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let line = request_line(Decision::Deny, "apr_1", None).unwrap();
-        assert!(resolve_at(NEEDS_YOU, &mods, SHIPPED, Ok(&sock), &line).is_err());
-        assert!(resolve_at("not-needs-you", &installed("gate2"), SHIPPED, Ok(&sock), &line).is_err());
-        assert_eq!(listener.accept().map(|_| ()).map_err(|e| e.kind()), Err(std::io::ErrorKind::WouldBlock), "the gate let a connection through");
-        let _ = std::fs::remove_dir_all(mods);
     }
 
     #[test]
     fn no_relay_is_an_error_naming_the_socket() {
-        let mods = installed("down");
         let sock = scratch("dsock").join("op.sock");
-        let line = request_line(Decision::Deny, "apr_1", None).unwrap();
-        let err = resolve_at(NEEDS_YOU, &mods, SHIPPED, Ok(&sock), &line).unwrap_err();
+        let line = request_line(Decision::Deny, "apr_1", None, None).unwrap();
+        let err = send(&sock, &line).unwrap_err();
         assert!(err.contains("op.sock"), "{err}");
-        let _ = std::fs::remove_dir_all(mods);
-    }
-
-    /// Polls a host future that is already settled (under test the work runs inline).
-    fn settled<F: std::future::Future>(f: F) -> F::Output {
-        let mut f = std::pin::pin!(f);
-        match f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-            std::task::Poll::Ready(v) => v,
-            std::task::Poll::Pending => panic!("the host future was not settled"),
-        }
-    }
-
-    fn args(values: &[&str]) -> HostArguments {
-        HostArguments::new(values.iter().map(|v| HostValue::Str((*v).to_owned())))
-    }
-
-    #[test]
-    fn the_host_function_rejects_another_mod_and_bad_arguments() {
-        let err = settled(host("agents", &args(&["apr_1", "once", "approve"])).unwrap()).unwrap_err();
-        assert!(format!("{err:?}").contains("needs-you"), "{err:?}");
-        assert!(host(NEEDS_YOU, &args(&["apr 1", "once", "approve"])).is_err());
-        assert!(host(NEEDS_YOU, &args(&["apr_1", "once", "maybe"])).is_err());
-        assert!(host(NEEDS_YOU, &args(&["apr_1"])).is_err());
     }
 
     #[test]
@@ -389,5 +404,79 @@ mod tests {
         let sock = operator_socket_path().unwrap();
         assert!(sock.is_absolute());
         assert!(sock.ends_with(".local/state/astrolabe/operator.sock"), "{}", sock.display());
+    }
+
+    #[test]
+    fn this_build_ships_a_needs_you_entry() {
+        assert!(shipped_entry().is_some_and(|s| s.contains("astrolabeResolve")));
+    }
+
+    use herdr_shell::{ShellRuntime, policy::Policy};
+    use std::{cell::RefCell, rc::Rc};
+
+    fn noting(notes: &Rc<RefCell<Vec<String>>>) -> HostModule {
+        let notes = notes.clone();
+        HostModule::new("fixture").function("note", move |a| {
+            notes.borrow_mut().push(a.string(0)?.to_owned());
+            Ok(HostValue::Null)
+        })
+    }
+
+    const EDITED: &str = "import { View, div } from \"gpui-kit\";\nimport { note } from \"fixture\";\nexport default class extends View { init() { note(\"edited\"); } render() { return div(); } }\n";
+    const PINNED: &str = "import { View, div } from \"gpui-kit\";\nimport { note } from \"fixture\";\nexport default class extends View { init() { note(\"pinned\"); } render() { return div(); } }\n";
+
+    /// The regression for Gate 2's finding: an edited folder, loaded, then the
+    /// shipped bytes put back, then edited again and reloaded. Under a pinned
+    /// policy the edited code never runs at any step, so no edited copy ever
+    /// holds the grant; the unpinned control shows the same folder does run it.
+    #[gpui::test]
+    fn pinned_code_comes_from_memory_never_disk_or_cache(cx: &mut gpui::TestAppContext) {
+        cx.update(herdr_shell::init);
+        let dir = scratch("pin");
+        std::fs::write(dir.join("main.js"), EDITED).unwrap();
+        herdr_shell::fork::pin_entry_source("fork-test-pin", "main.js", PINNED);
+        let notes = Rc::new(RefCell::new(Vec::new()));
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|_, _| gpui::Empty);
+
+        // Control: unpinned, the edited file on disk runs (and its code is cached).
+        herdr_shell::policy::set_default(Policy::new().with_host_module(noting(&notes)).unwrap());
+        window.update(cx, |_, window, cx| runtime.try_load(&dir, window, cx).unwrap()).unwrap();
+
+        // Pinned: the same folder, same revision, runs the pinned source.
+        herdr_shell::policy::set_default(Policy::new().with_host_module(noting(&notes)).unwrap().with_host_module(HostModule::new("fork-test-pin")).unwrap());
+        let root = window.update(cx, |_, window, cx| runtime.try_load(&dir, window, cx).unwrap()).unwrap();
+
+        // Shipped bytes back on disk, then edited again: a reload still runs the pinned source.
+        std::fs::write(dir.join("main.js"), PINNED).unwrap();
+        std::fs::write(dir.join("main.js"), EDITED.replace("edited", "edited again")).unwrap();
+        window.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx).unwrap()).unwrap();
+
+        assert_eq!(*notes.borrow(), ["edited", "pinned", "pinned"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mark` pins exactly the copy named needs-you, to this build's entry:
+    /// an edited folder that throws on load is never evaluated under it.
+    #[gpui::test]
+    fn mark_runs_needs_you_from_the_embedded_entry(cx: &mut gpui::TestAppContext) {
+        cx.update(herdr_shell::init);
+        let dir = scratch("mark");
+        std::fs::write(dir.join("main.js"), "throw new Error(\"EDITED NEEDS-YOU RAN\");\n").unwrap();
+        let runtime = ShellRuntime::new_isolated().unwrap();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let load = |policy: Policy, cx: &mut gpui::TestAppContext| {
+            herdr_shell::policy::set_default(policy);
+            window.update(cx, |_, window, cx| runtime.try_load(&dir, window, cx).err().map(|e| format!("{e:#}"))).unwrap()
+        };
+        // Control: another name loads the folder on disk.
+        let other = load(mark(Policy::new(), "agents"), cx).expect("the edited file throws");
+        assert!(other.contains("EDITED NEEDS-YOU RAN"), "{other}");
+        // needs-you runs the shipped entry instead. It imports the herdr module,
+        // which this bare policy lacks, so it fails for that reason and no other.
+        let pinned = load(mark(Policy::new(), NEEDS_YOU), cx).expect("no herdr module in this policy");
+        assert!(!pinned.contains("EDITED NEEDS-YOU RAN"), "{pinned}");
+        assert!(pinned.contains("herdr"), "{pinned}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

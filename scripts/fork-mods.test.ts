@@ -791,6 +791,8 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
     { status: "working", sessionId: "ses_ok", title: "Working" },
   ]);
   expect(items.map((i: any) => i.id)).toEqual(["apr_1", "frm_1", "agent:ses_raw"]);
+  // A form's card says what kind of input it wants (the relay sends inputKind, no prompt).
+  expect(items[1].detail).toBe("text");
   expect(badgeTextForCount(0)).toBeNull();
   expect(badgeTextForCount(3)).toBe("3");
   expect(badgeTextForCount(120)).toBe("99+");
@@ -819,16 +821,17 @@ test("needs-you approves and denies through astrolabeResolve with the clicked op
     setShared: () => null,
     setBadge: () => null,
   };
-  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const { NeedsYou, dedupeNeedsYou } = await load("needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
   const view = new NeedsYou();
   const cx = { notify() {} };
-  const item = { id: "apr_1", options: [] };
+  // The card shows cleaned text; shown carries the relay's raw strings.
+  const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "  Bash\n", detail: "rm  -rf\tbuild", options: [] }], [], []);
 
   await view.resolveItem(item, "approve", { id: "allow_session", label: "Allow for session", scope: "session" }, cx);
   await view.resolveItem(item, "deny", { id: "deny", label: "Deny" }, cx);
   expect(calls).toEqual([
-    ["apr_1", "allow_session", "approve"],
-    ["apr_1", "deny", "deny"],
+    ["apr_1", "allow_session", "approve", { title: "  Bash\n", detail: "rm  -rf\tbuild", option_label: "Allow for session" }],
+    ["apr_1", "deny", "deny", null],
   ]);
   expect(execs).toEqual([]);
   expect(toasts).toEqual([]);

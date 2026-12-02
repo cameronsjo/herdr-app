@@ -89,6 +89,8 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
       detail: item.detail ?? "",
       options: Array.isArray(item.options) ? item.options : [],
       remainingAwakeMs: typeof item.remainingAwakeMs === "number" ? item.remainingAwakeMs : 0,
+      // The text exactly as the relay wrote it; an approve sends it back so the relay can check what was shown.
+      raw: { title: item.title, detail: item.detail },
     });
   }
 
@@ -104,7 +106,7 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
       spaceId: form.spaceId ?? "default",
       kind: "form",
       title: form.title ?? "Input needed",
-      detail: form.prompt ?? "",
+      detail: form.inputKind ?? "",
       options: [],
       remainingAwakeMs: 0,
     });
@@ -149,6 +151,12 @@ function buildCtlArgs(action, id) {
 function resolveError(res) {
   if (res && res.ok === true) return null;
   return String(res?.error ?? "the Astrolabe relay refused the decision").trim();
+}
+
+// What an approve tells the relay the person saw: the raw strings, before cleanLine.
+function shownFor(item, action, option) {
+  if (action !== "approve") return null;
+  return { title: item?.raw?.title, detail: item?.raw?.detail, option_label: option?.label };
 }
 
 function buildFocusCommand(item) {
@@ -210,8 +218,9 @@ export default class NeedsYou extends View {
     this.busyId = item.id;
     cx.notify();
     try {
-      // The option id the person clicked goes as is; the relay checks it.
-      const error = resolveError(await astrolabeResolve(item.id, option?.id ?? null, action));
+      // The option id the person clicked goes as is; the relay checks it, and checks `shown`
+      // (the raw title, detail and button label) against the item it holds.
+      const error = resolveError(await astrolabeResolve(item.id, option?.id ?? null, action, shownFor(item, action, option)));
       if (error) notify({ title: "Astrolabe approval error", body: error });
     } catch (err) {
       notify({ title: "Astrolabe approval error", body: String(err) });

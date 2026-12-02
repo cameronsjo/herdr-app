@@ -323,9 +323,6 @@ pub fn kinds(names: &std::collections::BTreeSet<String>) -> (Vec<String>, usize,
     (builtin, edited, custom)
 }
 
-// FORK(astrolabe): `as_shipped` against this build's bytes, for src/fork/astrolabe.rs's needs-you gate.
-pub(crate) fn fork_as_shipped(dir: &Path, files: &[(&str, &[u8])]) -> bool { as_shipped(dir, &files.iter().map(|(p, b)| ((*p).to_owned(), fingerprint(b))).collect()) }
-
 /// Exactly as installed: every file unchanged and none added.
 fn as_shipped(dir: &Path, files: &Files) -> bool {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -1446,7 +1443,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers)) // FORK(browser)
-        .async_function("astrolabeResolve", { let name = inst.name.clone(); move |a| crate::fork::astrolabe::host(&name, a) }) // FORK(astrolabe): approvals for the shipped needs-you only (src/fork/astrolabe.rs)
+        .async_function("astrolabeResolve", { let name = inst.name.clone(); move |a| crate::fork::astrolabe::host(&name, a) }) // FORK(astrolabe): answers only the shipped needs-you (src/fork/astrolabe.rs)
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
@@ -1665,6 +1662,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
         .with_shared_storage_path(dir.join(file))
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");
+    let policy = crate::fork::astrolabe::mark(policy, &inst.name); // FORK(astrolabe): needs-you runs only its embedded main.js
     (copy, policy)
 }
 
@@ -1677,9 +1675,11 @@ pub fn handle_link(
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
+    let refused = crate::fork::astrolabe::link_refused(name); // FORK(astrolabe): no link handler runs under needs-you's grant
     let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
+        if let Some(reason) = refused { return Err(anyhow::anyhow!(reason)); } // FORK(astrolabe)
         let mut call = pin!(call);
         let mut timeout = pin!(timeout);
         poll_fn(|cx| {

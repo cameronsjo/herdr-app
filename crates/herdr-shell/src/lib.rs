@@ -67,6 +67,7 @@ pub use input_tokens::{
 };
 pub(crate) mod dependencies;
 pub mod dock;
+pub mod fork; // FORK(astrolabe): source pinning (src/fork.rs)
 mod drag_paths;
 pub use drag_paths::DraggedPaths;
 pub(crate) mod engine;
