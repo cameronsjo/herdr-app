@@ -1,12 +1,12 @@
 // FORK(astrolabe): Exception-first unified Needs-You sidebar mod.
 // Watches ~/.local/state/astrolabe/state.json via watchFolder, deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates,
-// owns the macOS Dock setBadge count exclusively, and resolves approvals via astrolabe-ctl
-// over peer-credential-verified operator.sock.
+// owns the macOS Dock setBadge count exclusively, and resolves approvals through the app's
+// astrolabeResolve host function, which serves only this mod as shipped (src/fork/astrolabe.rs).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, astrolabeResolve, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -57,12 +57,12 @@ function parseStateSnapshot(raw) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return {
-      schemaVersion: typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1,
+      version: typeof parsed.version === "number" ? parsed.version : 1,
       relayPid: typeof parsed.relayPid === "number" ? parsed.relayPid : 0,
       port: typeof parsed.port === "number" ? parsed.port : 48110,
       pendingCount: typeof parsed.pendingCount === "number" ? parsed.pendingCount : 0,
       needsYou: Array.isArray(parsed.needsYou) ? parsed.needsYou : [],
-      pendingForms: Array.isArray(parsed.pendingForms) ? parsed.pendingForms : [],
+      forms: Array.isArray(parsed.forms) ? parsed.forms : [],
       spaces: parsed.spaces && typeof parsed.spaces === "object" ? parsed.spaces : {},
     };
   } catch {
@@ -70,7 +70,7 @@ function parseStateSnapshot(raw) {
   }
 }
 
-function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
+function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   const out = [];
   const seenKeys = new Set();
 
@@ -92,7 +92,7 @@ function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
     });
   }
 
-  for (const form of pendingForms ?? []) {
+  for (const form of forms ?? []) {
     if (!form || typeof form.id !== "string") continue;
     const key = `${form.sessionId ?? ""}::form::${form.id}`;
     if (seenKeys.has(key)) continue;
@@ -140,15 +140,15 @@ function badgeTextForCount(count) {
   return count > 99 ? "99+" : String(Math.floor(count));
 }
 
-function buildCtlArgs(action, id, option) {
-  if (action === "deny") return ["deny", id];
-  if (action === "approve") {
-    const args = ["approve", id, option?.id ?? "allow"];
-    if (option?.scope) args.push("--scope", option.scope);
-    return args;
-  }
+function buildCtlArgs(action, id) {
   if (action === "pane-url") return ["pane-url", "session", id];
   return ["status"];
+}
+
+// The relay's answer, or a rejection, as the text an error toast shows; null when it succeeded.
+function resolveError(res) {
+  if (res && res.ok === true) return null;
+  return String(res?.error ?? "the Astrolabe relay refused the decision").trim();
 }
 
 function buildFocusCommand(item) {
@@ -196,9 +196,9 @@ export default class NeedsYou extends View {
     } catch {
       this.snapshot = null;
     }
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.pendingForms, agents());
+    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
     const merged = {
-      ...(this.snapshot ?? { schemaVersion: 1, relayPid: 0, port: 48110, spaces: {} }),
+      ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
       pendingCount: items.length,
     };
     setShared("astrolabe.state", merged);
@@ -210,13 +210,9 @@ export default class NeedsYou extends View {
     this.busyId = item.id;
     cx.notify();
     try {
-      const res = await exec("astrolabe-ctl", buildCtlArgs(action, item.id, option));
-      if (res.code !== 0) {
-        notify({
-          title: "Astrolabe approval error",
-          body: (res.stderr || res.stdout || "astrolabe-ctl failed").trim(),
-        });
-      }
+      // The option id the person clicked goes as is; the relay checks it.
+      const error = resolveError(await astrolabeResolve(item.id, option?.id ?? null, action));
+      if (error) notify({ title: "Astrolabe approval error", body: error });
     } catch (err) {
       notify({ title: "Astrolabe approval error", body: String(err) });
     } finally {
@@ -411,7 +407,7 @@ export default class NeedsYou extends View {
   render(_props, cx) {
     const t = theme();
     const collapsed = narrow();
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.pendingForms, agents());
+    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
 
     if (collapsed) {
       return v_flex()

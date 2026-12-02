@@ -1557,6 +1557,7 @@ All of it is in `herdr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
+- `astrolabeResolve(id, optionId, decision)` works only for the shipped, unedited `needs-you` mod; any other caller is refused. <!-- FORK(astrolabe) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this

@@ -766,7 +766,7 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(parseStateSnapshot("{bad")).toBeNull();
   const snap = parseStateSnapshot(
     JSON.stringify({
-      schemaVersion: 1,
+      version: 1,
       relayPid: 42,
       port: 48110,
       pendingCount: 2,
@@ -774,12 +774,15 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
         { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Allow api.example.com", options: [{ id: "allow", label: "Allow" }] },
         { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Duplicate ignored", options: [] },
       ],
-      pendingForms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", prompt: "Proceed?" }],
+      // The relay's StateSnapshot field names (astrolabe-protocol): `forms`, `version`.
+      forms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", inputKind: "text" }],
     }),
   );
   expect(snap.relayPid).toBe(42);
+  expect(snap.version).toBe(1);
+  expect(snap.forms.map((f: any) => f.id)).toEqual(["frm_1"]);
 
-  const items = dedupeNeedsYou(snap.needsYou, snap.pendingForms, [
+  const items = dedupeNeedsYou(snap.needsYou, snap.forms, [
     // Already represented by relay approval on ses_1 -> must not double-count.
     { status: "blocked", sessionId: "ses_1", title: "Pi", reason: "waiting" },
     // Independent blocked terminal agent -> included.
@@ -792,15 +795,51 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(badgeTextForCount(3)).toBe("3");
   expect(badgeTextForCount(120)).toBe("99+");
 
-  expect(buildCtlArgs("approve", "apr_1", { id: "allow_session", scope: "session" })).toEqual([
-    "approve",
-    "apr_1",
-    "allow_session",
-    "--scope",
-    "session",
-  ]);
-  expect(buildCtlArgs("deny", "apr_1")).toEqual(["deny", "apr_1"]);
   expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
+});
+
+test("needs-you approves and denies through astrolabeResolve with the clicked option, never astrolabe-ctl", async () => {
+  const calls: unknown[][] = [];
+  const toasts: any[] = [];
+  const execs: unknown[][] = [];
+  let answer: any = { ok: true, data: { resolved: true } };
+  const env = {
+    astrolabeResolve: async (...args: unknown[]) => {
+      calls.push(args);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    exec: async (...args: unknown[]) => {
+      execs.push(args);
+      return { code: 0, stdout: "", stderr: "" };
+    },
+    notify: (t: any) => toasts.push(t),
+    readTextFile: async () => null,
+    agents: () => [],
+    setShared: () => null,
+    setBadge: () => null,
+  };
+  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const view = new NeedsYou();
+  const cx = { notify() {} };
+  const item = { id: "apr_1", options: [] };
+
+  await view.resolveItem(item, "approve", { id: "allow_session", label: "Allow for session", scope: "session" }, cx);
+  await view.resolveItem(item, "deny", { id: "deny", label: "Deny" }, cx);
+  expect(calls).toEqual([
+    ["apr_1", "allow_session", "approve"],
+    ["apr_1", "deny", "deny"],
+  ]);
+  expect(execs).toEqual([]);
+  expect(toasts).toEqual([]);
+
+  // A refusal from the relay, or a rejection from the gate, shows the reason; the item stays.
+  answer = { ok: false, error: "unknown approval apr_1" };
+  await view.resolveItem(item, "approve", { id: "once" }, cx);
+  answer = new Error("astrolabeResolve is only for the shipped needs-you mod");
+  await view.resolveItem(item, "approve", { id: "once" }, cx);
+  expect(toasts.map((t) => t.body)).toEqual(["unknown approval apr_1", "Error: astrolabeResolve is only for the shipped needs-you mod"]);
+  expect(view.busyId).toBeNull();
 });
 
 test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {

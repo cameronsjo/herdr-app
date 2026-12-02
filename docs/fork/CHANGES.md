@@ -251,6 +251,15 @@ Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pa
 
 `defaults/layouts/astrolabe.json` (cameronsjo/herdr-app#91) is a fork-only layout, registered in `src/window.rs`'s `LAYOUTS` (marked `FORK(astrolabe)`), with the `needs-you`, `astrolabe-status` and `astrolabe-channel` mods. Its sidebar keeps the `agents` list as the main list. `needs-you` (relay approvals, forms and blocked agents) sits under it at half the agents list's weight, with a 180 px floor so an approval card's buttons stay visible even when they wrap to a second row, so an empty queue no longer takes the agents list's place.
 
+## Astrolabe approvals
+
+Added 2026-12-02 (Linear CAM-1902). The `needs-you` mod's Approve and Deny buttons call the host function `astrolabeResolve(id, optionId, decision)` instead of exec'ing `astrolabe-ctl`. Every mod can exec any program, and the program's parent is the app either way, so the relay could not tell needs-you from a mod an agent wrote. The relay accepts Approve and Deny only from the app's own executable, and the app sends them only for the shipped needs-you. All of it is in `src/fork/astrolabe.rs`.
+
+- The gate runs on every call, since mods hot-reload: the calling copy is named exactly `needs-you`, and `mods/needs-you` holds exactly this build's `DEFAULT_MODS` files, compared byte for byte (`as_shipped` covers the file set; its FNV-1a fingerprint alone is not collision-resistant). A failed gate rejects with the reason, logs it, and never opens the socket.
+- The request is the line `astrolabe-ctl` writes (`{"op":"approve","id":…,"option_id":…}` or `{"op":"deny","id":…}`), to `<home>/.local/state/astrolabe/operator.sock`. The home comes from the password database (`getpwuid_r`), never `$HOME` or `ASTROLABE_STATE_DIR`. Ids are 1 to 128 characters of `A-Z a-z 0-9 _ - : .`; connect, write and read each time out after 2 s, on a thread off the UI thread.
+- `parseStateSnapshot` reads the relay's `StateSnapshot` names, `forms` and `version`. It read `pendingForms` and `schemaVersion`, which nothing writes, so forms never showed.
+- Seams: `src/mods.rs`, the `astrolabeResolve` registration beside `browsers` and the `fork_as_shipped` wrapper above `as_shipped`; `src/fork/mod.rs` `mod astrolabe`; `defaults/herdr.d.ts` the declaration (the host registry requires every registered function to be declared), with `api/herdr.d.ts` regenerated from it; `defaults/AGENTS.md` one line; the test stand-ins in `src/mods/render_tests.rs` and `tests/kitchen_sink.rs`, and the call in `tests/fixtures/kitchen-sink/main.js` (the API coverage guard requires every declared function exercised). All marked `FORK(astrolabe)`.
+
 ## Ported from the TUI fork
 
 Features carried over from `cameronsjo/herdr` (archived). One entry per feature when it lands, naming the original ledger section and whether it shipped as a mod or Rust.

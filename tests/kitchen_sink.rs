@@ -373,6 +373,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPickImages", json!([])),
         ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
+        ("astrolabeResolve", json!({ "ok": true })), // FORK(astrolabe): the shipped needs-you's approvals
     ];
     for (name, reply) in async_replies {
         let state = state.clone();

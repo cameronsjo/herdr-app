@@ -323,6 +323,9 @@ pub fn kinds(names: &std::collections::BTreeSet<String>) -> (Vec<String>, usize,
     (builtin, edited, custom)
 }
 
+// FORK(astrolabe): `as_shipped` against this build's bytes, for src/fork/astrolabe.rs's needs-you gate.
+pub(crate) fn fork_as_shipped(dir: &Path, files: &[(&str, &[u8])]) -> bool { as_shipped(dir, &files.iter().map(|(p, b)| ((*p).to_owned(), fingerprint(b))).collect()) }
+
 /// Exactly as installed: every file unchanged and none added.
 fn as_shipped(dir: &Path, files: &Files) -> bool {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -1443,6 +1446,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("browsers", reader(reads.clone(), "browsers", |s| &s.browsers)) // FORK(browser)
+        .async_function("astrolabeResolve", { let name = inst.name.clone(); move |a| crate::fork::astrolabe::host(&name, a) }) // FORK(astrolabe): approvals for the shipped needs-you only (src/fork/astrolabe.rs)
         .function("setAgentOrder", |a| {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)

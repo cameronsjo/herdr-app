@@ -3,6 +3,7 @@
 //! seams only (`CLAUDE.md` § Merge-friendly by construction).
 
 pub mod approval;
+pub mod astrolabe;
 pub mod attention;
 pub mod spaces;
 pub mod untrusted;
