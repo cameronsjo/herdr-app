@@ -72,7 +72,7 @@ pub struct Choice {
 }
 
 /// One relay approval, every string exactly as `state.json` has it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
     pub id: String,
     pub session_id: String,
@@ -305,9 +305,11 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     Err(answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned())
 }
 
+/// What the card shows that an Approve vouches for. The time left is left out:
+/// the relay rewrites it as it counts down, and that must not undo the reading.
 fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    card.hash(&mut h);
+    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options).hash(&mut h);
     h.finish()
 }
 
@@ -504,7 +506,7 @@ fn detail_box(card: &Rc<Card>) -> impl IntoElement {
         )
 }
 
-fn button(card: &Rc<Card>, print: u64, index: usize, button: Button, enabled: bool) -> impl IntoElement {
+fn button(card: &Rc<Card>, index: usize, button: Button, enabled: bool) -> impl IntoElement {
     let deny = button.action == Action::Deny;
     let clicked = card.clone();
     let action = button.action.clone();
@@ -521,12 +523,11 @@ fn button(card: &Rc<Card>, print: u64, index: usize, button: Button, enabled: bo
         .when(!deny, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
         .when(enabled, |b| b.cursor_pointer())
         .when(!enabled, |b| b.opacity(0.45))
-        .on_click(move |_, window, cx| click(&clicked, print, &action, window, cx))
+        .on_click(move |_, window, cx| click(&clicked, &action, window, cx))
         .child(SharedString::from(visible(&button.label, false)))
 }
 
 fn render(card: Card) -> AnyElement {
-    let print = fingerprint(&card);
     let (complete, busy, status) = with_card(&card, |s| (s.coverage.complete(), s.busy, s.outcome.clone()));
     let card = Rc::new(card);
     let lines = card.detail.split('\n').count();
@@ -538,7 +539,7 @@ fn render(card: Card) -> AnyElement {
         .gap(px(6.))
         .children(buttons(&card).into_iter().enumerate().map(|(i, b)| {
             let enabled = allowed(&b.action, complete, busy).is_ok();
-            button(&card, print, i, b, enabled)
+            button(&card, i, b, enabled)
         }));
     frame()
         .child(header(&card))
@@ -578,11 +579,9 @@ fn painted(card: &Card, bounds: Bounds<Pixels>, window: &mut Window) {
 
 /// A native click on one of the card's buttons. The only caller of
 /// [`request`] outside tests.
-fn click(card: &Card, print: u64, action: &Action, window: &mut Window, cx: &mut App) {
-    // The card on screen must still be the one this button was drawn for.
-    if fingerprint(card) != print {
-        return;
-    }
+fn click(card: &Card, action: &Action, window: &mut Window, cx: &mut App) {
+    // State is keyed by the drawn card's content: if the item changed under
+    // this id since the frame was drawn, this resets it and an Approve is refused.
     let sending = with_card(card, |s| {
         let line = allowed(action, s.coverage.complete(), s.busy).map_err(str::to_owned).and_then(|()| request(card, action));
         match &line {
@@ -715,6 +714,19 @@ mod tests {
         assert!(short.observe(40.0, 0.0, 40.0));
         // Busy refuses everything.
         assert!(allowed(&Action::Deny, true, true).is_err());
+    }
+
+    /// The relay rewrites the time left as it counts down; the reading stands.
+    /// A changed detail under the same id starts over.
+    #[test]
+    fn a_countdown_keeps_the_reading_and_a_new_detail_resets_it() {
+        let card = found(&state(serde_json::json!([item("x")])), "apr_1");
+        with_card(&card, |s| s.coverage.observe(40.0, 0.0, 40.0));
+        let mut later = card.clone();
+        later.remaining_awake_ms = Some(30_000);
+        assert!(with_card(&later, |s| s.coverage.complete()));
+        later.detail = "y".into();
+        assert!(!with_card(&later, |s| s.coverage.complete()));
     }
 
     #[test]
