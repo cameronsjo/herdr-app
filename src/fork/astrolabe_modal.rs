@@ -1,0 +1,775 @@
+//! FORK(astrolabe): the approval review modal, the only place an Astrolabe
+//! Approve exists (Linear CAM-1902).
+//!
+//! The summary card's Review button opens it with the card it drew; mod
+//! JavaScript passes only the approval id to that card, and opening is
+//! harmless. The window root draws the modal (one `FORK(astrolabe)` line in
+//! `src/window.rs`), so no element a mod built is its ancestor: no mod
+//! opacity, transform, style or child reaches it. It paints with
+//! `deferred(..).with_priority(MODAL_PRIORITY)`, above every layer a mod can
+//! open (popups, toasts, tooltips, dialogs), and its full-window backdrop
+//! occludes the mouse, so nothing under it takes a click. It also reports the
+//! whole window as covered, so browser pages (native views above GPUI) hide.
+//!
+//! Approve sends only when all of these hold at the click:
+//! - Every row of the detail was inside the visible area while this modal
+//!   instance was open ([`Coverage`], reset each time it opens; rows count from
+//!   the third paint, after browser pages have hidden).
+//! - The option's `shown` strings fit the relay's limit ([`card::approve_blocked`]).
+//! - The click was a mouse click: no key reaches Approve (its buttons take no
+//!   focus, and a keyboard click event is refused).
+//! - The mouse-down was the trackpad's or mouse's, and this exact one: the
+//!   monitor's record of it matches its window and position, and is read once
+//!   ([`hardware`]).
+//! - The button had been enabled at the same position for 500 ms before the
+//!   mouse-down ([`Arm`]), and moves from the trackpad or mouse had held the
+//!   pointer on it for 500 ms ([`Aim`]): a layout shift, a warped pointer or
+//!   posted moves are refused.
+//! - At the mouse-down, no other process's window covered the panel and no
+//!   active mouse event tap was held by anything outside macOS's own programs
+//!   ([`hardware::TAP_OWNERS`]). This is detection only: a tap that turns
+//!   itself off before the list is read is not seen.
+//!
+//! What this stops and what it can't: `docs/fork/CHANGES.md` § Astrolabe
+//! approvals, Limits. In short, it stops a mod or an agent approving through
+//! Herdr, posted and keyboard input on Approve, and misdirected clicks. It
+//! can't stop a hostile process running as the operator from deceiving the
+//! operator at the OS level, an event tap among its tools.
+//!
+//! Escape, a click on the backdrop and Close shut it; closing never approves.
+//! One modal is open at a time.
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Window, WindowId,
+    canvas, deferred, div, prelude::*, px,
+};
+
+use super::astrolabe_card::{self as card, Action, Card, Coverage, Lookup};
+use super::hardware::{self, Source};
+
+/// The modal's paint priority: the largest there is. Mods reach popups at
+/// `POPUP_PRIORITY` (100), toasts one above, tooltips at 200 and dialogs at
+/// `10 + layer`; none of them is this.
+pub const MODAL_PRIORITY: usize = usize::MAX;
+
+/// How long Approve must sit enabled and still before a press counts.
+pub const ARM_DELAY: Duration = Duration::from_millis(500);
+
+/// Paints before the detail's rows count: a page cover takes effect a frame late.
+const SETTLE_PAINTS: u32 = 2;
+
+/// Tallest the detail box grows before it scrolls.
+const DETAIL_MAX_HEIGHT: f32 = 360.0;
+
+/// Whether one Approve button has sat enabled at one position, and since when.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arm {
+    at: Option<(Bounds<Pixels>, Instant)>,
+}
+
+impl Arm {
+    /// The button was painted at `bounds`, `enabled` or not, at `now`. Disabled
+    /// or moved starts the wait over.
+    pub fn observe(&mut self, enabled: bool, bounds: Bounds<Pixels>, now: Instant) {
+        if !enabled {
+            self.at = None;
+        } else if self.at.is_none_or(|(b, _)| b != bounds) {
+            self.at = Some((bounds, now));
+        }
+    }
+
+    /// Enabled and still for the whole delay.
+    pub fn armed(&self, now: Instant) -> bool {
+        self.at.is_some_and(|(_, since)| now.saturating_duration_since(since) >= ARM_DELAY)
+    }
+
+    /// Whether a press that began at `pressed` may approve: the button was
+    /// already enabled and still, where it is now, for the delay by then.
+    pub fn check(&self, pressed: Instant) -> Result<(), &'static str> {
+        match self.at {
+            None => Err("Approve is not enabled"),
+            Some((_, since)) if pressed >= since + ARM_DELAY => Ok(()),
+            Some(_) => Err("Approve was pressed before it had been still for half a second; press it again"),
+        }
+    }
+}
+
+/// Whether the pointer was brought onto one Approve button by the trackpad or
+/// mouse, and since when. A pointer warped there (no move event), moved there
+/// by posted events, or a button that moved under a still pointer has no aim.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Aim {
+    since: Option<Instant>,
+}
+
+impl Aim {
+    /// A mouse-move event put the pointer inside the button, or not, at `now`;
+    /// `hardware`: the move was the trackpad's or mouse's. Any other move resets.
+    pub fn moved(&mut self, inside: bool, hardware: bool, now: Instant) {
+        if !inside || !hardware {
+            self.since = None;
+        } else if self.since.is_none() {
+            self.since = Some(now);
+        }
+    }
+
+    /// Whether moves had held the pointer on the button for the delay before `pressed`.
+    pub fn check(&self, pressed: Instant) -> Result<(), &'static str> {
+        match self.since {
+            Some(since) if pressed >= since + ARM_DELAY => Ok(()),
+            Some(_) => Err("Approve was pressed before the pointer had rested on it for half a second; press it again"),
+            None => Err("the pointer reached Approve without moving there; move onto it and press again"),
+        }
+    }
+}
+
+/// A left mouse-down on an Approve button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Press {
+    pub at: Instant,
+    pub source: Source,
+    /// The screen at the press: Err names what covered the modal or could rewrite the click.
+    pub screen: Result<(), String>,
+}
+
+/// One open modal: everything Approve depends on belongs to this instance.
+pub struct Modal {
+    window: Option<WindowId>,
+    card: Rc<Card>,
+    print: u64,
+    coverage: Coverage,
+    paints: u32,
+    /// Per option index.
+    arms: Vec<Arm>,
+    aims: Vec<Aim>,
+    /// Where each Approve button was last painted (window points).
+    buttons: Vec<Option<Bounds<Pixels>>>,
+    presses: Vec<Option<Press>>,
+    /// Where the panel was last painted.
+    panel: Option<Bounds<Pixels>>,
+    focus: Option<FocusHandle>,
+    busy: bool,
+    status: Option<Result<String, String>>,
+}
+
+impl Modal {
+    pub fn new(card: Card, window: Option<WindowId>, focus: Option<FocusHandle>) -> Self {
+        let n = card.options.len();
+        Self {
+            window,
+            print: card::fingerprint(&card),
+            card: Rc::new(card),
+            coverage: Coverage::default(),
+            paints: 0,
+            arms: vec![Arm::default(); n],
+            aims: vec![Aim::default(); n],
+            buttons: vec![None; n],
+            presses: vec![None; n],
+            panel: None,
+            focus,
+            busy: false,
+            status: None,
+        }
+    }
+
+    /// Rows `top..bottom` of the detail were inside the visible area. Before
+    /// the modal has settled they don't count. True when that completed it.
+    pub fn observe_detail(&mut self, height: f32, top: f32, bottom: f32) -> bool {
+        self.paints > SETTLE_PAINTS && self.coverage.observe(height, top, bottom)
+    }
+
+    pub fn read_all(&self) -> bool {
+        self.coverage.complete()
+    }
+
+    /// Whether the Approve for option `index` is drawn enabled.
+    pub fn approve_enabled(&self, index: usize) -> bool {
+        !self.busy && self.coverage.complete() && card::approve_blocked(&self.card, index).is_none()
+    }
+
+    /// A mouse-move event at `position` (`hardware`: from the trackpad or
+    /// mouse): which Approve button the pointer is on.
+    pub fn pointer_moved(&mut self, position: Point<Pixels>, hardware: bool, now: Instant) {
+        for (aim, bounds) in self.aims.iter_mut().zip(&self.buttons) {
+            aim.moved(bounds.is_some_and(|b| b.contains(&position)), hardware, now);
+        }
+    }
+
+    /// Whether `click` on the Approve for option `index` may send. The press
+    /// is used up either way.
+    pub fn may_approve(&mut self, index: usize, click: &ClickEvent) -> Result<(), String> {
+        let press = self.presses.get_mut(index).and_then(Option::take);
+        if !matches!(click, ClickEvent::Mouse(_)) {
+            return Err("Approve takes a click with the trackpad or mouse, never a key".into());
+        }
+        if self.busy {
+            return Err("a decision for this approval is already being sent".into());
+        }
+        if let Some(reason) = card::approve_blocked(&self.card, index) {
+            return Err(reason);
+        }
+        if !self.coverage.complete() {
+            return Err("read the whole detail first: scroll it to the end".into());
+        }
+        let press = press.ok_or("Approve was not pressed")?;
+        hardware::allowed(press.source)?;
+        press.screen?;
+        self.arms.get(index).ok_or("that option is no longer listed")?.check(press.at)?;
+        self.aims.get(index).ok_or("that option is no longer listed")?.check(press.at).map_err(str::to_owned)
+    }
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<Modal>> = const { RefCell::new(None) };
+    /// The left mouse-down being dispatched in the modal's window: where, and
+    /// whose (judged in the capture phase, before any button sees it).
+    static DISPATCH: std::cell::Cell<Option<(Point<Pixels>, Source)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opens `modal` unless one is already open in its window (one at a time; one
+/// open in another window is replaced). False when it did not open.
+pub fn begin(modal: Modal) -> bool {
+    OPEN.with_borrow_mut(|open| {
+        if open.as_ref().is_some_and(|m| m.window == modal.window) {
+            return false;
+        }
+        *open = Some(modal);
+        true
+    })
+}
+
+/// Shuts the modal. Never approves.
+pub fn close() {
+    OPEN.with_borrow_mut(|open| *open = None);
+}
+
+/// Runs `f` on the open modal.
+pub fn with_open<R>(f: impl FnOnce(&mut Modal) -> R) -> Option<R> {
+    OPEN.with_borrow_mut(|open| open.as_mut().map(f))
+}
+
+/// The summary card's Review: opens the modal on `card` in this window.
+pub fn open(card: Card, window: &mut Window, cx: &mut App) {
+    hardware::install();
+    hardware::forget();
+    DISPATCH.take();
+    let focus = cx.focus_handle();
+    if begin(Modal::new(card, Some(window.window_handle().window_id()), Some(focus.clone()))) {
+        window.focus(&focus, cx);
+    }
+    window.refresh();
+}
+
+/// What the window root draws: the open modal, if it belongs to this window
+/// and its item is still the one it opened on. `cover` hides browser pages
+/// under it (none in a build without them).
+pub fn layer(cover: Option<AnyElement>, window: &mut Window) -> Option<AnyElement> {
+    let here = window.window_handle().window_id();
+    let (shown, print, busy) = with_open(|m| (m.window.is_none_or(|w| w == here)).then(|| (m.card.clone(), m.print, m.busy))).flatten()?;
+    if !busy && !matches!(card::current(&shown.id), Lookup::Found(now) if card::fingerprint(&now) == print) {
+        // The item changed or went: what was read is no longer what Approve would answer.
+        close();
+        return None;
+    }
+    Some(deferred(backdrop(cover, &shown)).with_priority(MODAL_PRIORITY).into_any_element())
+}
+
+fn backdrop(cover: Option<AnyElement>, shown: &Rc<Card>) -> impl IntoElement {
+    div()
+        .id("astrolabe-approval-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(gpui::black().opacity(0.55))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            close();
+            window.refresh();
+        })
+        .children(cover)
+        .child(panel(shown))
+}
+
+fn panel(shown: &Rc<Card>) -> impl IntoElement {
+    let (focus, busy, read_all, status, enabled) = with_open(|m| {
+        let enabled: Vec<bool> = (0..m.card.options.len()).map(|i| m.approve_enabled(i)).collect();
+        (m.focus.clone(), m.busy, m.read_all(), m.status.clone(), enabled)
+    })
+    .unwrap_or_default();
+    let now = Instant::now();
+    let armed: Vec<bool> = with_open(|m| m.arms.iter().map(|a| a.armed(now)).collect()).unwrap_or_default();
+    let blocked = (0..shown.options.len()).find_map(|i| card::approve_blocked(shown, i));
+    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(card::buttons(shown).into_iter().enumerate().map(|(n, b)| {
+        let label = card::visible(&b.label, false);
+        let id = format!("astrolabe-modal-{}-button-{n}", shown.id);
+        match b.action {
+            Action::Approve(i) => approve_button(id, label, i, enabled.get(i).copied().unwrap_or(false), armed.get(i).copied().unwrap_or(false)).into_any_element(),
+            Action::Deny => {
+                let denied = shown.clone();
+                card::button(id, label, false, !busy)
+                    .on_click(move |_, window, cx| {
+                        close();
+                        card::deny(&denied, window, cx);
+                    })
+                    .into_any_element()
+            }
+        }
+    }));
+    let close_button = card::button(format!("astrolabe-modal-{}-close", shown.id), "Close".into(), false, true).on_click(|_, window, _| {
+        close();
+        window.refresh();
+    });
+    card::frame()
+        .id("astrolabe-approval-panel")
+        .when_some(focus, |el, focus| el.track_focus(&focus))
+        .key_context("AstrolabeApproval")
+        .on_key_down(|ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                close();
+                window.refresh();
+            }
+            cx.stop_propagation();
+        })
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .w(px(640.))
+        .max_w(gpui::relative(0.92))
+        .relative()
+        .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
+        .child(card::header(shown, false))
+        .child(card::title(shown))
+        .child(card::small(card::size_line(shown)))
+        .child(detail_box(shown))
+        .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
+        .when(!read_all, |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
+        .child(div().flex().flex_row().items_center().gap(px(6.)).child(row).child(close_button))
+        .children(card::status_line(status))
+}
+
+/// The panel was painted at `bounds`: count the paint (asking for frames
+/// until the modal has settled), and listen to this frame's mouse events.
+fn panel_painted(bounds: Bounds<Pixels>, window: &mut Window) {
+    let settling = with_open(|m| {
+        m.panel = Some(bounds);
+        m.paints = m.paints.saturating_add(1);
+        m.paints <= SETTLE_PAINTS
+    })
+    .unwrap_or(false);
+    if settling {
+        window.on_next_frame(|window, _| window.refresh());
+    }
+    // Every left mouse-down GPUI dispatches in this window, before any button
+    // sees it: judged against the monitor's record of that exact event, which
+    // is cleared, so a later mouse-down GPUI makes itself can't borrow it.
+    window.on_mouse_event(|ev: &MouseDownEvent, phase, window, _| {
+        if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+            DISPATCH.set(Some((ev.position, hardware::judge_dispatch(ev.position, window))));
+        }
+    });
+    // Pointer movement, judged against the monitor's record of that exact
+    // move: only the trackpad's or mouse's builds Approve's aim.
+    window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, _| {
+        if phase == DispatchPhase::Bubble {
+            let hardware = hardware::judge_move(ev.position, window) == Source::Hardware;
+            with_open(|m| m.pointer_moved(ev.position, hardware, Instant::now()));
+        }
+    });
+}
+
+/// The most of a detail the modal lays out; past it the text is cut and says so.
+/// Approve is unavailable long before this (4096 bytes).
+pub const DETAIL_SHOWN_MAX: usize = 64 << 10;
+
+/// The detail as drawn, at most [`DETAIL_SHOWN_MAX`] bytes of it, and the
+/// note that says it was cut.
+pub fn detail_text(detail: &str) -> (String, Option<String>) {
+    if detail.is_empty() {
+        return ("(empty)".to_owned(), None);
+    }
+    if detail.len() <= DETAIL_SHOWN_MAX {
+        return (card::visible(detail, true), None);
+    }
+    let cut = (0..=DETAIL_SHOWN_MAX).rev().find(|i| detail.is_char_boundary(*i)).unwrap_or(0);
+    (card::visible(&detail[..cut], true), Some(format!("Cut: showing the first {cut} of {} bytes. Approve is unavailable for this item.", detail.len())))
+}
+
+fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
+    let (text, cut) = detail_text(&shown.detail);
+    div()
+        .id("astrolabe-approval-detail")
+        .w_full()
+        .max_h(px(DETAIL_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .rounded(px(5.))
+        .bg(crate::settings::color("raised"))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .px(px(6.))
+                .py(px(4.))
+                .font_family(SharedString::from(crate::settings::terminal_font()))
+                .text_size(px(11.5))
+                .text_color(crate::settings::color("foreground"))
+                .child(SharedString::from(text))
+                .when_some(cut, |el, cut| el.child(div().pt(px(6.)).text_color(crate::settings::color("blocked")).child(SharedString::from(cut))))
+                .child(canvas(|_, _, _| {}, |bounds, (), window, _| detail_painted(bounds, window)).absolute().top_0().left_0().size_full()),
+        )
+}
+
+/// The detail's text was painted at `bounds`: count the rows inside the
+/// visible area, and redraw once when that completes the reading.
+fn detail_painted(bounds: Bounds<Pixels>, window: &mut Window) {
+    let Some((top, bottom)) = card::visible_rows(bounds, window.content_mask().bounds) else {
+        return;
+    };
+    if with_open(|m| m.observe_detail(f32::from(bounds.size.height), top, bottom)).unwrap_or(false) {
+        window.on_next_frame(|window, _| window.refresh());
+    }
+}
+
+fn approve_button(id: String, label: String, index: usize, enabled: bool, armed: bool) -> impl IntoElement {
+    card::button(id, label, true, enabled && armed)
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, _| {
+            let at = Instant::now();
+            // This dispatch's judgement, taken once; a press with none (or another spot's) is Unknown.
+            let source = DISPATCH.take().filter(|(p, _)| *p == ev.position).map_or(Source::Unknown, |(_, s)| s);
+            let panel = with_open(|m| m.panel).flatten();
+            let screen = hardware::screen_check(window, panel);
+            with_open(|m| {
+                if let Some(slot) = m.presses.get_mut(index) {
+                    *slot = Some(Press { at, source, screen });
+                }
+            });
+        })
+        .on_click(move |click, window, cx| approve_click(index, click, window, cx))
+        .child(canvas(|_, _, _| {}, move |bounds, (), window, _| button_painted(index, bounds, window)).absolute().top_0().left_0().size_full())
+}
+
+/// An Approve button was painted at `bounds`: note where, and redraw until it arms.
+fn button_painted(index: usize, bounds: Bounds<Pixels>, window: &mut Window) {
+    let now = Instant::now();
+    let waiting = with_open(|m| {
+        if let Some(slot) = m.buttons.get_mut(index) {
+            *slot = Some(bounds);
+        }
+        let enabled = m.approve_enabled(index);
+        m.arms.get_mut(index).is_some_and(|arm| {
+            arm.observe(enabled, bounds, now);
+            enabled && !arm.armed(now)
+        })
+    })
+    .unwrap_or(false);
+    if waiting {
+        window.on_next_frame(|window, _| window.refresh());
+    }
+}
+
+fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut App) {
+    let sending = with_open(|m| {
+        let line = m.may_approve(index, click).and_then(|()| card::request(&m.card, &Action::Approve(index)));
+        match &line {
+            Ok(_) => {
+                m.busy = true;
+                m.status = None;
+            }
+            Err(e) => m.status = Some(Err(e.clone())),
+        }
+        line.map(|line| (line, m.card.id.clone()))
+    });
+    window.refresh();
+    let Some(Ok((line, id))) = sending else {
+        if let Some(Err(e)) = sending {
+            tracing::warn!("astrolabe: an Approve click was refused: {e}");
+        }
+        return;
+    };
+    card::approve_sent(&id);
+    let answered = id.clone();
+    card::send(line, id, window, cx, move |result| {
+        card::approve_answered(&answered, result.clone());
+        OPEN.with_borrow_mut(|open| {
+            if open.as_ref().is_some_and(|m| m.card.id == answered) {
+                if result.is_ok() {
+                    *open = None;
+                } else if let Some(m) = open.as_mut() {
+                    m.busy = false;
+                    m.status = Some(result);
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fork::astrolabe_card::tests::{found, item, shown_of, state};
+    use gpui::{KeyboardButton, KeyboardClickEvent, MouseClickEvent, point, size};
+
+    fn card() -> Card {
+        found(&state(serde_json::json!([item("rm -rf build")])), "apr_1")
+    }
+
+    fn bounds(x: f32, y: f32) -> Bounds<Pixels> {
+        Bounds { origin: point(px(x), px(y)), size: size(px(80.), px(24.)) }
+    }
+
+    /// A modal where everything but the click itself holds: read, armed, pressed on hardware.
+    fn ready(t0: Instant) -> Modal {
+        let mut m = Modal::new(card(), None, None);
+        m.paints = SETTLE_PAINTS + 1;
+        assert!(m.observe_detail(40.0, 0.0, 40.0));
+        let enabled = m.approve_enabled(0);
+        m.arms[0].observe(enabled, bounds(0.0, 0.0), t0);
+        m.buttons[0] = Some(bounds(0.0, 0.0));
+        m.pointer_moved(point(px(10.), px(10.)), true, t0);
+        m.presses[0] = Some(hardware_press(t0 + ARM_DELAY));
+        m
+    }
+
+    fn hardware_press(at: Instant) -> Press {
+        Press { at, source: Source::Hardware, screen: Ok(()) }
+    }
+
+    fn mouse() -> ClickEvent {
+        ClickEvent::Mouse(MouseClickEvent::default())
+    }
+
+    // Above popups, toasts (one above popups) and tooltips (200), at compile time.
+    const _: () = assert!(MODAL_PRIORITY == usize::MAX && MODAL_PRIORITY > gpui_base::POPUP_PRIORITY + 1 && MODAL_PRIORITY > 200);
+
+    #[test]
+    fn the_modal_paints_above_every_layer_a_mod_reaches() {
+        // The private priorities, read from their sources: toasts, tooltips, dialogs.
+        let root = include_str!("../../crates/herdr-shell/src/root.rs");
+        assert!(root.contains("const TOAST_PRIORITY: usize = POPUP_PRIORITY + 1;"), "toast priority changed: recheck MODAL_PRIORITY");
+        let tooltip = include_str!("../../vendor/gpui-kit/crates/base/src/tooltip.rs");
+        assert!(tooltip.contains("const TOOLTIP_PRIORITY: usize = 200;"), "tooltip priority changed: recheck MODAL_PRIORITY");
+        let dialog = include_str!("../../vendor/gpui-kit/crates/base/src/dialog.rs");
+        assert!(dialog.contains(".with_priority(10 + self.layer)"), "dialog priority changed: recheck MODAL_PRIORITY");
+        let popup = include_str!("../../vendor/gpui-kit/crates/base/src/popup.rs");
+        for (name, src) in [("root.rs", root), ("tooltip.rs", tooltip), ("dialog.rs", dialog), ("popup.rs", popup)] {
+            for call in src.split(".with_priority(").skip(1) {
+                assert!(!call.starts_with("usize::MAX"), "{name} paints at usize::MAX too");
+            }
+        }
+    }
+
+    /// Coverage belongs to one open modal: reopening starts over, and two instances share nothing.
+    #[test]
+    fn coverage_resets_each_open_and_is_not_shared() {
+        close();
+        assert!(begin(Modal::new(card(), None, None)));
+        assert!(!begin(Modal::new(card(), None, None)), "one modal at a time");
+        with_open(|m| {
+            m.paints = SETTLE_PAINTS + 1;
+            assert!(m.observe_detail(40.0, 0.0, 40.0));
+        });
+        assert_eq!(with_open(|m| m.read_all()), Some(true));
+        close();
+        assert!(begin(Modal::new(card(), None, None)));
+        assert_eq!(with_open(|m| m.read_all()), Some(false), "a new open starts unread");
+        close();
+        let mut a = Modal::new(card(), None, None);
+        let b = Modal::new(card(), None, None);
+        a.paints = SETTLE_PAINTS + 1;
+        a.observe_detail(40.0, 0.0, 40.0);
+        assert!(a.read_all() && !b.read_all());
+    }
+
+    #[test]
+    fn rows_painted_before_the_modal_settles_do_not_count() {
+        let mut m = Modal::new(card(), None, None);
+        assert!(!m.observe_detail(40.0, 0.0, 40.0));
+        assert!(!m.read_all());
+    }
+
+    /// Approve needs the button enabled and still for 500 ms before the press; a move starts over.
+    #[test]
+    fn the_arm_delay_refuses_early_and_moved_presses() {
+        let t0 = Instant::now();
+        let mut arm = Arm::default();
+        assert!(arm.check(t0 + ARM_DELAY * 4).is_err(), "never enabled");
+        arm.observe(true, bounds(0.0, 0.0), t0);
+        assert!(arm.check(t0 + Duration::from_millis(499)).is_err());
+        assert!(arm.check(t0 + ARM_DELAY).is_ok());
+        assert!(!arm.armed(t0 + Duration::from_millis(499)) && arm.armed(t0 + ARM_DELAY));
+        // Repainted in place: still armed from t0.
+        arm.observe(true, bounds(0.0, 0.0), t0 + Duration::from_millis(700));
+        assert!(arm.check(t0 + ARM_DELAY).is_ok());
+        // Moved (the list shifted): the wait starts again from the move.
+        let moved = t0 + Duration::from_millis(800);
+        arm.observe(true, bounds(0.0, 30.0), moved);
+        assert!(arm.check(t0 + Duration::from_millis(900)).is_err(), "pressed 100 ms after the move");
+        assert!(arm.check(moved + ARM_DELAY).is_ok());
+        // Disabled: refused until enabled and still again.
+        arm.observe(false, bounds(0.0, 30.0), moved + ARM_DELAY);
+        assert!(arm.check(moved + ARM_DELAY * 2).is_err());
+        // Through the modal: a press before the delay is refused.
+        let mut m = ready(t0);
+        m.presses[0] = Some(hardware_press(t0 + Duration::from_millis(100)));
+        assert!(m.may_approve(0, &mouse()).is_err());
+    }
+
+    /// No key approves: a keyboard click is refused, Enter or Space.
+    #[test]
+    fn enter_and_space_never_approve() {
+        let t0 = Instant::now();
+        assert_eq!(ready(t0).may_approve(0, &mouse()), Ok(()));
+        for button in [KeyboardButton::Enter, KeyboardButton::Space] {
+            let key = ClickEvent::Keyboard(KeyboardClickEvent { button, bounds: bounds(0.0, 0.0) });
+            assert!(ready(t0).may_approve(0, &key).is_err(), "{button:?}");
+        }
+    }
+
+    /// Only a hardware press approves: posted with a foreign pid or unknown is refused.
+    #[test]
+    fn a_posted_or_unknown_press_never_approves() {
+        let t0 = Instant::now();
+        for source in [Source::Posted(4242), Source::Unknown] {
+            let mut m = ready(t0);
+            m.presses[0] = Some(Press { at: t0 + ARM_DELAY, source, screen: Ok(()) });
+            assert!(m.may_approve(0, &mouse()).is_err(), "{source:?}");
+        }
+        let mut m = ready(t0);
+        m.presses[0] = None;
+        assert!(m.may_approve(0, &mouse()).is_err(), "no press");
+    }
+
+    #[test]
+    fn an_oversized_detail_shows_approve_disabled_with_the_reason() {
+        let big = found(&state(serde_json::json!([item(&"x".repeat(5000))])), "apr_1");
+        let mut m = Modal::new(big, None, None);
+        m.paints = SETTLE_PAINTS + 1;
+        m.observe_detail(40.0, 0.0, 40.0);
+        assert!(!m.approve_enabled(0));
+        assert!(m.may_approve(0, &mouse()).unwrap_err().contains("4096"));
+    }
+
+    /// A press is used once: a second click on the same press is refused.
+    #[test]
+    fn a_press_approves_at_most_once() {
+        let mut m = ready(Instant::now());
+        assert_eq!(m.may_approve(0, &mouse()), Ok(()));
+        assert!(m.may_approve(0, &mouse()).is_err());
+        let mut refused = ready(Instant::now());
+        assert!(refused.may_approve(0, &ClickEvent::Keyboard(KeyboardClickEvent::default())).is_err());
+        assert!(refused.may_approve(0, &mouse()).is_err(), "a refused click uses the press up too");
+    }
+
+    /// Code review I1: the pointer must have moved onto Approve and rested
+    /// there for the delay; a warp (no move event) or a late arrival is refused.
+    #[test]
+    fn the_pointer_must_move_onto_approve_and_rest_there() {
+        let t0 = Instant::now();
+        let mut aim = Aim::default();
+        assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "never moved there: a warp");
+        aim.moved(true, true, t0);
+        assert!(aim.check(t0 + Duration::from_millis(499)).is_err());
+        assert!(aim.check(t0 + ARM_DELAY).is_ok());
+        aim.moved(true, true, t0 + Duration::from_millis(300));
+        assert!(aim.check(t0 + ARM_DELAY).is_ok(), "moving within the button keeps the aim");
+        aim.moved(false, true, t0 + Duration::from_millis(600));
+        assert!(aim.check(t0 + ARM_DELAY * 2).is_err(), "moved off");
+        // Through the modal: moves at Deny, then a press on Approve with no move in between.
+        let mut m = ready(t0);
+        m.pointer_moved(point(px(300.), px(10.)), true, t0 + Duration::from_millis(100));
+        assert!(m.may_approve(0, &mouse()).unwrap_err().contains("without moving"));
+        // Moved on 100 ms before the press: too soon.
+        let mut m = ready(t0);
+        m.pointer_moved(point(px(300.), px(10.)), true, t0);
+        m.pointer_moved(point(px(10.), px(10.)), true, t0 + Duration::from_millis(400));
+        assert!(m.may_approve(0, &mouse()).is_err());
+    }
+
+    /// Security N1: a posted move neither starts nor extends the aim; it resets it.
+    #[test]
+    fn posted_moves_never_aim_approve() {
+        let t0 = Instant::now();
+        let mut aim = Aim::default();
+        aim.moved(true, false, t0);
+        assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "posted moves onto the button");
+        aim.moved(true, true, t0);
+        aim.moved(true, false, t0 + Duration::from_millis(200));
+        assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "a posted move resets a hardware aim");
+        // Through the modal: posted moves carried the pointer onto Approve.
+        let mut m = ready(t0);
+        m.pointer_moved(point(px(300.), px(10.)), true, t0);
+        m.pointer_moved(point(px(10.), px(10.)), false, t0 + Duration::from_millis(1));
+        assert!(m.may_approve(0, &mouse()).is_err());
+    }
+
+    /// Security I2: a window over the panel or an active mouse tap at the press refuses it, with the reason shown.
+    #[test]
+    fn a_covered_screen_at_the_press_refuses_it() {
+        let t0 = Instant::now();
+        let mut m = ready(t0);
+        m.presses[0] = Some(Press { at: t0 + ARM_DELAY, source: Source::Hardware, screen: Err("refused: a window of /tmp/x (pid 5) is over the review window".into()) });
+        assert!(m.may_approve(0, &mouse()).unwrap_err().contains("over the review window"));
+    }
+
+    #[test]
+    fn a_huge_detail_is_cut_for_display_and_cannot_be_approved() {
+        let huge = "é".repeat(DETAIL_SHOWN_MAX);
+        let (text, cut) = detail_text(&huge);
+        assert!(text.len() <= DETAIL_SHOWN_MAX && huge.starts_with(&text));
+        let cut = cut.expect("a cut note");
+        assert!(cut.contains(&huge.len().to_string()), "{cut}");
+        assert_eq!(detail_text("short"), ("short".to_owned(), None));
+        let big = found(&state(serde_json::json!([item(&huge)])), "apr_1");
+        assert!(card::approve_blocked(&big, 0).is_some());
+    }
+
+    /// The modal approves exactly the six strings it drew.
+    #[test]
+    fn the_modal_sends_the_rendered_shown_text() {
+        let m = ready(Instant::now());
+        let line = card::request(&m.card, &Action::Approve(0)).unwrap();
+        assert_eq!(
+            shown_of(&line),
+            serde_json::json!({"title": "Bash", "detail": "rm -rf build", "option_label": "Allow once", "session_id": "cc-1", "harness": "claude-code", "kind": "tool"})
+        );
+    }
+
+    struct Host;
+
+    impl gpui::Render for Host {
+        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().size_full().relative().children(layer(None, window))
+        }
+    }
+
+    /// Drawn in a window: Enter and Space send nothing, Escape closes, nothing is approved.
+    #[gpui::test]
+    fn keys_in_the_open_modal_never_approve(cx: &mut gpui::TestAppContext) {
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(serde_json::json!([item("rm -rf build")]))));
+        card::SENT.with_borrow_mut(Vec::clear);
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        cx.update(|window, cx| open(card(), window, cx));
+        for _ in 0..4 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(with_open(|m| m.paints > SETTLE_PAINTS), Some(true), "the modal painted");
+        assert_eq!(with_open(|m| m.read_all()), Some(true), "a short detail is read once settled");
+        cx.simulate_keystrokes("enter space");
+        cx.run_until_parked();
+        assert!(card::SENT.with_borrow(Vec::is_empty), "a key sent {:?}", card::SENT.with_borrow(Clone::clone));
+        assert!(with_open(|_| ()).is_some(), "still open");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(with_open(|_| ()).is_none(), "escape closes");
+        assert!(card::SENT.with_borrow(Vec::is_empty));
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
+    }
+}

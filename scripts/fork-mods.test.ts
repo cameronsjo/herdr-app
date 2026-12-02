@@ -766,7 +766,7 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(parseStateSnapshot("{bad")).toBeNull();
   const snap = parseStateSnapshot(
     JSON.stringify({
-      schemaVersion: 1,
+      version: 1,
       relayPid: 42,
       port: 48110,
       pendingCount: 2,
@@ -774,12 +774,15 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
         { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Allow api.example.com", options: [{ id: "allow", label: "Allow" }] },
         { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Duplicate ignored", options: [] },
       ],
-      pendingForms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", prompt: "Proceed?" }],
+      // The relay's StateSnapshot field names (astrolabe-protocol): `forms`, `version`.
+      forms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", inputKind: "text" }],
     }),
   );
   expect(snap.relayPid).toBe(42);
+  expect(snap.version).toBe(1);
+  expect(snap.forms.map((f: any) => f.id)).toEqual(["frm_1"]);
 
-  const items = dedupeNeedsYou(snap.needsYou, snap.pendingForms, [
+  const items = dedupeNeedsYou(snap.needsYou, snap.forms, [
     // Already represented by relay approval on ses_1 -> must not double-count.
     { status: "blocked", sessionId: "ses_1", title: "Pi", reason: "waiting" },
     // Independent blocked terminal agent -> included.
@@ -788,19 +791,36 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
     { status: "working", sessionId: "ses_ok", title: "Working" },
   ]);
   expect(items.map((i: any) => i.id)).toEqual(["apr_1", "frm_1", "agent:ses_raw"]);
+  // A form's card says what kind of input it wants (the relay sends inputKind, no prompt).
+  expect(items[1].detail).toBe("text");
   expect(badgeTextForCount(0)).toBeNull();
   expect(badgeTextForCount(3)).toBe("3");
   expect(badgeTextForCount(120)).toBe("99+");
 
-  expect(buildCtlArgs("approve", "apr_1", { id: "allow_session", scope: "session" })).toEqual([
-    "approve",
-    "apr_1",
-    "allow_session",
-    "--scope",
-    "session",
-  ]);
-  expect(buildCtlArgs("deny", "apr_1")).toEqual(["deny", "apr_1"]);
   expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
+});
+
+test("needs-you draws a relay approval only as the native approvalCard, named by id", async () => {
+  // A chain stub: every builder call is recorded and returns the same recorder.
+  const calls: [string, unknown[]][] = [];
+  const chain: any = new Proxy(() => chain, { get: (_t, name) => (...args: unknown[]) => (calls.push([String(name), args]), chain) });
+  const cards: unknown[][] = [];
+  const env = {
+    // A later parameter of the same name wins, so this replaces load()'s plain div stub.
+    div: () => chain,
+    approvalCard: (...args: unknown[]) => (cards.push(args), { card: args[0] }),
+  };
+  const { NeedsYou, dedupeNeedsYou } = await load("needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
+  const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "Bash", detail: "rm -rf build", options: [{ id: "allow", label: "Allow" }] }], [], []);
+  expect(new NeedsYou().renderCard(item, {})).toBe(chain);
+  // The id, and only the id, goes to the card; nothing else of the item reaches it.
+  expect(cards).toEqual([["apr_1"]]);
+  expect(calls.filter(([name]) => name === "child").map(([, args]) => args)).toEqual([[{ card: "apr_1" }]]);
+  // No JS path approves: the mod names no approval API and builds nothing the relay checks.
+  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  for (const word of ["astrolabeResolve", "shown", "option_label", "\"approve\"", "\"deny\""]) {
+    expect(source.includes(word)).toBe(false);
+  }
 });
 
 test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {
