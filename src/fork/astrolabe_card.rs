@@ -198,12 +198,13 @@ pub fn request(card: &Card, action: &Action) -> Result<String, String> {
 
 /// Characters a text run draws as nothing, or that reorder what follows:
 /// C0/C1 controls and Unicode format characters (bidi controls, zero-width
-/// joiners and spaces, the BOM, soft hyphen, variation selectors, tags).
+/// joiners and spaces, line and paragraph separators, the BOM, soft hyphen,
+/// variation selectors, tags).
 fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
@@ -669,7 +670,7 @@ mod tests {
 
     #[test]
     fn display_escapes_every_hidden_character_and_cannot_be_spoofed() {
-        for c in ['\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200d}', '\u{200e}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{e0041}'] {
+        for c in ['\u{0}', '\u{7}', '\u{1b}', '\u{7f}', '\u{85}', '\u{200b}', '\u{200d}', '\u{200e}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}', '\u{e0041}'] {
             let shown = visible(&format!("a{c}b"), true);
             assert!(!shown.contains(c), "{c:?} drawn raw: {shown:?}");
             assert!(shown.contains("\\u{"), "{c:?}: {shown:?}");
