@@ -267,9 +267,10 @@ mod spike {
         let done = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
             let bytes = (!image.is_null()).then(|| unsafe {
                 let data: *mut AnyObject = msg_send![image, TIFFRepresentation];
-                let ptr: *const u8 = msg_send![data, bytes];
+                // `-[NSData bytes]` is `const void *`; objc2 checks the type code.
+                let ptr: *const c_void = msg_send![data, bytes];
                 let len: usize = msg_send![data, length];
-                std::slice::from_raw_parts(ptr, len).to_vec()
+                std::slice::from_raw_parts(ptr.cast::<u8>(), len).to_vec()
             });
             sender.try_send(bytes).ok();
         });
