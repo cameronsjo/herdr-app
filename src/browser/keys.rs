@@ -76,7 +76,8 @@ fn matches(keys: &str, press: &Press) -> bool {
     if keys.contains(' ') {
         return false;
     }
-    let Ok(k) = Keystroke::parse(keys) else { return false };
+    // Browser keys are macOS keys: `secondary-` reads as cmd.
+    let Ok(k) = Keystroke::parse_with_os(keys, gpui::OperatingSystem::Mac) else { return false };
     let m = k.modifiers;
     if m.function || m.control != press.ctrl || m.alt != press.alt || m.platform != press.cmd {
         return false;
