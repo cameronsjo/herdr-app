@@ -14,6 +14,8 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-18 | `5b32e12` (synced) | 951 | 30 | 85 | 148 |
 | 2026-11-23 | `a751b75` (synced) | 1077 | 32 | 97 | 157 |
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
+| 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
+| 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 
 ## Unmarked seams
 
@@ -22,6 +24,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
+- `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 
 ## Widened upstream types
 
@@ -32,6 +35,41 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-02: `f166966` → `be05601` (134 commits, GPUI 0.3.14)
+
+Run by hand from a cloud thread for the browser pane's move onto GPUI's `NativeView`, stacked on the open sync #83 (merged in first; its `src/window.rs` conflict with the 27 fork commits since it branched was resolved by keeping upstream's `finish`/cover wrapping and re-applying `fork_chromeless_header` and `fork_grip_row`). Supply-chain review: **HELD (workflow change only)**. Upstream moved every vendored `gpui-pre*` crate `0.3.8 → 0.3.14` and gpui-kit `base`/`fps` to `832cfdc0` (`vendor/PATCHES.md` is the ledger; each pristine import commit matches its crates.io tarball byte for byte, checked), dropped `vendor/taffy` (fixed in `taffy 0.15`), replaced `chrono` with `jiff` in `herdr-shell`, added `scripts/test-base` (vendored gpui-base tests, run by a new Linux step in `ci.yml`), a WSL local environment (`src/wsl.rs`: PowerShell `-EncodedCommand` is UTF-16 base64 of a script in the source, as PowerShell requires), and default-layout storage tests. No `build.rs`, signing-file or agent-configuration changes.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `vendor/gpui-pre-macos/src/platform.rs` | rewritten on `objc2` (`ClassBuilder`) | CEF `sendEvent:` / `isHandlingSendEvent` patch (`HERDR: FORK(browser)`) | upstream's file, the fork's patch ported to `objc2` (`extern "C-unwind"`, `Bool`, `msg_send![super(..)]`) |
+| `justfile` | `test` split into `[linux]` (adds `scripts/test-base`) and `[macos] [windows]` | `fork-mods.test.ts` line | upstream's recipes, the fork line in both |
+| `defaults/AGENTS.md` | default-mods paragraph rewritten around the sheet layout | browser note on `pane`, `markdown` mod | upstream's paragraph, both fork notes inline with their markers |
+| `defaults/frame/settings/main.js` | `exec` import | `fork-font-list.js` import | both |
+| `src/mods/render_tests.rs` | `writeTextFile` stub | astrolabe `state.json` fixture path | both |
+| `Cargo.lock`, `THIRD-PARTY-NOTICES` | GPUI 0.3.14 | fork deps | upstream's; `Cargo.lock` refreshed with `cargo metadata`, then `just notices` (cargo-about 0.9.3; only the input hashes changed). |
+
+Beyond the conflicts: `src/fork/approval.rs` handles `core_bin::find` now returning `Result` (a WSL core can fail to answer), and `src/browser/keys.rs` parses with `Keystroke::parse_with_os(.., Mac)` because `Keystroke::parse` takes a `'static str` in 0.3.14. `api/herdr.d.ts` regenerated from `defaults/herdr.d.ts`. The `log_safe`/`log_escaped`/`public_url` count held at 108 (`src/browser/`, `src/window.rs`, `src/window/fork_browser.rs`).
+
+### 2026-11-30: `4c14b47` → `f166966` (17 commits)
+
+Scheduled sync. Supply-chain review: **HELD (workflow change only)**. Upstream added a mod API lock: `api/` and `api/released/` copies of `gpui-kit.d.ts` and `herdr.d.ts`, `tests/api_lock.rs` (gate 1, the generated declarations match `api/`), `scripts/api-lock.ts` and its test (gate 2, the TypeScript compiler checks `api/` stays compatible with `api/released/` and that `tests/fixtures/kitchen-sink/main.js` exercises every symbol), plus `package.json` and `bun.lock` pinning `typescript` 5.9.3 (integrity hash). `.github/workflows/ci.yml` gains a Linux step, `bun install --frozen-lockfile` then `bun test scripts/api-lock.test.ts`, and `just test` now runs `bun install --frozen-lockfile` first: a pinned npm download at test time, not build time. Also layout option sets (`src/layout/option_sets.rs`, Settings › Look), rounded layout and pane corners (`src/window/corners.rs`), program backgrounds carried into pane headers (`src/vt.rs` reads the active screen through the same two ghostty calls as before), bare Files and Changes panels, a vendored GPUI `refresh_view_in_prepaint`, and an `AGENTS.md` note on the API lock (data about upstream's process, read as such). No changes to `build.rs`, signing files, agent configuration (`CLAUDE.md`, `.claude/`, `.mcp.json`), or network or credential code.
+
+No upstream renames of fork-touched files. 5 conflicted files (10 hunks). `log_safe`, `log_escaped` and `public_url` call sites in `src/` and `crates/`: 112 before, 112 after.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `justfile` | `bun install --frozen-lockfile`; `scripts/api-lock.test.ts` added to `test` | `bun test scripts/fork-mods.test.ts` | both |
+| `defaults/mods/files/main.js` | `props` import and the `bare` look | `TextView` and `run` imports, the markdown **Open** button | upstream's `bare` header with the fork's button appended; the button's local `props` renamed `md` so it no longer shadows the new `props` import |
+| `defaults/frame/settings/main.js` | `layout`, `layoutOptions`, `unavailableLayoutOptions` imports | `fork-font-list.js` import | both |
+| `src/mods.rs` | `Snapshot` gained `layout_options`, `unavailable_layout_options`, `program_backgrounds` | `Snapshot.browsers` | all fields |
+| `src/window.rs` | `publish` → `publish_model` after sync; `adopt` → `adopt_layout(...)`; program background behind pane headers; `render_block` gained `scope: corners::Scope`; root tree from `shown_chrome()` | `fork_after_sync`; `space_for_adoption`; `fork_browser::header_over`; browser block early return; `fork_with_agent_watch` | upstream's code with every fork line re-applied (`space_for_adoption` now feeds `adopt_layout`) |
+| `api/herdr.d.ts` (new upstream file, no conflict) | upstream's declarations | the fork's `defaults/herdr.d.ts` adds browser and attention declarations, so gate 1 would fail | regenerated from the fork's `defaults/herdr.d.ts`; `sync-upstream` now does this on every sync (§ Unmarked seams) |
+| `tests/kitchen_sink.rs`, `tests/fixtures/kitchen-sink/main.js` (no conflict) | the stub host must register, and the fixture must call, every `herdr` export | `browsers()` | the stub returns `[]` and the fixture calls it, `FORK(browser)` (3 lines) |
+| `src/window/fork_browser.rs` (fork-only, no conflict) | visibility now reads `shown_chrome()`, the layout after option sets | page reconcile, the layout-page check and `pane_page` read `self.chrome` | those three read `shown_chrome()`, so a browser block an option set hides gets no page; `prepare_open` and the `browser.close` error still read the written layout |
+| `Cargo.lock`, `THIRD-PARTY-NOTICES` | | | upstream's, then regenerated |
+
+Footprint: 1179 lines in 36 upstream files, up from 1125 in 33. The growth is `api/herdr.d.ts` (52 lines: the fork's declarations, generated) and the kitchen-sink stub and fixture lines for `browsers()`. Tests: `bun test scripts/api-lock.test.ts` passes (46), and the other bun suites fail the same 16 tests before and after the merge (cameronsjo/herdr-app#39's harness). No Rust build here (no Zig), so CI is the compile check.
 
 ### 2026-11-27: `a751b75` → `4c14b47` (47 commits, upstream 0.1.18)
 

@@ -294,7 +294,10 @@ impl AppWindow {
 
     /// After `sync`: pages follow the model, and the keyboard follows them.
     pub(super) fn fork_after_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.fork.browsers.reconcile(&self.model, &self.chrome, window, cx);
+        // The shown layout: a block a layout option set hides has no page.
+        // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
+        let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
+        self.fork.browsers.reconcile(&self.model, shown, window, cx);
         self.sync_browser_keys(window);
     }
 
@@ -311,7 +314,7 @@ impl AppWindow {
             self.fork.control_focus = None;
         }
         if let Some(b) = &self.fork.layout_page
-            && !self.chrome.visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
+            && !self.shown_chrome().visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
         {
             self.fork.layout_page = None;
         }
@@ -328,7 +331,7 @@ impl AppWindow {
     /// The focused pane's page, while its tab shows and no layout terminal
     /// block has the focus.
     fn pane_page(&self) -> Option<String> {
-        let block = terminal_block(&self.chrome, self.focused_pane.as_deref()).is_some();
+        let block = terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some();
         (!block && self.shows_tab())
             .then(|| self.model.focused_pane())
             .flatten()
@@ -1191,9 +1194,9 @@ mod window_tests {
     #[test]
     fn the_panes_list_asks_for_a_browser_before_a_mod() {
         let source = window_rs();
-        let publish = fn_body(&source, "publish");
-        let browser = once(publish, "if let Some(v) = self.fork_pane_json(", "the panes-list seam in fn publish");
-        let mod_pane = once(publish, "if let Some(Content::Mod { name, .. }) = p.content() {", "upstream's mod-pane branch in fn publish");
+        let publish = fn_body(&source, "publish_model");
+        let browser = once(publish, "if let Some(v) = self.fork_pane_json(", "the panes-list seam in fn publish_model");
+        let mod_pane = once(publish, "if let Some(Content::Mod { name, .. }) = p.content() {", "upstream's mod-pane branch in fn publish_model");
         assert!(browser < mod_pane, "fork_pane_json must come before the mod-pane branch in the panes list");
     }
 
