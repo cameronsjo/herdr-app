@@ -68,3 +68,14 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Tests
         run: cargo test --locked --features browser-webkit --config 'profile.dev.package."*".opt-level=0' --bins
+      - name: Native view spike
+        env:
+          HERDR_NATIVE_VIEW_TEST: "1"
+        run: cargo test --locked --features browser-webkit --config 'profile.dev.package."*".opt-level=0' --test fork_native_view
+      - name: Upload the spike's screen capture
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-view-spike
+          path: target/native-view-spike.png
+          if-no-files-found: ignore

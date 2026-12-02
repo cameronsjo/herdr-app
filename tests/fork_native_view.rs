@@ -1,0 +1,329 @@
+//! FORK(browser): spike for the browser pane on GPUI's `NativeView`.
+//!
+//! A `WKWebView` is placed in a pane through `gpui::NativeView`, which
+//! composites the page *under* GPUI's content. Two GPUI elements are then
+//! painted after it: a badge inside the pane and a menu that crosses from the
+//! sidebar onto the page. Today's browser pane is a child `NSView` above the
+//! window, so the window has to cover the page with a placeholder whenever an
+//! overlay opens; this shows that overlays can draw over a live page instead.
+//!
+//! What it checks, in order:
+//! 1. `NativeView::new` accepts the web view (macOS composites native views).
+//! 2. The page finishes loading.
+//! 3. GPUI shows the view and gives it the pane's frame.
+//! 4. WebKit's own snapshot of the page has the page's color.
+//! 5. GPUI's frame has the badge and the menu, painted over the page.
+//! 6. A screen capture of the window (the composited result: page under,
+//!    GPUI over) has the page, the badge, and the menu where they belong.
+//!    It needs screen-recording permission; without it the step is reported
+//!    and skipped unless `HERDR_NATIVE_VIEW_REQUIRE_CAPTURE` is set. The
+//!    capture is saved to `target/native-view-spike.png` either way.
+//!
+//! macOS only, with `--features browser-webkit` and `HERDR_NATIVE_VIEW_TEST=1`
+//! (it opens a real window); a no-op everywhere else, so `ci.yml` can run every
+//! test file. `.github/workflows/fork-browser.yml` runs it.
+
+#[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+mod spike {
+    use gpui::{
+        App, AppContext as _, Bounds, Context, NativeView, Render, Window, WindowBounds,
+        WindowOptions, div, point, prelude::*, px, rgb, size,
+    };
+    use objc2::{
+        class, msg_send,
+        rc::{Allocated, Retained},
+        runtime::{AnyObject, Bool},
+    };
+    use objc2_foundation::NSRect;
+    use std::{
+        ffi::{CStr, c_void},
+        path::PathBuf,
+        ptr::{self, NonNull},
+        time::{Duration, Instant},
+    };
+
+    #[link(name = "WebKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    const WIDTH: f32 = 480.;
+    const HEIGHT: f32 = 320.;
+    /// The sidebar's width; the pane (and the page) take the rest.
+    const SIDEBAR: f32 = 160.;
+    const SIDEBAR_COLOR: u32 = 0x1e2a38;
+    /// Inside the pane, painted after the page.
+    const BADGE: (f32, f32, f32) = (20., 20., 60.);
+    const BADGE_COLOR: u32 = 0xff0000;
+    /// In window coordinates, from the sidebar across the page's left edge.
+    const MENU: (f32, f32, f32, f32) = (120., 140., 160., 80.);
+    const MENU_COLOR: u32 = 0xffcc00;
+    const PAGE_COLOR: u32 = 0x00ff00;
+    const PAGE: &CStr = cr#"<!doctype html>
+<html><body style="margin:0;background:#00ff00;height:100vh"></body></html>"#;
+
+    struct Spike {
+        page: NativeView,
+        web_view: Retained<AnyObject>,
+    }
+
+    impl Spike {
+        fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+            // SAFETY: WKWebView is a view class in the linked WebKit framework,
+            // windows are opened on the main thread, and the view is in no other
+            // view hierarchy.
+            unsafe {
+                let web_view: Allocated<AnyObject> = msg_send![class!(WKWebView), alloc];
+                let web_view: Retained<AnyObject> = msg_send![web_view, init];
+                let _: *mut AnyObject = msg_send![
+                    &*web_view,
+                    loadHTMLString: &*ns_string(PAGE),
+                    baseURL: ptr::null::<AnyObject>()
+                ];
+                let page = NativeView::new(NonNull::from(&*web_view).cast::<c_void>(), window, cx)
+                    .unwrap_or_else(|e| fail(&format!("1. NativeView::new refused the web view: {e:#}")));
+                page.set_background(rgb(PAGE_COLOR), cx);
+                println!("ok 1. NativeView::new accepted the WKWebView");
+                Self { page, web_view }
+            }
+        }
+    }
+
+    impl Render for Spike {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (bx, by, bs) = BADGE;
+            let (mx, my, mw, mh) = MENU;
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .child(div().flex_none().w(px(SIDEBAR)).h_full().bg(rgb(SIDEBAR_COLOR)))
+                .child(
+                    // The pane: the page, then the badge painted after it.
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .relative()
+                        .child(self.page.clone())
+                        .child(div().absolute().left(px(bx)).top(px(by)).size(px(bs)).bg(rgb(BADGE_COLOR))),
+                )
+                // Painted last, across the sidebar and the page.
+                .child(div().absolute().left(px(mx)).top(px(my)).w(px(mw)).h(px(mh)).bg(rgb(MENU_COLOR)))
+        }
+    }
+
+    pub fn run() {
+        gpui_platform::application().run(|cx: &mut App| {
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(80.), px(80.)),
+                            size(px(WIDTH), px(HEIGHT)),
+                        ))),
+                        show: true,
+                        focus: false,
+                        titlebar: None,
+                        ..Default::default()
+                    },
+                    |window, cx| cx.new(|cx| Spike::new(window, cx)),
+                )
+                .unwrap_or_else(|e| fail(&format!("cannot open the window: {e:#}")));
+            cx.spawn(async move |cx| {
+                let executor = cx.background_executor().clone();
+                let wait = |ms| executor.timer(Duration::from_millis(ms));
+
+                // 2. The page loads.
+                let start = Instant::now();
+                loop {
+                    let loaded = window
+                        .update(cx, |spike, window, _| {
+                            window.refresh();
+                            // SAFETY: a live WKWebView, on the main thread.
+                            unsafe {
+                                let loading: Bool = msg_send![&*spike.web_view, isLoading];
+                                let progress: f64 = msg_send![&*spike.web_view, estimatedProgress];
+                                !loading.as_bool() && progress >= 1.0
+                            }
+                        })
+                        .unwrap();
+                    if loaded {
+                        break;
+                    }
+                    if start.elapsed() > Duration::from_secs(15) {
+                        fail("2. the page did not finish loading in 15s");
+                    }
+                    wait(100).await;
+                }
+                println!("ok 2. the page loaded in {:?}", start.elapsed());
+                // Let a few frames place the view and paint the page.
+                for _ in 0..10 {
+                    window.update(cx, |_, window, _| window.refresh()).unwrap();
+                    wait(100).await;
+                }
+
+                // 3. GPUI shows the view, with the pane's frame.
+                let (window_number, frame) = window
+                    .update(cx, |spike, _, _| unsafe { placement(&spike.web_view) })
+                    .unwrap();
+                let (fx, fw, fh) = (frame.origin.x, frame.size.width, frame.size.height);
+                let pane_w = f64::from(WIDTH - SIDEBAR);
+                if (fx - f64::from(SIDEBAR)).abs() > 1. || (fw - pane_w).abs() > 1. || (fh - f64::from(HEIGHT)).abs() > 1. {
+                    fail(&format!("3. the page's frame is {frame:?}, the pane is x={SIDEBAR} {pane_w}x{HEIGHT}"));
+                }
+                println!("ok 3. GPUI shows the page in the pane's frame: x={fx} {fw}x{fh}");
+
+                // 4. WebKit's snapshot of the page has the page's color.
+                let (sender, receiver) = async_channel::bounded::<Option<Vec<u8>>>(1);
+                window
+                    .update(cx, |spike, _, _| unsafe { snapshot(&spike.web_view, sender) })
+                    .unwrap();
+                let tiff = receiver.recv().await.ok().flatten()
+                    .unwrap_or_else(|| fail("4. WebKit returned no snapshot of the page"));
+                let page = image::load_from_memory_with_format(&tiff, image::ImageFormat::Tiff)
+                    .unwrap_or_else(|e| fail(&format!("4. cannot read the page snapshot: {e}")))
+                    .to_rgba8();
+                let p = page.get_pixel(page.width() / 2, page.height() / 2).0;
+                if !near(p, PAGE_COLOR) {
+                    fail(&format!("4. the page snapshot's middle is {p:?}, not the page's color"));
+                }
+                println!("ok 4. WebKit rendered the page ({}x{} snapshot, middle {p:?})", page.width(), page.height());
+
+                // 5. GPUI's own frame: the badge and the menu over the page.
+                let frame_image = window
+                    .update(cx, |_, window, _| window.render_to_image())
+                    .unwrap()
+                    .unwrap_or_else(|e| fail(&format!("5. cannot capture GPUI's frame: {e:#}")));
+                let scale = frame_image.width() as f32 / WIDTH;
+                let at = |x: f32, y: f32| frame_image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+                let (bx, by, bs) = BADGE;
+                let (_, my, _, mh) = MENU;
+                let badge = at(SIDEBAR + bx + bs / 2., by + bs / 2.);
+                let menu_on_page = at(SIDEBAR + 20., my + mh / 2.);
+                let sidebar = at(SIDEBAR / 2., 40.);
+                let page_area = at(SIDEBAR + 240., 260.);
+                println!("   GPUI frame (scale {scale}): badge {badge:?}, menu over the page {menu_on_page:?}, sidebar {sidebar:?}, page area {page_area:?}");
+                if !near(badge, BADGE_COLOR) || !near(menu_on_page, MENU_COLOR) || !near(sidebar, SIDEBAR_COLOR) {
+                    fail("5. GPUI's frame is missing the badge, the menu or the sidebar");
+                }
+                println!("ok 5. GPUI painted the badge and the menu where the page is");
+
+                // 6. The composited window, as the person sees it.
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/native-view-spike.png");
+                match capture(window_number, &path) {
+                    Err(e) => skip_or_fail(&format!("6. screen capture failed: {e}")),
+                    Ok(shot) => {
+                        let scale = shot.width() as f32 / WIDTH;
+                        let at = |x: f32, y: f32| shot.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+                        let page = at(SIDEBAR + 240., 260.);
+                        let badge = at(SIDEBAR + bx + bs / 2., by + bs / 2.);
+                        let menu_on_page = at(SIDEBAR + 20., my + mh / 2.);
+                        let sidebar = at(SIDEBAR / 2., 40.);
+                        println!("   capture {}x{} (scale {scale}): page {page:?}, badge {badge:?}, menu over the page {menu_on_page:?}, sidebar {sidebar:?}; saved {}", shot.width(), shot.height(), path.display());
+                        if near(page, PAGE_COLOR) && near(badge, BADGE_COLOR) && near(menu_on_page, MENU_COLOR) {
+                            println!("ok 6. on screen: the live page under GPUI, the badge and the menu over it");
+                        } else if !near(sidebar, SIDEBAR_COLOR) {
+                            skip_or_fail("6. the capture doesn't show this window (no screen-recording permission?)");
+                        } else {
+                            fail("6. the window is on screen, but the page doesn't show under GPUI's content");
+                        }
+                    }
+                }
+                println!("native view spike: passed");
+                let _ = cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    /// The window's number and the web view's frame in window coordinates.
+    ///
+    /// # Safety
+    /// `web_view` is a live view, on the main thread.
+    unsafe fn placement(web_view: &AnyObject) -> (isize, NSRect) {
+        unsafe {
+            let superview: *mut AnyObject = msg_send![web_view, superview];
+            if superview.is_null() {
+                fail("3. GPUI never put the web view in the window");
+            }
+            let hidden: Bool = msg_send![web_view, isHiddenOrHasHiddenAncestor];
+            if hidden.as_bool() {
+                fail("3. GPUI left the web view hidden");
+            }
+            let ns_window: *mut AnyObject = msg_send![web_view, window];
+            if ns_window.is_null() {
+                fail("3. the web view is in no window");
+            }
+            let number: isize = msg_send![ns_window, windowNumber];
+            let bounds: NSRect = msg_send![web_view, bounds];
+            let frame: NSRect = msg_send![web_view, convertRect: bounds, toView: ptr::null_mut::<AnyObject>()];
+            (number, frame)
+        }
+    }
+
+    /// Asks WebKit for a snapshot of the page; sends its TIFF bytes.
+    ///
+    /// # Safety
+    /// `web_view` is a live WKWebView, on the main thread.
+    unsafe fn snapshot(web_view: &AnyObject, sender: async_channel::Sender<Option<Vec<u8>>>) {
+        let done = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            let bytes = (!image.is_null()).then(|| unsafe {
+                let data: *mut AnyObject = msg_send![image, TIFFRepresentation];
+                let ptr: *const u8 = msg_send![data, bytes];
+                let len: usize = msg_send![data, length];
+                std::slice::from_raw_parts(ptr, len).to_vec()
+            });
+            sender.try_send(bytes).ok();
+        });
+        unsafe {
+            let _: () = msg_send![
+                web_view,
+                takeSnapshotWithConfiguration: ptr::null::<AnyObject>(),
+                completionHandler: &*done
+            ];
+        }
+    }
+
+    fn capture(window_number: isize, path: &PathBuf) -> Result<image::RgbaImage, String> {
+        let _ = std::fs::remove_file(path);
+        let out = std::process::Command::new("screencapture")
+            .args(["-x", "-o", &format!("-l{window_number}")])
+            .arg(path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() || !path.exists() {
+            return Err(format!("{} {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(image::open(path).map_err(|e| e.to_string())?.to_rgba8())
+    }
+
+    fn ns_string(text: &CStr) -> Retained<AnyObject> {
+        // SAFETY: a valid, nul-terminated UTF-8 string.
+        unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
+    }
+
+    /// Within a few levels of `color` per channel (color management on capture).
+    fn near(p: [u8; 4], color: u32) -> bool {
+        let c = rgb(color);
+        let want = [c.r, c.g, c.b].map(|v| (v * 255.).round() as i32);
+        p[3] > 200 && (0..3).all(|i| (i32::from(p[i]) - want[i]).abs() <= 40)
+    }
+
+    fn skip_or_fail(message: &str) {
+        if std::env::var_os("HERDR_NATIVE_VIEW_REQUIRE_CAPTURE").is_some() {
+            fail(message);
+        }
+        println!("skip {message}");
+    }
+
+    fn fail(message: &str) -> ! {
+        eprintln!("FAIL {message}");
+        std::process::exit(1);
+    }
+}
+
+fn main() {
+    #[cfg(all(target_os = "macos", feature = "browser-webkit"))]
+    if std::env::var_os("HERDR_NATIVE_VIEW_TEST").is_some() {
+        return spike::run();
+    }
+    println!("fork_native_view: skipped (runs on macOS with --features browser-webkit and HERDR_NATIVE_VIEW_TEST=1)");
+}

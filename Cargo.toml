@@ -80,6 +80,12 @@ name = "shot_pixels"
 path = "tests/shot_pixels.rs"
 harness = false
 
+# FORK(browser): spike for the browser pane on GPUI's NativeView; a no-op unless macOS + browser-webkit + HERDR_NATIVE_VIEW_TEST.
+[[test]]
+name = "fork_native_view"
+path = "tests/fork_native_view.rs"
+harness = false
+
 [dev-dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
