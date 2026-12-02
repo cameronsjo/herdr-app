@@ -602,7 +602,12 @@ fn summary(card: Card) -> AnyElement {
         .gap(px(6.))
         .child(
             button(format!("astrolabe-card-{}-review", card.id), "Review".into(), true, !status.busy)
-                .on_click(move |_, window, cx| super::astrolabe_modal::open((*reviewed).clone(), window, cx)),
+                .on_click(move |_, window, cx| {
+                    // A Deny is on its way: nothing to review.
+                    if !status_of(&reviewed.id).busy {
+                        super::astrolabe_modal::open((*reviewed).clone(), window, cx);
+                    }
+                }),
         )
         .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
     frame()

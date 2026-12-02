@@ -4,9 +4,10 @@
 //!
 //! A local NSEvent monitor sees every left mouse-down before GPUI dispatches
 //! it and notes its source pid (`kCGEventSourceUnixProcessID`, CGEvent field
-//! 41). Measured on macOS 27.3 (2026-12-02): a posted event carries the
-//! poster's pid, and the system rewrites the field when the event is posted,
-//! so a poster that sets it to 0 still shows its own pid. The source state id
+//! 41). Measured on macOS 27.3 (2026-12-02), from a process macOS trusts for
+//! Accessibility: an event posted to the HID tap, the session tap or a pid
+//! carries the poster's pid, and the system rewrites the field when the event
+//! is posted, so a poster that sets it to 0 still shows its own pid. The source state id
 //! (field 45) is not used: a poster can set it to the HID state and it stays.
 //! A hardware event's pid was not captured here; it is taken to be 0, or the
 //! WindowServer's own pid. Anything else, or no record, is refused.
@@ -21,8 +22,9 @@ use std::time::{Duration, Instant};
 /// The WindowServer's executable: a hardware event may carry its pid.
 pub const WINDOW_SERVER: &str = "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer";
 
-/// A press record older than this is stale: it is not the press being dispatched.
-const FRESH: Duration = Duration::from_secs(1);
+/// A press record older than this is stale: the monitor and GPUI's dispatch
+/// run in the same turn of the run loop, so the press being dispatched is newer.
+const FRESH: Duration = Duration::from_millis(250);
 
 /// Where a left mouse-down came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
