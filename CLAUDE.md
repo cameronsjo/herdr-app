@@ -6,10 +6,10 @@ Read upstream's `AGENTS.md` before changing code: it describes how the code is b
 
 Upstream `herdrdev/herdr-app` plus the browser pane (`src/browser/`) and features ported from the archived TUI fork `cameronsjo/herdr`. Every divergence is recorded in `docs/fork/CHANGES.md`.
 
-- Remotes: `origin` = `herdrdev/herdr-app` (fetch only), `fork` = `cameronsjo/herdr-app`.
+- Remotes: this checkout has one, `origin` = `cameronsjo/herdr-app`. `herdrdev/herdr-app` is not a configured remote here; `scripts/fork/sync-upstream` (env `ORIGIN_REMOTE`=upstream, `FORK_REMOTE`=the fork) and `docs/fork/weekly-sync.md` § Setup name the layout a sync clone needs (upstream as a fetch-only remote, pushes disabled).
 - **MUST NOT** push, open PRs, file issues, or comment on any `herdrdev/*` repo. Fork issues live on `cameronsjo/herdr-app`.
 - **MUST** pass `-R cameronsjo/herdr-app` to every `gh pr` and `gh issue` command: in a fork, `gh` defaults to the parent repo.
-- `fork/master` is the mainline. Merge upstream into it; never rebase it. Sync PRs merge by auto-merge as merge commits, never squash or rebase (`docs/fork/weekly-sync.md`).
+- `origin/master` (this fork's `master`) is the mainline. Merge upstream into it; never rebase it. Sync PRs merge by auto-merge as merge commits, never squash or rebase (`docs/fork/weekly-sync.md`).
 
 ## Merge-friendly by construction
 
