@@ -1,7 +1,7 @@
 // FORK(browser): tests for scripts/fork/daily-update's `check`, run against
 // stand-ins for gh, pmset and osascript in a temporary HOME, and a fixture repo
 // whose fork/master commit carries a changed copy of the script. The signing
-// tests add stand-ins for codesign, spctl, xcrun, pgrep and ditto, and also
+// tests add stand-ins for codesign, spctl, xcrun, lsof and ditto, and also
 // run scripts/browser-daily `on` under DRY_RUN. Nothing here touches the
 // network, the real ~/Applications or the real agent.
 //
@@ -140,7 +140,7 @@ case "\${STUB_SIGN:-devid}" in
   stapler-offline) printf 'Processing: %s\\nCloudKit'"'"'s response is inconsistent with expections\\nThe validate action failed! Error 68.\\n' "$3"; exit 68 ;;
   *) printf 'Processing: %s\\n%s does not have a ticket stapled to it.\\n' "$3" "$3"; exit 1 ;;
 esac`);
-  stub("pgrep", `exit 1`);
+  stub("lsof", `exit 1`);
   stub("ditto", `cp -R "$1" "$2"`);
 }
 

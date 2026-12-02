@@ -42,6 +42,16 @@ fi
 app="$final/Contents/MacOS/Herdr"
 cli=$root/herdr-app
 
+# A process runs from $1 (the app or one of CEF's helpers): by the files the
+# kernel has mapped, or by argv[0] under $1/Contents/; never by arguments
+# (CAM-1903). Without lsof or ps the answer is unknown, and unknown must never
+# read as "not running": refuse.
+bundle_in_use() {
+  command -v lsof >/dev/null && command -v ps >/dev/null || { echo "browser-dev-run: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
+  [ -n "$(lsof -t -a -d txt -- "$1/Contents/MacOS/Herdr" "$1/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework" 2>/dev/null || true)" ] && return 0
+  ps -axo comm= | awk -v pre="$1/Contents/" 'index($0, pre) == 1 { found = 1 } END { exit !found }'
+}
+
 running() { [ -x "$cli" ] && "$cli" status >/dev/null 2>&1; }
 
 quit_app() {
@@ -81,8 +91,8 @@ BROWSER_DEV_APP=$staged bash scripts/browser-dev-bundle "$@"
 if [ "$mode" = relaunch ]; then quit_app; mode=background; fi
 if [ "$staged" != "$final" ]; then
   # CEF's helpers can outlive the app by a moment.
-  for _ in $(seq 50); do pgrep -f -- "$final/Contents/" >/dev/null || break; sleep 0.2; done
-  if pgrep -f -- "$final/Contents/" >/dev/null; then
+  for _ in $(seq 50); do bundle_in_use "$final" || break; sleep 0.2; done
+  if bundle_in_use "$final"; then
     echo "another app still runs from $final; the new build is in $staged" >&2
     exit 1
   fi
