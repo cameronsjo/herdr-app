@@ -392,14 +392,6 @@ struct PageSlot {
     surface: Hsla,
 }
 
-impl IntoElement for PageSlot {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for PageSlot {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
