@@ -408,12 +408,6 @@ export function setWindowTitle(title: string | null): null;
  *  when the text changes, not on every render. */
 export function setBadge(text: string | null): null;
 
-// FORK(astrolabe): answers an Astrolabe approval. Works only for the shipped needs-you, which runs
-// from the app's own copy of its code; any other mod's call rejects without reaching the relay.
-// An approve passes `shown`, the raw title, detail and button label the person saw
-// (docs/fork/CHANGES.md).
-export function astrolabeResolve(id: string, optionId: string | null, decision: "approve" | "deny", shown?: { title: string; detail: string; option_label: string } | null): Promise<{ ok: boolean; data?: unknown; error?: string }>;
-
 /** For a floating mod: where it sits now. `vertical` on the left/right edges, horizontal on
  *  top/bottom; while dragged, where it would land. `hovered` is true while the pointer is on it
  *  (or it's dragged); a `peek` drawer is open then. Null for mods that don't float. */

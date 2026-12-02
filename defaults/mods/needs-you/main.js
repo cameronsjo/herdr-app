@@ -1,12 +1,14 @@
 // FORK(astrolabe): Exception-first unified Needs-You sidebar mod.
 // Watches ~/.local/state/astrolabe/state.json via watchFolder, deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates,
-// owns the macOS Dock setBadge count exclusively, and resolves approvals through the app's
-// astrolabeResolve host function, which serves only this mod as shipped (src/fork/astrolabe.rs).
+// owns the macOS Dock setBadge count exclusively. A relay approval is drawn by the app's native
+// approvalCard (src/fork/astrolabe_card.rs), given only the item's id: the card reads state.json,
+// shows the item in full and sends the operator's click itself. No mod API approves or denies.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, astrolabeResolve, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { approvalCard } from "herdr-native";
+import { agents, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -89,8 +91,6 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
       detail: item.detail ?? "",
       options: Array.isArray(item.options) ? item.options : [],
       remainingAwakeMs: typeof item.remainingAwakeMs === "number" ? item.remainingAwakeMs : 0,
-      // The text exactly as the relay wrote it; an approve sends it back so the relay can check what was shown.
-      raw: { title: item.title, detail: item.detail },
     });
   }
 
@@ -147,16 +147,10 @@ function buildCtlArgs(action, id) {
   return ["status"];
 }
 
-// The relay's answer, or a rejection, as the text an error toast shows; null when it succeeded.
-function resolveError(res) {
-  if (res && res.ok === true) return null;
-  return String(res?.error ?? "the Astrolabe relay refused the decision").trim();
-}
-
-// What an approve tells the relay the person saw: the raw strings, before cleanLine.
-function shownFor(item, action, option) {
-  if (action !== "approve") return null;
-  return { title: item?.raw?.title, detail: item?.raw?.detail, option_label: option?.label };
+// A relay approval: the app's native card, named by id and nothing else. The card draws the
+// session, title, full detail and buttons from state.json itself and answers the click.
+function renderRelayCard(item) {
+  return div().id(`ny-${item.id}`).w_full().min_w(0).flex_none().child(approvalCard(item.id));
 }
 
 function buildFocusCommand(item) {
@@ -176,7 +170,6 @@ function formatRemainingAwake(ms) {
 export default class NeedsYou extends View {
   init(_props, cx) {
     this.snapshot = null;
-    this.busyId = null;
     const base = (typeof home === "function" ? home() : null) || "~";
     this.stateDir = `${base}/.local/state/astrolabe`;
     this.statePath = `${this.stateDir}/state.json`;
@@ -214,23 +207,6 @@ export default class NeedsYou extends View {
     setBadge(badgeTextForCount(items.length));
   }
 
-  async resolveItem(item, action, option, cx) {
-    this.busyId = item.id;
-    cx.notify();
-    try {
-      // The option id the person clicked goes as is; the relay checks it, and checks `shown`
-      // (the raw title, detail and button label) against the item it holds.
-      const error = resolveError(await astrolabeResolve(item.id, option?.id ?? null, action, shownFor(item, action, option)));
-      if (error) notify({ title: "Astrolabe approval error", body: error });
-    } catch (err) {
-      notify({ title: "Astrolabe approval error", body: String(err) });
-    } finally {
-      this.busyId = null;
-      await this.reload();
-      cx.notify();
-    }
-  }
-
   async openSessionPane(sessionId) {
     if (!sessionId) return;
     try {
@@ -244,10 +220,10 @@ export default class NeedsYou extends View {
     }
   }
 
-  renderCard(item, t, cx) {
+  renderCard(item, t) {
+    if (item.source === "relay") return renderRelayCard(item);
     const badge = KIND_LABELS[item.kind] ?? "Action";
     const ttl = formatRemainingAwake(item.remainingAwakeMs);
-    const isBusy = this.busyId === item.id;
     const title = cleanLine(item.title) || "Approval needed";
     const detail = cleanLine(item.detail);
     const focusCmd = item.source === "herdr-agent" ? buildFocusCommand(item) : null;
@@ -310,51 +286,6 @@ export default class NeedsYou extends View {
             .text_color(t.dim)
             .tooltip(detail)
             .child(detail),
-        ),
-      )
-      .when(item.source === "relay" && item.options.length > 0, (el) =>
-        el.child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .gap(6)
-            .flex_wrap()
-            .items_center()
-            .children(
-              item.options.map((opt) => {
-                const isDeny = opt.id === "deny";
-                return h_flex()
-                  .id(`ny-opt-${item.id}-${opt.id}`)
-                  .flex_none()
-                  .h(24)
-                  .px(8)
-                  .rounded(6)
-                  .items_center()
-                  .text_size(11.5)
-                  .font_medium()
-                  .when(isDeny, (btn) =>
-                    btn
-                      .bg(t.raised)
-                      .border_1()
-                      .border_color(t.border)
-                      .text_color(t.muted)
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground)),
-                  )
-                  .when(!isDeny, (btn) =>
-                    btn
-                      .bg(t.accent)
-                      .text_color(t.accent_foreground ?? t.background)
-                      .hover((s) => s.opacity(0.9)),
-                  )
-                  .when(isBusy, (btn) => btn.opacity(0.6))
-                  .when(!isBusy, (btn) => btn.cursor_pointer())
-                  .on_click(() => {
-                    if (isBusy) return;
-                    void this.resolveItem(item, isDeny ? "deny" : "approve", opt, cx);
-                  })
-                  .child(opt.label);
-              }),
-            ),
         ),
       )
       .when(item.source === "form", (el) =>
@@ -503,7 +434,7 @@ export default class NeedsYou extends View {
             .gap(6)
             .overflow_y_scrollbar()
             .mode("always")
-            .children(items.map((item) => this.renderCard(item, t, cx))),
+            .children(items.map((item) => this.renderCard(item, t))),
         ),
       );
   }

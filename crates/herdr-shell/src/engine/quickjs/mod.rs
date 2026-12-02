@@ -2358,8 +2358,7 @@ impl ShellRuntime {
         let fingerprint = code_cache::fingerprint(&root, entry, &dependencies, revision);
         let cached = self.code_cache.borrow().get(&fingerprint)
             .and_then(|versions| versions.last())
-            .filter(|code| code.sources.current()).cloned()
-            .filter(|_| !crate::fork::pinned_now()); // FORK(astrolabe): pinned code never comes from the cache
+            .filter(|code| code.sources.current()).cloned();
         let application = self.new_application_generation();
 
         let code = match cached {
@@ -5766,7 +5765,6 @@ thread_local! {
 
 fn read_module_source(path: &Path) -> Result<String> {
     use std::io::Read as _;
-    if let Some(pinned) = crate::fork::pinned_read(path) { return pinned.map_err(|message| CodeError { cacheable: false, message }.into()); } // FORK(astrolabe): pinned code comes from memory
 
     let read = || -> Result<String> {
         #[cfg(test)]

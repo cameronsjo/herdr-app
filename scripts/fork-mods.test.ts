@@ -800,49 +800,27 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
 });
 
-test("needs-you approves and denies through astrolabeResolve with the clicked option, never astrolabe-ctl", async () => {
-  const calls: unknown[][] = [];
-  const toasts: any[] = [];
-  const execs: unknown[][] = [];
-  let answer: any = { ok: true, data: { resolved: true } };
+test("needs-you draws a relay approval only as the native approvalCard, named by id", async () => {
+  // A chain stub: every builder call is recorded and returns the same recorder.
+  const calls: [string, unknown[]][] = [];
+  const chain: any = new Proxy(() => chain, { get: (_t, name) => (...args: unknown[]) => (calls.push([String(name), args]), chain) });
+  const cards: unknown[][] = [];
   const env = {
-    astrolabeResolve: async (...args: unknown[]) => {
-      calls.push(args);
-      if (answer instanceof Error) throw answer;
-      return answer;
-    },
-    exec: async (...args: unknown[]) => {
-      execs.push(args);
-      return { code: 0, stdout: "", stderr: "" };
-    },
-    notify: (t: any) => toasts.push(t),
-    readTextFile: async () => null,
-    agents: () => [],
-    setShared: () => null,
-    setBadge: () => null,
+    // A later parameter of the same name wins, so this replaces load()'s plain div stub.
+    div: () => chain,
+    approvalCard: (...args: unknown[]) => (cards.push(args), { card: args[0] }),
   };
   const { NeedsYou, dedupeNeedsYou } = await load("needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
-  const view = new NeedsYou();
-  const cx = { notify() {} };
-  // The card shows cleaned text; shown carries the relay's raw strings.
-  const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "  Bash\n", detail: "rm  -rf\tbuild", options: [] }], [], []);
-
-  await view.resolveItem(item, "approve", { id: "allow_session", label: "Allow for session", scope: "session" }, cx);
-  await view.resolveItem(item, "deny", { id: "deny", label: "Deny" }, cx);
-  expect(calls).toEqual([
-    ["apr_1", "allow_session", "approve", { title: "  Bash\n", detail: "rm  -rf\tbuild", option_label: "Allow for session" }],
-    ["apr_1", "deny", "deny", null],
-  ]);
-  expect(execs).toEqual([]);
-  expect(toasts).toEqual([]);
-
-  // A refusal from the relay, or a rejection from the gate, shows the reason; the item stays.
-  answer = { ok: false, error: "unknown approval apr_1" };
-  await view.resolveItem(item, "approve", { id: "once" }, cx);
-  answer = new Error("astrolabeResolve is only for the shipped needs-you mod");
-  await view.resolveItem(item, "approve", { id: "once" }, cx);
-  expect(toasts.map((t) => t.body)).toEqual(["unknown approval apr_1", "Error: astrolabeResolve is only for the shipped needs-you mod"]);
-  expect(view.busyId).toBeNull();
+  const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "Bash", detail: "rm -rf build", options: [{ id: "allow", label: "Allow" }] }], [], []);
+  expect(new NeedsYou().renderCard(item, {})).toBe(chain);
+  // The id, and only the id, goes to the card; nothing else of the item reaches it.
+  expect(cards).toEqual([["apr_1"]]);
+  expect(calls.filter(([name]) => name === "child").map(([, args]) => args)).toEqual([[{ card: "apr_1" }]]);
+  // No JS path approves: the mod names no approval API and builds nothing the relay checks.
+  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  for (const word of ["astrolabeResolve", "shown", "option_label", "\"approve\"", "\"deny\""]) {
+    expect(source.includes(word)).toBe(false);
+  }
 });
 
 test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {

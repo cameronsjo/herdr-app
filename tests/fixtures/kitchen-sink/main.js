@@ -107,7 +107,6 @@ import {
   run,
   machines,
   browsers, // FORK(browser)
-  astrolabeResolve, // FORK(astrolabe)
   spaces,
   agents,
   panes,
@@ -492,7 +491,6 @@ export default class KitchenSink extends View {
       await knownAgents();
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
-      await astrolabeResolve("apr_1", "once", "approve", { title: "t", detail: "d", option_label: "Allow once" }); // FORK(astrolabe)
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
