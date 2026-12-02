@@ -15,13 +15,18 @@
 //!   sets it to 0 still shows its own pid. Field 45 (source state id) can be
 //!   forged and is not used. A real click's pid was not captured; it is taken
 //!   to be 0 or the WindowServer's. Anything else, or no record, is refused.
+//! - Which moves. The monitor also records each mouse-move and drag the
+//!   same way; the modal counts a move toward Approve's aim only when it is
+//!   the trackpad's or mouse's ([`judge_move`]). Any other move resets the aim.
 //! - What covers the modal. At the press, any on-screen window above Herdr's
 //!   that another process owns, is not fully transparent and overlaps the
 //!   panel ([`overlay_refusal`]); and any enabled, active (not listen-only)
-//!   event tap that sees mouse events, on every process or on Herdr, owned by
-//!   a process outside `/System/`, `/usr/libexec/` and `/usr/sbin/` ([`tap_refusal`]).
-//!   Either refuses the press. This is detection at press time, not a
-//!   boundary: see `docs/fork/CHANGES.md` § Astrolabe approvals, Limits.
+//!   event tap that sees mouse events, on every process or on Herdr, whose
+//!   owner is not one of the exact macOS programs in [`TAP_OWNERS`]
+//!   ([`tap_refusal`]). Either refuses the press. Both are detection, not a
+//!   boundary: a tap can turn itself off before the list is read, and an
+//!   overlay can come and go between checks. See `docs/fork/CHANGES.md`
+//!   § Astrolabe approvals, Limits.
 //!
 //! The monitor and the window lookups need the browser features (`block2`,
 //! `raw-window-handle`): without them, and off macOS, no press is known to be
@@ -111,6 +116,8 @@ pub fn match_press(record: Option<Record>, position: Point<Pixels>, window: Opti
 thread_local! {
     /// The last left mouse-down the monitor saw. Read once.
     static LAST_DOWN: Cell<Option<Record>> = const { Cell::new(None) };
+    /// The last mouse-move or drag the monitor saw. Read once.
+    static LAST_MOVE: Cell<Option<Record>> = const { Cell::new(None) };
 }
 
 /// Judges the left mouse-down GPUI is dispatching now at `position` in
@@ -120,9 +127,17 @@ pub fn judge_dispatch(position: Point<Pixels>, window: &Window) -> Source {
     match_press(record, position, window_number(window), f32::from(window.viewport_size().height), Instant::now(), is_window_server)
 }
 
-/// Forgets the monitor's record (the modal opening, say).
+/// Judges the mouse-move GPUI is dispatching now at `position` in `window`
+/// against the monitor's record of that exact move, and clears it.
+pub fn judge_move(position: Point<Pixels>, window: &Window) -> Source {
+    let record = LAST_MOVE.take();
+    match_press(record, position, window_number(window), f32::from(window.viewport_size().height), Instant::now(), is_window_server)
+}
+
+/// Forgets the monitor's records (the modal opening, say).
 pub fn forget() {
     LAST_DOWN.take();
+    LAST_MOVE.take();
 }
 
 fn exe_of(pid: i64) -> Option<String> {
@@ -145,9 +160,22 @@ fn is_window_server(pid: i64) -> bool {
     exe_of(pid).as_deref() == Some(WINDOW_SERVER)
 }
 
-/// macOS's own executables: SIP keeps anything else out of these.
-pub fn system_exe(path: &str) -> bool {
-    ["/System/", "/usr/libexec/", "/usr/sbin/"].iter().any(|dir| path.starts_with(dir))
+/// The programs whose active event taps don't refuse Approve: exact paths
+/// of macOS programs seen holding taps on macOS 27.3 (2026-12-02), and the
+/// WindowServer. Not directories: a directory such as `/System/` holds
+/// interpreters (Ruby with Fiddle, for one) that run any code. A tap owned by
+/// anything else, an interpreter included, refuses (fails closed).
+pub const TAP_OWNERS: &[&str] = &[
+    WINDOW_SERVER,
+    "/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri",
+    "/System/Library/CoreServices/Siri.app/Contents/XPCServices/SiriNCService.xpc/Contents/MacOS/SiriNCService",
+    "/System/Library/PrivateFrameworks/ViewBridge.framework/Versions/A/XPCServices/ViewBridgeAuxiliary.xpc/Contents/MacOS/ViewBridgeAuxiliary",
+    "/usr/sbin/universalaccessd",
+];
+
+/// Whether a tap owned by `path` is one of [`TAP_OWNERS`].
+pub fn allowed_tap_owner(path: &str) -> bool {
+    TAP_OWNERS.contains(&path)
 }
 
 /// A rectangle in global screen points, top left origin (CGWindow bounds).
@@ -196,7 +224,7 @@ pub const MOUSE_EVENTS: u64 = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 
 /// Why a press is refused because a tap that could rewrite it is active.
 pub fn tap_refusal(taps: &[Tap], own_pid: i32, exe: impl Fn(i32) -> Option<String>) -> Option<String> {
     let t = taps.iter().find(|t| {
-        t.enabled && !t.listen_only && t.events & MOUSE_EVENTS != 0 && (t.tapped == 0 || t.tapped == own_pid) && !exe(t.tapper).is_some_and(|p| system_exe(&p))
+        t.enabled && !t.listen_only && t.events & MOUSE_EVENTS != 0 && (t.tapped == 0 || t.tapped == own_pid) && !exe(t.tapper).is_some_and(|p| allowed_tap_owner(&p))
     })?;
     let who = exe(t.tapper).unwrap_or_else(|| "an unknown program".into());
     Some(format!("refused: {who} (pid {}) is intercepting mouse events and could move this click; quit it and press Approve again", t.tapper))
@@ -245,7 +273,7 @@ mod os {
     use objc2::encode::{Encoding, RefEncode};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2_app_kit::{NSEvent, NSEventMask, NSView};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSView};
     use objc2_foundation::NSString;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -307,6 +335,9 @@ mod os {
             let taps = super::taps().expect("tap list");
             let refusal = super::super::tap_refusal(&taps, std::process::id() as i32, |pid| super::super::exe_of(pid.into()));
             eprintln!("{} windows, {} taps, tap refusal here: {refusal:?}", windows.len(), taps.len());
+            for t in &taps {
+                eprintln!("tap owner={:?} enabled={} listen_only={} events={:#x}", super::super::exe_of(t.tapper.into()), t.enabled, t.listen_only, t.events);
+            }
         }
     }
 
@@ -326,11 +357,17 @@ mod os {
             // SAFETY: cg is non-null and lives as long as ev, for this call.
             let pid = if cg.is_null() { -1 } else { unsafe { CGEventGetIntegerValueField(cg, SOURCE_PID) } };
             let at = ev.locationInWindow();
-            super::LAST_DOWN.set(Some(Record { pid, window: ev.windowNumber() as i64, x: at.x, y: at.y, at: Instant::now() }));
+            let record = Some(Record { pid, window: ev.windowNumber() as i64, x: at.x, y: at.y, at: Instant::now() });
+            if ev.r#type() == NSEventType::LeftMouseDown {
+                super::LAST_DOWN.set(record);
+            } else {
+                super::LAST_MOVE.set(record);
+            }
             event.as_ptr()
         });
+        let mask = NSEventMask::LeftMouseDown | NSEventMask::MouseMoved | NSEventMask::LeftMouseDragged | NSEventMask::RightMouseDragged | NSEventMask::OtherMouseDragged;
         // SAFETY: the handler returns the event it was given.
-        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &handler) };
+        let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
         MONITOR.with_borrow_mut(|m| *m = monitor);
     }
 
@@ -518,20 +555,33 @@ mod tests {
     }
 
     #[test]
-    fn an_active_mouse_tap_outside_the_system_refuses_the_press() {
-        let exe = |pid: i32| Some(if pid < 100 { format!("/System/Library/x{pid}") } else { format!("/Users/me/bin/x{pid}") });
+    fn an_active_mouse_tap_not_on_the_allowlist_refuses_the_press() {
+        const RUBY: &str = "/System/Library/Frameworks/Ruby.framework/Versions/2.6/usr/bin/ruby";
+        let exe = |pid: i32| {
+            Some(match pid {
+                50 => "/usr/sbin/universalaccessd".to_owned(),
+                60 => RUBY.to_owned(),
+                61 => "/usr/bin/osascript".to_owned(),
+                _ => format!("/Users/me/bin/x{pid}"),
+            })
+        };
         let tap = |tapper, listen_only, events, enabled, tapped| Tap { enabled, listen_only, events, tapper, tapped };
         let click = 1 << 1;
         assert_eq!(tap_refusal(&[], 9, exe), None);
         assert_eq!(tap_refusal(&[tap(500, true, click, true, 0)], 9, exe), None, "listen-only");
         assert_eq!(tap_refusal(&[tap(500, false, 1 << 10, true, 0)], 9, exe), None, "keys only");
         assert_eq!(tap_refusal(&[tap(500, false, click, false, 0)], 9, exe), None, "disabled");
-        assert_eq!(tap_refusal(&[tap(50, false, click, true, 0)], 9, exe), None, "macOS's own");
+        assert_eq!(tap_refusal(&[tap(50, false, click, true, 0)], 9, exe), None, "an allowlisted macOS program");
         assert_eq!(tap_refusal(&[tap(500, false, click, true, 77)], 9, exe), None, "another process's events");
         assert!(tap_refusal(&[tap(500, false, click, true, 0)], 9, exe).unwrap().contains("/Users/me/bin/x500"));
+        // An interpreter under /System runs any code: refused, and named.
+        assert!(tap_refusal(&[tap(60, false, click, true, 0)], 9, exe).unwrap().contains(RUBY));
+        assert!(tap_refusal(&[tap(61, false, click, true, 0)], 9, exe).is_some(), "osascript");
         assert!(tap_refusal(&[tap(500, false, u64::MAX, true, 9)], 9, exe).is_some(), "a tap on Herdr itself");
-        assert!(tap_refusal(&[tap(500, false, 1 << 5, true, 0)], 9, |_| None).unwrap().contains("unknown"), "no path: not exempt");
-        assert!(system_exe("/usr/sbin/universalaccessd") && system_exe(WINDOW_SERVER));
-        assert!(!system_exe("/usr/bin/osascript") && !system_exe("/Applications/X.app/Contents/MacOS/X") && !system_exe("/usr/local/bin/x"));
+        assert!(tap_refusal(&[tap(500, false, 1 << 5, true, 0)], 9, |_| None).unwrap().contains("unknown"), "no path: not allowed");
+        assert!(allowed_tap_owner("/usr/sbin/universalaccessd") && allowed_tap_owner(WINDOW_SERVER));
+        for path in [RUBY, "/usr/bin/osascript", "/usr/bin/swift", "/usr/sbin/", "/System/Library/CoreServices/Siri.app", "/usr/local/bin/x"] {
+            assert!(!allowed_tap_owner(path), "{path}");
+        }
     }
 }

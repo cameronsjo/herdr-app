@@ -209,9 +209,11 @@ pub fn peer_exe(_stream: &std::os::unix::net::UnixStream) -> Result<PathBuf, Str
     Err("Astrolabe approvals check the relay by its macOS audit token; this platform has none".into())
 }
 
-/// Whether the listener `got` is the relay `want` names.
+/// Whether the listener `got` is the relay `want` names. Both are resolved
+/// first (a symlinked `~/.local`); a path that doesn't resolve is compared as given.
 pub fn peer_allowed(got: &Path, want: &Path) -> Result<(), String> {
-    if got == want {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    if real(got) == real(want) {
         Ok(())
     } else {
         Err(format!("refused: operator.sock is held by {}, not the Astrolabe relay ({})", got.display(), want.display()))
@@ -382,5 +384,17 @@ mod tests {
         assert!(err.contains("refused") && err.contains("not the Astrolabe relay"), "{err}");
         assert_eq!(server.join().unwrap(), "", "the line reached a listener that is not the relay");
         assert!(relay_exe().unwrap().ends_with(".local/bin/astrolabe-relay"));
+    }
+    /// Both sides are resolved: a symlink to the relay is the relay.
+    #[test]
+    fn the_relay_path_compare_resolves_symlinks() {
+        let dir = scratch("link");
+        let exe = dir.join("astrolabe-relay");
+        std::fs::write(&exe, b"").unwrap();
+        let link = dir.join("link-relay");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        assert!(peer_allowed(&exe, &link).is_ok());
+        assert!(peer_allowed(&link, &exe).is_ok());
+        assert!(peer_allowed(&exe, &dir.join("other")).is_err());
     }
 }

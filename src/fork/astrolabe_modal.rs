@@ -22,15 +22,19 @@
 //!   monitor's record of it matches its window and position, and is read once
 //!   ([`hardware`]).
 //! - The button had been enabled at the same position for 500 ms before the
-//!   mouse-down ([`Arm`]), and real mouse movement had held the pointer on it
-//!   for 500 ms ([`Aim`]): a layout shift or a warped pointer is refused.
+//!   mouse-down ([`Arm`]), and moves from the trackpad or mouse had held the
+//!   pointer on it for 500 ms ([`Aim`]): a layout shift, a warped pointer or
+//!   posted moves are refused.
 //! - At the mouse-down, no other process's window covered the panel and no
-//!   active event tap outside macOS could rewrite the click.
+//!   active mouse event tap was held by anything outside macOS's own programs
+//!   ([`hardware::TAP_OWNERS`]). This is detection only: a tap that turns
+//!   itself off before the list is read is not seen.
 //!
 //! What this stops and what it can't: `docs/fork/CHANGES.md` § Astrolabe
 //! approvals, Limits. In short, it stops a mod or an agent approving through
-//! Herdr, and misdirected or synthesized input. It can't stop a hostile
-//! process running as the operator from deceiving the operator at the OS level.
+//! Herdr, posted and keyboard input on Approve, and misdirected clicks. It
+//! can't stop a hostile process running as the operator from deceiving the
+//! operator at the OS level, an event tap among its tools.
 //!
 //! Escape, a click on the backdrop and Close shut it; closing never approves.
 //! One modal is open at a time.
@@ -96,18 +100,19 @@ impl Arm {
     }
 }
 
-/// Whether the pointer was brought onto one Approve button by real movement,
-/// and since when. A pointer warped there (no move event) or a button that
-/// moved under a still pointer has no aim.
+/// Whether the pointer was brought onto one Approve button by the trackpad or
+/// mouse, and since when. A pointer warped there (no move event), moved there
+/// by posted events, or a button that moved under a still pointer has no aim.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Aim {
     since: Option<Instant>,
 }
 
 impl Aim {
-    /// A mouse-move event put the pointer inside the button, or not, at `now`.
-    pub fn moved(&mut self, inside: bool, now: Instant) {
-        if !inside {
+    /// A mouse-move event put the pointer inside the button, or not, at `now`;
+    /// `hardware`: the move was the trackpad's or mouse's. Any other move resets.
+    pub fn moved(&mut self, inside: bool, hardware: bool, now: Instant) {
+        if !inside || !hardware {
             self.since = None;
         } else if self.since.is_none() {
             self.since = Some(now);
@@ -188,10 +193,11 @@ impl Modal {
         !self.busy && self.coverage.complete() && card::approve_blocked(&self.card, index).is_none()
     }
 
-    /// A mouse-move event at `position`: which Approve button the pointer is on.
-    pub fn pointer_moved(&mut self, position: Point<Pixels>, now: Instant) {
+    /// A mouse-move event at `position` (`hardware`: from the trackpad or
+    /// mouse): which Approve button the pointer is on.
+    pub fn pointer_moved(&mut self, position: Point<Pixels>, hardware: bool, now: Instant) {
         for (aim, bounds) in self.aims.iter_mut().zip(&self.buttons) {
-            aim.moved(bounds.is_some_and(|b| b.contains(&position)), now);
+            aim.moved(bounds.is_some_and(|b| b.contains(&position)), hardware, now);
         }
     }
 
@@ -368,10 +374,12 @@ fn panel_painted(bounds: Bounds<Pixels>, window: &mut Window) {
             DISPATCH.set(Some((ev.position, hardware::judge_dispatch(ev.position, window))));
         }
     });
-    // Real pointer movement: where Approve's aim comes from.
-    window.on_mouse_event(|ev: &MouseMoveEvent, phase, _, _| {
+    // Pointer movement, judged against the monitor's record of that exact
+    // move: only the trackpad's or mouse's builds Approve's aim.
+    window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, _| {
         if phase == DispatchPhase::Bubble {
-            with_open(|m| m.pointer_moved(ev.position, Instant::now()));
+            let hardware = hardware::judge_move(ev.position, window) == Source::Hardware;
+            with_open(|m| m.pointer_moved(ev.position, hardware, Instant::now()));
         }
     });
 }
@@ -523,7 +531,7 @@ mod tests {
         let enabled = m.approve_enabled(0);
         m.arms[0].observe(enabled, bounds(0.0, 0.0), t0);
         m.buttons[0] = Some(bounds(0.0, 0.0));
-        m.pointer_moved(point(px(10.), px(10.)), t0);
+        m.pointer_moved(point(px(10.), px(10.)), true, t0);
         m.presses[0] = Some(hardware_press(t0 + ARM_DELAY));
         m
     }
@@ -665,21 +673,38 @@ mod tests {
         let t0 = Instant::now();
         let mut aim = Aim::default();
         assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "never moved there: a warp");
-        aim.moved(true, t0);
+        aim.moved(true, true, t0);
         assert!(aim.check(t0 + Duration::from_millis(499)).is_err());
         assert!(aim.check(t0 + ARM_DELAY).is_ok());
-        aim.moved(true, t0 + Duration::from_millis(300));
+        aim.moved(true, true, t0 + Duration::from_millis(300));
         assert!(aim.check(t0 + ARM_DELAY).is_ok(), "moving within the button keeps the aim");
-        aim.moved(false, t0 + Duration::from_millis(600));
+        aim.moved(false, true, t0 + Duration::from_millis(600));
         assert!(aim.check(t0 + ARM_DELAY * 2).is_err(), "moved off");
         // Through the modal: moves at Deny, then a press on Approve with no move in between.
         let mut m = ready(t0);
-        m.pointer_moved(point(px(300.), px(10.)), t0 + Duration::from_millis(100));
+        m.pointer_moved(point(px(300.), px(10.)), true, t0 + Duration::from_millis(100));
         assert!(m.may_approve(0, &mouse()).unwrap_err().contains("without moving"));
         // Moved on 100 ms before the press: too soon.
         let mut m = ready(t0);
-        m.pointer_moved(point(px(300.), px(10.)), t0);
-        m.pointer_moved(point(px(10.), px(10.)), t0 + Duration::from_millis(400));
+        m.pointer_moved(point(px(300.), px(10.)), true, t0);
+        m.pointer_moved(point(px(10.), px(10.)), true, t0 + Duration::from_millis(400));
+        assert!(m.may_approve(0, &mouse()).is_err());
+    }
+
+    /// Security N1: a posted move neither starts nor extends the aim; it resets it.
+    #[test]
+    fn posted_moves_never_aim_approve() {
+        let t0 = Instant::now();
+        let mut aim = Aim::default();
+        aim.moved(true, false, t0);
+        assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "posted moves onto the button");
+        aim.moved(true, true, t0);
+        aim.moved(true, false, t0 + Duration::from_millis(200));
+        assert!(aim.check(t0 + ARM_DELAY * 4).is_err(), "a posted move resets a hardware aim");
+        // Through the modal: posted moves carried the pointer onto Approve.
+        let mut m = ready(t0);
+        m.pointer_moved(point(px(300.), px(10.)), true, t0);
+        m.pointer_moved(point(px(10.), px(10.)), false, t0 + Duration::from_millis(1));
         assert!(m.may_approve(0, &mouse()).is_err());
     }
 
