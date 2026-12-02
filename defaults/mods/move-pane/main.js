@@ -1,12 +1,12 @@
-// FORK(move): move a pane to another tab, a new tab or a new space (the header's move button, pane-header right-click, or a key).
+// FORK(move): move a pane to another tab, a new tab or a new space (the pane header's move button, or mod.open from a key).
 // Move a pane to another tab, a new tab, or a new space: the app's take on the
 // herdr TUI's prefix+m. herdr-app has no pane.move, so this parks the terminal
 // (its pane goes, it keeps running) and keeps it again where it should land.
 //
-// Opened as a dialog. props().target = { pane, terminal } from the right-click
-// menu or a pane header; with no target (mod.open from a key) it moves the
+// Opened as a dialog. props().target = { pane, terminal } from the pane
+// header's move button; with no target (mod.open from a key) it moves the
 // focused pane. Type to filter, ↑/↓, Enter lands it right of the target tab's
-// focused pane, Shift+Enter (or Shift+click) below it, Esc leaves.
+// focused pane, Shift+Enter or Cmd+Enter (or Shift+click) below it, Esc leaves.
 //
 // On this machine, tabs that belong with the pane (same repo or worktree, a parent
 // folder, a sibling repo) move to the top under "Suggested", best one selected; see
@@ -27,7 +27,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec, checking } from "herdr";
 
 // Ranking (this machine only): which tab belongs with the pane, from folders alone.
 // One shell per distinct folder prints $HOME, the real path, and git's common dir
@@ -128,6 +128,8 @@ export default class MovePane extends View {
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.touched = true; cx.notify(); });
     this.input.on("submit", (e, cx) => this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
     this.input.focus();
+    // herdr-app check runs init for real: render the list, but probe, toast and move nothing.
+    if (checking()) return;
     cx.timer.after(400, () => this.input.focus());
     if (this.src.error) {
       notify({ title: "Move pane", body: this.src.error, level: "warning" });
@@ -136,7 +138,10 @@ export default class MovePane extends View {
     }
     // Rank in the background; the list shows at once in space order, then re-sorts
     // once if the person hasn't typed or moved the selection yet.
-    const ranking = this.src.machine || !this.src.cwd ? null : this.rank();
+    const g = props()?.go;
+    // A direct go target never reads the ranks, so it starts no git probes.
+    const direct = g && g.kind !== "smart";
+    const ranking = direct || this.src.machine || !this.src.cwd ? null : this.rank();
     if (ranking) {
       cx.spawn(async (cx) => {
         await ranking;
@@ -147,7 +152,6 @@ export default class MovePane extends View {
     // props().go = { kind: "tab" | "new-tab" | "new-space", tab?, place? } moves at once.
     // { kind: "smart" } (the smart-move key) moves only when exactly one tab is the
     // same repo; otherwise the dialog stays open with its suggestions.
-    const g = props()?.go;
     if (g?.kind === "smart") {
       cx.spawn(async (cx) => {
         const done = ranking ? await Promise.race([ranking.then(() => true), cx.sleep(RANK_MS).then(() => false)]) : false;
@@ -178,11 +182,13 @@ export default class MovePane extends View {
     try {
       const s = this.src;
       const byTab = new Map();
+      const cwds = new Map(); // tab id -> its panes' folders, from one panes() read
+      for (const p of panes()) if (p.cwd) (cwds.get(p.tab) ?? cwds.set(p.tab, new Set()).get(p.tab)).add(trimSlash(p.cwd));
       for (const sp of spaces()) {
         if (sp.machine !== s.machine) continue;
         for (const tab of sp.tabs) {
           if (tab.id === s.tab) continue;
-          const folders = new Set(panes().filter((p) => p.tab === tab.id && p.cwd).map((p) => trimSlash(p.cwd)));
+          const folders = new Set(cwds.get(tab.id));
           if (!folders.size && sp.folder) folders.add(trimSlash(sp.folder));
           byTab.set(tab.id, folders);
         }

@@ -1,4 +1,4 @@
-// FORK(move): put the focused pane away while its terminal keeps running (bind to Cmd+W in keys.json).
+// FORK(move): put the focused pane away while its terminal keeps running (no default key; the guide suggests Cmd+W).
 // Cmd+W: put the focused pane away without ending what runs in it. A terminal
 // pane is parked (terminal.park: the pane goes, the process keeps running in
 // herdr-core); the toast's Undo, or the parked mod (Cmd+Shift+T), keeps it again.
@@ -28,7 +28,7 @@ function act() {
   run("terminal.park", { terminal: t });
   notify({
     title: "Parked",
-    body: `${label} (${t}) is still running. Cmd+Shift+T lists parked terminals.`,
+    body: `${label} (${t}) is still running. The parked mod lists parked terminals.`,
     level: "info",
     timeout: 8000,
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },

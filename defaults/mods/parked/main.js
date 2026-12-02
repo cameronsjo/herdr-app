@@ -7,7 +7,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, panes, terminals, home } from "herdr";
+import { run, props, closeOverlay, theme, panes, terminals, home, checking } from "herdr";
 
 const ICONS = "mods/workspace-chrome";
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
@@ -49,7 +49,7 @@ export default class Parked extends View {
     this.at = 0;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    cx.timer.after(200, () => this.handle.focus());
+    if (!checking()) cx.timer.after(200, () => this.handle.focus()); // none left pending after herdr-app check
   }
 
   dismiss() {
@@ -97,7 +97,7 @@ export default class Parked extends View {
       .child(div().size(40).rounded(12).bg(t.raised).flex().items_center().justify_center()
         .child(svg(`${ICONS}/circle-check.svg`).size(18).text_color(t.muted)))
       .child(div().text_size(13).text_color(t.foreground).child("Nothing parked"))
-      .child(div().text_size(11.5).text_color(t.dim).child("Every running terminal has a pane. Cmd+W parks one."));
+      .child(div().text_size(11.5).text_color(t.dim).child("Every running terminal has a pane. park-pane parks one."));
 
     return v_flex()
       .id("parked")

@@ -5,14 +5,15 @@
 // suggestions.
 
 import { View, div } from "gpui-kit";
-import { props, closeOverlay, openOverlay } from "herdr";
+import { props, closeOverlay, openOverlay, checking } from "herdr";
 
 export default class SmartMove extends View {
   init(_props, cx) {
     // Its own id, read before move-pane exists; closed whatever openOverlay does.
     const id = props()?.overlay;
     try {
-      openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { go: { kind: "smart" } } });
+      // herdr-app check runs init for real: open no dialog then.
+      if (!checking()) openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { go: { kind: "smart" } } });
     } finally {
       if (id) cx.timer.after(0, () => closeOverlay(id));
     }
