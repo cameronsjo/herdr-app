@@ -54,12 +54,23 @@
               }
             },
             {
-              "id": "needs-you",
+              "id": "agents",
               "type": "block",
               "size": {
                 "weight": 1
               },
-              "min": 110,
+              "min": 90,
+              "content": {
+                "mod": "agents"
+              }
+            },
+            {
+              "id": "needs-you",
+              "type": "block",
+              "size": {
+                "weight": 0.5
+              },
+              "min": 180,
               "content": {
                 "mod": "needs-you"
               }
