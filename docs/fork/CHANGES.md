@@ -209,6 +209,10 @@ Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pa
 - Seams: `src/window.rs`, the guard at the top of the `pane.close` arm, plus the window test `pane_close_refuses_a_tab_id` and its `in_own_process` runner. All marked `FORK(pane-close-id)`.
 - If upstream adds the same check, drop the fork's guard and test.
 
+## Astrolabe layout
+
+`defaults/layouts/astrolabe.json` (cameronsjo/herdr-app#91) is a fork-only layout, registered in `src/window.rs`'s `LAYOUTS` (marked `FORK(astrolabe)`), with the `needs-you`, `astrolabe-status` and `astrolabe-channel` mods. Its sidebar keeps the `agents` list as the main list. `needs-you` (relay approvals, forms and blocked agents) is a 96 px queue under it, so an empty queue no longer takes the agents list's place.
+
 ## Ported from the TUI fork
 
 Features carried over from `cameronsjo/herdr` (archived). One entry per feature when it lands, naming the original ledger section and whether it shipped as a mod or Rust.

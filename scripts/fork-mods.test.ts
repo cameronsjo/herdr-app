@@ -714,7 +714,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines spaces, needs-you, main, panel, and astrolabe-status", async () => {
+test("astrolabe layout JSON defines spaces, agents, needs-you, main, panel, and astrolabe-status", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -724,6 +724,8 @@ test("astrolabe layout JSON defines spaces, needs-you, main, panel, and astrolab
   };
   walk(doc);
   expect(mods).toContain("spaces");
+  // The agents list stays the sidebar's main list; needs-you is a short queue under it.
+  expect(mods).toContain("agents");
   expect(mods).toContain("needs-you");
   expect(mods).toContain("astrolabe-status");
   expect(mods).toContain("files");
