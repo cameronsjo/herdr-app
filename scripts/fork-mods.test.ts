@@ -1,5 +1,6 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
 // space-groups, name-sync, outside-agents), agents/fork.js, and browser-prototype, a browser block's page.
+// FORK(move): move-pane's tab ranking.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -914,4 +915,21 @@ test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flag
   );
   expect(safe.opened).toBe(true);
   expect(opened).toEqual([{ url: "https://docs.rs/tokio/latest/tokio/", profile: "agent" }]);
+});
+
+test("move-pane ranks the same repo, then a parent folder, then a sibling repo", async () => {
+  const { scoreFolder } = await load("move-pane", ["scoreFolder"]);
+  const src = { home: "/Users/me", real: "/Users/me/code/app-wt/feat", key: "/Users/me/code/app" };
+  // A worktree shares its main repo's key.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app", key: "/Users/me/code/app" }, src)[0]).toBe(3);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src)[0]).toBe(2);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/api", key: "/Users/me/code/api" }, src)[0]).toBe(1);
+  // Home and / never count as a parent; an unanswered folder scores nothing.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder({ home: "/Users/me", real: "/", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder(null, src)[0]).toBe(0);
+  // A deeper parent beats a shallower one.
+  const deep = scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src);
+  const shallow = scoreFolder({ home: "/Users/me", real: "/Users/me/code", key: null }, src);
+  expect(deep[1]).toBeGreaterThan(shallow[1]);
 });

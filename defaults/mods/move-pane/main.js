@@ -1,0 +1,438 @@
+// FORK(move): move a pane to another tab, a new tab or a new space (the header's move button, pane-header right-click, or a key).
+// Move a pane to another tab, a new tab, or a new space: the app's take on the
+// herdr TUI's prefix+m. herdr-app has no pane.move, so this parks the terminal
+// (its pane goes, it keeps running) and keeps it again where it should land.
+//
+// Opened as a dialog. props().target = { pane, terminal } from the right-click
+// menu or a pane header; with no target (mod.open from a key) it moves the
+// focused pane. Type to filter, ↑/↓, Enter lands it right of the target tab's
+// focused pane, Shift+Enter (or Shift+click) below it, Esc leaves.
+//
+// On this machine, tabs that belong with the pane (same repo or worktree, a parent
+// folder, a sibling repo) move to the top under "Suggested", best one selected; see
+// the ranking notes below. The list shows at once and re-sorts when git answers,
+// unless you've already typed or moved. The smart-move mod (its own key) opens this
+// with go: { kind: "smart" }: it moves at once only when exactly one tab is the same
+// repo, and otherwise leaves the dialog open on the suggestions.
+//
+// park and keep finish in the background, so every step waits on live data
+// (panes(), focused()) with a timeout. If the move stalls after the park, the
+// terminal is kept back as a tab where it came from. If the dialog goes mid-move
+// (Esc), close() keeps it as a tab wherever focus is.
+//
+// Known limits: quitting the app, a crash, or a hot reload of this mod mid-move can
+// still leave the terminal running without a pane (on quit the app guarantees only
+// exec and terminal.kill go out). Recover with
+//   herdr-app do terminal.keep --terminal <t> --place tab
+
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, exec } from "herdr";
+
+// Ranking (this machine only): which tab belongs with the pane, from folders alone.
+// One shell per distinct folder prints $HOME, the real path, and git's common dir
+// (every worktree shape — <repo>-wt-*, <repo>-worktrees/<slug>, .claude/worktrees/<slug> —
+// shares its main repo's) and top level. Score per tab, best over its panes' cwds and
+// its space folder: 3 same repo, 2 an ancestor folder of the pane's (deeper wins; ~ and
+// / never count), 1 a sibling of the pane's repo root (or of its folder, outside a repo).
+const RANK_MS = 2000;
+const GIT_MS = 1500;
+const GIT_AT_ONCE = 6;
+const PROBE = '(cd -- "$HOME" && pwd -P) || exit 4; cd -- "$1" 2>/dev/null || exit 3; pwd -P; git rev-parse --path-format=absolute --git-common-dir --show-toplevel 2>/dev/null; exit 0';
+const MISSING = { missing: true };
+
+const trimSlash = (p) => (p && p.length > 1 ? p.replace(/\/+$/, "") : p);
+const parentOf = (p) => { const i = p.lastIndexOf("/"); return i > 0 ? p.slice(0, i) : "/"; };
+const depthOf = (p) => p.split("/").filter(Boolean).length;
+
+// -> { home, real, key }; MISSING when the folder is gone; null when it couldn't be
+// answered (exec rejected, timeout), which keeps the smart key from moving on a guess.
+async function resolveFolder(folder) {
+  try {
+    const r = await exec("/bin/sh", ["-c", PROBE, "sh", folder], { timeout: GIT_MS });
+    if (r.code === 3) return MISSING;
+    if (r.code !== 0) return null;
+    const [home, real, common] = r.stdout.split("\n");
+    if (!real) return null;
+    const key = common ? trimSlash(common).replace(/\/\.git$/, "") : null;
+    return { home: trimSlash(home), real: trimSlash(real), key };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAll(folders) {
+  const out = new Map();
+  const queue = [...folders];
+  const worker = async () => { for (let f; (f = queue.shift()) !== undefined; ) out.set(f, await resolveFolder(f)); };
+  await Promise.all(Array.from({ length: Math.min(GIT_AT_ONCE, queue.length) }, worker));
+  return out;
+}
+
+// [score, depth] for one candidate folder against the source.
+function scoreFolder(c, s) {
+  if (!c?.real || !s?.real) return [0, 0];
+  if (c.key && c.key === s.key) return [3, depthOf(c.real)];
+  if (c.real === s.real) return [2, depthOf(c.real) + 1]; // same folder, outside a repo
+  const counts = c.real !== "/" && c.real !== s.home && (c.real.startsWith(`${s.home}/`) || depthOf(c.real) >= 2);
+  if (counts && s.real.startsWith(`${c.real}/`)) return [2, depthOf(c.real)];
+  const sib = parentOf(s.key ?? s.real);
+  if (sib !== "/" && parentOf(c.key ?? c.real) === sib) return [1, 0];
+  return [0, 0];
+}
+const better = (a, b) => a[0] - b[0] || a[1] - b[1];
+
+const STEP_MS = 3000;
+// Another machine's core answers slower; a park can also land after its wait.
+const REMOTE_STEP_MS = 8000;
+const LATE_MS = 10000;
+const POLL_MS = 80;
+
+async function waitFor(cx, ok, ms = STEP_MS) {
+  for (let left = ms; left > 0; left -= POLL_MS) {
+    if (ok()) return true;
+    await cx.sleep(POLL_MS);
+  }
+  return ok();
+}
+
+const paneOf = (terminal) => panes().find((p) => p.terminal === terminal);
+const spaceOfTab = (tab) => spaces().find((s) => s.tabs.some((c) => c.id === tab));
+
+// The pane to move, captured once: after the park its tab (or space) may be gone.
+function source() {
+  const p = props() ?? {};
+  const tg = p.target ?? {};
+  const f = focused();
+  const paneId = tg.pane ?? f?.pane;
+  const pane = paneId && panes().find((x) => x.pane === paneId);
+  if (!pane) return { error: "No pane to move: focus a terminal pane first." };
+  if (!pane.terminal) return { error: "Only terminal panes move; this one is a mod." };
+  const space = spaceOfTab(pane.tab);
+  if (!space) return { error: "Couldn't find the pane's space." };
+  const tab = space.tabs.find((c) => c.id === pane.tab);
+  return { terminal: pane.terminal, pane: pane.pane, tab: pane.tab, tabPanes: tab?.panes ?? 1, space, machine: space.machine, cwd: pane.cwd || space.folder, title: pane.title };
+}
+
+export default class MovePane extends View {
+  init(_props, cx) {
+    this.src = source();
+    this.filter = "";
+    this.at = 0;
+    this.busy = null;
+    this.handle = cx.focus_handle();
+    this.input = InputState.new({ placeholder: "Move to a tab…" });
+    this.ranks = null; // tab id -> [score, depth], once resolved
+    this.sorted = false; // ranks applied to the list (only if nothing was touched first)
+    this.touched = false;
+    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.touched = true; cx.notify(); });
+    this.input.on("submit", (e, cx) => this.go(this.rows()[this.at], e?.shift || e?.secondary ? "down" : "right", cx));
+    this.input.focus();
+    cx.timer.after(400, () => this.input.focus());
+    if (this.src.error) {
+      notify({ title: "Move pane", body: this.src.error, level: "warning" });
+      this.dismiss();
+      return;
+    }
+    // Rank in the background; the list shows at once in space order, then re-sorts
+    // once if the person hasn't typed or moved the selection yet.
+    const ranking = this.src.machine || !this.src.cwd ? null : this.rank();
+    if (ranking) {
+      cx.spawn(async (cx) => {
+        await ranking;
+        if (!this.touched && !this.busy) { this.sorted = true; this.at = 0; }
+        cx.notify();
+      });
+    }
+    // props().go = { kind: "tab" | "new-tab" | "new-space", tab?, place? } moves at once.
+    // { kind: "smart" } (the smart-move key) moves only when exactly one tab is the
+    // same repo; otherwise the dialog stays open with its suggestions.
+    const g = props()?.go;
+    if (g?.kind === "smart") {
+      cx.spawn(async (cx) => {
+        const done = ranking ? await Promise.race([ranking.then(() => true), cx.sleep(RANK_MS).then(() => false)]) : false;
+        const sure = done && !this.partial ? this.rows().filter((r) => r.score === 3) : [];
+        if (sure.length === 1 && !this.touched && !this.busy) {
+          this.announce = true;
+          this.go(sure[0], g.place === "down" ? "down" : "right", cx);
+        } else {
+          if (!this.touched && this.ranks) { this.sorted = true; this.at = 0; }
+          cx.notify();
+        }
+      });
+    } else if (g) {
+      const r = this.rows().find((x) => x.kind === g.kind && (g.kind !== "tab" || x.tab === g.tab));
+      if (r) this.go(r, g.place === "down" ? "down" : "right", cx);
+      else {
+        notify({ title: "Move pane", body: `No such target: ${JSON.stringify(g)}`, level: "warning" });
+        this.dismiss();
+      }
+    }
+  }
+
+  // Resolves every candidate folder once (deduped) and scores each other tab.
+  // A tab's folders are its panes' cwds; the space folder stands in only for a tab
+  // with none, so a log or notes tab in a repo's space doesn't count as that repo.
+  // this.partial: some folder couldn't be answered; the smart key won't move then.
+  async rank() {
+    try {
+      const s = this.src;
+      const byTab = new Map();
+      for (const sp of spaces()) {
+        if (sp.machine !== s.machine) continue;
+        for (const tab of sp.tabs) {
+          if (tab.id === s.tab) continue;
+          const folders = new Set(panes().filter((p) => p.tab === tab.id && p.cwd).map((p) => trimSlash(p.cwd)));
+          if (!folders.size && sp.folder) folders.add(trimSlash(sp.folder));
+          byTab.set(tab.id, folders);
+        }
+      }
+      const all = new Set([trimSlash(s.cwd)]);
+      for (const fs of byTab.values()) for (const f of fs) all.add(f);
+      const info = await resolveAll(all);
+      this.partial = [...info.values()].some((v) => v === null);
+      const me = info.get(trimSlash(s.cwd));
+      const ranks = new Map();
+      for (const [tab, fs] of byTab) {
+        let best = [0, 0];
+        for (const f of fs) { const sc = scoreFolder(info.get(f), me); if (better(sc, best) > 0) best = sc; }
+        ranks.set(tab, best);
+      }
+      this.ranks = ranks;
+    } catch {
+      this.ranks = null;
+      this.partial = true;
+    }
+  }
+
+  // Ids and names are read now, before the park changes anything.
+  rows() {
+    const s = this.src;
+    if (s.error) return [];
+    const f = this.filter.toLowerCase();
+    const out = [];
+    if (s.tabPanes > 1) out.push({ kind: "new-tab", label: `New tab in ${s.space.name}` });
+    if (!(s.space.tabs.length === 1 && s.tabPanes === 1)) out.push({ kind: "new-space", label: "New space" });
+    for (const sp of spaces()) {
+      if (sp.machine !== s.machine) continue;
+      for (const tab of sp.tabs) {
+        if (tab.id === s.tab) continue;
+        const [score, depth] = this.ranks?.get(tab.id) ?? [0, 0];
+        out.push({ kind: "tab", space: sp.id, tab: tab.id, zoomed: tab.zoomed, label: `${sp.name} / ${tab.name}`, active: sp.active && tab.active, tabActive: tab.active, score, depth });
+      }
+    }
+    const shown = f ? out.filter((r) => r.label.toLowerCase().includes(f)) : out;
+    if (!this.sorted) return shown;
+    // Suggestions (score > 0) first, best first; ties: the space's shown tab, then
+    // space order. Everything else keeps its place below them.
+    const sug = shown.map((r, i) => [r, i]).filter(([r]) => r.score > 0)
+      .sort(([a, i], [b, j]) => b.score - a.score || b.depth - a.depth || Number(b.tabActive) - Number(a.tabActive) || i - j)
+      .map(([r]) => ({ ...r, suggested: true }));
+    return [...sug, ...shown.filter((r) => !(r.score > 0))];
+  }
+
+  dismiss() {
+    const id = props()?.overlay;
+    if (id) closeOverlay(id);
+  }
+
+  // The app calls this when the dialog goes (Esc mid-move, quit). A move cut off
+  // after the park would leave the terminal paneless with keep off: keep it as a
+  // tab wherever focus is. run() goes out before the task is cancelled.
+  async close(cx) {
+    const t = this.src?.terminal;
+    if (!this.parked || !t) return;
+    // The park may not have applied yet, and a keep sent before it does is lost:
+    // wait for the pane to go, inside close()'s 250 ms budget.
+    for (let i = 0; i < 4 && paneOf(t); i++) await cx.sleep(50);
+    if (!paneOf(t)) run("terminal.keep", { terminal: t, place: "tab" });
+  }
+
+  ms() {
+    return this.src?.machine ? REMOTE_STEP_MS : STEP_MS;
+  }
+
+  go(row, place, cx) {
+    if (!row || this.busy) return;
+    this.busy = row.label;
+    cx.notify();
+    // The overlay stays open until the move ends: closing it cancels this task.
+    cx.spawn(async (cx) => {
+      try {
+        await this.move(cx, row, place);
+      } catch (err) {
+        notify({ title: "Move pane failed", body: String(err?.message ?? err), level: "error" });
+      }
+      this.dismiss();
+    });
+  }
+
+  async move(cx, row, place) {
+    const s = this.src;
+    const t = s.terminal;
+
+    // The dialog can sit open a while: the pane may have closed since.
+    if (!paneOf(t)) return notify({ title: "Move pane", body: `${t}'s pane is gone; nothing moved.`, level: "warning" });
+
+    run("terminal.park", { terminal: t });
+    this.parked = true;
+    if (!(await waitFor(cx, () => !paneOf(t), this.ms()))) {
+      // The park may still land late: keep watching, and put it back if it does.
+      if (await waitFor(cx, () => !paneOf(t), LATE_MS)) return this.rollback(cx, "the park landed late");
+      this.parked = false;
+      notify({ title: "Move pane", body: `${t} didn't leave its pane; nothing moved.`, level: "error" });
+      return;
+    }
+
+    let autoTab = null;
+    let want = null; // where it should land: a tab id, or { space }
+    if (row.kind === "tab") {
+      want = row.tab;
+      run("space.select", { id: row.space });
+      run("tab.select", { id: row.tab });
+      if (!(await waitFor(cx, () => focused()?.tab === row.tab, this.ms()))) return this.rollback(cx, `couldn't reach ${row.label}`);
+      // A zoomed tab would hide the new pane: unzoom it first.
+      const zoomed = panes().find((p) => p.tab === row.tab && p.zoomed);
+      if (zoomed) run("pane.zoom", { pane: zoomed.pane });
+      run("terminal.keep", { terminal: t, place });
+    } else if (row.kind === "new-tab") {
+      const sp = this.home();
+      if (!sp) return this.rollback(cx, "no space left to open a tab in");
+      run("space.select", { id: sp.id });
+      if (!(await waitFor(cx, () => focused()?.space === sp.id, this.ms()))) return this.rollback(cx, `couldn't reach ${sp.name}`);
+      want = { space: sp.id };
+      run("terminal.keep", { terminal: t, place: "tab" });
+    } else {
+      const before = new Set(spaces().map((x) => x.id));
+      run("space.new", { folder: s.cwd, ...(s.machine ? { machine: s.machine } : {}) });
+      let made = null;
+      const ok = await waitFor(cx, () => {
+        made = spaces().find((x) => !before.has(x.id) && x.machine === s.machine);
+        return made && focused()?.space === made.id && made.tabs.length > 0;
+      }, this.ms());
+      if (!ok) return this.rollback(cx, "the new space didn't open");
+      autoTab = made.tabs[0].id;
+      want = { space: made.id };
+      run("terminal.keep", { terminal: t, place: "tab" });
+    }
+
+    if (!(await waitFor(cx, () => Boolean(paneOf(t)), this.ms()))) return this.rollback(cx, `${t} didn't get a pane at ${row.label}`);
+    this.parked = false;
+    // space.new starts a shell in its first tab; the moved terminal replaces it.
+    if (autoTab) run("tab.close", { id: autoTab, confirmed: true });
+    run("pane.focus", { terminal: t });
+    // Focus can change mid-move (a click elsewhere): say so if it landed somewhere else.
+    const landed = paneOf(t)?.tab;
+    const ok = typeof want === "string" ? landed === want : spaceOfTab(landed)?.id === want.space;
+    if (!ok) notify({ title: "Move pane", body: `${t} landed in ${spaceOfTab(landed)?.name ?? "?"}, not ${row.label}.`, level: "warning" });
+    else if (this.announce) notify({ title: "Move pane", body: `Moved to ${row.label}`, level: "success" });
+  }
+
+  // Where "new tab" and rollback land: the source space if it survived the park,
+  // else the first space on the same machine.
+  home() {
+    const s = this.src;
+    return spaces().find((x) => x.id === s.space.id) ?? spaces().find((x) => x.machine === s.machine) ?? null;
+  }
+
+  async rollback(cx, why) {
+    const s = this.src;
+    const t = s.terminal;
+    if (paneOf(t)) return notify({ title: "Move pane", body: `Stopped: ${why}. ${t} still has a pane.`, level: "warning" });
+    let sp = this.home();
+    let autoTab = null;
+    if (sp) {
+      run("space.select", { id: sp.id });
+      await waitFor(cx, () => focused()?.space === sp.id, this.ms());
+    } else {
+      // Every space on that machine is gone: make one (its shell tab is closed after).
+      const before = new Set(spaces().map((x) => x.id));
+      run("space.new", { folder: s.cwd, ...(s.machine ? { machine: s.machine } : {}) });
+      await waitFor(cx, () => {
+        sp = spaces().find((x) => !before.has(x.id) && x.machine === s.machine) ?? null;
+        return sp && focused()?.space === sp.id && sp.tabs.length > 0;
+      }, this.ms());
+      autoTab = sp?.tabs[0]?.id ?? null;
+    }
+    // Sent even if the wait above timed out: keep "tab" lands in the focused space.
+    run("terminal.keep", { terminal: t, place: "tab" });
+    if (await waitFor(cx, () => Boolean(paneOf(t)), this.ms())) {
+      this.parked = false;
+      if (autoTab) run("tab.close", { id: autoTab, confirmed: true });
+      run("pane.focus", { terminal: t });
+      notify({ title: "Move pane failed", body: `${why}. Put ${t} back as a tab${sp ? ` in ${sp.name}` : ""}.`, level: "error" });
+    } else {
+      notify({ title: "Move pane failed", body: `${why}, and ${t} is still paneless (running). Recover: herdr-app do terminal.keep --terminal ${t} --place tab`, level: "error", timeout: 30000 });
+    }
+  }
+
+  render() {
+    const t = theme();
+    const s = this.src;
+    const rows = this.rows();
+    this.at = Math.max(0, Math.min(this.at, rows.length - 1));
+
+    const row = (r, i) =>
+      h_flex()
+        .id(`mp-${i}`)
+        .mx(4)
+        .px(10)
+        .h(32)
+        .flex_none()
+        .rounded(7)
+        .gap(10)
+        .items_center()
+        .cursor_pointer()
+        .text_color(r.kind === "tab" ? t.foreground : t.muted)
+        .when(i === this.at, (el) => el.bg(t.selected))
+        .hover((st) => st.bg(t.hover))
+        .on_click((e, cx) => this.go(r, e?.modifiers?.shift ? "down" : "right", cx))
+        .child(svg(`mods/workspace-chrome/${r.kind === "tab" ? "panel-right" : r.kind === "new-tab" ? "plus" : "folder-plus"}.svg`).size(14).flex_none().text_color(t.dim))
+        .child(div().flex_1().truncate().when(Boolean(r.active), (d) => d.font_semibold()).child(r.label))
+        .when(Boolean(r.zoomed), (el) => el.child(div().text_size(11).text_color(t.dim).child("zoomed")));
+
+    return v_flex()
+      .id("move-pane")
+      .track_focus(this.handle)
+      .size_full()
+      .min_h(0)
+      .p(18)
+      .gap(10)
+      .bg(t.popover)
+      .text_size(13)
+      .on_key_down((e, cx) => {
+        if (this.busy) return cx.stop_propagation();
+        const k = e.key;
+        if (k === "escape") return this.dismiss();
+        if (k === "down") this.at = (this.at + 1) % Math.max(1, rows.length);
+        else if (k === "up") this.at = (this.at + Math.max(1, rows.length) - 1) % Math.max(1, rows.length);
+        else return;
+        this.touched = true;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .child(
+        h_flex().items_center().gap(8)
+          .child(div().flex_none().text_size(15).font_semibold().text_color(t.foreground).child("Move pane"))
+          .child(div().flex_1().truncate().text_size(12).text_color(t.dim).child(s.error ? "" : `${s.title || s.terminal} · ${s.terminal}`))
+          .child(div().text_size(11).text_color(t.dim).child("Esc")),
+      )
+      .child(
+        h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+          .child(svg("mods/workspace-chrome/search.svg").size(15).text_color(t.dim))
+          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+      )
+      .when(Boolean(this.busy), (el) => el.child(div().px(10).text_color(t.muted).child(`Moving to ${this.busy}…`)))
+      .when(!this.busy, (el) =>
+        el.child(
+          rows.length
+            ? v_flex().flex_1().min_h(0).overflow_y_scrollbar()
+              // The label is drawn here, not a row: indexes, `at` and submit stay row-only.
+              .when(Boolean(rows[0]?.suggested), (el) => el.child(div().px(14).pb(2).text_size(11).text_color(t.dim).child("Suggested")))
+              .children(rows.map(row))
+            : div().px(10).text_color(t.dim).child(this.filter ? "No tab matches." : "No other tab on this machine."),
+        ),
+      )
+      .child(div().text_size(11).text_color(t.dim).child("Enter: right of the focused pane · Shift+Enter or Cmd+Enter: below · type to filter"));
+  }
+}
