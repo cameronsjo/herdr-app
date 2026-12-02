@@ -20,8 +20,7 @@
 //! so a block whose browser isn't open (a restart, another screen) opens
 //! there again. `profile: "agent"`: a separate profile for test accounts;
 //! only such a browser can be driven by an agent. A browser in a floating
-//! block never opens: its native view can't float over GPUI's drawing, and
-//! browsers open only from blocks in the tree.
+//! block never opens: browsers open only from blocks in the tree.
 
 use crate::layout::{Content, Node};
 use serde::{Deserialize, Serialize};

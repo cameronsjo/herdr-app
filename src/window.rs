@@ -1963,7 +1963,7 @@ impl AppWindow {
         // A mod block holding the keyboard gets it back (a popup over it closed).
         if dialog.is_none() && self.focused_block.as_ref().is_some_and(|b| self.mod_block_shown(b)) {
             self.focus.focus(window, cx);
-            self.sync_browser_keys(window); // FORK(browser): the mod block keeps the keyboard from pages
+            self.sync_browser_keys(window, cx); // FORK(browser): the mod block keeps the keyboard from pages
             return self.hand_keyboard();
         }
         let shown = if terminal_block(self.shown_chrome(), self.focused_pane.as_deref()).is_some() {
@@ -1976,7 +1976,7 @@ impl AppWindow {
             None
         };
         dialog.or(shown).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
-        self.sync_browser_keys(window); // FORK(browser): the focused pane's page may get the keyboard back
+        self.sync_browser_keys(window, cx); // FORK(browser): the focused pane's page may get the keyboard back
     }
 
     /// The terminal view a pane shows: the swapped-in one, else its own.
@@ -4354,7 +4354,7 @@ impl AppWindow {
         } else {
             self.publish_shown_copies();
         }
-        self.sync_browser_keys(window); // FORK(browser): a dialog or popup takes the keyboard from a page
+        self.sync_browser_keys(window, cx); // FORK(browser): a dialog or popup takes the keyboard from a page
         cx.notify();
     }
 
@@ -4414,7 +4414,7 @@ impl AppWindow {
             if o.kind.modal_keys() {
                 self.restore_focus(window, cx);
             }
-            self.sync_browser_keys(window); // FORK(browser)
+            self.sync_browser_keys(window, cx); // FORK(browser)
             cx.notify();
         }
     }
@@ -4456,7 +4456,7 @@ impl AppWindow {
                 let _ = reply.send(self.control(cmd, window, cx));
             }
         }
-        self.sync_browser_keys(window); // FORK(browser): whatever the request changed, the keyboard follows
+        self.sync_browser_keys(window, cx); // FORK(browser): whatever the request changed, the keyboard follows
     }
 
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
@@ -5415,7 +5415,6 @@ impl AppWindow {
         let gap = settings::z(8.0);
         for o in &self.overlays {
             let id = o.id.clone();
-            let label = self.fork_cover_label(o); // FORK(browser)
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
@@ -5456,7 +5455,6 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
-                .when(o.kind != OverlayKind::Dialog, |d| d.children(self.fork.browsers.cover(label.clone()))) // FORK(browser): a dialog's backdrop reports instead
                 .child(content);
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
@@ -5470,7 +5468,6 @@ impl AppWindow {
                         .items_center()
                         .justify_center()
                         .when(!o.modal, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx))))
-                        .children(self.fork.browsers.cover(label)) // FORK(browser): every page under a dialog hides
                         .child(body)
                         .into_any_element(),
                 ),
@@ -5503,7 +5500,6 @@ impl AppWindow {
         let core = crate::update::core();
         let update_error = core.error.filter(|error| core.managed.is_none() && self.core_update_error_dismissed.as_ref() != Some(error)).map(|error| {
             div().flex_none()
-                .children(self.fork.browsers.cover("core update error".into())) // FORK(browser)
                 .max_w(settings::z(540.0)).p(settings::z(12.0)).rounded_lg().bg(c("popover"))
                 .border_1().border_color(c("border")).text_size(settings::z(13.0)).text_color(c("foreground"))
                 .occlude().flex().items_center().gap(settings::z(8.0))
@@ -5653,7 +5649,6 @@ impl AppWindow {
             .rounded_full()
             .shadow_lg()
             .occlude()
-            .children(self.fork.browsers.cover("update pill".into())) // FORK(browser)
             .text_size(settings::z(13.0))
             .child(div().text_color(c("foreground")).child(label.clone()))
             .when(app_ready, |pill| pill.child(

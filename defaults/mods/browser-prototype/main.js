@@ -2,10 +2,10 @@
 // browser pane as this mod's block, { "mod": "browser-prototype", "props":
 // { "browser": "b1", "url": "…", "profile"?: "agent" } }, and the window runs
 // it like any pane mod, with props { browser, profile? } (never the url). It draws what shows while the page isn't there (its
-// title and address while it opens, or while a menu or dialog covers it) and
-// says where the page goes with nativeView. The page is a native view on top:
-// Herdr shows it only while this block shows and nothing covers it, and keeps
-// the keyboard, agent access and the agent header (above this mod) to itself.
+// title and address while it opens) and says where the page goes with
+// nativeView. The page is a native view: Herdr shows it only while this block
+// shows, menus and dialogs draw over it, and Herdr keeps the keyboard, agent
+// access and the agent header (above this mod) to itself.
 // The bar above the page is the pane mod's (pane/browser.js).
 
 import { View, div } from "gpui-kit";

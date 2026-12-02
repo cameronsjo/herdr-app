@@ -10,18 +10,17 @@
 //! view goes. The only kind is `browser`, a browser block's page, and the
 //! `browser-prototype` mod (`defaults/mods/browser-prototype/`) is what draws
 //! it. The app still owns everything else about the page: whether it opens
-//! (`registry`), which block owns it, hiding it under overlays
-//! (`view::end_frame`), who has the keyboard (`keyboard_page`), and agent
-//! access.
+//! (`registry`), which block owns it, who has the keyboard (`keyboard_page`),
+//! and agent access.
 //!
-//! Why the window, not the element, places the page: gpui-shell caches a mod's
-//! view, so a frame in which the mod didn't change reuses its last paint and
-//! the element's paint doesn't run. The browser block's frame
-//! (`AppWindow::fork_render_browser`) is painted every frame, after the mod:
-//! it asks [`spot`] where the page goes, and gets this frame's report when the
-//! mod painted, else the last one, kept relative to the block. A report
-//! outside the block that owns the page is ignored, so the page never leaves
-//! its block.
+//! Why the window, not the element, shows the page: gpui-shell caches a mod's
+//! view, so a frame in which the mod didn't change reuses its last prepaint
+//! and paint, and the element's own code doesn't run. The browser block's
+//! frame (`AppWindow::fork_render_browser`) paints the page every frame, after
+//! the mod (`browser::page`): it asks [`spot`] where the page goes, and gets
+//! this frame's report when the mod prepainted, else the last one, kept
+//! relative to the block. A report outside the block that owns the page is
+//! ignored, so the page never leaves its block.
 //!
 //! Reports are keyed by the id a mod names, not by which mod painted them:
 //! another mod that draws `nativeView("browser", "b1")` with a rect inside
@@ -30,8 +29,8 @@
 //! over the agent header, or over an overlay, nor hide it.
 //!
 //! So a mod can't hide the page by leaving the element out of a later render:
-//! the page shows wherever the mod last put it until the block goes or an
-//! overlay covers it. The shipped mod always draws it.
+//! the page shows wherever the mod last put it until the block goes. GPUI
+//! draws menus, dialogs and toasts over it. The shipped mod always draws it.
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
@@ -59,7 +58,7 @@ struct Hosted {
 
 thread_local! {
     /// This frame's reports: id → every rect a `nativeView` element for it
-    /// painted at, in paint order. Cleared by [`end_frame`].
+    /// was laid out at, in order. Cleared by [`end_frame`].
     static REPORTS: RefCell<HashMap<String, Vec<Bounds<Pixels>>>> = RefCell::default();
     /// The last report each block's frame took: id → (offset from the
     /// block's origin, size). Used on frames where the mod's paint was
@@ -103,11 +102,13 @@ struct Materializer;
 impl ComponentMaterializer for Materializer {
     fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
         let id = request.payload().downcast_ref::<Hosted>().map(|h| h.id.clone()).ok_or_else(|| anyhow::anyhow!("nativeView: no view named"))?;
-        request.finish(div().child(canvas(|_, _, _| {}, move |bounds, _, _, _| report(&id, bounds)).size_full()))
+        // Reported while prepainting, so the block's frame, prepainted after
+        // the mod, takes this frame's report.
+        request.finish(div().child(canvas(move |bounds, _, _| report(&id, bounds), |_, _, _, _| {}).size_full()))
     }
 }
 
-/// A `nativeView` element painted at `bounds` this frame.
+/// A `nativeView` element laid out at `bounds` this frame.
 fn report(id: &str, bounds: Bounds<Pixels>) {
     // No pages in this build: nothing would take the report.
     if !super::AVAILABLE {

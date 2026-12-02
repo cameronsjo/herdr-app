@@ -38,8 +38,8 @@ notify = "7"
 sha2 = "0.10"
 
 [features]
-# Browser panes (macOS only), engine-neutral: the block, key routing, the
-# overlay cover, consent, the agents' token proxy and allowlist. Not useful
+# Browser panes (macOS only), engine-neutral: the block, key routing,
+# consent, the agents' token proxy and allowlist. Not useful
 # alone: each engine feature below turns it on (pick one).
 browser-pane = [
     "dep:block2", "dep:raw-window-handle", "dep:tungstenite",

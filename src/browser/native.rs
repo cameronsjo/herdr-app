@@ -2,7 +2,10 @@
 //! what is open, runtime.rs drives CEF, view.rs places the native views.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, canvas, div};
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels,
+    Style, Styled, Window, canvas, div, relative,
+};
 use serde_json::{Value, json};
 
 use super::agent::{self, Caller, Candidate};
@@ -19,8 +22,6 @@ pub enum Event {
     CloseAsked(String),
     /// A mouse press on Herdr (outside every page) while a page had the keyboard.
     ClickedHerdr,
-    /// A page hid under an overlay or came back: who has the keyboard may change.
-    Covers,
 }
 
 pub struct Browsers {
@@ -72,7 +73,6 @@ impl Browsers {
             }
             Event::CloseAsked(browser) => Update { browser, close: true, ..Update::default() },
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
-            Event::Covers => Update { covers: true, ..Update::default() },
         }
     }
 
@@ -107,7 +107,7 @@ impl Browsers {
         let auto_access = super::prefs::get().agent_access == super::prefs::AgentAccessMode::Auto;
         for (id, url) in changes.open {
             let agent_profile = self.registry.get(&id).is_some_and(|e| e.agent_profile);
-            match view::container(&id, window) {
+            match view::container(&id, window, cx) {
                 Ok(parent) => {
                     engine::open(&id, parent, url, agent_profile);
                     if agent_profile && auto_access {
@@ -179,45 +179,47 @@ impl Browsers {
         self.registry.list().iter().map(|e| e.json(e.pane.is_some() && e.pane.as_deref() == focused_pane)).collect()
     }
 
-    /// Gives the keyboard to `page` (`super::keyboard_page`), or back to GPUI
-    /// when it's None. Compared with who really has it (AppKit's first
-    /// responder), so a page that took focus on its own loses it again.
-    pub fn keys(&mut self, page: Option<&str>, window: &mut Window) {
+    /// Gives the keyboard to `page` (`super::keyboard_page`), or leaves it
+    /// with Herdr when it's None. Compared with who really has it (GPUI's
+    /// focus, which AppKit's first responder follows), so a page that took
+    /// focus on its own loses it again. True: GPUI's focus is on a page that
+    /// shouldn't have it, and the window must put it back (`restore_focus`).
+    pub fn keys(&mut self, page: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
         if self.wanted.as_ref().map(Option::as_deref) != Some(page) {
             tracing::debug!("browser: the keyboard belongs to {}", page.map_or_else(|| "Herdr".into(), super::log_safe));
             self.wanted = Some(page.map(str::to_owned));
         }
         // Before giving it: the page's own focus request is then allowed.
         view::set_wanted(page);
-        let actual = view::responder(window);
+        let actual = view::responder(window, cx);
         let hand = super::hand(page, &actual);
-        // A page or the bare window has it, and shouldn't.
         if hand != Hand::Keep && actual != Responder::Herdr {
             tracing::debug!("browser: taking the keyboard back from {actual}");
         }
-        let holder = match hand {
-            Hand::Keep => actual,
+        let (holder, take_back) = match hand {
+            Hand::Keep => (actual, false),
             // Not yet created: Herdr holds it meanwhile (not a hidden page),
             // and the next sync tries again.
-            Hand::Give(id) if !view::give_keys(id, window) => {
-                if actual != Responder::Herdr {
-                    view::take_keys(window);
-                }
-                Responder::Herdr
+            Hand::Give(id) if !view::give_keys(id, window, cx) => {
+                let take_back = actual != Responder::Herdr;
+                (Responder::Herdr, take_back)
             }
             Hand::Give(id) => {
                 engine::set_focus(id);
-                Responder::Page(id.to_owned())
+                (Responder::Page(id.to_owned()), false)
             }
-            Hand::TakeBack => {
-                view::take_keys(window);
-                Responder::Herdr
-            }
+            Hand::TakeBack => (Responder::Herdr, true),
         };
         if self.holder.as_ref() != Some(&holder) {
             tracing::debug!("browser: {holder} has the keyboard");
             self.holder = Some(holder);
         }
+        take_back
+    }
+
+    /// Whether GPUI's focus is on a page's native view.
+    pub fn is_page_focus(&self, focus: &gpui::FocusHandle, cx: &App) -> bool {
+        view::page_of_focus(focus, cx).is_some()
     }
 
     /// Whether an open browser is currently running chromeless (requested
@@ -282,17 +284,6 @@ impl Browsers {
         let url = proxy::attach(&browser)?;
         self.registry.attached(&browser, terminal);
         Ok(json!({ "cdpUrl": url, "browser": browser, "pane": pane, "space": space, "selection": how }))
-    }
-
-    /// The pages hidden under an overlay now (they can't have the keyboard).
-    pub fn covered(&self) -> Vec<String> {
-        view::covered()
-    }
-
-    /// Goes inside an overlay (absolute, its full size): reports its bounds
-    /// while painting, so a page under it hides (`label` names it in the log).
-    pub fn cover(&self, label: String) -> Option<AnyElement> {
-        Some(canvas(|_, _, _| {}, move |bounds, _, _, _| view::cover(&label, bounds)).absolute().inset_0().into_any_element())
     }
 
     /// The native dialog for "Allow agent…" on `browser`, if it may open now
@@ -378,30 +369,89 @@ impl Browsers {
             .into_any_element()
     }
 
-    /// Painted after everything else: hides the pages whose block wasn't painted this frame.
+    /// Painted after everything else: drops this frame's `nativeView`
+    /// reports no block took.
     pub fn frame_end(&self) -> Option<AnyElement> {
-        Some(
-            canvas(|_, _, _| {}, |_, _, window, _| {
-                view::end_frame(window);
-                super::element::end_frame();
-            })
-            .absolute()
-            .size_0()
-            .into_any_element(),
-        )
+        Some(canvas(|_, _, _| {}, |_, _, _, _| super::element::end_frame()).absolute().size_0().into_any_element())
     }
 }
 
-/// The page fills `bounds`: a browser block whose mod didn't load.
-pub fn place_whole(browser: &str, bounds: gpui::Bounds<gpui::Pixels>, window: &Window) {
-    view::place(browser, bounds, window);
+/// A browser block's page, painted every frame after its mod: it shows where
+/// the mod's `nativeView` says, inside the block (`element::spot`), or
+/// fills the block when `whole` (the mod didn't load). `surface` shows for
+/// the frame or two the page takes to catch up when the block moves.
+/// Not painted in a frame, the page hides.
+pub fn page(browser: &str, whole: bool, surface: Hsla) -> Option<AnyElement> {
+    Some(div().absolute().inset_0().child(PageSlot { id: browser.to_owned(), whole, surface }).into_any_element())
 }
 
-/// A browser block's frame, painted every frame after its mod: puts the
-/// page where the mod's `nativeView` says, inside `block` (its bounds).
-/// Not placed this frame, the page hides (`view::end_frame`).
-pub fn place(browser: &str, block: gpui::Bounds<gpui::Pixels>, window: &Window) {
-    if let Some(spot) = super::element::spot(browser, block) {
-        view::place(browser, spot, window);
+/// Fills its parent; shows the page's native view at the spot inside it.
+struct PageSlot {
+    id: String,
+    whole: bool,
+    surface: Hsla,
+}
+
+impl IntoElement for PageSlot {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for PageSlot {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    /// The spot comes from this frame's reports, which the mod's
+    /// `nativeView` makes while it prepaints (before this, its sibling), or
+    /// from the last one when the mod's paint is reused.
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let spot = if self.whole { Some(bounds) } else { super::element::spot(&self.id, bounds) }?;
+        let native = view::native(&self.id)?;
+        native.set_background(self.surface, cx);
+        view::fit(&self.id, spot.size);
+        let mut element = native.into_any_element();
+        element.prepaint_as_root(spot.origin, spot.size.map(AvailableSpace::Definite), window, cx);
+        Some(element)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        element: &mut Option<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(element) = element {
+            element.paint(window, cx);
+        }
     }
 }
