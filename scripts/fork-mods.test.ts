@@ -736,6 +736,8 @@ test("astrolabe layout JSON defines spaces, agents, needs-you, main, panel, and 
   expect(order).toEqual(["spaces", "agents", "needs-you"]);
   const weight = (mod: string) => lists.children.find((c: any) => c.content?.mod === mod).size.weight;
   expect(weight("needs-you")).toBeLessThan(weight("agents"));
+  // The floor fits one approval card with a wrapped second button row (about 170 px).
+  expect(lists.children.find((c: any) => c.content?.mod === "needs-you").min).toBeGreaterThanOrEqual(180);
 });
 
 test("astrolabe-status formats Space network posture pills accurately", async () => {

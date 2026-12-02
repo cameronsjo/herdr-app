@@ -211,7 +211,7 @@ Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pa
 
 ## Astrolabe layout
 
-`defaults/layouts/astrolabe.json` (cameronsjo/herdr-app#91) is a fork-only layout, registered in `src/window.rs`'s `LAYOUTS` (marked `FORK(astrolabe)`), with the `needs-you`, `astrolabe-status` and `astrolabe-channel` mods. Its sidebar keeps the `agents` list as the main list. `needs-you` (relay approvals, forms and blocked agents) sits under it at half the agents list's weight, with a 150 px floor so an approval card's buttons stay visible, so an empty queue no longer takes the agents list's place.
+`defaults/layouts/astrolabe.json` (cameronsjo/herdr-app#91) is a fork-only layout, registered in `src/window.rs`'s `LAYOUTS` (marked `FORK(astrolabe)`), with the `needs-you`, `astrolabe-status` and `astrolabe-channel` mods. Its sidebar keeps the `agents` list as the main list. `needs-you` (relay approvals, forms and blocked agents) sits under it at half the agents list's weight, with a 180 px floor so an approval card's buttons stay visible even when they wrap to a second row, so an empty queue no longer takes the agents list's place.
 
 ## Ported from the TUI fork
 
