@@ -152,12 +152,82 @@ fn connect(sock: &Path) -> Result<std::os::unix::net::UnixStream, String> {
     }
 }
 
-/// Writes `line` to the relay at `sock` and returns its one-line JSON answer.
-/// Blocking: call it off the UI thread.
+/// The relay's executable, the only process approvals may be written to:
+/// `<home>/.local/bin/astrolabe-relay`.
 #[cfg(unix)]
-pub fn send(sock: &Path, line: &str) -> Result<Value, String> {
+pub fn relay_exe() -> Result<PathBuf, String> {
+    account_home().map(|home| home.join(".local/bin/astrolabe-relay"))
+}
+
+#[cfg(target_os = "macos")]
+mod ffi {
+    /// `audit_token_t` from <bsm/audit.h>: eight 32-bit words (the relay's own shape).
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct AuditToken {
+        pub val: [u32; 8],
+    }
+
+    unsafe extern "C" {
+        /// libproc (libSystem): path of the process the token names, or <= 0
+        /// when that exact process (pid + pidversion) no longer exists.
+        pub fn proc_pidpath_audittoken(token: *mut AuditToken, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+    }
+}
+
+/// The executable of the process listening on the other end of `stream`, by
+/// its audit token (`LOCAL_PEERTOKEN`), so a pid reused after the listener
+/// exited is not mistaken for it.
+#[cfg(target_os = "macos")]
+pub fn peer_exe(stream: &std::os::unix::net::UnixStream) -> Result<PathBuf, String> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStringExt;
+    let mut token = ffi::AuditToken::default();
+    let mut len = std::mem::size_of::<ffi::AuditToken>() as libc::socklen_t;
+    // SAFETY: token is a valid 32-byte audit_token_t and len holds its exact
+    // size, which is what LOCAL_PEERTOKEN writes; the fd is a live socket.
+    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERTOKEN, (&mut token as *mut ffi::AuditToken).cast(), &mut len) };
+    if rc != 0 {
+        return Err(format!("getsockopt(LOCAL_PEERTOKEN) failed: {}", std::io::Error::last_os_error()));
+    }
+    if len as usize != std::mem::size_of::<ffi::AuditToken>() {
+        return Err(format!("getsockopt(LOCAL_PEERTOKEN) returned {len} bytes"));
+    }
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: token is a valid audit token and buf is writable for the length passed.
+    let n = unsafe { ffi::proc_pidpath_audittoken(&mut token, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return Err(format!("proc_pidpath_audittoken failed: {}", std::io::Error::last_os_error()));
+    }
+    buf.truncate(n as usize);
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+/// Off macOS there is no audit token: the listener can't be identified.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn peer_exe(_stream: &std::os::unix::net::UnixStream) -> Result<PathBuf, String> {
+    Err("Astrolabe approvals check the relay by its macOS audit token; this platform has none".into())
+}
+
+/// Whether the listener `got` is the relay `want` names.
+pub fn peer_allowed(got: &Path, want: &Path) -> Result<(), String> {
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("refused: operator.sock is held by {}, not the Astrolabe relay ({})", got.display(), want.display()))
+    }
+}
+
+/// Writes `line` to the relay at `sock` and returns its one-line JSON answer.
+/// With `relay`, the listener must be that executable, checked before
+/// anything is written. Blocking: call it off the UI thread.
+#[cfg(unix)]
+pub fn send(sock: &Path, line: &str, relay: Option<&Path>) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Read, Write};
     let stream = connect(sock)?;
+    if let Some(want) = relay {
+        peer_allowed(&peer_exe(&stream)?, want)?;
+    }
     stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
     (&stream).write_all(line.as_bytes()).map_err(|e| format!("writing to the Astrolabe relay failed: {e}"))?;
@@ -170,7 +240,7 @@ pub fn send(sock: &Path, line: &str) -> Result<Value, String> {
 }
 
 #[cfg(not(unix))]
-pub fn send(_sock: &Path, _line: &str) -> Result<Value, String> {
+pub fn send(_sock: &Path, _line: &str, _relay: Option<&Path>) -> Result<Value, String> {
     Err("Astrolabe approvals need a Unix socket (macOS or Linux)".into())
 }
 
@@ -179,9 +249,9 @@ pub fn send(_sock: &Path, _line: &str) -> Result<Value, String> {
 #[cfg_attr(test, allow(dead_code))]
 pub fn send_to_relay(line: &str) -> Result<Value, String> {
     #[cfg(unix)]
-    return operator_socket_path().and_then(|sock| send(&sock, line));
+    return operator_socket_path().and_then(|sock| send(&sock, line, Some(&relay_exe()?)));
     #[cfg(not(unix))]
-    return send(Path::new(""), line);
+    return send(Path::new(""), line, None);
 }
 
 #[cfg(all(test, unix))]
@@ -260,7 +330,7 @@ mod tests {
             line
         });
         let line = request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown("T", "D", "Allow once"))).unwrap();
-        let answer = send(&sock, &line).unwrap();
+        let answer = send(&sock, &line, None).unwrap();
         assert_eq!(answer, serde_json::json!({"ok": true, "data": {"resolved": true}}));
         assert_eq!(server.join().unwrap(), line);
     }
@@ -269,7 +339,7 @@ mod tests {
     fn no_relay_is_an_error_naming_the_socket() {
         let sock = scratch("dsock").join("op.sock");
         let line = request_line(Decision::Deny, "apr_1", None, None).unwrap();
-        let err = send(&sock, &line).unwrap_err();
+        let err = send(&sock, &line, None).unwrap_err();
         assert!(err.contains("op.sock"), "{err}");
     }
 
@@ -279,5 +349,38 @@ mod tests {
         assert!(sock.is_absolute());
         assert!(sock.ends_with(".local/state/astrolabe/operator.sock"), "{}", sock.display());
         assert!(state_dir().unwrap().ends_with(".local/state/astrolabe"));
+    }
+    /// The listener is read from its audit token: here it is this test binary.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_listener_is_identified_by_its_audit_token() {
+        let sock = scratch("peer").join("op.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || listener.accept().map(|(s, _)| s));
+        let stream = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let got = peer_exe(&stream).unwrap();
+        drop(server.join());
+        let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(got.canonicalize().unwrap(), me);
+        assert!(peer_allowed(&got, &got).is_ok());
+    }
+
+    /// A socket held by anything but the relay gets nothing: refused before the line is written.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_listener_that_is_not_the_relay_is_refused_before_writing() {
+        let sock = scratch("fake").join("op.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            line
+        });
+        let line = request_line(Decision::Deny, "apr_1", None, None).unwrap();
+        let err = send(&sock, &line, Some(Path::new("/nonexistent/.local/bin/astrolabe-relay"))).unwrap_err();
+        assert!(err.contains("refused") && err.contains("not the Astrolabe relay"), "{err}");
+        assert_eq!(server.join().unwrap(), "", "the line reached a listener that is not the relay");
+        assert!(relay_exe().unwrap().ends_with(".local/bin/astrolabe-relay"));
     }
 }

@@ -522,8 +522,9 @@ pub(super) fn small(text: String) -> gpui::Div {
     div().text_size(px(10.5)).text_color(crate::settings::color("dim")).child(SharedString::from(text))
 }
 
-/// Kind, harness, session, space and time left, each escaped.
-pub(super) fn header(card: &Card) -> gpui::Div {
+/// Kind, harness, session, time left and (with `space`) the space, each
+/// escaped. The modal leaves the space out: the relay does not compare it.
+pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -541,7 +542,7 @@ pub(super) fn header(card: &Card) -> gpui::Div {
                 .child(SharedString::from(format!("{} · {}", kind_label(&card.kind), visible(&card.kind, false)))),
         )
         .child(small(format!("{} · session {}", visible(&card.harness, false), visible(&card.session_id, false))))
-        .when(!card.space_id.is_empty(), |el| el.child(small(format!("space {}", visible(&card.space_id, false)))))
+        .when(space && !card.space_id.is_empty(), |el| el.child(small(format!("space {}", visible(&card.space_id, false)))))
         .when_some(card.remaining_awake_ms.filter(|ms| *ms > 0), |el, ms| el.child(small(format!("{}m left", ms.div_ceil(60_000)))))
 }
 
@@ -611,7 +612,7 @@ fn summary(card: Card) -> AnyElement {
         )
         .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
     frame()
-        .child(header(&card))
+        .child(header(&card, true))
         .child(title(&card))
         .child(small(size_line(&card)))
         .child(row)
