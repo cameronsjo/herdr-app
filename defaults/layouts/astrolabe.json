@@ -68,9 +68,9 @@
               "id": "needs-you",
               "type": "block",
               "size": {
-                "px": 96
+                "weight": 0.5
               },
-              "min": 60,
+              "min": 150,
               "content": {
                 "mod": "needs-you"
               }
