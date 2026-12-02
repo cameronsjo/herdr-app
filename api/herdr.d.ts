@@ -86,7 +86,7 @@ export function playSound(sound: string): null;
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
- * Browsers (FORK(browser); macOS builds with the browser feature): browser.open {url, place?, pane?, profile?},
+ * Browsers (FORK(browser); macOS builds with the browser feature): browser.open {url, place?, pane?, profile?, chrome?},
  *   browser.navigate {browser, url}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?},
  *   browser.open_external {browser?} (the page in the default web browser; http and https only),
  *   browser.agent_browser_setup {} (adds Herdr's provider to ~/.agent-browser/config.json for terminals older than this Herdr),
@@ -278,6 +278,8 @@ export interface BrowserInfo {
   title: string;
   /** "agent": a separate test profile, the only kind agents can drive. */
   profile: "agent" | "person";
+  /** "none": chromeless trusted loopback surface (/session/* or /doc/*); "full": standard browser chrome. */
+  chrome: "full" | "none";
   /** The terminal that last attached an agent, as it claimed (HC_TERMINAL_ID). */
   last_agent: string | null;
   loading: boolean;

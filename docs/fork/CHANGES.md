@@ -15,6 +15,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-23 | `a751b75` (synced) | 1077 | 32 | 97 | 157 |
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
 | 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
+| 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 
 ## Unmarked seams
 
@@ -34,6 +35,21 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-02: `f166966` → `be05601` (134 commits, GPUI 0.3.14)
+
+Run by hand from a cloud thread for the browser pane's move onto GPUI's `NativeView`, stacked on the open sync #83 (merged in first; its `src/window.rs` conflict with the 27 fork commits since it branched was resolved by keeping upstream's `finish`/cover wrapping and re-applying `fork_chromeless_header` and `fork_grip_row`). Supply-chain review: **HELD (workflow change only)**. Upstream moved every vendored `gpui-pre*` crate `0.3.8 → 0.3.14` and gpui-kit `base`/`fps` to `832cfdc0` (`vendor/PATCHES.md` is the ledger; each pristine import commit matches its crates.io tarball byte for byte, checked), dropped `vendor/taffy` (fixed in `taffy 0.15`), replaced `chrono` with `jiff` in `herdr-shell`, added `scripts/test-base` (vendored gpui-base tests, run by a new Linux step in `ci.yml`), a WSL local environment (`src/wsl.rs`: PowerShell `-EncodedCommand` is UTF-16 base64 of a script in the source, as PowerShell requires), and default-layout storage tests. No `build.rs`, signing-file or agent-configuration changes.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `vendor/gpui-pre-macos/src/platform.rs` | rewritten on `objc2` (`ClassBuilder`) | CEF `sendEvent:` / `isHandlingSendEvent` patch (`HERDR: FORK(browser)`) | upstream's file, the fork's patch ported to `objc2` (`extern "C-unwind"`, `Bool`, `msg_send![super(..)]`) |
+| `justfile` | `test` split into `[linux]` (adds `scripts/test-base`) and `[macos] [windows]` | `fork-mods.test.ts` line | upstream's recipes, the fork line in both |
+| `defaults/AGENTS.md` | default-mods paragraph rewritten around the sheet layout | browser note on `pane`, `markdown` mod | upstream's paragraph, both fork notes inline with their markers |
+| `defaults/frame/settings/main.js` | `exec` import | `fork-font-list.js` import | both |
+| `src/mods/render_tests.rs` | `writeTextFile` stub | astrolabe `state.json` fixture path | both |
+| `Cargo.lock`, `THIRD-PARTY-NOTICES` | GPUI 0.3.14 | fork deps | upstream's; `Cargo.lock` refreshed with `cargo metadata`. `THIRD-PARTY-NOTICES` is upstream's and still needs `just notices` (cargo-about wasn't installed in this cloud). |
+
+Beyond the conflicts: `src/fork/approval.rs` handles `core_bin::find` now returning `Result` (a WSL core can fail to answer), and `src/browser/keys.rs` parses with `Keystroke::parse_with_os(.., Mac)` because `Keystroke::parse` takes a `'static str` in 0.3.14. `api/herdr.d.ts` regenerated from `defaults/herdr.d.ts`. The `log_safe`/`log_escaped`/`public_url` count held at 108 (`src/browser/`, `src/window.rs`, `src/window/fork_browser.rs`).
 
 ### 2026-11-30: `4c14b47` → `f166966` (17 commits)
 
