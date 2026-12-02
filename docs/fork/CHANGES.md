@@ -47,7 +47,7 @@ Run by hand from a cloud thread for the browser pane's move onto GPUI's `NativeV
 | `defaults/AGENTS.md` | default-mods paragraph rewritten around the sheet layout | browser note on `pane`, `markdown` mod | upstream's paragraph, both fork notes inline with their markers |
 | `defaults/frame/settings/main.js` | `exec` import | `fork-font-list.js` import | both |
 | `src/mods/render_tests.rs` | `writeTextFile` stub | astrolabe `state.json` fixture path | both |
-| `Cargo.lock`, `THIRD-PARTY-NOTICES` | GPUI 0.3.14 | fork deps | upstream's; `Cargo.lock` refreshed with `cargo metadata`. `THIRD-PARTY-NOTICES` is upstream's and still needs `just notices` (cargo-about wasn't installed in this cloud). |
+| `Cargo.lock`, `THIRD-PARTY-NOTICES` | GPUI 0.3.14 | fork deps | upstream's; `Cargo.lock` refreshed with `cargo metadata`, then `just notices` (cargo-about 0.9.3; only the input hashes changed). |
 
 Beyond the conflicts: `src/fork/approval.rs` handles `core_bin::find` now returning `Result` (a WSL core can fail to answer), and `src/browser/keys.rs` parses with `Keystroke::parse_with_os(.., Mac)` because `Keystroke::parse` takes a `'static str` in 0.3.14. `api/herdr.d.ts` regenerated from `defaults/herdr.d.ts`. The `log_safe`/`log_escaped`/`public_url` count held at 108 (`src/browser/`, `src/window.rs`, `src/window/fork_browser.rs`).
 
