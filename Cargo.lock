@@ -3790,6 +3790,7 @@ dependencies = [
  "ttf-parser",
  "tungstenite",
  "uds_windows",
+ "unicode-properties",
  "windows-sys 0.61.2",
  "winresource",
 ]

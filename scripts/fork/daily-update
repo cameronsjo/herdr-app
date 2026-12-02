@@ -87,7 +87,19 @@ unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID CARGO_TARGET_DIR
 say() { printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"; }
 # The text goes in as an argument, never spliced into the AppleScript source.
 notify() { osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Herdr fork"' -e 'end run' "$1" >/dev/null 2>&1 || true; }
-running() { pgrep -f -- "$daily/Contents/MacOS/" >/dev/null 2>&1; }
+# An app runs from bundle $1: the kernel has its executable mapped (lsof txt), or
+# a process's argv[0] is that executable (catches a bundle replaced under a
+# running app). Never by arguments: `pgrep -f` matched any process whose
+# arguments merely named the bundle (CAM-1903). Decide on lsof's output; its
+# exit status says whether it found the files, not whether anyone runs them.
+# Without lsof or ps the answer is unknown, and unknown must never read as
+# "not running": refuse.
+running() {
+  local exe="$1/Contents/MacOS/Herdr"
+  command -v lsof >/dev/null && command -v ps >/dev/null || { echo "daily-update: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
+  [ -n "$(lsof -t -a -d txt -- "$exe" 2>/dev/null || true)" ] && return 0
+  ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
+}
 # A state file's content, or "" when it is missing. Always this, never a bare
 # $(cat f): under /bin/bash 3.2 a command that fails inside $(...) runs the ERR
 # trap in that subshell (a "check failed" notification) even inside an `if`.
@@ -598,7 +610,7 @@ cmd_check_download_only() {
     *) refuse "$sha" "$floor_why"; return 0 ;;
   esac
   if ! ci_passed "$sha"; then say "${sha:0:8}: not installing"; return 0; fi
-  if running; then
+  if running "$daily"; then
     say "${sha:0:8} is ready; Herdr Browser is running, so the next check installs it"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
       notify "Herdr Browser ${sha:0:8} is ready; it installs at the first check after you quit Herdr Browser"
@@ -693,7 +705,7 @@ cmd_check() {
     say "fork/master ${sha:0:8} already built"
   fi
   if [[ "$(state_of "$installed_file")" == "$sha" ]]; then return 0; fi
-  if running; then
+  if running "$daily"; then
     say "${sha:0:8} built; Herdr Browser is running, so it waits"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
       notify "Build ${sha:0:8} is ready. To use it: bash $self apply (reopens Herdr; terminals keep running)"
@@ -728,7 +740,7 @@ cmd_status() {
   fi
   echo "built:          $(cat "$built_file" 2>/dev/null || echo none)"
   echo "installed:      $(cat "$installed_file" 2>/dev/null || echo none) ($daily)"
-  if running; then echo "Herdr Browser:  running"; else echo "Herdr Browser:  not running"; fi
+  if running "$daily"; then echo "Herdr Browser:  running"; else echo "Herdr Browser:  not running"; fi
   if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "agent:          loaded ($plist)"; else echo "agent:          not loaded"; fi
   echo "interval:       $(plist_interval)"
   if [[ -f "$self" ]]; then

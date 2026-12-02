@@ -1,11 +1,13 @@
 // FORK(astrolabe): Exception-first unified Needs-You sidebar mod.
 // Watches ~/.local/state/astrolabe/state.json via watchFolder, deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates,
-// owns the macOS Dock setBadge count exclusively, and resolves approvals via astrolabe-ctl
-// over peer-credential-verified operator.sock.
+// owns the macOS Dock setBadge count exclusively. A relay approval is drawn by the app's native
+// approvalCard (src/fork/astrolabe_card.rs), given only the item's id: a read-only summary with Review
+// and Deny. Approve exists only in the review window the app draws itself. No mod API approves or denies.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import { approvalCard } from "herdr-native";
 import { agents, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
@@ -57,12 +59,12 @@ function parseStateSnapshot(raw) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return {
-      schemaVersion: typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1,
+      version: typeof parsed.version === "number" ? parsed.version : 1,
       relayPid: typeof parsed.relayPid === "number" ? parsed.relayPid : 0,
       port: typeof parsed.port === "number" ? parsed.port : 48110,
       pendingCount: typeof parsed.pendingCount === "number" ? parsed.pendingCount : 0,
       needsYou: Array.isArray(parsed.needsYou) ? parsed.needsYou : [],
-      pendingForms: Array.isArray(parsed.pendingForms) ? parsed.pendingForms : [],
+      forms: Array.isArray(parsed.forms) ? parsed.forms : [],
       spaces: parsed.spaces && typeof parsed.spaces === "object" ? parsed.spaces : {},
     };
   } catch {
@@ -70,7 +72,7 @@ function parseStateSnapshot(raw) {
   }
 }
 
-function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
+function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   const out = [];
   const seenKeys = new Set();
 
@@ -92,7 +94,7 @@ function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
     });
   }
 
-  for (const form of pendingForms ?? []) {
+  for (const form of forms ?? []) {
     if (!form || typeof form.id !== "string") continue;
     const key = `${form.sessionId ?? ""}::form::${form.id}`;
     if (seenKeys.has(key)) continue;
@@ -104,7 +106,7 @@ function dedupeNeedsYou(relayItems, pendingForms, herdrAgents) {
       spaceId: form.spaceId ?? "default",
       kind: "form",
       title: form.title ?? "Input needed",
-      detail: form.prompt ?? "",
+      detail: form.inputKind ?? "",
       options: [],
       remainingAwakeMs: 0,
     });
@@ -140,15 +142,15 @@ function badgeTextForCount(count) {
   return count > 99 ? "99+" : String(Math.floor(count));
 }
 
-function buildCtlArgs(action, id, option) {
-  if (action === "deny") return ["deny", id];
-  if (action === "approve") {
-    const args = ["approve", id, option?.id ?? "allow"];
-    if (option?.scope) args.push("--scope", option.scope);
-    return args;
-  }
+function buildCtlArgs(action, id) {
   if (action === "pane-url") return ["pane-url", "session", id];
   return ["status"];
+}
+
+// A relay approval: the app's native summary card, named by id and nothing else. Its Review
+// opens the app's own review window, where Approve is.
+function renderRelayCard(item) {
+  return div().id(`ny-${item.id}`).w_full().min_w(0).flex_none().child(approvalCard(item.id));
 }
 
 function buildFocusCommand(item) {
@@ -168,7 +170,6 @@ function formatRemainingAwake(ms) {
 export default class NeedsYou extends View {
   init(_props, cx) {
     this.snapshot = null;
-    this.busyId = null;
     const base = (typeof home === "function" ? home() : null) || "~";
     this.stateDir = `${base}/.local/state/astrolabe`;
     this.statePath = `${this.stateDir}/state.json`;
@@ -196,34 +197,14 @@ export default class NeedsYou extends View {
     } catch {
       this.snapshot = null;
     }
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.pendingForms, agents());
+    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
     const merged = {
-      ...(this.snapshot ?? { schemaVersion: 1, relayPid: 0, port: 48110, spaces: {} }),
+      ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
       pendingCount: items.length,
     };
     setShared("astrolabe.state", merged);
     // Sole macOS Dock badge owner in Astrolabe layout.
     setBadge(badgeTextForCount(items.length));
-  }
-
-  async resolveItem(item, action, option, cx) {
-    this.busyId = item.id;
-    cx.notify();
-    try {
-      const res = await exec("astrolabe-ctl", buildCtlArgs(action, item.id, option));
-      if (res.code !== 0) {
-        notify({
-          title: "Astrolabe approval error",
-          body: (res.stderr || res.stdout || "astrolabe-ctl failed").trim(),
-        });
-      }
-    } catch (err) {
-      notify({ title: "Astrolabe approval error", body: String(err) });
-    } finally {
-      this.busyId = null;
-      await this.reload();
-      cx.notify();
-    }
   }
 
   async openSessionPane(sessionId) {
@@ -239,10 +220,10 @@ export default class NeedsYou extends View {
     }
   }
 
-  renderCard(item, t, cx) {
+  renderCard(item, t) {
+    if (item.source === "relay") return renderRelayCard(item);
     const badge = KIND_LABELS[item.kind] ?? "Action";
     const ttl = formatRemainingAwake(item.remainingAwakeMs);
-    const isBusy = this.busyId === item.id;
     const title = cleanLine(item.title) || "Approval needed";
     const detail = cleanLine(item.detail);
     const focusCmd = item.source === "herdr-agent" ? buildFocusCommand(item) : null;
@@ -307,51 +288,6 @@ export default class NeedsYou extends View {
             .child(detail),
         ),
       )
-      .when(item.source === "relay" && item.options.length > 0, (el) =>
-        el.child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .gap(6)
-            .flex_wrap()
-            .items_center()
-            .children(
-              item.options.map((opt) => {
-                const isDeny = opt.id === "deny";
-                return h_flex()
-                  .id(`ny-opt-${item.id}-${opt.id}`)
-                  .flex_none()
-                  .h(24)
-                  .px(8)
-                  .rounded(6)
-                  .items_center()
-                  .text_size(11.5)
-                  .font_medium()
-                  .when(isDeny, (btn) =>
-                    btn
-                      .bg(t.raised)
-                      .border_1()
-                      .border_color(t.border)
-                      .text_color(t.muted)
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground)),
-                  )
-                  .when(!isDeny, (btn) =>
-                    btn
-                      .bg(t.accent)
-                      .text_color(t.accent_foreground ?? t.background)
-                      .hover((s) => s.opacity(0.9)),
-                  )
-                  .when(isBusy, (btn) => btn.opacity(0.6))
-                  .when(!isBusy, (btn) => btn.cursor_pointer())
-                  .on_click(() => {
-                    if (isBusy) return;
-                    void this.resolveItem(item, isDeny ? "deny" : "approve", opt, cx);
-                  })
-                  .child(opt.label);
-              }),
-            ),
-        ),
-      )
       .when(item.source === "form", (el) =>
         el.child(
           h_flex()
@@ -411,7 +347,7 @@ export default class NeedsYou extends View {
   render(_props, cx) {
     const t = theme();
     const collapsed = narrow();
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.pendingForms, agents());
+    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
 
     if (collapsed) {
       return v_flex()
@@ -498,7 +434,7 @@ export default class NeedsYou extends View {
             .gap(6)
             .overflow_y_scrollbar()
             .mode("always")
-            .children(items.map((item) => this.renderCard(item, t, cx))),
+            .children(items.map((item) => this.renderCard(item, t))),
         ),
       );
   }

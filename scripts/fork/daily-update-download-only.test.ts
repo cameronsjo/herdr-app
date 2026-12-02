@@ -160,7 +160,7 @@ case "\${STUB_SIGN:-devid}" in
   *) exit 1 ;;
 esac`);
   stub("xattr", `exit 0`);
-  stub("pgrep", `[ -n "\${STUB_RUNNING:-}" ]`);
+  stub("lsof", `[ -n "\${STUB_RUNNING:-}" ] && echo 4242 || exit 1`);
   stub("security", `
 echo "security $*" >> "$HOME/security.log"
 case "$1" in

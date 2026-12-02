@@ -43,7 +43,16 @@ id=dev.herdr.app.browser-dev
 if [[ $engine == browser-webkit ]]; then app="target/browser-dev-webkit/Herdr Dev.app"; else app="target/browser-dev/Herdr Dev.app"; fi
 app=${BROWSER_DEV_APP:-$app}
 [[ $app == /* ]] || app="$PWD/$app"
-if pgrep -f -- "$app/Contents/" >/dev/null; then
+# A process runs from $1 (the app or one of CEF's helpers): by the files the
+# kernel has mapped, or by argv[0] under $1/Contents/; never by arguments
+# (CAM-1903). Without lsof or ps the answer is unknown, and unknown must never
+# read as "not running": refuse.
+bundle_in_use() {
+  command -v lsof >/dev/null && command -v ps >/dev/null || { echo "browser-dev-bundle: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
+  [ -n "$(lsof -t -a -d txt -- "$1/Contents/MacOS/Herdr" "$1/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework" 2>/dev/null || true)" ] && return 0
+  ps -axo comm= | awk -v pre="$1/Contents/" 'index($0, pre) == 1 { found = 1 } END { exit !found }'
+}
+if bundle_in_use "$app"; then
   echo "browser-dev-bundle: a running app uses $app; quit it, or build elsewhere with BROWSER_DEV_APP=<path>.app" >&2
   exit 1
 fi

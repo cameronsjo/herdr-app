@@ -35,7 +35,19 @@ unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
 run() {
   if [ "${DRY_RUN:-}" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; echo; else "$@"; fi
 }
-running() { pgrep -f -- "$1/Contents/MacOS/" >/dev/null 2>&1; }
+# An app runs from bundle $1: the kernel has its executable mapped (lsof txt), or
+# a process's argv[0] is that executable (catches a bundle replaced under a
+# running app). Never by arguments: `pgrep -f` matched any process whose
+# arguments merely named the bundle (CAM-1903). Decide on lsof's output; its
+# exit status says whether it found the files, not whether anyone runs them.
+# Without lsof or ps the answer is unknown, and unknown must never read as
+# "not running": refuse.
+running() {
+  local exe="$1/Contents/MacOS/Herdr"
+  command -v lsof >/dev/null && command -v ps >/dev/null || { echo "browser-daily: lsof or ps not found; cannot tell whether the app runs" >&2; exit 2; }
+  [ -n "$(lsof -t -a -d txt -- "$exe" 2>/dev/null || true)" ] && return 0
+  ps -axo comm= | awk -v exe="$exe" '$0 == exe { found = 1 } END { exit !found }'
+}
 # FORK(signing): a release fork-mac-build signed with the fork's Developer ID,
 # notarized and stapled for the everyday bundle id. Kept byte-identical to
 # scripts/fork/daily-update's copy (a test compares them). Returns 0 for that
