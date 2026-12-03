@@ -1,14 +1,17 @@
-// FORK(astrolabe): Exception-first unified Needs-You sidebar mod.
-// Watches ~/.local/state/astrolabe/state.json via watchFolder, deduplicates relay
-// approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates,
-// owns the macOS Dock setBadge count exclusively. A relay approval is drawn by the app's native
+// FORK(astrolabe): Exception-first unified Needs-You queue.
+// Watches ~/.local/state/astrolabe/state.json via watchFolder and deduplicates relay
+// approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates.
+// Three kinds of copy (copyRole): the background copy (src/window/fork_mods.rs, on every layout)
+// owns the macOS Dock setBadge count and shared "astrolabe.state", and takes needs-you.open and
+// needs-you.refresh; a layout block (the astrolabe sidebar) and a pane (needs-you.open) only draw
+// the queue, so no two copies badge. A relay approval is drawn by the app's native
 // approvalCard (src/fork/astrolabe_card.rs), given only the item's id: a read-only summary with Review
 // and Deny. Approve exists only in the review window the app draws itself. No mod API approves or denies.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, home, layout, notify, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, home, layout, nextCommand, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -40,6 +43,19 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, matching agents and spaces.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+
+// Which copy this is, from its props: "background" (fork_mods.rs passes background: true),
+// "pane" (opened by needs-you.open), else "block" (a layout names it).
+function copyRole(props) {
+  if (props?.background === true) return "background";
+  if (props?.view === "pane") return "pane";
+  return "block";
+}
+
+// needs-you.open: the queue as a pane beside the focused one, as a view copy.
+function paneSplitArgs() {
+  return { direction: "right", mod: "needs-you", props: { view: "pane" } };
+}
 
 function cleanLine(text) {
   return String(text ?? "").replace(/\s+/g, " ").trim();
@@ -169,6 +185,7 @@ function formatRemainingAwake(ms) {
 
 export default class NeedsYou extends View {
   init(_props, cx) {
+    this.role = copyRole(props());
     this.snapshot = null;
     const base = (typeof home === "function" ? home() : null) || "~";
     this.stateDir = `${base}/.local/state/astrolabe`;
@@ -176,6 +193,16 @@ export default class NeedsYou extends View {
     this.watch = null;
 
     if (checking()) return;
+
+    if (this.role === "background") {
+      cx.spawn(async () => {
+        for (;;) {
+          const command = String(await nextCommand()).split(":")[0];
+          if (command === "open") this.openPane();
+          else if (command === "refresh") await this.reload();
+        }
+      });
+    }
 
     cx.spawn(async (cx) => {
       await this.reload();
@@ -197,14 +224,20 @@ export default class NeedsYou extends View {
     } catch {
       this.snapshot = null;
     }
+    // Only the background copy publishes and badges; the copies on screen only draw.
+    if (this.role !== "background") return;
     const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
     const merged = {
       ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
       pendingCount: items.length,
     };
     setShared("astrolabe.state", merged);
-    // Sole macOS Dock badge owner in Astrolabe layout.
+    // The sole macOS Dock badge owner, on every layout.
     setBadge(badgeTextForCount(items.length));
+  }
+
+  openPane() {
+    run("pane.split", paneSplitArgs());
   }
 
   async openSessionPane(sessionId) {
@@ -346,7 +379,8 @@ export default class NeedsYou extends View {
 
   render(_props, cx) {
     const t = theme();
-    const collapsed = narrow();
+    // A pane goes by its own width (its cards fill it); only the sidebar block becomes a rail.
+    const collapsed = this.role === "block" && narrow();
     const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
 
     if (collapsed) {

@@ -1,5 +1,5 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
-// space-groups, name-sync, outside-agents), agents/fork.js, and browser-prototype, a browser block's page.
+// space-groups, name-sync, outside-agents, needs-you), agents/fork.js, and browser-prototype, a browser block's page.
 // FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
@@ -1074,4 +1074,18 @@ test("move-pane moves nothing when the park never lands, and close() keeps a par
   c.parked = true;
   await c.close(v.cx);
   expect(v.st.panes.some((p) => p.terminal === "t1")).toBe(true);
+});
+
+// FORK(astrolabe): needs-you's copies (CAM-2019). Only the background copy badges and takes commands.
+test("needs-you: a copy's role comes from its props, and open splits a pane copy", async () => {
+  const { copyRole, paneSplitArgs } = await load("needs-you", ["copyRole", "paneSplitArgs"]);
+  expect(copyRole({ background: true })).toBe("background");
+  expect(copyRole({ view: "pane" })).toBe("pane");
+  expect(copyRole(null)).toBe("block");
+  expect(copyRole({})).toBe("block");
+  // A layout's own pane id is not a pane copy, and a truthy string is not the background.
+  expect(copyRole({ pane: "p1" })).toBe("block");
+  expect(copyRole({ background: "yes" })).toBe("block");
+  expect(paneSplitArgs()).toEqual({ direction: "right", mod: "needs-you", props: { view: "pane" } });
+  expect(copyRole(paneSplitArgs().props)).toBe("pane");
 });
