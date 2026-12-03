@@ -13,9 +13,22 @@ fn needs_you(cx: &mut TestAppContext, props: Value, sidebar: u32, setup: &str) -
 
 /// The same for any shipped mod `entry`.
 fn draw(cx: &mut TestAppContext, entry: &str, props: Value, sidebar: u32, setup: &str) -> (String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>) {
+    draw_with(cx, entry, props, sidebar, setup, |_| {})
+}
+
+/// The same, with `change` applied to the host values (the layout, say) before loading.
+fn draw_with(
+    cx: &mut TestAppContext,
+    entry: &str,
+    props: Value,
+    sidebar: u32,
+    setup: &str,
+    change: impl FnOnce(&mut BTreeMap<String, Value>),
+) -> (String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>) {
     let staged = Staged::new();
     let calls = Rc::new(RefCell::new(Calls::default()));
     let mut values = fixture(true, props, updates("current", "current"));
+    change(&mut values);
     values.get_mut("layout").unwrap()["children"][0]["size"]["px"] = json!(sidebar);
     for item in values.get_mut("agents").unwrap().as_array_mut().unwrap().iter_mut().filter(|i| i["address"] == "t1") {
         item["status"] = json!("blocked");
@@ -101,4 +114,42 @@ fn the_agents_list_is_the_needs_you_pane(cx: &mut TestAppContext) {
     let (side, effects, _) = draw(cx, "mods/agents", json!({}), 268, state);
     assert!(side.contains("ag-sort") && !side.contains("ny-apr_1"), "{side}");
     assert!(effects.iter().any(|(name, _)| name == "setAgentOrder"), "{effects:?}");
+}
+
+/// The needs-you panel (the main layout's panel-body child): the same agents view as the pane,
+/// with Files' bare header and the published count, never the rail, and no badge or agent order.
+#[gpui::test]
+fn the_needs_you_panel_draws_the_pane_with_a_files_header(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let state = "setShared('astrolabe.state', { needsYou: [{ id: 'apr_1', kind: 'tool', title: 'Write' }], pendingCount: 2 });";
+    let (panel, effects, _) = draw(cx, "mods/agents", json!({ "view": "needs-you", "bare": true }), 44, state);
+    for want in ["ny-panel-header", "ny-apr_1", "AstrolabeApproval", "ag-t1", ".h[Number(32.0)]"] {
+        assert!(panel.contains(want), "missing {want}: {panel}");
+    }
+    assert!(!panel.contains("ag-sort") && !panel.contains("ag-t2"), "the pane's list, no sidebar header: {panel}");
+    assert!(!effects.iter().any(|(name, _)| name == "setAgentOrder" || name == "setBadge"), "a panel only draws: {effects:?}");
+    let (pane, _, _) = draw(cx, "mods/agents", json!({ "view": "needs-you" }), 44, state);
+    assert!(!pane.contains("ny-panel-header"), "a pane has the pane header above it: {pane}");
+}
+
+const PANELS_ON: &str = "setShared('workspace.panels', ['files', 'changes', 'needs-you']); this.rowWidth = 1400;";
+
+/// The tab bar offers the panel only when it is picked and the layout has the child, and counts
+/// what the background copy published.
+#[gpui::test]
+fn the_tab_bar_offers_the_needs_you_panel_only_where_the_layout_has_it(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let counted = format!("{PANELS_ON} setShared('astrolabe.state', {{ pendingCount: 3 }});");
+    let (tabs, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, &counted);
+    assert!(tabs.contains("panel-needs-you") && tabs.contains("circle-check.svg"), "{tabs}");
+    assert!(tabs.contains("panel-needs-you-count") && tabs.contains("\"3\""), "the count beside the label: {tabs}");
+    let (off, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, "this.rowWidth = 1400;");
+    assert!(!off.contains("panel-needs-you"), "off until picked: {off}");
+    let (missing, _, _) = draw_with(cx, "mods/sheet-tabs", json!({}), 268, PANELS_ON, |values| {
+        let layout = values.get_mut("layout").unwrap();
+        let body = &mut layout["children"][1]["children"][1]["children"][1]["children"][1]["children"][0];
+        assert_eq!(body["id"], "panel-body", "the fixture's panel stack moved: {body}");
+        body["children"].as_array_mut().unwrap().retain(|c| c["id"] != "needs-you");
+    });
+    assert!(!missing.contains("panel-needs-you") && missing.contains("panel-files"), "no button without the child: {missing}");
 }

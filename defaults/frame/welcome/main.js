@@ -18,6 +18,7 @@ const APPEARANCES = [
 const PANELS = [
   { id: "files", icon: "files", title: "Files", about: "The folder you're in as a tree. Open a file to read it, highlighted." },
   { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
+  { id: "needs-you", icon: "circle-check", title: "Needs you", about: "What's waiting on you: approvals, questions, blocked agents." }, // FORK(astrolabe)
 ];
 
 function formatShortcut(keys, mac) {
@@ -155,7 +156,7 @@ export default class Welcome extends View {
 
   // The panels picked: the tab bar shows a button for each.
   panels() {
-    return shared("workspace.panels") ?? PANELS.map((p) => p.id);
+    return shared("workspace.panels") ?? ["files", "changes"]; // FORK(astrolabe): the tab bars' fallback, so a new panel starts off on both
   }
 
   togglePanel(id) {

@@ -402,6 +402,17 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "needs-you",
+                          "type": "block",
+                          "content": {
+                            "mod": "agents",
+                            "props": {
+                              "view": "needs-you",
+                              "bare": true
+                            }
+                          }
                         }
                       ]
                     }

@@ -1222,7 +1222,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   worktree spaces as one block), and `name-sync` (a terminal started with a name names its
   tab when it is the tab's only named terminal and nobody named the tab; a tab still called
   by the old name follows a new one), and `needs-you` (`needs-you.open` opens Astrolabe's
-  needs-you queue in a pane beside the focused one; this copy owns the Dock badge).
+  needs-you queue in a pane beside the focused one; this copy owns the Dock badge; the main
+  layout's Needs you panel, beside Files and Changes, shows the same list once it is turned on
+  in the welcome screen's panel list or added to `workspace.panels`).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

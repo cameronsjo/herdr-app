@@ -432,9 +432,10 @@ export default class Agents extends View {
     return v_flex()
       .size_full()
       .min_h(0)
-      .bg(t.chrome)
+      .when(!fork.needsPanel(), (el) => el.bg(t.chrome)) // FORK(astrolabe): a panel takes the panel's background
       .when(!fork.needsPane(), (el) => el.border_t(1).border_color(t.border)) // FORK(astrolabe): a pane has its own header
       .text_size(13)
+      .when(fork.needsPanel(), (el) => el.child(fork.panelHeader(t))) // FORK(astrolabe): a panel draws Files' bare header
       .when(!collapsed && !fork.needsPane(), (el) => // FORK(astrolabe): the pane's header says Needs you
         el.child(
           h_flex()

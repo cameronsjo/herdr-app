@@ -27,6 +27,7 @@
 // space header is above it.
 
 import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
 import { props, run, shared } from "herdr";
 import { approvalCard } from "herdr-native";
 
@@ -42,6 +43,26 @@ export const FORK_SORTS = [
 // Deny; Approve exists only in the review window the app draws). The background needs-you copy
 // publishes them in shared "astrolabe.state".
 export const needsPane = () => props()?.view === "needs-you";
+
+// FORK(astrolabe): the same view as a panel in the main layout's panel-body stack, beside Files and
+// Changes (props {view: "needs-you", bare: true}; the tab bar's Needs you button opens it). It
+// takes the panel's background and draws the header Files and Changes draw with `bare`.
+export const needsPanel = () => needsPane() && props()?.bare === true;
+
+// What the background needs-you copy counted (approvals, forms and blocked agents, deduplicated).
+export function pendingCount() {
+  const n = shared("astrolabe.state")?.pendingCount;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+// The panel's header: 32 pt, a medium "Needs you", the count on the right.
+export function panelHeader(t) {
+  const n = pendingCount();
+  return h_flex().id("ny-panel-header").h(32).flex_none().px(14).gap(8).items_center().text_size(12.5)
+    .child(div().font_medium().text_color(t.foreground).child("Needs you"))
+    .child(div().flex_1())
+    .when(n > 0, (el) => el.child(div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(n > 99 ? "99+" : String(n))));
+}
 
 // The pane's Approvals group (header(g) draws it like any section), or null when none wait.
 export function approvalGroup() {
