@@ -257,6 +257,12 @@ pub fn open_in(here: WindowId) -> bool {
     OPEN.with_borrow(|open| open.as_ref().is_some_and(|m| m.window.is_none_or(|w| w == here)))
 }
 
+/// The open modal's focus handle in window `here`: where `restore_focus`
+/// puts the keyboard back while it is open (it outranks every overlay).
+pub fn focus_in(here: WindowId) -> Option<FocusHandle> {
+    OPEN.with_borrow(|open| open.as_ref().filter(|m| m.window.is_none_or(|w| w == here)).and_then(|m| m.focus.clone()))
+}
+
 /// Runs `f` on the open modal.
 pub fn with_open<R>(f: impl FnOnce(&mut Modal) -> R) -> Option<R> {
     OPEN.with_borrow_mut(|open| open.as_mut().map(f))
@@ -774,8 +780,10 @@ mod tests {
         cx.update(|window, cx| open(card(), window, cx));
         cx.run_until_parked();
         assert!(open_in(here), "the open modal holds the keyboard");
+        assert!(focus_in(here).is_some(), "restore_focus has the modal to go back to");
         close();
         assert!(!open_in(here), "closed, the keyboard is free again");
+        assert!(focus_in(here).is_none());
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 

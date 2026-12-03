@@ -1951,6 +1951,8 @@ impl AppWindow {
     /// else the window, where the app's keys work.
     fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.focus.clone());
+        // FORK(astrolabe): the open review modal is drawn over every overlay, so it gets the keyboard back first.
+        let dialog = crate::fork::astrolabe_modal::focus_in(window.window_handle().window_id()).or(dialog);
         // A dialog whose mod already focused something inside it (its input) keeps that:
         // handing the keyboard to the frame would leave typing with nowhere to go.
         if dialog.as_ref().is_some_and(|d| d.contains_focused(window, cx)) {
