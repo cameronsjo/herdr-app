@@ -90,11 +90,12 @@ jobs:
           } 2>&1 | tee -a "$RUNNER_TEMP/sync-paths.txt"
 
       # As the fork's App, which a PR's workflow can't post as. Skipped until
-      # SYNC_PATHS_APP_ID is set; the key is read by this step alone. Not on a
-      # cancelled run: cancel-in-progress cancels it only for a newer run on the
-      # same PR, which posts instead, so a stale verdict can't land after it.
+      # SYNC_PATHS_APP_ID is set; the key is read by this step alone. A cancelled
+      # run posts too, as a failure: posting nothing would leave an earlier pass
+      # in place. A superseded run's failure can land after the newer run's pass;
+      # that blocks a good PR until the next event, the safe way to be wrong.
       - name: Post the result as the sync-paths App
-        if: ${{ !cancelled() && vars.SYNC_PATHS_APP_ID != '' }}
+        if: ${{ always() && vars.SYNC_PATHS_APP_ID != '' }}
         env:
           APP_ID: ${{ vars.SYNC_PATHS_APP_ID }}
           APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
@@ -144,5 +145,5 @@ jobs:
           echo "posted sync-paths: $conclusion as app $APP_ID"
 
       - name: Fail when the rules failed
-        if: ${{ !cancelled() && steps.rules.outcome != 'success' }}
+        if: ${{ always() && steps.rules.outcome != 'success' }}
         run: exit 1

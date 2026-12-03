@@ -195,9 +195,9 @@ test.skipIf(skip)("another open PR at the same head turns a pass into a failure,
 test("the App's key is read only in the step that posts, and only from the master-only environment", () => {
   expect(yml).toContain("environment: sync-paths-app");
   expect(yml.match(/secrets\.SYNC_PATHS_APP_KEY/g)?.length).toBe(1);
-  // Not on a cancelled run: the newer run that cancelled it posts, and a stale verdict can't land after.
-  expect(yml).toContain("if: ${{ !cancelled() && vars.SYNC_PATHS_APP_ID != '' }}");
+  // A cancelled run posts too (as a failure): posting nothing would leave an earlier pass standing.
+  expect(yml).toContain("if: ${{ always() && vars.SYNC_PATHS_APP_ID != '' }}");
   // The Actions job still fails on its own, so the check stays meaningful before the App is set up.
-  expect(yml).toContain("if: ${{ !cancelled() && steps.rules.outcome != 'success' }}");
-  expect(yml).not.toContain("always()");
+  expect(yml).toContain("if: ${{ always() && steps.rules.outcome != 'success' }}");
+  expect(yml).not.toContain("cancelled()");
 });
