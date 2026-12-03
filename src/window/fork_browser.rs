@@ -338,6 +338,10 @@ impl AppWindow {
         if !control {
             self.fork.control_focus = None;
         }
+        // An overlay that holds GPUI's focus (a Window overlay's mod focused its
+        // own input on open, with no press for `capture_press` to see) is a
+        // Herdr control too: the page under it doesn't take the keys.
+        let control = control || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx));
         if let Some(b) = &self.fork.layout_page
             && !self.shown_chrome().visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
         {
