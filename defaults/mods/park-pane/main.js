@@ -11,7 +11,7 @@
 // on the focused pane, and closes itself (the smart-move pattern).
 
 import { View, div } from "gpui-kit";
-import { run, props, closeOverlay, notify, panes, focused, checking } from "herdr";
+import { run, props, closeOverlay, notify, panes, spaces, focused, checking } from "herdr";
 
 function act() {
   const f = focused();
@@ -22,6 +22,12 @@ function act() {
   }
   if (!pane.terminal) {
     run("pane.close", { pane: pane.pane });
+    return;
+  }
+  // A parked remote terminal has no way back: parked lists this machine's only, and
+  // terminal.keep refuses a space on another machine. Leave it be.
+  if (spaces().find((s) => s.tabs.some((c) => c.id === pane.tab))?.machine) {
+    notify({ title: "Park pane", body: "Only terminals on this computer park; exit it or close the pane instead.", level: "warning" });
     return;
   }
   const t = pane.terminal;

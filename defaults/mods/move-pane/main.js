@@ -17,8 +17,9 @@
 //
 // park and keep finish in the background, so every step waits on live data
 // (panes(), focused()) with a timeout. If the move stalls after the park, the
-// terminal is kept back as a tab where it came from. If the dialog goes mid-move
-// (Esc), close() keeps it as a tab wherever focus is.
+// terminal is kept back as a tab where it came from. If the app closes the dialog
+// mid-move, close() keeps it as a tab wherever focus is (Esc does nothing while a
+// move runs).
 //
 // Known limits: quitting the app, a crash, or a hot reload of this mod mid-move can
 // still leave the terminal running without a pane (on quit the app guarantees only
@@ -77,7 +78,7 @@ function scoreFolder(c, s) {
   const counts = c.real !== "/" && c.real !== s.home && (c.real.startsWith(`${s.home}/`) || depthOf(c.real) >= 2);
   if (counts && s.real.startsWith(`${c.real}/`)) return [2, depthOf(c.real)];
   const sib = parentOf(s.key ?? s.real);
-  if (sib !== "/" && parentOf(c.key ?? c.real) === sib) return [1, 0];
+  if (sib !== "/" && sib !== s.home && parentOf(c.key ?? c.real) === sib) return [1, 0];
   return [0, 0];
 }
 const better = (a, b) => a[0] - b[0] || a[1] - b[1];
@@ -242,7 +243,7 @@ export default class MovePane extends View {
     if (id) closeOverlay(id);
   }
 
-  // The app calls this when the dialog goes (Esc mid-move, quit). A move cut off
+  // The app calls this when the dialog goes. A move cut off
   // after the park would leave the terminal paneless with keep off: keep it as a
   // tab wherever focus is. run() goes out before the task is cancelled.
   async close(cx) {

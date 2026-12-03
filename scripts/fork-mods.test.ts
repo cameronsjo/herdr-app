@@ -928,6 +928,9 @@ test("move-pane ranks the same repo, then a parent folder, then a sibling repo",
   expect(scoreFolder({ home: "/Users/me", real: "/Users/me", key: null }, src)[0]).toBe(0);
   expect(scoreFolder({ home: "/Users/me", real: "/", key: null }, src)[0]).toBe(0);
   expect(scoreFolder(null, src)[0]).toBe(0);
+  // Two folders right under home aren't siblings worth suggesting.
+  const loose = { home: "/Users/me", real: "/Users/me/notes", key: null };
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/music", key: null }, loose)[0]).toBe(0);
   // A deeper parent beats a shallower one.
   const deep = scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src);
   const shallow = scoreFolder({ home: "/Users/me", real: "/Users/me/code", key: null }, src);
@@ -995,6 +998,19 @@ test("move-pane puts the terminal back in its own space when the tab can't be re
   expect(w.st.spaces.find((s) => s.tabs.some((t) => t.id === back?.tab))?.id).toBe("s1");
   expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach api / five. Put t1 back as a tab in app."]);
   expect(m.parked).toBe(false);
+});
+
+test("park-pane leaves a terminal on another machine alone", async () => {
+  const calls: string[] = [];
+  const notes: any[] = [];
+  const { act } = await load("park-pane", ["act"], {
+    run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x),
+    focused: () => ({ pane: "p1" }), panes: () => [{ pane: "p1", tab: "tb1", terminal: "vps/t1" }],
+    spaces: () => [{ id: "s1", machine: "vps", tabs: [{ id: "tb1" }] }],
+  });
+  act();
+  expect(calls).toEqual([]);
+  expect(notes[0].level).toBe("warning");
 });
 
 test("move-pane moves nothing when the park never lands, and close() keeps a parked terminal", async () => {
