@@ -16,8 +16,9 @@
 //   peer it is working with) sort as one group, in their most urgent member's
 //   section, under a dim header naming the tab (or the Claude member's title);
 //   each member reads its harness. A pinned agent stays alone under Pinned.
-// - Cache: a finished Claude row's time column is the time left on its prompt
-//   cache (`agents.cacheTtlMin`, default 60), `cold` once it has run out.
+// - Cache: a finished row's time column is the time left on its prompt cache:
+//   exact from the `cache_until` label a status line publishes, else estimated
+//   (`agents.cacheTtlMin`, Claude's default 60); a snowflake once it ran out.
 //
 // The sheet layout's sidebar (`sheet-side/agents.js`) is a second agents list;
 // it reaches the same one-space, pair and cache code from its own marked lines.
@@ -281,25 +282,52 @@ export function cacheLeft(when, now, ttlMin) {
   return Math.max(0, Math.ceil((when + ttlMin * 60000 - now) / 60000));
 }
 
-// The row's time column. A finished Claude row (done or idle) shows the time
-// left on its prompt cache instead of its age: `⏱ 42m`, green while warm,
-// yellow (ansi3) under 10 minutes, a dim `❄` once it ran out; a tooltip says
-// which. The start is the row's last status change
-// (`when`), which is when the agent stopped working: the list redraws when an
-// agent's status changes, so the stamp is the turn's end while the app is open.
-// A turn that ended while the app was closed is stamped at the next start and
-// reads warmer than it is. `agents.cacheTtlMin` sets the lifetime (default 60,
-// Claude Code's one-hour cache; the API's own default is 5).
-export function timeColumn(a, when, now, t, duration, size = 11) {
+// Lifetimes (minutes) for the estimate, by program key, when a status line
+// publishes no expiry. `agents.cacheTtlMin` is a number (Claude's, as before) or
+// an object by key (`{"claude": 60, "antigravity": 30}`). Claude Code's default
+// is 60 (its one-hour cache; the API's own default is 5); other harnesses have
+// none until set, so their rows keep the plain age.
+function ttlFor(key) {
+  const set = shared("agents.cacheTtlMin");
+  const raw = set !== null && typeof set === "object" ? set[key] : key === "claude" ? set : undefined;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n;
+  return key === "claude" ? 60 : null;
+}
+
+// The `cache_until` label (Unix seconds) a harness's status line publishes,
+// as ms, or null. Any process can set a label, so only a whole number within a
+// day of now counts.
+export function cacheUntil(terminal, now) {
+  const v = label(terminal, "cache_until", 16);
+  if (v === null || !/^\d{9,11}$/.test(v)) return null;
+  const ms = Number(v) * 1000;
+  return Math.abs(ms - now) <= 86400000 ? ms : null;
+}
+
+// The row's time column. A finished row (done or idle) shows the time left on
+// its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
+// under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where
+// the number came from. The exact source is the `cache_until` label the
+// harness's status line publishes (Claude Code hands its status line the
+// expiry). Without one, a harness with a lifetime (`ttlFor`) gets an estimate
+// from the row's last status change (`when`): the list redraws when an agent's
+// status changes, so that is the turn's end while the app is open, but a turn
+// that ended while it was closed reads warmer than it is. `all`: terminals().
+export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
   const cell = div().flex_none().text_size(size);
-  if (!isClaude(a) || (a.status !== "done" && a.status !== "idle")) return cell.text_color(t.dim).child(duration(now - when));
-  const ttl = Number(shared("agents.cacheTtlMin"));
-  const left = cacheLeft(when, now, Number.isFinite(ttl) && ttl > 0 ? ttl : 60);
+  const age = () => cell.text_color(t.dim).child(duration(now - when));
+  if (a.status !== "done" && a.status !== "idle") return age();
+  const until = cacheUntil(byAddress(all).get(a.address), now);
+  const ttl = until === null ? ttlFor(a.program?.key) : null;
+  if (until === null && ttl === null) return age();
+  const left = until !== null ? Math.max(0, Math.ceil((until - now) / 60000)) : cacheLeft(when, now, ttl);
+  const source = until !== null ? "from its status line" : `estimated: ${ttl} min from its last status change`;
   // Green while warm (cheap to resume), yellow when it is about to go, dim once cold.
-  const tip = div().id(`cache-${a.address}`);
-  if (!left) return tip.flex_none().text_size(size).text_color(t.dim).tooltip("Prompt cache expired").child("\u2744");
-  return tip.flex_none().text_size(size).text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
-    .tooltip(`Prompt cache warm: ${left} min left`).child(`⏱ ${left}m`);
+  const tip = div().id(`cache-${a.address}`).flex_none().text_size(size);
+  if (!left) return tip.text_color(t.dim).tooltip(`Prompt cache expired (${source})`).child("\u2744");
+  return tip.text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
+    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`\u23f1 ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows

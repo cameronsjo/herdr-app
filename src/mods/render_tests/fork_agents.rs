@@ -88,13 +88,13 @@ fn pair_scene(
     two_spaces: bool,
     setup: &str,
 ) -> String {
-    pair_scene_in(cx, "agents", json!(props()), sort, statuses, two_spaces, setup)
+    pair_scene_in(cx, "agents", json!(props()), sort, statuses, two_spaces, setup, &json!({}))
 }
 
 /// The same scene drawn by the sheet layout's sidebar (`sheet-side`, its
 /// agents part), which keeps its own agent list.
 fn sheet_scene(cx: &mut TestAppContext, statuses: [&str; 3], two_spaces: bool, setup: &str) -> String {
-    pair_scene_in(cx, "sheet-side", json!({"part":"agents"}), "priority", statuses, two_spaces, setup)
+    pair_scene_in(cx, "sheet-side", json!({"part":"agents"}), "priority", statuses, two_spaces, setup, &json!({}))
 }
 
 fn pair_scene_in(
@@ -105,6 +105,7 @@ fn pair_scene_in(
     statuses: [&str; 3],
     two_spaces: bool,
     setup: &str,
+    labels: &Value,
 ) -> String {
     let staged = Staged::new();
     std::fs::write(
@@ -130,7 +131,7 @@ fn pair_scene_in(
         json!([{"id":"s1","index":1,"name":"Work","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"idle","tabs":[tab("pair","1",false), tab("solo","Lone task",true)]}])
     };
     let pane = |p: &str, t: &str, tab: &str, title: &str, status: &str, prog: &Value| json!({"pane":p,"terminal":t,"tab":tab,"title":title,"cwd":"/fixture/project","branch":"main","status":status,"app":prog["key"],"program":prog,"focused":false,"zoomed":false});
-    let term = |t: &str, title: &str, status: &str, prog: &Value| json!({"address":t,"name":null,"title":title,"argv":[prog["key"]],"parent":null,"labels":{},"state":"running","status":status,"report":{"app":prog["key"]},"program":prog,"cwd":"/fixture/project"});
+    let term = |t: &str, title: &str, status: &str, prog: &Value| json!({"address":t,"name":null,"title":title,"argv":[prog["key"]],"parent":null,"labels":labels.get(t).cloned().unwrap_or(json!({})),"state":"running","status":status,"report":{"app":prog["key"]},"program":prog,"cwd":"/fixture/project"});
     let agent = |t: &str, p: &str, space: &str, space_name: &str, tab: &str, title: &str, status: &str, prog: &Value, seq: i64| json!({"address":t,"pane":p,"space":space,"space_name":space_name,"tab":tab,"tab_index":1,"tab_name":tab,"status":status,"app":prog["key"],"program":prog,"title":title,"seq":seq,"focused":false});
     let mut values = fixture(false, mod_props, updates("current", "current"));
     values.insert("spaces".into(), spaces);
@@ -279,6 +280,37 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     assert_eq!(color_before(&tree, "\u{23f1} 40m"), green, "{tree}");
     // A tooltip says what the number is.
     assert!(tree.contains("Prompt cache warm: 5 min left"), "{tree}");
+}
+
+/// Unix seconds `mins` minutes and `secs` seconds from now, as a `cache_until` label.
+fn until(mins: u64, secs: u64) -> Value {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    json!({"cache_until": (now + mins * 60 + secs).to_string()})
+}
+
+/// A status line's `cache_until` label is the exact expiry, for any harness;
+/// without one, only a harness with a lifetime gets an estimate.
+#[gpui::test]
+fn a_published_cache_expiry_wins_for_every_harness(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let seed = seeded(&[("c1", "idle", 18), ("g1", "idle", 18), ("c2", "idle", 75)]);
+    let scene = |cx: &mut TestAppContext, setup: &str, labels: Value| {
+        pair_scene_in(cx, "agents", json!(props()), "priority", ["done", "idle", "done"], false, setup, &labels)
+    };
+    // Antigravity with a label: its own countdown. c2's label beats its cold estimate.
+    let tree = scene(cx, &seed, json!({"g1": until(24, 30), "c2": until(10, 30)}));
+    assert!(tree.contains("\u{23f1} 25m"), "{tree}");
+    assert!(tree.contains("\u{23f1} 11m") && !tree.contains("\"\u{2744}\""), "{tree}");
+    assert!(tree.contains("from its status line"), "{tree}");
+    // A lifetime by harness gives Antigravity an estimate; a label that is not a time is ignored.
+    let set = format!("setShared('agents.cacheTtlMin', {{ claude: 60, antigravity: 30 }}); {seed}");
+    let tree = scene(cx, &set, json!({"c2": {"cache_until": "soon"}}));
+    assert!(tree.contains("\u{23f1} 12m") && tree.contains("estimated: 30 min"), "{tree}");
+    assert!(tree.contains("\"\u{2744}\""), "{tree}");
+    // A past expiry reads cold.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let tree = scene(cx, &seed, json!({"g1": {"cache_until": (now - 60).to_string()}}));
+    assert!(tree.contains("Prompt cache expired (from its status line)"), "{tree}");
 }
 
 /// FORK(outside-agents): agents outside Herdr's terminals come last, under "Elsewhere".

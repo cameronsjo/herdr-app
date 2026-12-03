@@ -380,7 +380,7 @@ export default class Agents extends View {
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), el => el.child(fork.timeColumn(a, when, now, t, duration))) // FORK(agents): a finished Claude row shows its prompt cache's time left
+        .when(this.hovered !== a.address && Boolean(when), el => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
         .child(this.status(t, a, byPriority && !isPinned));
     };
 

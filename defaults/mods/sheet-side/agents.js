@@ -204,7 +204,7 @@ export class AgentList {
             this.togglePin(a, cx);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(fork.timeColumn(a, this.changed[a.address].at, now, t, age, 11.5))) // FORK(agents): a finished Claude row shows its prompt cache's time left
+      .when(this.hovered !== a.address, el => el.child(fork.timeColumn(a, this.changed[a.address].at, now, t, age, 11.5, this.all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
       .child(mark(t, a.status, byPriority && !a.pinned));
   }
 
@@ -262,7 +262,7 @@ export class AgentList {
     const rest = top.filter(item => !item.agent.pinned);
 
     const ordered = [...pinned, ...rest];
-    this.ordered = ordered.map(({ agent }) => agent); // FORK(agents): rows ask whether it spans spaces
+    this.ordered = ordered.map(({ agent }) => agent); this.all = all; // FORK(agents): rows ask whether it spans spaces, and read cache labels
     setAgentOrder(ordered.map(({ agent }) => agent.address));
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
     if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
