@@ -19,8 +19,15 @@ use std::time::Duration;
 /// Longest approval or option id the relay is sent.
 const ID_MAX: usize = 128;
 
-/// Longest `shown` string sent; a longer one is refused, never cut.
+/// Longest `shown` string sent other than the detail; a longer one is refused, never cut.
 pub const SHOWN_MAX: usize = 4096;
+
+/// Longest `shown.detail` sent: all the review modal lays out, so the operator can have
+/// read every byte that is approved. A Claude tool's detail is its whole input (a file
+/// write's content), so this is well past [`SHOWN_MAX`]. A longer one is refused, never
+/// cut. The relay reads request lines up to 1 MiB (astrolabe `REQUEST_LINE_MAX`), which
+/// holds this detail even with every byte JSON-escaped to six.
+pub const DETAIL_MAX: usize = 64 << 10;
 
 /// Connect, write and read each give up after this long.
 #[cfg(unix)]
@@ -81,8 +88,13 @@ pub fn request_line(decision: Decision, id: &str, option_id: Option<&str>, shown
                 return Err(format!("option id {option:?} is not 1-{ID_MAX} characters of A-Z a-z 0-9 _ - : ."));
             }
             let shown = shown.ok_or("approve needs shown: {title, detail, option_label, session_id, harness, kind}")?;
-            if let Some((key, text)) = shown.fields().into_iter().find(|(_, text)| text.len() > SHOWN_MAX) {
-                return Err(format!("shown.{key} is {} bytes, over the {SHOWN_MAX}-byte limit", text.len()));
+            if let Some((key, text, max)) = shown
+                .fields()
+                .into_iter()
+                .map(|(key, text)| (key, text, if key == "detail" { DETAIL_MAX } else { SHOWN_MAX }))
+                .find(|(_, text, max)| text.len() > *max)
+            {
+                return Err(format!("shown.{key} is {} bytes, over the {max}-byte limit", text.len()));
             }
             let shown = serde_json::to_string(shown).map_err(|e| e.to_string())?;
             // Field order as serde writes `OperatorRequest::Approve`: tag, id, option_id, then shown.
@@ -313,11 +325,17 @@ mod tests {
         let at_limit = "é".repeat(SHOWN_MAX / 2);
         assert!(request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown(&at_limit, "", ""))).is_ok());
         let over = "x".repeat(SHOWN_MAX + 1);
-        for i in 0..6 {
+        for i in [0, 2, 3, 4, 5] {
             let mut s = shown("", "", "");
             *[&mut s.title, &mut s.detail, &mut s.option_label, &mut s.session_id, &mut s.harness, &mut s.kind][i] = over.clone();
             assert!(request_line(Decision::Approve, "apr_1", Some("once"), Some(&s)).is_err(), "{s:?}");
         }
+        // The detail has its own, larger limit.
+        let detail_at_limit = "é".repeat(DETAIL_MAX / 2);
+        assert!(request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown("", &detail_at_limit, ""))).is_ok());
+        let detail_over = "x".repeat(DETAIL_MAX + 1);
+        let err = request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown("", &detail_over, ""))).unwrap_err();
+        assert!(err.contains("shown.detail") && err.contains(&DETAIL_MAX.to_string()), "{err}");
     }
 
     #[test]
