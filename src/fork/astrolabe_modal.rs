@@ -257,6 +257,13 @@ pub fn open_in(here: WindowId) -> bool {
     OPEN.with_borrow(|open| open.as_ref().is_some_and(|m| m.window.is_none_or(|w| w == here)))
 }
 
+/// Whether a dialog holds the keyboard in window `here`: an overlay that
+/// keeps keys from pages (`overlay_dialog`), or this modal open there.
+/// `sync_browser_keys` asks this, so no page under the modal takes the keys.
+pub fn holds_keys(overlay_dialog: bool, here: WindowId) -> bool {
+    overlay_dialog || open_in(here)
+}
+
 /// The open modal's focus handle in window `here`: where `restore_focus`
 /// puts the keyboard back while it is open (it outranks every overlay).
 pub fn focus_in(here: WindowId) -> Option<FocusHandle> {
@@ -781,9 +788,11 @@ mod tests {
         cx.run_until_parked();
         assert!(open_in(here), "the open modal holds the keyboard");
         assert!(focus_in(here).is_some(), "restore_focus has the modal to go back to");
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), None, "no page under the modal takes the keys");
         close();
         assert!(!open_in(here), "closed, the keyboard is free again");
         assert!(focus_in(here).is_none());
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), Some("b1"), "closed, the page gets the keys back");
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 

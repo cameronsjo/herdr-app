@@ -333,7 +333,7 @@ impl AppWindow {
     /// `restore_focus` picks (never a page, so this ends there).
     pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys()) || crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), window.window_handle().window_id());
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
         if !control {
             self.fork.control_focus = None;
