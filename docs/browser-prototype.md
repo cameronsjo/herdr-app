@@ -43,17 +43,15 @@ Measurements: [Details](#details-measured-facts).
 From `AGENTS.md`, "Before you grow the app's core: ask Can".
 
 **1. Does the app itself act on it?** Yes. A browser pane is a native
-`NSView` that the app has to create, place on its block every frame, hide
-when the block isn't shown, and close in order on quit (CEF closes pages
-asynchronously, then shuts down). The app also has to decide who gets the
+`NSView` that the app has to create, show where its block is each frame
+(GPUI's `NativeView` then places and hides it), and close in order on quit
+(CEF closes pages asynchronously, then shuts down). The app also has to decide who gets the
 keyboard: a page that has focus takes keys before GPUI does, so the app
-watches AppKit's first responder and sends its own global keys to itself
-first.
+moves GPUI's focus onto the page's native view (GPUI keeps AppKit's first
+responder in step) and sends its own global keys to itself first.
 
-**2. Can only the app see it?** Yes. Where each block lands this frame,
-which overlays (palette, menus, dialogs, toasts, floating blocks, the drag
-grip) cover it this frame, and which view AppKit has as first responder are
-known only inside the app's render pass. Mods get the list of open browsers
+**2. Can only the app see it?** Yes. Where each block lands this frame and
+which page has GPUI's focus are known only inside the app's render pass. Mods get the list of open browsers
 (id, url, title, pane) but none of these.
 
 **3. Can mods not do it correctly, even with care?** A mod can't host an
@@ -67,8 +65,9 @@ software running as you ([Security](#security-in-short)).
 
 ## What the core would need
 
-Three hooks, as the prototype has them. The second and third hold for any
-engine; the first is CEF's alone and goes away with another engine:
+Two hooks, as the prototype has them. The second holds for any engine; the
+first is CEF's alone and goes away with another engine. A third, an overlay
+hook, went away with GPUI 0.3.14's `NativeView`:
 
 1. **CEF's app-class hook.** CEF requires `NSApp` to report whether
    `sendEvent:` is running (`CefAppProtocol` in `cef_application_mac.h`).
@@ -79,8 +78,8 @@ engine; the first is CEF's alone and goes away with another engine:
 2. **A block that hosts a native view.** A mod block,
    `{ "mod": "browser-prototype", "props": { "browser": "b1", "url": "…", "profile"?: "agent" } }`,
    drawn by the shipped `browser-prototype` mod with a `nativeView` element
-   (`src/browser/element.rs`, cameronsjo/herdr-app#4), while the app places
-   the page each frame, hides it under overlays and routes keys and focus. It is a mod block because the core
+   (`src/browser/element.rs`, cameronsjo/herdr-app#4), while the app shows
+   the page in a `gpui::NativeView` each frame and routes keys and focus. It is a mod block because the core
    keeps a machine's whole layout as one document and `Content` in
    `src/layout.rs` is an untagged enum: a block of a new kind matches no
    variant in a released herdr-app, which then can't read that machine's
@@ -90,9 +89,10 @@ engine; the first is CEF's alone and goes away with another engine:
    load, and keeps its props. The element is the general piece: a mod
    says where a native view Herdr owns goes, and the window keeps it there
    on frames where the mod's cached paint is reused.
-3. **An overlay hook.** GPUI draws in one Metal layer and can't draw over a
-   native view, so Herdr's overlays report their rectangles each frame and a
-   page under one is hidden (its block shows the title and url meanwhile).
+3. **No overlay hook any more.** GPUI composites a `NativeView` beneath its
+   own drawing, so menus, dialogs, toasts, floating blocks and the drag grip
+   draw over a live page. Before GPUI 0.3.14, Herdr's overlays reported their
+   rectangles each frame and a page under one was hidden.
 
 With CEF, besides the hooks, the CEF runtime ships in the app: starting CEF, its
 message pump (a 33 ms tick), the ordered close on quit and the key routing
@@ -119,7 +119,7 @@ recommend it.
 
 **The branch now has a second engine: the system's WKWebView**, behind its
 own feature, `browser-webkit`. Both engines share the engine-neutral code
-(the block, key routing, the overlay cover, the consent dialog, the token
+(the block, key routing, the consent dialog, the token
 proxy and its allowlist). Only one file differs per engine: `runtime.rs` for
 CEF, `webkit.rs` for WebKit. On WebKit:
 
@@ -168,7 +168,7 @@ herdr-app's window code, never in herdr-core.
 ### What Can would maintain
 
 The engine-neutral pieces, which every engine shares and which have to sit
-in the app for consent: the block, the overlay cover, key routing, the
+in the app for consent: the block, key routing, the
 native dialog, the token proxy, the allowlist and revocation. Plus one small
 adapter per OS. The adapters could come from outside crates: `gpui-webview`
 or wry for hosting the view, and the CDP translator as its own crate. There
@@ -260,8 +260,6 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   `cmd-1`…`cmd-9` switch tabs instead of reaching the page. A key bound to
   `terminal` in the `browser` section goes to the page instead; the defaults
   don't do that for any key.
-- **Mod tooltips and in-mod popups draw under a page.** Only overlays Herdr
-  registers hide a page.
 - **The dialog's answer-time re-check is weak.** A page that moved to
   another site while the dialog was open gets access at its new site.
 - **CEF's message pump is untested during menu tracking** and live window

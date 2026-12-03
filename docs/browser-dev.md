@@ -271,22 +271,20 @@ into the agent's console. It writes your answers to a results file.
   layout. In this build it is an ordinary mod: the shipped
   `browser-prototype` mod draws the placeholder and says where the page goes
   with `nativeView` (`src/browser/element.rs`); Herdr draws the agent header
-  above it and places the page each frame. The name isn't `browser`, which Herdr's own browser mod will
+  above it and shows the page in a `gpui::NativeView` each frame. The name isn't `browser`, which Herdr's own browser mod will
   likely use: neither reads the other's blocks. In a floating block it
-  never opens: a native view can't float over GPUI's drawing.
-- Each frame the page's view takes its block's bounds; a block that isn't
-  painted (another tab, a zoomed pane, a hidden column) hides its page.
-- GPUI can't draw over a page, so a page hides while any overlay overlaps
-  its block: a dialog (its dimmed backdrop covers every page), a popup (the
-  palette, a menu), a toast, a mod window, the update pill, a floating
-  block, the pane grip and the drop preview while you drag a pane. Its block
-  shows the page's title and url on the theme's `surface` meanwhile; the
-  page keeps its scroll position and comes back when the overlay goes. A
-  hidden page can't have the keyboard: Herdr takes it, and the page gets it
-  back only if it should still have it then. The log names each change
-  (`b1 hidden under overlay popup frame-palette`). Popups and tooltips a mod
-  draws inside its own view (not through Herdr's overlays) still draw under
-  a page.
+  never opens: browsers open only from blocks in the tree.
+- Each frame the page shows where the block's `nativeView` says (GPUI places
+  and clips it); a block that isn't painted (another tab, a zoomed pane, a
+  hidden column) hides its page.
+- GPUI composites the page beneath its own drawing, so everything Herdr draws
+  after it draws over the live page: a dialog and its dimmed backdrop, a
+  popup (the palette, a menu), a toast, a mod window, the update pill, a
+  floating block, the pane grip and the drop preview, and a mod's own popups
+  and tooltips. A dialog or popup still takes the keyboard while it's open;
+  a toast or float drawn over part of a page leaves the page the keyboard.
+  For a frame or two after a block moves, the page can lag behind it; the
+  gap shows the theme's `surface`.
 - Clicking a page gives it the keyboard and makes its pane the focused one.
   A layout block's page keeps the keyboard until a click elsewhere in Herdr
   or a focus change. A dialog or popup (the palette, a menu, a rename
@@ -305,7 +303,8 @@ into the agent's console. It writes your answers to a results file.
   `cmd-1`…`cmd-9` still switch tabs). A key bound to `terminal` there goes to
   the page instead of Herdr. A keys.json written before this build has no
   `browser` section: add it. `send:` keys stay with the page; `app.hide` and
-  friends hide the app as usual.
+  friends hide the app as usual. A key the page leaves (doesn't use) goes on
+  to Herdr's own key bindings, as GPUI dispatches it from the page's block.
 - **Zoom.** `browser.zoom {step: "in" | "out" | "reset"}` walks Chromium's
   own steps (25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250,
   300, 400, 500 %); `{level: 125}` (or the shorthand `browser.zoom:125`)

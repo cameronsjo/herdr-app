@@ -115,11 +115,6 @@ pub fn clicked_herdr() {
     send(Event::ClickedHerdr);
 }
 
-/// A page hid under an overlay or came back from under one (view.rs).
-pub fn covers_changed() {
-    send(Event::Covers);
-}
-
 fn send(event: Event) {
     EVENTS.with_borrow(|e| {
         if let Some(tx) = e {
@@ -240,7 +235,7 @@ pub fn set_viewport(id: &str, viewport: Option<Viewport>) -> Result<(), String> 
     Ok(())
 }
 
-/// The block placed `id`'s container at `size` this frame (view.rs): the
+/// The block shows `id`'s container at `size` this frame (view.rs): the
 /// page fills it. CEF sizes its view once, at creation, maybe before the
 /// block first placed the container. `resized`: the container changed size,
 /// so an emulated viewport is refitted (CEF's view follows its container on
