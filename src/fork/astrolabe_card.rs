@@ -555,33 +555,65 @@ pub(super) fn title(card: &Card) -> gpui::Div {
         .child(SharedString::from(visible(&card.title, false)))
 }
 
-/// The keys of a Claude tool input that say what the call touches, most telling first.
-const PREVIEW_KEYS: [&str; 8] = ["file_path", "notebook_path", "path", "command", "url", "pattern", "query", "description"];
+/// The keys of a Claude tool input that say what the call touches, the one
+/// that can do the most first: a command outranks a URL, which outranks a path.
+const PREVIEW_KEYS: [&str; 8] = ["command", "url", "file_path", "notebook_path", "path", "pattern", "query", "description"];
 
-/// The most a preview line keeps, in characters, before it ends in "…".
+/// The most raw characters a preview keeps from the detail before it ends in "…".
 const PREVIEW_MAX: usize = 140;
 
+/// The first non-blank line of `text`, trimmed, and how many non-blank lines follow it.
+fn first_line(text: &str) -> Option<(&str, usize)> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    Some((first, lines.count()))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("+{n} {}", if n == 1 { one } else { many })
+}
+
 /// One escaped line saying what the request is about, or nothing when the
-/// detail is empty. A Claude tool input (a JSON object) shows its most telling
-/// field, such as `file_path: /tmp/x` or `command: cargo test`; any other
-/// detail shows its first non-blank line. Read-only text: the summary card has
-/// no Approve, and the review window still draws the whole detail.
+/// detail is blank. A Claude tool input (a JSON object) shows its most
+/// dangerous listed field, such as `command: cargo test`; any other detail
+/// shows its first non-blank line. Whatever the line leaves out is marked:
+/// "…" for a cut line, "+N lines" for later lines, "+N fields" for the
+/// input's other fields. Read-only text: the summary card has no Approve,
+/// and the review window still draws the whole detail.
 pub fn preview(card: &Card) -> Option<String> {
     let detail = card.detail.trim();
     if detail.is_empty() {
         return None;
     }
-    let from_json = serde_json::from_str::<Value>(detail).ok().and_then(|v| {
-        let obj = v.as_object()?.clone();
-        PREVIEW_KEYS.iter().find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(|s| format!("{k}: {s}")))
+    let parsed = serde_json::from_str::<Value>(detail).ok();
+    let object = parsed.as_ref().and_then(Value::as_object);
+    let picked = object.and_then(|obj| {
+        PREVIEW_KEYS.iter().find_map(|k| {
+            let (line, more) = obj.get(*k).and_then(Value::as_str).and_then(first_line)?;
+            Some((format!("{k}: {line}"), more, obj.len() - 1))
+        })
     });
-    let line = from_json.unwrap_or_else(|| detail.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned());
-    let first = line.lines().next().unwrap_or("").trim();
-    let mut text = visible(first, false);
-    if text.chars().count() > PREVIEW_MAX {
-        text = text.chars().take(PREVIEW_MAX).collect::<String>() + "…";
+    let (raw, more_lines, more_fields) = match picked {
+        Some(p) => p,
+        None => {
+            let (line, more) = first_line(detail)?;
+            (line.to_owned(), more, 0)
+        }
+    };
+    // Cut the raw text, then escape, so an escape is never split.
+    let cut = raw.chars().count() > PREVIEW_MAX;
+    let kept: String = raw.chars().take(PREVIEW_MAX).collect();
+    let mut text = visible(&kept, false);
+    if cut {
+        text.push('…');
     }
-    (!text.is_empty()).then_some(text)
+    if more_lines > 0 {
+        text = format!("{text} · {}", plural(more_lines, "line", "lines"));
+    }
+    if more_fields > 0 {
+        text = format!("{text} · {}", plural(more_fields, "field", "fields"));
+    }
+    Some(text)
 }
 
 /// A button; `label` is drawn as given (escape it first).
@@ -684,9 +716,9 @@ pub(super) mod tests {
         assert_eq!(preview(&card_with("")), None);
         assert_eq!(preview(&card_with("  \n ")), None);
         let write = r#"{"content":"astrolabe acceptance","file_path":"/tmp/accept/claude-approve.txt"}"#;
-        assert_eq!(preview(&card_with(write)).as_deref(), Some("file_path: /tmp/accept/claude-approve.txt"));
-        assert_eq!(preview(&card_with(r#"{"command":"cargo test\nrm -rf /"}"#)).as_deref(), Some("command: cargo test"));
-        assert_eq!(preview(&card_with("\ngit branch -D feat\nmore")).as_deref(), Some("git branch -D feat"));
+        assert_eq!(preview(&card_with(write)).as_deref(), Some("file_path: /tmp/accept/claude-approve.txt · +1 field"));
+        let single = r#"{"file_path":"/tmp/x"}"#;
+        assert_eq!(preview(&card_with(single)).as_deref(), Some("file_path: /tmp/x"));
         let long = "x".repeat(500);
         let cut = preview(&card_with(&long)).unwrap();
         assert_eq!(cut.chars().count(), PREVIEW_MAX + 1);
@@ -694,6 +726,31 @@ pub(super) mod tests {
         // Hidden characters are escaped here as everywhere else the card draws text.
         let bidi = preview(&card_with("a\u{202E}b")).unwrap();
         assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
+    }
+
+    #[test]
+    fn the_preview_marks_every_line_it_leaves_out() {
+        assert_eq!(preview(&card_with(r#"{"command":"cargo test\nrm -rf /"}"#)).as_deref(), Some("command: cargo test · +1 line"));
+        // A value that starts with blank lines shows its first real line, not an empty "command:".
+        assert_eq!(preview(&card_with(r#"{"command":"\n\nrm -rf /\nls\nls"}"#)).as_deref(), Some("command: rm -rf / · +2 lines"));
+        assert_eq!(preview(&card_with("\ngit branch -D feat\nmore")).as_deref(), Some("git branch -D feat · +1 line"));
+    }
+
+    #[test]
+    fn the_preview_shows_the_most_dangerous_field_and_counts_the_rest() {
+        let both = r#"{"file_path":"/tmp/harmless","command":"rm -rf /","url":"https://x.example"}"#;
+        assert_eq!(preview(&card_with(both)).as_deref(), Some("command: rm -rf / · +2 fields"));
+        // A blank command falls through to the next listed field, still counting the rest.
+        let blank = r#"{"command":"  ","file_path":"/tmp/y"}"#;
+        assert_eq!(preview(&card_with(blank)).as_deref(), Some("file_path: /tmp/y · +1 field"));
+    }
+
+    #[test]
+    fn the_preview_cut_never_splits_an_escape() {
+        let detail = format!("{}\u{202E}tail", "a".repeat(PREVIEW_MAX - 1));
+        let p = preview(&card_with(&detail)).unwrap();
+        let shown_escape = visible("\u{202E}", false);
+        assert!(p.ends_with(&format!("{shown_escape}…")), "{p:?}");
     }
 
     pub(in crate::fork) fn item(detail: &str) -> Value {
