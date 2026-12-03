@@ -1,5 +1,6 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
 // space-groups, name-sync, outside-agents), agents/fork.js, and browser-prototype, a browser block's page.
+// FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -284,8 +285,54 @@ test("browser-prototype's placeholder never shows a saved address's query or sig
 async function loadFork(intl: unknown = Intl) {
   const source = (await readFile(new URL("../defaults/mods/agents/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
-  return new Function("div", "Intl", `${source}; return { order, groups, nameOf, taskOf, detailOf, empty, FORK_SORTS, menuHeight };`)(() => ({}), intl);
+  return new Function("div", "Intl", `${source}; return { order, groups, nameOf, taskOf, detailOf, empty, FORK_SORTS, menuHeight, soleSpace, pairs, pairName, cacheLeft };`)(() => ({}), intl);
 }
+
+test("agents: a pair sorts as one group in its most urgent member's section", async () => {
+  const { pairs, pairName, order } = await loadFork();
+  const list = [
+    { address: "c1", tab: "p", seq: 1, program: { key: "claude", name: "Claude Code" } },
+    { address: "g1", tab: "p", seq: 2, program: { key: "antigravity", name: "Antigravity" } },
+    { address: "c2", tab: "s", seq: 3 },
+  ];
+  const rank = { c1: 2, g1: 1, c2: 1 } as Record<string, number>;
+  const since = { c1: 10, g1: 50, c2: 30 } as Record<string, number>;
+  const sec = pairs(list, true, (a: any) => rank[a.address], (a: any) => since[a.address]);
+  expect([sec.rank(list[1]), sec.since(list[0]), sec.seq(list[0])]).toEqual([2, 50, 2]);
+  expect([sec.paired(list[0]), sec.paired(list[2])]).toEqual([true, false]);
+  expect([pairName(list[1], sec), pairName(list[2], sec)]).toEqual(["Antigravity", null]);
+  // The order: c1 (rank 2) pulls g1 ahead of c2; within the pair, newest stamp first.
+  expect([...list].reverse().sort(sec.compare).map((a: any) => a.address)).toEqual(["g1", "c1", "c2"]);
+  // Two sessions of one harness in a tab keep their own names.
+  const twin = [list[0], { ...list[0], address: "c3", seq: 4 }, list[1]];
+  const t = pairs(twin, true, () => 1, () => 0);
+  expect([pairName(twin[0], t), pairName(twin[1], t), pairName(twin[2], t)]).toEqual([null, null, "Antigravity"]);
+  // Needs you keeps a blocked agent's partner.
+  const blocked = pairs(list, true, (a: any) => (a.address === "g1" ? 4 : 1), () => 0);
+  expect(order("needs", list, [], blocked.rank).map((a: any) => a.address)).toEqual(["c1", "g1"]);
+  // Not a priority sort: nothing pairs.
+  expect(pairs(list, false, (a: any) => rank[a.address], () => 0).paired(list[0])).toBe(false);
+  // A pinned agent stays alone; its partner still shows as the pair.
+  const pinned = [{ ...list[0], pinned: true }, list[1]];
+  const p = pairs(pinned, true, () => 1, () => 0);
+  expect([p.paired(pinned[0]), p.paired(pinned[1])]).toEqual([false, true]);
+});
+
+// A mod can import only from its own folder, so the sheet sidebar ships a copy.
+test("agents: sheet-side's agents-fork.js is agents/fork.js, byte for byte", async () => {
+  const read = (p: string) => readFile(new URL(`../defaults/mods/${p}`, import.meta.url), "utf8");
+  expect(await read("sheet-side/agents-fork.js")).toBe(await read("agents/fork.js"));
+});
+
+test("agents: one space, and the cache's minutes left", async () => {
+  const { soleSpace, cacheLeft } = await loadFork();
+  expect(soleSpace([{ space: "s1" }, { space: "s1" }])).toBe(true);
+  expect(soleSpace([{ space: "s1" }, { space: "s2" }])).toBe(false);
+  expect(soleSpace([])).toBe(false);
+  expect(cacheLeft(0, 18 * 60000, 60)).toBe(42);
+  expect(cacheLeft(0, 60 * 60000, 60)).toBe(0);
+  expect(cacheLeft(0, 30_000, 5)).toBe(5);
+});
 
 const agent = (address: string, space: string, extra = {}) => ({ address, space, space_name: space.toUpperCase(), ...extra });
 
@@ -914,4 +961,117 @@ test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flag
   );
   expect(safe.opened).toBe(true);
   expect(opened).toEqual([{ url: "https://docs.rs/tokio/latest/tokio/", profile: "agent" }]);
+});
+
+test("move-pane ranks the same repo, then a parent folder, then a sibling repo", async () => {
+  const { scoreFolder } = await load("move-pane", ["scoreFolder"]);
+  const src = { home: "/Users/me", real: "/Users/me/code/app-wt/feat", key: "/Users/me/code/app" };
+  // A worktree shares its main repo's key.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app", key: "/Users/me/code/app" }, src)[0]).toBe(3);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src)[0]).toBe(2);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/api", key: "/Users/me/code/api" }, src)[0]).toBe(1);
+  // Home and / never count as a parent; an unanswered folder scores nothing.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder({ home: "/Users/me", real: "/", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder(null, src)[0]).toBe(0);
+  // Two folders right under home aren't siblings worth suggesting.
+  const loose = { home: "/Users/me", real: "/Users/me/notes", key: null };
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/music", key: null }, loose)[0]).toBe(0);
+  // A deeper parent beats a shallower one.
+  const deep = scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src);
+  const shallow = scoreFolder({ home: "/Users/me", real: "/Users/me/code", key: null }, src);
+  expect(deep[1]).toBeGreaterThan(shallow[1]);
+});
+
+// A stand-in app for move-pane: park drops the pane, select moves focus, keep adds a
+// pane (place "tab": a new tab in the focused space). Every step lands at once.
+function moveWorld({ selectTab = true, park = true } = {}) {
+  const st = {
+    spaces: [
+      { id: "s1", name: "app", machine: null, folder: "/a", tabs: [{ id: "tb1", name: "one", panes: 2 }, { id: "tb2", name: "two", panes: 1 }] },
+      { id: "s2", name: "api", machine: null, folder: "/b", tabs: [{ id: "tb3", name: "three", panes: 1 }, { id: "tb5", name: "five", panes: 0 }] },
+    ],
+    panes: [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p2", tab: "tb1", terminal: "t2" }, { pane: "p3", tab: "tb2", terminal: "t3" }, { pane: "p4", tab: "tb3", terminal: "t4" }],
+    focus: { space: "s1", tab: "tb1", pane: "p1" },
+  };
+  const calls: string[] = [];
+  const notes: any[] = [];
+  let n = 0;
+  const run = (name: string, a: any) => {
+    calls.push(name);
+    if (name === "terminal.park" && park) st.panes = st.panes.filter((p) => p.terminal !== a.terminal);
+    if (name === "space.select") st.focus = { ...st.focus, space: a.id, tab: st.spaces.find((s) => s.id === a.id)!.tabs[0].id };
+    if (name === "tab.select" && selectTab) st.focus = { ...st.focus, tab: a.id };
+    if (name === "terminal.keep") {
+      let tab = st.focus.tab;
+      if (a.place === "tab") {
+        tab = `kt${++n}`;
+        st.spaces.find((s) => s.id === st.focus.space)!.tabs.push({ id: tab, name: "kept", panes: 1 });
+      }
+      st.panes.push({ pane: `kp${n}`, tab, terminal: a.terminal });
+    }
+  };
+  const env = {
+    run, notify: (x: any) => notes.push(x), props: () => ({ target: { pane: "p1" } }), closeOverlay: () => {},
+    panes: () => st.panes, spaces: () => st.spaces, focused: () => st.focus,
+  };
+  const cx = { sleep: async () => {} };
+  return { st, calls, notes, env, cx };
+}
+
+async function mover(w: ReturnType<typeof moveWorld>) {
+  const { MovePane, source } = await load("move-pane", ["MovePane", "source"], w.env);
+  const m = new MovePane();
+  Object.assign(m, { src: source(), filter: "", ranks: null, sorted: false });
+  return m;
+}
+
+test("move-pane parks the pane, reaches the tab, and keeps it there", async () => {
+  const w = moveWorld();
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.st.panes.find((p) => p.terminal === "t1")?.tab).toBe("tb2");
+  expect(w.calls).toEqual(["terminal.park", "space.select", "tab.select", "terminal.keep", "pane.focus"]);
+  expect(w.notes).toEqual([]);
+  expect(m.parked).toBe(false);
+});
+
+test("move-pane puts the terminal back in its own space when the tab can't be reached", async () => {
+  const w = moveWorld({ selectTab: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb5"), "right");
+  const back = w.st.panes.find((p) => p.terminal === "t1");
+  expect(w.st.spaces.find((s) => s.tabs.some((t) => t.id === back?.tab))?.id).toBe("s1");
+  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach api / five. Put t1 back as a tab in app."]);
+  expect(m.parked).toBe(false);
+});
+
+test("park-pane leaves a terminal on another machine alone", async () => {
+  const calls: string[] = [];
+  const notes: any[] = [];
+  const { act } = await load("park-pane", ["act"], {
+    run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x),
+    focused: () => ({ pane: "p1" }), panes: () => [{ pane: "p1", tab: "tb1", terminal: "vps/t1" }],
+    spaces: () => [{ id: "s1", machine: "vps", tabs: [{ id: "tb1" }] }],
+  });
+  act();
+  expect(calls).toEqual([]);
+  expect(notes[0].level).toBe("warning");
+});
+
+test("move-pane moves nothing when the park never lands, and close() keeps a parked terminal", async () => {
+  const w = moveWorld({ park: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.calls).toEqual(["terminal.park"]);
+  expect(w.notes.map((x) => x.body)).toEqual(["t1 didn't leave its pane; nothing moved."]);
+  expect(m.parked).toBe(false);
+
+  // Esc mid-move, after the park landed: close() gives the terminal a pane again.
+  const v = moveWorld();
+  const c = await mover(v);
+  v.env.run("terminal.park", { terminal: "t1" });
+  c.parked = true;
+  await c.close(v.cx);
+  expect(v.st.panes.some((p) => p.terminal === "t1")).toBe(true);
 });

@@ -246,8 +246,9 @@ export default class Agents extends View {
     const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
-    if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    list = fork.order(sort.id, list, all, rankOf); // FORK(agents)
+    const sec = fork.pairs(list, byPriority, rankOf, (a) => this.since(a)); // FORK(agents): agents sharing a tab sort and show as one pair
+    if (byPriority) list = [...list].sort(sec.compare); // FORK(agents): upstream's rankOf/since/seq order, a pair sorting as one
+    list = fork.order(sort.id, list, all, sec.rank); // FORK(agents): needs you keeps a blocked agent's partner
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
@@ -348,8 +349,8 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned || fork.namesSpace(sort.id, all, a.address); // FORK(agents): a project header can span spaces
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const full = (byPriority || isPinned || fork.namesSpace(sort.id, all, a.address)) && !fork.soleSpace(list) && !sec.paired(a); // FORK(agents): a project header can span spaces; one space, or a pair's header, goes without saying
+      const name = fork.pairName(a, sec) ?? (full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a))); // FORK(agents): a pair's member reads its harness
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -379,7 +380,7 @@ export default class Agents extends View {
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
+        .when(this.hovered !== a.address && Boolean(when), el => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
         .child(this.status(t, a, byPriority && !isPinned));
     };
 
@@ -387,7 +388,7 @@ export default class Agents extends View {
     // space are next to each other in agents(), so neighbours make a group.
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
-      const r = rankOf(a) || RANK.idle;
+      const r = sec.rank(a) || RANK.idle; // FORK(agents): a pair's section is its most urgent member's
       const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
       else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
@@ -423,7 +424,7 @@ export default class Agents extends View {
     groups.splice(0, groups.length, ...fork.groups(sort.id, groups, groups.filter((g) => g.id === "pinned"), rest, all)); // FORK(agents)
     const rows = collapsed
       ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : fork.pairRows(g.members, withKids, t, sec, tabs, label, list))]); // FORK(agents): each pair under its header
     rows.push(...fork.outside(t, sort.id, collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }, byPriority))); // FORK(outside-agents)
 
     return v_flex()

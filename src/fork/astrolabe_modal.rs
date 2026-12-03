@@ -307,22 +307,28 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
     let now = Instant::now();
     let armed: Vec<bool> = with_open(|m| m.arms.iter().map(|a| a.armed(now)).collect()).unwrap_or_default();
     let blocked = (0..shown.options.len()).find_map(|i| card::approve_blocked(shown, i));
-    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(card::buttons(shown).into_iter().enumerate().map(|(n, b)| {
+    // Approve choices on their own row; Deny sits with Close in the footer.
+    let (mut choices, mut denies) = (Vec::new(), Vec::new());
+    for (n, b) in card::buttons(shown).into_iter().enumerate() {
         let label = card::visible(&b.label, false);
         let id = format!("astrolabe-modal-{}-button-{n}", shown.id);
         match b.action {
-            Action::Approve(i) => approve_button(id, label, i, enabled.get(i).copied().unwrap_or(false), armed.get(i).copied().unwrap_or(false)).into_any_element(),
+            Action::Approve(i) => choices.push(approve_button(id, label, i, enabled.get(i).copied().unwrap_or(false), armed.get(i).copied().unwrap_or(false)).into_any_element()),
             Action::Deny => {
                 let denied = shown.clone();
-                card::button(id, label, false, !busy)
-                    .on_click(move |_, window, cx| {
-                        close();
-                        card::deny(&denied, window, cx);
-                    })
-                    .into_any_element()
+                denies.push(
+                    card::button(id, label, false, !busy)
+                        .on_click(move |_, window, cx| {
+                            close();
+                            card::deny(&denied, window, cx);
+                        })
+                        .into_any_element(),
+                );
             }
         }
-    }));
+    }
+    let select_help = shown.kind == "pi_select" && blocked.is_none();
+    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(choices);
     let close_button = card::button(format!("astrolabe-modal-{}-close", shown.id), "Close".into(), false, true).on_click(|_, window, _| {
         close();
         window.refresh();
@@ -346,11 +352,14 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
         .child(card::header(shown, false))
         .child(card::title(shown))
-        .child(card::small(card::size_line(shown)))
         .child(detail_box(shown))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
         .when(!read_all, |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
-        .child(div().flex().flex_row().items_center().gap(px(6.)).child(row).child(close_button))
+        .when(select_help, |el| {
+            el.child(card::small("Pick the answer to send to the agent. Nothing is preselected; Deny cancels the question.".to_owned()))
+        })
+        .child(row)
+        .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
         .children(card::status_line(status))
 }
 
@@ -392,7 +401,7 @@ pub const DETAIL_SHOWN_MAX: usize = DETAIL_MAX;
 /// note that says it was cut.
 pub fn detail_text(detail: &str) -> (String, Option<String>) {
     if detail.is_empty() {
-        return ("(empty)".to_owned(), None);
+        return ("The agent sent no detail.".to_owned(), None);
     }
     if detail.len() <= DETAIL_SHOWN_MAX {
         return (card::visible(detail, true), None);
