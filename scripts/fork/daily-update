@@ -16,7 +16,7 @@
 #                          it (scripts/browser-daily on; terminals keep running)
 #   daily-update status    what is built, installed, and waiting
 #   daily-update install   add the launchd agent (a check every 15 minutes, or
-#                          every HERDR_DAILY_INTERVAL seconds, at least 60; a
+#                          every HERDR_DAILY_INTERVAL seconds, 60 to 9999999; a
 #                          local build only on AC power, HERDR_DAILY_ANY_POWER=1
 #                          on battery too)
 #   daily-update install --download-only

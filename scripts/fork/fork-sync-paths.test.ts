@@ -33,6 +33,7 @@ afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 type Pr = { ref?: string; repo?: string; title?: string; auto?: boolean; files: string[]; changed?: number };
 function check(pr: Pr) {
+  rmSync(join(dir, "sync-paths.txt"), { force: true });
   const r = spawnSync("bash", [join(dir, "step.sh")], {
     encoding: "utf8",
     env: {
@@ -45,8 +46,17 @@ function check(pr: Pr) {
       STUB_FILES: pr.files.join("\\n"),
     },
   });
-  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+  const log = existsSync(join(dir, "sync-paths.txt")) ? readFileSync(join(dir, "sync-paths.txt"), "utf8") : "";
+  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), log };
 }
+
+test.skipIf(skip)("the rules step leaves its whole output in the file the App step posts", () => {
+  const r = check({ ref: "claude/x", files: ["scripts/fork/x"] });
+  expect(r.code).toBe(1);
+  expect(r.log).toContain("would merge without a person");
+  expect(r.log).toContain("  scripts/fork/x");
+  expect(r.log).toBe(r.out);
+});
 
 test("it runs again when auto-merge is turned on or off, and on every push", () => {
   const types = yml.match(/types: \[([^\]]*)\]/)![1].split(",").map((s) => s.trim());
@@ -110,8 +120,10 @@ test.skipIf(skip)("the title is data, never run", () => {
 
 // The App step: a curl stand-in answers the installation and token calls and
 // keeps what is posted; the JWT must verify against the App's public key.
-function report(outcome: string, text = "rules said this\n") {
+// `pulls` is the gh stand-in's answer for the PRs whose head is that commit.
+function report(outcome: string, text = "rules said this\n", pulls: object[] = [{ number: 7, state: "open", head: { sha: "a".repeat(40) } }]) {
   writeFileSync(join(dir, "sync-paths.txt"), text);
+  rmSync(join(dir, "gh.log"), { force: true });
   writeFileSync(join(dir, "bin/curl"), `#!/bin/bash
 echo "$*" >> "${dir}/curl.log"
 for a in "$@"; do case "$a" in "Authorization: Bearer "*) echo "\${a#Authorization: Bearer }" > "${dir}/last-bearer" ;; esac; done
@@ -127,7 +139,8 @@ esac`);
     env: {
       PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir,
       APP_ID: "123456", APP_KEY: readFileSync(join(dir, "test-key.pem"), "utf8"),
-      REPO: "cameronsjo/herdr-app", HEAD_SHA: "a".repeat(40), OUTCOME: outcome, RUN_URL: "https://example.invalid/run/1",
+      REPO: "cameronsjo/herdr-app", PR: "7", HEAD_SHA: "a".repeat(40), OUTCOME: outcome, RUN_URL: "https://example.invalid/run/1",
+      STUB_FILES: JSON.stringify(pulls),
     },
   });
   return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
@@ -161,10 +174,30 @@ test.skipIf(skip)("the App step posts the rules' outcome as sync-paths on the PR
   expect(existsSync(join(dir, "app.pem"))).toBe(false);
 });
 
+test.skipIf(skip)("another open PR at the same head turns a pass into a failure, since a check run belongs to the commit", () => {
+  const sha = "a".repeat(40);
+  const r = report("success", "rules said this\n", [
+    { number: 7, state: "open", head: { sha } },
+    { number: 9, state: "open", head: { sha } },
+    { number: 3, state: "closed", head: { sha } },
+    { number: 4, state: "open", head: { sha: "b".repeat(40) } },
+  ]);
+  expect(r.code, r.out).toBe(0);
+  expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain(`repos/cameronsjo/herdr-app/commits/${sha}/pulls`);
+  const posted = JSON.parse(readFileSync(join(dir, "posted"), "utf8"));
+  expect(posted.conclusion).toBe("failure");
+  expect(posted.output.text).toContain("(#9)");
+  // Alone at its head (closed PRs and other heads don't count), it passes.
+  report("success", "rules said this\n", [{ number: 7, state: "open", head: { sha } }, { number: 3, state: "closed", head: { sha } }]);
+  expect(JSON.parse(readFileSync(join(dir, "posted"), "utf8")).conclusion).toBe("success");
+});
+
 test("the App's key is read only in the step that posts, and only from the master-only environment", () => {
   expect(yml).toContain("environment: sync-paths-app");
   expect(yml.match(/secrets\.SYNC_PATHS_APP_KEY/g)?.length).toBe(1);
-  expect(yml).toContain("if: ${{ always() && vars.SYNC_PATHS_APP_ID != '' }}");
+  // Not on a cancelled run: the newer run that cancelled it posts, and a stale verdict can't land after.
+  expect(yml).toContain("if: ${{ !cancelled() && vars.SYNC_PATHS_APP_ID != '' }}");
   // The Actions job still fails on its own, so the check stays meaningful before the App is set up.
-  expect(yml).toContain("if: ${{ always() && steps.rules.outcome != 'success' }}");
+  expect(yml).toContain("if: ${{ !cancelled() && steps.rules.outcome != 'success' }}");
+  expect(yml).not.toContain("always()");
 });
