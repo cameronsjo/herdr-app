@@ -46,17 +46,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          AUTO_MERGE: ${{ github.event.pull_request.auto_merge != null }}
-          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
-          # Untrusted text: read from the environment, never spliced into the script.
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          TITLE: ${{ github.event.pull_request.title }}
+          # The head this run's event names. Everything judged below is the PR's live
+          # state instead: a re-run replays its old event (auto-merge off, an old title).
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           # The App's check run shows the same text (the report step below). A
           # pipe, not `exec > >(tee)`, so the step ends only once tee has written it all.
           {
+          # Untrusted text (title, branch): kept in variables, never spliced into the script.
+          live=$(gh api "repos/$REPO/pulls/$PR")
+          LIVE_SHA=$(jq -r '.head.sha' <<<"$live")
+          if [[ $LIVE_SHA != "$EVENT_HEAD_SHA" ]]; then
+            echo "::error::This run's event is for head $EVENT_HEAD_SHA, but the PR's head is now $LIVE_SHA (a re-run of an old run, or a push since). Its result would describe another commit; the run for the new head decides." >&2
+            exit 1
+          fi
+          AUTO_MERGE=$(jq -r '.auto_merge != null' <<<"$live")
+          CHANGED_FILES=$(jq -r '.changed_files' <<<"$live")
+          HEAD_REF=$(jq -r '.head.ref' <<<"$live")
+          # A deleted fork has no repository: count it as foreign.
+          HEAD_REPO=$(jq -r '.head.repo.full_name // "(deleted repository)"' <<<"$live")
+          TITLE=$(jq -r '.title' <<<"$live")
           if [[ ! $CHANGED_FILES =~ ^[0-9]+$ ]] || (( CHANGED_FILES >= 3000 )); then
             echo "::error::This PR changes ${CHANGED_FILES} files; the files API lists at most 3000, so this check cannot see them all. Split it, or Cameron merges it with the admin bypass." >&2
             exit 1
@@ -90,14 +100,15 @@ jobs:
           } 2>&1 | tee -a "$RUNNER_TEMP/sync-paths.txt"
 
       # As the fork's App, which a PR's workflow can't post as. Skipped until
-      # SYNC_PATHS_APP_ID is set; the key is read by this step alone. A cancelled
+      # SYNC_PATHS_APP_ID_V2 is set (a new name: a re-run of a run from before the
+      # live-state rules checks the old name, which stays unset, so it never posts); the key is read by this step alone. A cancelled
       # run posts too, as a failure: posting nothing would leave an earlier pass
       # in place. A superseded run's failure can land after the newer run's pass;
       # that blocks a good PR until the next event, the safe way to be wrong.
       - name: Post the result as the sync-paths App
-        if: ${{ always() && vars.SYNC_PATHS_APP_ID != '' }}
+        if: ${{ always() && vars.SYNC_PATHS_APP_ID_V2 != '' }}
         env:
-          APP_ID: ${{ vars.SYNC_PATHS_APP_ID }}
+          APP_ID: ${{ vars.SYNC_PATHS_APP_ID_V2 }}
           APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

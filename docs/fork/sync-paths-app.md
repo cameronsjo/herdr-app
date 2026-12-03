@@ -24,7 +24,7 @@ The fix is a GitHub App that only this repo installs. The workflow posts the rul
 2. **Make a private key.** On the App's page, choose Generate a private key, which downloads a `.pem` file.
 3. **Install it** on `cameronsjo/herdr-app` only (Install App → Only select repositories).
 4. **Set up the environment.** In the repo, go to Settings → Environments and open `sync-paths-app`, or create it with New environment if it isn't listed. The first `sync-paths` run after this workflow reached master created it with no deployment rule, so check the rule even when it already exists. Under Deployment branches and tags, pick Selected branches and tags and add a branch rule `master`. Add no tag rule: a tag named `master` would get the key. Add an environment secret `SYNC_PATHS_APP_KEY` holding the whole `.pem` file. Put this secret on the environment only, never as a repository secret: a repository secret is readable by any same-repo PR's workflow. Then delete the downloaded `.pem`.
-5. **Turn it on.** Add a repository variable `SYNC_PATHS_APP_ID` set to the App ID (Settings → Secrets and variables → Actions → Variables).
+5. **Turn it on.** Add a repository variable `SYNC_PATHS_APP_ID_V2` set to the App ID (Settings → Secrets and variables → Actions → Variables).
 6. **Check it.** Push any change to an open PR. The PR should now show two `sync-paths` checks, one from GitHub Actions and one from the App, with the same result.
 7. **Require the App's check.** In ruleset 27338965, change the required `sync-paths` check's source from GitHub Actions (or any source) to the new App. Leave `test` and `browser-webkit` as they are.
 8. **Stage a fake once.** Open a throwaway same-repo PR that adds a workflow whose job is named `sync-paths` and passes, on a `claude/*` branch that touches `scripts/fork/`. It must stay blocked: the App's check fails, and the fake Actions job doesn't count. Then open a second PR from a branch outside `claude/*` and `sync/*` at the same commit and edit its title: both must stay blocked. Then close both PRs and delete their branches.
@@ -32,4 +32,4 @@ The fix is a GitHub App that only this repo installs. The workflow posts the rul
 ## Rotating or removing it
 
 - Rotate the key by generating a new one on the App's page, replacing `SYNC_PATHS_APP_KEY`, and deleting the old key on the App's page.
-- Before removing the App, switch the ruleset's `sync-paths` source back to GitHub Actions; otherwise every PR waits forever on a check that no longer comes. Then unset `SYNC_PATHS_APP_ID`.
+- Before removing the App, switch the ruleset's `sync-paths` source back to GitHub Actions; otherwise every PR waits forever on a check that no longer comes. Then unset `SYNC_PATHS_APP_ID_V2`.
