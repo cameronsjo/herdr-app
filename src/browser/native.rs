@@ -181,8 +181,9 @@ impl Browsers {
 
     /// Gives the keyboard to `page` (`super::keyboard_page`), or leaves it
     /// with Herdr when it's None. Compared with who really has it (GPUI's
-    /// focus, which AppKit's first responder follows), so a page that took
-    /// focus on its own loses it again. True: GPUI's focus is on a page that
+    /// focus, which AppKit's first responder follows; the window's
+    /// first-responder veto keeps a page from taking it on its own). True:
+    /// GPUI's focus is on a page that
     /// shouldn't have it, and the window must put it back (`restore_focus`).
     pub fn keys(&mut self, page: Option<&str>, window: &mut Window, cx: &mut App) -> bool {
         if self.wanted.as_ref().map(Option::as_deref) != Some(page) {

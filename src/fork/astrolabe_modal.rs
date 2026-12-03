@@ -251,6 +251,12 @@ pub fn close() {
     OPEN.with_borrow_mut(|open| *open = None);
 }
 
+/// Whether a modal is open in window `here`. It holds the keyboard there, so
+/// the window counts it as a dialog: no browser page under it takes the keys.
+pub fn open_in(here: WindowId) -> bool {
+    OPEN.with_borrow(|open| open.as_ref().is_some_and(|m| m.window.is_none_or(|w| w == here)))
+}
+
 /// Runs `f` on the open modal.
 pub fn with_open<R>(f: impl FnOnce(&mut Modal) -> R) -> Option<R> {
     OPEN.with_borrow_mut(|open| open.as_mut().map(f))
@@ -755,6 +761,22 @@ mod tests {
         fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             div().size_full().relative().children(layer(window))
         }
+    }
+
+    /// Open in a window, the modal holds that window's keyboard (no page takes it).
+    #[gpui::test]
+    fn an_open_modal_holds_its_windows_keyboard(cx: &mut gpui::TestAppContext) {
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(serde_json::json!([item("rm -rf build")]))));
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        let here = cx.update(|window, _| window.window_handle().window_id());
+        assert!(!open_in(here), "nothing open yet");
+        cx.update(|window, cx| open(card(), window, cx));
+        cx.run_until_parked();
+        assert!(open_in(here), "the open modal holds the keyboard");
+        close();
+        assert!(!open_in(here), "closed, the keyboard is free again");
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 
     /// Drawn in a window: Enter and Space send nothing, Escape closes, nothing is approved.

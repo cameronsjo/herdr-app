@@ -302,7 +302,8 @@ impl AppWindow {
         self.sync_browser_keys(window, cx);
     }
 
-    /// Who has the keyboard (`browser::keyboard_page`): a dialog or popup, or
+    /// Who has the keyboard (`browser::keyboard_page`): a dialog, popup or the
+    /// Astrolabe review modal, or
     /// a control the person pressed while it keeps GPUI focus, else a layout
     /// block's page the person clicked, else the focused pane's page while its
     /// tab shows and no layout terminal block has focus, else GPUI. Runs after
@@ -311,7 +312,8 @@ impl AppWindow {
     /// A page that has GPUI's focus and shouldn't gives it back to what
     /// `restore_focus` picks (never a page, so this ends there).
     pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+        // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
+        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys()) || crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
         if !control {
             self.fork.control_focus = None;
