@@ -272,6 +272,7 @@ export class AgentList {
       .child(mark(t, a.status, true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab])); // FORK(agents): pair headers read tab names; one host read per render
     const shown = focused()?.agent;
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     for (const item of rest) {
@@ -308,7 +309,7 @@ export class AgentList {
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
-      }, t, this.sec, new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab])), a => titles.get(a.address).label, this.ordered) : [])]; // FORK(agents)
+      }, t, this.sec, tabs, a => titles.get(a.address).label, this.ordered) : [])]; // FORK(agents)
     });
   }
 }
