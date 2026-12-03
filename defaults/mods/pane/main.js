@@ -4,10 +4,11 @@
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
 // FORK(browser): a browser pane gets the browser bar (browser.js) in place of icon, name and folder.
+// FORK(move): a terminal pane also gets a move button that opens the move-pane dialog.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout, openOverlay } from "herdr"; // FORK(move): openOverlay
 import BrowserBar from "./browser.js"; // FORK(browser)
 
 // Match the first visible tab frame, including the active child of a stack.
@@ -83,10 +84,26 @@ export default class Pane extends View {
       .on_click(() => run("pane.focus", { pane }));
     return (p.browser && this.bar ? head.child(this.bar.render(t, p, cx, this.hovered)) : this.terminal(head, t, p))
       .when(this.hovered, el => el
+        .when(Boolean(p.terminal), el => el.child(this.move(t, pane, p.terminal))) // FORK(move)
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
         .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })));
+  }
+
+  // FORK(move): opens the move-pane dialog on this pane's terminal.
+  move(t, pane, terminal) {
+    return div()
+      .id(`ph-m-${pane}`)
+      .p(3)
+      .rounded(4)
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { target: { pane, terminal } } });
+      })
+      .child(svg("mods/pane/move.svg").size(14));
   }
 
   // FORK(browser): the terminal header, split out of render so a browser pane can draw its bar instead.

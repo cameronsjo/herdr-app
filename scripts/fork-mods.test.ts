@@ -1,5 +1,6 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
 // space-groups, name-sync, outside-agents), agents/fork.js, and browser-prototype, a browser block's page.
+// FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -914,4 +915,117 @@ test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flag
   );
   expect(safe.opened).toBe(true);
   expect(opened).toEqual([{ url: "https://docs.rs/tokio/latest/tokio/", profile: "agent" }]);
+});
+
+test("move-pane ranks the same repo, then a parent folder, then a sibling repo", async () => {
+  const { scoreFolder } = await load("move-pane", ["scoreFolder"]);
+  const src = { home: "/Users/me", real: "/Users/me/code/app-wt/feat", key: "/Users/me/code/app" };
+  // A worktree shares its main repo's key.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app", key: "/Users/me/code/app" }, src)[0]).toBe(3);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src)[0]).toBe(2);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/api", key: "/Users/me/code/api" }, src)[0]).toBe(1);
+  // Home and / never count as a parent; an unanswered folder scores nothing.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder({ home: "/Users/me", real: "/", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder(null, src)[0]).toBe(0);
+  // Two folders right under home aren't siblings worth suggesting.
+  const loose = { home: "/Users/me", real: "/Users/me/notes", key: null };
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/music", key: null }, loose)[0]).toBe(0);
+  // A deeper parent beats a shallower one.
+  const deep = scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src);
+  const shallow = scoreFolder({ home: "/Users/me", real: "/Users/me/code", key: null }, src);
+  expect(deep[1]).toBeGreaterThan(shallow[1]);
+});
+
+// A stand-in app for move-pane: park drops the pane, select moves focus, keep adds a
+// pane (place "tab": a new tab in the focused space). Every step lands at once.
+function moveWorld({ selectTab = true, park = true } = {}) {
+  const st = {
+    spaces: [
+      { id: "s1", name: "app", machine: null, folder: "/a", tabs: [{ id: "tb1", name: "one", panes: 2 }, { id: "tb2", name: "two", panes: 1 }] },
+      { id: "s2", name: "api", machine: null, folder: "/b", tabs: [{ id: "tb3", name: "three", panes: 1 }, { id: "tb5", name: "five", panes: 0 }] },
+    ],
+    panes: [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p2", tab: "tb1", terminal: "t2" }, { pane: "p3", tab: "tb2", terminal: "t3" }, { pane: "p4", tab: "tb3", terminal: "t4" }],
+    focus: { space: "s1", tab: "tb1", pane: "p1" },
+  };
+  const calls: string[] = [];
+  const notes: any[] = [];
+  let n = 0;
+  const run = (name: string, a: any) => {
+    calls.push(name);
+    if (name === "terminal.park" && park) st.panes = st.panes.filter((p) => p.terminal !== a.terminal);
+    if (name === "space.select") st.focus = { ...st.focus, space: a.id, tab: st.spaces.find((s) => s.id === a.id)!.tabs[0].id };
+    if (name === "tab.select" && selectTab) st.focus = { ...st.focus, tab: a.id };
+    if (name === "terminal.keep") {
+      let tab = st.focus.tab;
+      if (a.place === "tab") {
+        tab = `kt${++n}`;
+        st.spaces.find((s) => s.id === st.focus.space)!.tabs.push({ id: tab, name: "kept", panes: 1 });
+      }
+      st.panes.push({ pane: `kp${n}`, tab, terminal: a.terminal });
+    }
+  };
+  const env = {
+    run, notify: (x: any) => notes.push(x), props: () => ({ target: { pane: "p1" } }), closeOverlay: () => {},
+    panes: () => st.panes, spaces: () => st.spaces, focused: () => st.focus,
+  };
+  const cx = { sleep: async () => {} };
+  return { st, calls, notes, env, cx };
+}
+
+async function mover(w: ReturnType<typeof moveWorld>) {
+  const { MovePane, source } = await load("move-pane", ["MovePane", "source"], w.env);
+  const m = new MovePane();
+  Object.assign(m, { src: source(), filter: "", ranks: null, sorted: false });
+  return m;
+}
+
+test("move-pane parks the pane, reaches the tab, and keeps it there", async () => {
+  const w = moveWorld();
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.st.panes.find((p) => p.terminal === "t1")?.tab).toBe("tb2");
+  expect(w.calls).toEqual(["terminal.park", "space.select", "tab.select", "terminal.keep", "pane.focus"]);
+  expect(w.notes).toEqual([]);
+  expect(m.parked).toBe(false);
+});
+
+test("move-pane puts the terminal back in its own space when the tab can't be reached", async () => {
+  const w = moveWorld({ selectTab: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb5"), "right");
+  const back = w.st.panes.find((p) => p.terminal === "t1");
+  expect(w.st.spaces.find((s) => s.tabs.some((t) => t.id === back?.tab))?.id).toBe("s1");
+  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach api / five. Put t1 back as a tab in app."]);
+  expect(m.parked).toBe(false);
+});
+
+test("park-pane leaves a terminal on another machine alone", async () => {
+  const calls: string[] = [];
+  const notes: any[] = [];
+  const { act } = await load("park-pane", ["act"], {
+    run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x),
+    focused: () => ({ pane: "p1" }), panes: () => [{ pane: "p1", tab: "tb1", terminal: "vps/t1" }],
+    spaces: () => [{ id: "s1", machine: "vps", tabs: [{ id: "tb1" }] }],
+  });
+  act();
+  expect(calls).toEqual([]);
+  expect(notes[0].level).toBe("warning");
+});
+
+test("move-pane moves nothing when the park never lands, and close() keeps a parked terminal", async () => {
+  const w = moveWorld({ park: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.calls).toEqual(["terminal.park"]);
+  expect(w.notes.map((x) => x.body)).toEqual(["t1 didn't leave its pane; nothing moved."]);
+  expect(m.parked).toBe(false);
+
+  // Esc mid-move, after the park landed: close() gives the terminal a pane again.
+  const v = moveWorld();
+  const c = await mover(v);
+  v.env.run("terminal.park", { terminal: "t1" });
+  c.parked = true;
+  await c.close(v.cx);
+  expect(v.st.panes.some((p) => p.terminal === "t1")).toBe(true);
 });

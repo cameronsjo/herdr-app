@@ -1227,6 +1227,18 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
   of these in a layout block: that copy gets every command too, so `open-folder` would
   make two spaces for one folder.
+<!-- FORK(move): moving and parking panes, in one block. -->
+- Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
+  dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
+  lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with
+  `"cmd-shift-m": "mod.open:move-pane"` (the focused pane), or `"cmd-alt-m":
+  "mod.open:smart-move"`, which moves at once when exactly one tab is the same repo. It parks
+  the terminal and keeps it where it lands; a stuck one comes back with
+  `herdr-app do terminal.keep --terminal <t> --place tab`.
+- Park a pane: `"cmd-w": "mod.open:park-pane"` takes the focused terminal's pane away while it
+  keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
+  `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again. No keys
+  are bound by default.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.
