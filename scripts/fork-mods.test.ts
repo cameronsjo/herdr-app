@@ -1,5 +1,6 @@
 // FORK(background-mods): the fork's own mods: the background ones (defaults/mods/open-folder,
 // space-groups, name-sync, outside-agents), agents/fork.js, and browser-prototype, a browser block's page.
+// FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
@@ -710,4 +711,321 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
   expect(await markdownTarget({ file: "/srv/a.md", on: "vps" })).toEqual({ file: "/srv/a.md", on: "vps", raw: "/srv/a.md" });
   expect((await markdownTarget({ file: "~/a.md", on: "vps" })).file).toBeNull();
   expect((await markdownTarget({ file: "/a.md", on: "" })).on).toBeNull();
+});
+
+// FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
+// Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
+test("astrolabe layout JSON defines spaces, agents, needs-you, main, panel, and astrolabe-status", async () => {
+  const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
+  const doc = JSON.parse(raw);
+  const mods: string[] = [];
+  const walk = (node: any) => {
+    if (node?.content?.mod) mods.push(node.content.mod);
+    for (const c of node?.children ?? []) walk(c);
+  };
+  walk(doc);
+  expect(mods).toContain("spaces");
+  // The agents list stays the sidebar's main list; needs-you is a short queue under it.
+  expect(mods).toContain("agents");
+  expect(mods).toContain("needs-you");
+  expect(mods).toContain("astrolabe-status");
+  expect(mods).toContain("files");
+  expect(mods).toContain("changes");
+  // The sidebar lists: agents comes before needs-you and gets at least as much room.
+  const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
+  const order = lists.children.map((c: any) => c.content?.mod);
+  expect(order).toEqual(["spaces", "agents", "needs-you"]);
+  const weight = (mod: string) => lists.children.find((c: any) => c.content?.mod === mod).size.weight;
+  expect(weight("needs-you")).toBeLessThan(weight("agents"));
+  // The floor fits one approval card with a wrapped second button row (about 170 px).
+  expect(lists.children.find((c: any) => c.content?.mod === "needs-you").min).toBeGreaterThanOrEqual(180);
+});
+
+test("astrolabe-status formats Space network posture pills accurately", async () => {
+  const { formatNetworkPosture, activeSpacePosture } = await load("astrolabe-status", [
+    "formatNetworkPosture",
+    "activeSpacePosture",
+  ]);
+  expect(formatNetworkPosture("off")).toEqual({ label: "Net: Off", tone: "muted" });
+  expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
+  expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
+  expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
+  expect(
+    activeSpacePosture({ spaces: { sp1: { networkPosture: "allowlist", allowedDomains: ["a.com", "b.com"] } } }, "sp1"),
+  ).toEqual({ label: "Net: Allowlist (2)", tone: "accent" });
+  expect(activeSpacePosture(null, "sp1")).toEqual({ label: "Net: Off", tone: "muted" });
+});
+
+test("needs-you deduplicates relay approvals, forms, and blocked herdr agents and builds operator.sock ctl args", async () => {
+  const { parseStateSnapshot, dedupeNeedsYou, badgeTextForCount, buildCtlArgs } = await load("needs-you", [
+    "parseStateSnapshot",
+    "dedupeNeedsYou",
+    "badgeTextForCount",
+    "buildCtlArgs",
+  ]);
+
+  expect(parseStateSnapshot("{bad")).toBeNull();
+  const snap = parseStateSnapshot(
+    JSON.stringify({
+      version: 1,
+      relayPid: 42,
+      port: 48110,
+      pendingCount: 2,
+      needsYou: [
+        { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Allow api.example.com", options: [{ id: "allow", label: "Allow" }] },
+        { id: "apr_1", sessionId: "ses_1", spaceId: "sp_1", kind: "egress", title: "Duplicate ignored", options: [] },
+      ],
+      // The relay's StateSnapshot field names (astrolabe-protocol): `forms`, `version`.
+      forms: [{ id: "frm_1", sessionId: "ses_2", spaceId: "sp_1", title: "Confirm deploy", inputKind: "text" }],
+    }),
+  );
+  expect(snap.relayPid).toBe(42);
+  expect(snap.version).toBe(1);
+  expect(snap.forms.map((f: any) => f.id)).toEqual(["frm_1"]);
+
+  const items = dedupeNeedsYou(snap.needsYou, snap.forms, [
+    // Already represented by relay approval on ses_1 -> must not double-count.
+    { status: "blocked", sessionId: "ses_1", title: "Pi", reason: "waiting" },
+    // Independent blocked terminal agent -> included.
+    { status: "blocked", sessionId: "ses_raw", title: "Claude", reason: "Needs bash approval", tab: "t9" },
+    // Non-blocked agent -> ignored.
+    { status: "working", sessionId: "ses_ok", title: "Working" },
+  ]);
+  expect(items.map((i: any) => i.id)).toEqual(["apr_1", "frm_1", "agent:ses_raw"]);
+  // A form's card says what kind of input it wants (the relay sends inputKind, no prompt).
+  expect(items[1].detail).toBe("text");
+  expect(badgeTextForCount(0)).toBeNull();
+  expect(badgeTextForCount(3)).toBe("3");
+  expect(badgeTextForCount(120)).toBe("99+");
+
+  expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
+});
+
+test("needs-you draws a relay approval only as the native approvalCard, named by id", async () => {
+  // A chain stub: every builder call is recorded and returns the same recorder.
+  const calls: [string, unknown[]][] = [];
+  const chain: any = new Proxy(() => chain, { get: (_t, name) => (...args: unknown[]) => (calls.push([String(name), args]), chain) });
+  const cards: unknown[][] = [];
+  const env = {
+    // A later parameter of the same name wins, so this replaces load()'s plain div stub.
+    div: () => chain,
+    approvalCard: (...args: unknown[]) => (cards.push(args), { card: args[0] }),
+  };
+  const { NeedsYou, dedupeNeedsYou } = await load("needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
+  const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "Bash", detail: "rm -rf build", options: [{ id: "allow", label: "Allow" }] }], [], []);
+  expect(new NeedsYou().renderCard(item, {})).toBe(chain);
+  // The id, and only the id, goes to the card; nothing else of the item reaches it.
+  expect(cards).toEqual([["apr_1"]]);
+  expect(calls.filter(([name]) => name === "child").map(([, args]) => args)).toEqual([[{ card: "apr_1" }]]);
+  // No JS path approves: the mod names no approval API and builds nothing the relay checks.
+  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  for (const word of ["astrolabeResolve", "shown", "option_label", "\"approve\"", "\"deny\""]) {
+    expect(source.includes(word)).toBe(false);
+  }
+});
+
+test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {
+  const { dedupeNeedsYou, buildFocusCommand } = await load("needs-you", ["dedupeNeedsYou", "buildFocusCommand"]);
+  const items = dedupeNeedsYou([], [], [
+    { status: "blocked", address: "t1", pane: "p1", tab: "c1", space: "s2", title: "Claude", reason: "question" },
+    { status: "blocked", address: "t2", tab: "c2", space: "s2", title: "Codex", reason: "permission" },
+    { status: "blocked", tab: "c3", space: "s2", title: "Pi", reason: "auth" },
+    { status: "blocked", title: "Orphan", reason: "error" },
+  ]);
+
+  expect(buildFocusCommand(items[0])).toEqual({ command: "pane.focus", args: { pane: "p1" } });
+  expect(buildFocusCommand(items[1])).toEqual({ command: "pane.focus", args: { terminal: "t2" } });
+  expect(buildFocusCommand(items[2])).toEqual({ command: "tab.select", args: { id: "c3" } });
+  expect(buildFocusCommand(items[3])).toBeNull();
+
+  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  expect(source).not.toContain("tab.focus");
+});
+
+test("astrolabe-channel enforces Coordinator read-only policy and dirty-worktree protection", async () => {
+  const { defaultChannel, compileCoordinatorPolicy, createThreadRecord, evaluateWorktreeCleanup } = await load(
+    "astrolabe-channel",
+    ["defaultChannel", "compileCoordinatorPolicy", "createThreadRecord", "evaluateWorktreeCleanup"],
+  );
+
+  const ch = defaultChannel("sp_1", "Astrolabe", "/Users/cameron/Projects/astrolabe");
+  // Even if channel JSON is tampered to enable writes, compiled Coordinator policy remains strictly read-only.
+  ch.coordinator.readOnly = false;
+  ch.coordinator.sandboxMode = "workspace-write";
+  ch.coordinator.disabledTools = [];
+
+  const compiled = compileCoordinatorPolicy(ch);
+  expect(compiled.readOnly).toBe(true);
+  expect(compiled.sandboxMode).toBe("read-only");
+  expect(compiled.disabledTools).toEqual(["write", "edit", "bash", "bg_run"]);
+
+  const childThread = createThreadRecord({ threadId: "th_1", harness: "pi", worktreePath: "/wt/1", threadChild: true });
+  expect(childThread.threadChild).toBe(true);
+  expect(childThread.approvalTtlMs).toBe(15 * 60 * 1000);
+
+  ch.ownedTreePaths.push("/wt/1");
+  expect(evaluateWorktreeCleanup(ch, "/wt/1", true).action).toBe("keep_dirty");
+  expect(evaluateWorktreeCleanup(ch, "/wt/1", false).action).toBe("discard");
+  expect(evaluateWorktreeCleanup(ch, "/wt/other", false).action).toBe("ignore");
+});
+
+test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flags punycode, and enforces profile: agent", async () => {
+  const { inspectAgentUrl, openAgentUrl } = await load("astrolabe-channel", ["inspectAgentUrl", "openAgentUrl"]);
+
+  // Disallowed schemes.
+  for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi", "ssh://example.com"]) {
+    const res = inspectAgentUrl(bad, { toolName: "open_url", serverName: "mcp-web" });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe("disallowed_scheme");
+  }
+
+  // Loopback, RFC1918, link-local, and CGNAT targets.
+  for (const ssrf of [
+    "http://127.0.0.1:48110/session/1",
+    "http://localhost:3000/",
+    "http://[::1]:8080/",
+    "https://100.64.0.5/admin",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://192.168.1.1/",
+    "http://10.0.0.1/",
+  ]) {
+    const res = inspectAgentUrl(ssrf, { toolName: "open_url", serverName: "mcp-web" });
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe("blocked_host");
+  }
+
+  // Punycode / IDN homograph requires confirmation and includes attribution.
+  const opened: any[] = [];
+  const notices: any[] = [];
+  const puny = openAgentUrl(
+    "https://xn--pple-43d.com/login",
+    { toolName: "browser_open", serverName: "github-mcp" },
+    { open: (p: any) => opened.push(p), notify: (n: any) => notices.push(n) },
+  );
+  expect(puny.opened).toBe(false);
+  expect(puny.verdict.requiresConfirmation).toBe(true);
+  expect(puny.verdict.punycodeWarning).toContain("browser_open/github-mcp");
+  expect(opened.length).toBe(0);
+
+  // Safe external URL opens strictly in profile: "agent".
+  const safe = openAgentUrl(
+    "https://docs.rs/tokio/latest/tokio/",
+    { toolName: "browser_open", serverName: "docs-mcp" },
+    { open: (p: any) => opened.push(p), notify: (n: any) => notices.push(n) },
+  );
+  expect(safe.opened).toBe(true);
+  expect(opened).toEqual([{ url: "https://docs.rs/tokio/latest/tokio/", profile: "agent" }]);
+});
+
+test("move-pane ranks the same repo, then a parent folder, then a sibling repo", async () => {
+  const { scoreFolder } = await load("move-pane", ["scoreFolder"]);
+  const src = { home: "/Users/me", real: "/Users/me/code/app-wt/feat", key: "/Users/me/code/app" };
+  // A worktree shares its main repo's key.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app", key: "/Users/me/code/app" }, src)[0]).toBe(3);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src)[0]).toBe(2);
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/code/api", key: "/Users/me/code/api" }, src)[0]).toBe(1);
+  // Home and / never count as a parent; an unanswered folder scores nothing.
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder({ home: "/Users/me", real: "/", key: null }, src)[0]).toBe(0);
+  expect(scoreFolder(null, src)[0]).toBe(0);
+  // Two folders right under home aren't siblings worth suggesting.
+  const loose = { home: "/Users/me", real: "/Users/me/notes", key: null };
+  expect(scoreFolder({ home: "/Users/me", real: "/Users/me/music", key: null }, loose)[0]).toBe(0);
+  // A deeper parent beats a shallower one.
+  const deep = scoreFolder({ home: "/Users/me", real: "/Users/me/code/app-wt", key: null }, src);
+  const shallow = scoreFolder({ home: "/Users/me", real: "/Users/me/code", key: null }, src);
+  expect(deep[1]).toBeGreaterThan(shallow[1]);
+});
+
+// A stand-in app for move-pane: park drops the pane, select moves focus, keep adds a
+// pane (place "tab": a new tab in the focused space). Every step lands at once.
+function moveWorld({ selectTab = true, park = true } = {}) {
+  const st = {
+    spaces: [
+      { id: "s1", name: "app", machine: null, folder: "/a", tabs: [{ id: "tb1", name: "one", panes: 2 }, { id: "tb2", name: "two", panes: 1 }] },
+      { id: "s2", name: "api", machine: null, folder: "/b", tabs: [{ id: "tb3", name: "three", panes: 1 }, { id: "tb5", name: "five", panes: 0 }] },
+    ],
+    panes: [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p2", tab: "tb1", terminal: "t2" }, { pane: "p3", tab: "tb2", terminal: "t3" }, { pane: "p4", tab: "tb3", terminal: "t4" }],
+    focus: { space: "s1", tab: "tb1", pane: "p1" },
+  };
+  const calls: string[] = [];
+  const notes: any[] = [];
+  let n = 0;
+  const run = (name: string, a: any) => {
+    calls.push(name);
+    if (name === "terminal.park" && park) st.panes = st.panes.filter((p) => p.terminal !== a.terminal);
+    if (name === "space.select") st.focus = { ...st.focus, space: a.id, tab: st.spaces.find((s) => s.id === a.id)!.tabs[0].id };
+    if (name === "tab.select" && selectTab) st.focus = { ...st.focus, tab: a.id };
+    if (name === "terminal.keep") {
+      let tab = st.focus.tab;
+      if (a.place === "tab") {
+        tab = `kt${++n}`;
+        st.spaces.find((s) => s.id === st.focus.space)!.tabs.push({ id: tab, name: "kept", panes: 1 });
+      }
+      st.panes.push({ pane: `kp${n}`, tab, terminal: a.terminal });
+    }
+  };
+  const env = {
+    run, notify: (x: any) => notes.push(x), props: () => ({ target: { pane: "p1" } }), closeOverlay: () => {},
+    panes: () => st.panes, spaces: () => st.spaces, focused: () => st.focus,
+  };
+  const cx = { sleep: async () => {} };
+  return { st, calls, notes, env, cx };
+}
+
+async function mover(w: ReturnType<typeof moveWorld>) {
+  const { MovePane, source } = await load("move-pane", ["MovePane", "source"], w.env);
+  const m = new MovePane();
+  Object.assign(m, { src: source(), filter: "", ranks: null, sorted: false });
+  return m;
+}
+
+test("move-pane parks the pane, reaches the tab, and keeps it there", async () => {
+  const w = moveWorld();
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.st.panes.find((p) => p.terminal === "t1")?.tab).toBe("tb2");
+  expect(w.calls).toEqual(["terminal.park", "space.select", "tab.select", "terminal.keep", "pane.focus"]);
+  expect(w.notes).toEqual([]);
+  expect(m.parked).toBe(false);
+});
+
+test("move-pane puts the terminal back in its own space when the tab can't be reached", async () => {
+  const w = moveWorld({ selectTab: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb5"), "right");
+  const back = w.st.panes.find((p) => p.terminal === "t1");
+  expect(w.st.spaces.find((s) => s.tabs.some((t) => t.id === back?.tab))?.id).toBe("s1");
+  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach api / five. Put t1 back as a tab in app."]);
+  expect(m.parked).toBe(false);
+});
+
+test("park-pane leaves a terminal on another machine alone", async () => {
+  const calls: string[] = [];
+  const notes: any[] = [];
+  const { act } = await load("park-pane", ["act"], {
+    run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x),
+    focused: () => ({ pane: "p1" }), panes: () => [{ pane: "p1", tab: "tb1", terminal: "vps/t1" }],
+    spaces: () => [{ id: "s1", machine: "vps", tabs: [{ id: "tb1" }] }],
+  });
+  act();
+  expect(calls).toEqual([]);
+  expect(notes[0].level).toBe("warning");
+});
+
+test("move-pane moves nothing when the park never lands, and close() keeps a parked terminal", async () => {
+  const w = moveWorld({ park: false });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.calls).toEqual(["terminal.park"]);
+  expect(w.notes.map((x) => x.body)).toEqual(["t1 didn't leave its pane; nothing moved."]);
+  expect(m.parked).toBe(false);
+
+  // Esc mid-move, after the park landed: close() gives the terminal a pane again.
+  const v = moveWorld();
+  const c = await mover(v);
+  v.env.run("terminal.park", { terminal: "t1" });
+  c.parked = true;
+  await c.close(v.cx);
+  expect(v.st.panes.some((p) => p.terminal === "t1")).toBe(true);
 });

@@ -67,7 +67,8 @@ thread_local! {
     static HELD: RefCell<HashMap<String, (Point<Pixels>, Size<Pixels>)>> = RefCell::default();
 }
 
-/// The component catalog every mod VM gets: `herdr-native`'s `nativeView`.
+/// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, and
+/// the Astrolabe `approvalCard` (`src/fork/astrolabe_card.rs`).
 /// An empty catalog if it can't be built (logged), so mods still run.
 pub fn components() -> FrozenComponentRegistry {
     catalog().unwrap_or_else(|e| {
@@ -88,6 +89,7 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
                  Size it like any element (usually `.absolute().inset_0()`). It draws nothing; the page shows only while the block that owns it shows.",
             ),
     )?;
+    crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
     registry.freeze()
 }
 
@@ -201,7 +203,7 @@ mod tests {
     fn the_catalog_builds_with_native_view_in_herdr_native() {
         let c = catalog().expect("catalog");
         assert_eq!(c.module_specifier(), Some(MODULE));
-        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView"]);
+        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT]);
     }
 
     #[test]

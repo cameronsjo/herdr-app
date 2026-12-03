@@ -438,9 +438,17 @@ pub fn main(args: &[String]) -> i32 {
         // The core the window uses: the person's configured one, else the
         // usual places, as the window finds it.
         let person = crate::settings::load_person();
-        let Some(bin) = crate::core_bin::find(person.as_ref().ok().and_then(|p| p.core.as_deref())) else {
-            eprintln!("herdr-app: herdr-core is not installed: open Herdr to set it up");
-            return 1;
+        let bin = match crate::core_bin::find(person.as_ref().ok().and_then(|p| p.core.as_deref())) {
+            Ok(Some(bin)) => bin,
+            Ok(None) => {
+                eprintln!("herdr-app: herdr-core is not installed: open Herdr to set it up");
+                return 1;
+            }
+            // WSL is the local environment and its core can't be reached.
+            Err(e) => {
+                eprintln!("herdr-app: {e}");
+                return 1;
+            }
         };
         crate::core_bin::use_core(bin);
         match crate::hc::Core::connect().map_err(|e| failed(format!("{e:#}"))).and_then(|core| f(core.as_ref())) {

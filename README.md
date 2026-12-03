@@ -35,6 +35,7 @@ The install commands in upstream's README install upstream's app, not this one. 
 - **Move a tab to another space**, panes and running terminals included, and **merge two spaces** into one (`tab.move_to_space`, `space.merge`).
 - **Open a folder's existing space.** The `open-folder.open:<folder>` command (run with `herdr-app do`) goes to the space already working in that folder instead of making a second one.
 - **Move a repo's worktree spaces as one group** with `space-groups.up` and `space-groups.down`.
+- **Move a pane to another tab or space** from the move button in its header (or the `move-pane` and `smart-move` mods on a key), and **park a pane** with its terminal still running (`park-pane`; `parked` lists them).
 - **A named agent names its tab**, and the tab follows when the agent's name changes. A tab you renamed yourself is left alone.
 - **Extra environment variables for an agent**: start it with `argv: ["env", "KEY=value", "claude"]`; no shell quoting involved.
 
