@@ -51,6 +51,9 @@ pub(super) struct ForkBrowser {
     /// over a page's area until the next start moves it aside
     /// (cameronsjo/herdr-app#43). Read at start and when its files change.
     prototype_edited: bool,
+    /// Whether the Astrolabe review modal was open in this window at the
+    /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
+    modal_open: bool,
 }
 
 impl ForkBrowser {
@@ -68,6 +71,7 @@ impl ForkBrowser {
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
             taken_checked: None,
             prototype_edited: prototype_edited(),
+            modal_open: false,
         }
     }
 }
@@ -300,6 +304,22 @@ impl AppWindow {
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         self.fork.browsers.reconcile(&self.model, shown, window, cx);
         self.sync_browser_keys(window, cx);
+    }
+
+    /// The Astrolabe review modal's layer (`astrolabe_modal::layer`), and a
+    /// keyboard sync after any render where it opened or closed in this
+    /// window. Opening and closing happen outside the window (a card's
+    /// button, Escape, Deny, the item going away), so without this a page
+    /// would keep the keys under a modal that just opened, or the focused
+    /// page wouldn't get them back until the next press.
+    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let layer = crate::fork::astrolabe_modal::layer(window);
+        let open = crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+        if open != self.fork.modal_open {
+            self.fork.modal_open = open;
+            cx.defer_in(window, |this, window, cx| this.sync_browser_keys(window, cx));
+        }
+        layer
     }
 
     /// Who has the keyboard (`browser::keyboard_page`): a dialog, popup or the

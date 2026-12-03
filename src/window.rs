@@ -6291,7 +6291,7 @@ impl Render for AppWindow {
             .children(win_tracker)
             .child(pane_drag)
             .children(self.fork.browsers.frame_end()) // FORK(browser)
-            .children(crate::fork::astrolabe_modal::layer(window)) // FORK(astrolabe): the approval modal, above every mod layer
+            .children(self.fork_astrolabe_layer(window, cx)) // FORK(astrolabe): the approval modal, above every mod layer
             .child(crate::bench::frame_end())
     }
 }
