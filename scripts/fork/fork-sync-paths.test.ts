@@ -27,13 +27,13 @@ beforeAll(() => {
   writeFileSync(join(dir, "report.sh"), runBlock(2));
   mkdirSync(join(dir, "bin"));
   // `pulls/7` is the PR's live state (what the rules read); anything else lists files or PRs.
-  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%b\\n' "$STUB_FILES" ;;\nesac\n`);
+  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%b\\n' "$STUB_FILES" ;;\nesac\n`);
   chmodSync(join(dir, "bin/gh"), 0o755);
 });
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 // The PR as the API reads it now; `eventSha` is the head the run's event named (a re-run keeps an old one).
-type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: string[]; changed?: number; eventSha?: string };
+type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: string[]; changed?: number; eventSha?: string; rawPr?: string; prFails?: boolean };
 const HEAD = "a".repeat(40);
 function check(pr: Pr) {
   rmSync(join(dir, "sync-paths.txt"), { force: true });
@@ -43,7 +43,8 @@ function check(pr: Pr) {
       PATH: `${join(dir, "bin")}:${process.env.PATH}`,
       RUNNER_TEMP: dir,
       REPO: "cameronsjo/herdr-app", PR: "7", EVENT_HEAD_SHA: pr.eventSha ?? HEAD,
-      STUB_PR: JSON.stringify({
+      STUB_PR_FAIL: pr.prFails ? "1" : "",
+      STUB_PR: pr.rawPr ?? JSON.stringify({
         head: { sha: HEAD, ref: pr.ref ?? "fix/thing", repo: pr.repo === null ? null : { full_name: pr.repo ?? "cameronsjo/herdr-app" } },
         title: pr.title ?? "fix: a thing",
         auto_merge: pr.auto ? { merge_method: "merge" } : null,
@@ -84,6 +85,12 @@ test.skipIf(skip)("a run whose event names an old head fails: its result would d
   const r = check({ eventSha: "b".repeat(40), files: ["src/a.rs"] });
   expect(r.code).toBe(1);
   expect(r.out).toContain(`the PR's head is now ${HEAD}`);
+});
+
+test.skipIf(skip)("a live read that fails or comes back empty fails closed", () => {
+  expect(check({ prFails: true, files: ["src/a.rs"] }).code).toBe(1);
+  expect(check({ rawPr: "{}", files: ["src/a.rs"] }).code).toBe(1);
+  expect(check({ rawPr: JSON.stringify({ head: { sha: null } }), files: ["src/a.rs"] }).code).toBe(1);
 });
 
 test.skipIf(skip)("a head whose repository is gone counts as a foreign head", () => {
