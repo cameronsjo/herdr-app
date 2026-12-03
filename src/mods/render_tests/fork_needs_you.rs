@@ -142,7 +142,12 @@ fn the_tab_bar_offers_the_needs_you_panel_only_where_the_layout_has_it(cx: &mut 
     let counted = format!("{PANELS_ON} setShared('astrolabe.state', {{ pendingCount: 3 }});");
     let (tabs, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, &counted);
     assert!(tabs.contains("panel-needs-you") && tabs.contains("circle-check.svg"), "{tabs}");
-    assert!(tabs.contains("panel-needs-you-count") && tabs.contains("\"3\""), "the count beside the label: {tabs}");
+    let slot = &tabs[tabs.find("panel-needs-you-count").expect("the count slot beside the label")..];
+    assert!(slot.lines().take(6).any(|l| l.contains("\"3\"")), "the slot holds the count: {slot}");
+    // Too narrow for labels: the icon, with a dot for the count and no slot.
+    let narrow = format!("{counted} this.rowWidth = 450;");
+    let (icons, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, &narrow);
+    assert!(icons.contains("panel-needs-you-dot") && !icons.contains("panel-needs-you-count"), "{icons}");
     let (off, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, "this.rowWidth = 1400;");
     assert!(!off.contains("panel-needs-you"), "off until picked: {off}");
     let (missing, _, _) = draw_with(cx, "mods/sheet-tabs", json!({}), 268, PANELS_ON, |values| {
@@ -152,4 +157,17 @@ fn the_tab_bar_offers_the_needs_you_panel_only_where_the_layout_has_it(cx: &mut 
         body["children"].as_array_mut().unwrap().retain(|c| c["id"] != "needs-you");
     });
     assert!(!missing.contains("panel-needs-you") && missing.contains("panel-files"), "no button without the child: {missing}");
+}
+
+/// The welcome screen offers the Needs you panel only where the layout's panel stack has it: the
+/// astrolabe layout's sidebar block of that id doesn't count.
+#[gpui::test]
+fn the_welcome_offers_the_needs_you_panel_only_in_layouts_that_have_it(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (main, _, _) = draw(cx, "frame/welcome", json!({}), 268, "this.page = 3;");
+    assert!(main.contains("\"Needs you\"") && main.contains("\"Files\""), "{main}");
+    let (astrolabe, _, _) = draw_with(cx, "frame/welcome", json!({}), 268, "this.page = 3;", |values| {
+        values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+    });
+    assert!(!astrolabe.contains("\"Needs you\"") && astrolabe.contains("\"Files\""), "{astrolabe}");
 }

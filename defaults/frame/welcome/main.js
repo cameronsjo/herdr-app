@@ -20,6 +20,9 @@ const PANELS = [
   { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
   { id: "needs-you", icon: "circle-check", title: "Needs you", about: "What's waiting on you: approvals, questions, blocked agents." }, // FORK(astrolabe)
 ];
+// FORK(astrolabe): a card only for a panel this layout's panel-body stack has (the astrolabe
+// layout has no Needs you panel; its sidebar block of that id doesn't count).
+const offered = (node, id) => node?.id === "panel-body" ? (node.children ?? []).some((c) => c.id === id) : (node?.children ?? []).some((c) => offered(c, id));
 
 function formatShortcut(keys, mac) {
   const labels = mac
@@ -447,7 +450,7 @@ export default class Welcome extends View {
     return v_flex()
       .gap(14)
       .child(this.title(t, "Choose your panels", "Herdr comes with a couple of panels. Turn one on and it appears beside your terminals. Drag this window aside to see it. Later, the buttons in the tab bar open and close them."))
-      .children(PANELS.map((p) => this.panelCard(t, p)))
+      .children(PANELS.filter((p) => p.id !== "needs-you" || offered(layout(), p.id)).map((p) => this.panelCard(t, p))) // FORK(astrolabe)
       .child(
         h_flex()
           .gap(10)

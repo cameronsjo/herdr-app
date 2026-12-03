@@ -22,9 +22,9 @@ export function needsYouShown(root, enabled) {
   return enabled.includes(NEEDS_YOU) && Boolean(findNode(findNode(root, "panel-body"), NEEDS_YOU));
 }
 
-// The button's width in "label" or "icon" mode, or 0 when it is not drawn.
-export function needsYouWidth(root, enabled, mode) {
-  if (!needsYouShown(root, enabled)) return 0;
+// The button's width in "label" or "icon" mode, or 0 when it is not drawn (shown: needsYouShown).
+export function needsYouWidth(shown, mode) {
+  if (!shown) return 0;
   return mode === "label" ? LABEL_WIDTH : ICON_WIDTH;
 }
 

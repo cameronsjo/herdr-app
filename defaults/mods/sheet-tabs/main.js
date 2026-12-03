@@ -2,7 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { needsYouButton, needsYouCount, needsYouWidth } from "./fork-needs-you.js"; // FORK(astrolabe)
+import { needsYouButton, needsYouCount, needsYouShown, needsYouWidth } from "./fork-needs-you.js"; // FORK(astrolabe)
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -136,7 +136,7 @@ export default class Tabs extends View {
       const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
-      const want = enabled.includes(stored) ? stored : null;
+      const want = enabled.includes(stored) && findNode(body, stored) ? stored : null; // FORK(astrolabe): never restore a panel this layout lacks
       if (switching && want !== now) {
         this.showPanel(want, cx);
         return;
@@ -184,9 +184,10 @@ export default class Tabs extends View {
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
     const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
     // Keep room for the active tab before giving any of it to the panels.
-    // FORK(astrolabe): the Needs you button's room (fork-needs-you.js), one term on each line.
-    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + needsYouWidth(root, enabled, "label");
-    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32 + needsYouWidth(root, enabled, "icon");
+    // FORK(astrolabe): the Needs you button (fork-needs-you.js) and its room, one term on each line.
+    const needsYou = needsYouShown(root, enabled);
+    const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + needsYouWidth(needsYou, "label");
+    const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32 + needsYouWidth(needsYou, "icon");
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
     const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
@@ -277,7 +278,7 @@ export default class Tabs extends View {
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         // FORK(astrolabe): the Needs you panel button and its count.
-        .when(panelIcons && needsYouWidth(root, enabled, "icon") > 0, el => el.child(needsYouButton(panelButton, panelLabels, needsYouCount(shared("astrolabe.state")), t)))
+        .when(panelIcons && needsYou, el => el.child(needsYouButton(panelButton, panelLabels, needsYouCount(shared("astrolabe.state")), t)))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
           .child(button("maximize", windowIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows, captionSize))
