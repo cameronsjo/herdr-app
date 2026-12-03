@@ -296,13 +296,15 @@ function ttlFor(key) {
 }
 
 // The `cache_until` label (Unix seconds) a harness's status line publishes,
-// as ms, or null. Any process can set a label, so only a whole number within a
-// day of now counts.
+// as ms, or null. A past time, or 0, is a cold cache, however long ago: the
+// status line says cold explicitly so the row never falls back to a guess.
+// Any process can set a label, so only a whole number counts, and a future
+// time at most a day ahead.
 export function cacheUntil(terminal, now) {
   const v = label(terminal, "cache_until", 16);
-  if (v === null || !/^\d{9,11}$/.test(v)) return null;
+  if (v === null || !/^\d{1,11}$/.test(v)) return null;
   const ms = Number(v) * 1000;
-  return Math.abs(ms - now) <= 86400000 ? ms : null;
+  return ms - now <= 86400000 ? ms : null;
 }
 
 // The row's time column. A finished row (done or idle) shows the time left on

@@ -311,6 +311,13 @@ fn a_published_cache_expiry_wins_for_every_harness(cx: &mut TestAppContext) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let tree = scene(cx, &seed, json!({"g1": {"cache_until": (now - 60).to_string()}}));
     assert!(tree.contains("Prompt cache expired (from its status line)"), "{tree}");
+    // Cold is cold however long ago, and 0 says cold with no time: neither falls
+    // back to the (warm-looking) estimate.
+    for cold in [(now - 3 * 86400).to_string(), "0".to_string()] {
+        let tree = scene(cx, &seed, json!({"c1": {"cache_until": cold}}));
+        assert!(!tree.contains("\u{23f1} 42m"), "{cold}: {tree}");
+        assert!(tree.matches("Prompt cache expired (from its status line)").count() == 1, "{cold}: {tree}");
+    }
 }
 
 /// FORK(outside-agents): agents outside Herdr's terminals come last, under "Elsewhere".
