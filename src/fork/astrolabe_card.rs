@@ -555,10 +555,33 @@ pub(super) fn title(card: &Card) -> gpui::Div {
         .child(SharedString::from(visible(&card.title, false)))
 }
 
-/// "detail: N bytes, M lines".
-pub(super) fn size_line(card: &Card) -> String {
-    let lines = card.detail.split('\n').count();
-    format!("detail: {} bytes, {} line{}", card.detail.len(), lines, if lines == 1 { "" } else { "s" })
+/// The keys of a Claude tool input that say what the call touches, most telling first.
+const PREVIEW_KEYS: [&str; 8] = ["file_path", "notebook_path", "path", "command", "url", "pattern", "query", "description"];
+
+/// The most a preview line keeps, in characters, before it ends in "…".
+const PREVIEW_MAX: usize = 140;
+
+/// One escaped line saying what the request is about, or nothing when the
+/// detail is empty. A Claude tool input (a JSON object) shows its most telling
+/// field, such as `file_path: /tmp/x` or `command: cargo test`; any other
+/// detail shows its first non-blank line. Read-only text: the summary card has
+/// no Approve, and the review window still draws the whole detail.
+pub fn preview(card: &Card) -> Option<String> {
+    let detail = card.detail.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let from_json = serde_json::from_str::<Value>(detail).ok().and_then(|v| {
+        let obj = v.as_object()?.clone();
+        PREVIEW_KEYS.iter().find_map(|k| obj.get(*k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(|s| format!("{k}: {s}")))
+    });
+    let line = from_json.unwrap_or_else(|| detail.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned());
+    let first = line.lines().next().unwrap_or("").trim();
+    let mut text = visible(first, false);
+    if text.chars().count() > PREVIEW_MAX {
+        text = text.chars().take(PREVIEW_MAX).collect::<String>() + "…";
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 /// A button; `label` is drawn as given (escape it first).
@@ -611,11 +634,34 @@ fn summary(card: Card) -> AnyElement {
                 }),
         )
         .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
+    // Compact, so several cards fit: kind and title with the time left, one
+    // preview line, then the buttons beside who asked.
+    let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
+    let who = format!("{} · {}", visible(&card.harness, false), visible(&card.session_id, false));
     frame()
-        .child(header(&card, true))
-        .child(title(&card))
-        .child(small(size_line(&card)))
-        .child(row)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(crate::settings::color("raised"))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(crate::settings::color("blocked"))
+                        .child(SharedString::from(kind_label(&card.kind))),
+                )
+                .child(title(&card).flex_1().min_w(px(0.)).truncate())
+                .when_some(left, |el, left| el.child(small(left).flex_none())),
+        )
+        .when_some(preview(&card), |el, line| el.child(small(line).w_full().truncate()))
+        .child(row.child(small(who).flex_1().min_w(px(0.)).truncate()))
         .children(status_line(status.outcome))
         .into_any_element()
 }
@@ -627,6 +673,27 @@ pub(super) mod tests {
 
     pub(in crate::fork) fn state(items: Value) -> String {
         serde_json::json!({"version": 1, "relayPid": 1, "port": 48110, "pendingCount": 1, "needsYou": items, "forms": [], "spaces": {}}).to_string()
+    }
+
+    fn card_with(detail: &str) -> Card {
+        found(&state(serde_json::json!([item(detail)])), "apr_1")
+    }
+
+    #[test]
+    fn the_preview_says_what_the_request_touches_and_hides_when_empty() {
+        assert_eq!(preview(&card_with("")), None);
+        assert_eq!(preview(&card_with("  \n ")), None);
+        let write = r#"{"content":"astrolabe acceptance","file_path":"/tmp/accept/claude-approve.txt"}"#;
+        assert_eq!(preview(&card_with(write)).as_deref(), Some("file_path: /tmp/accept/claude-approve.txt"));
+        assert_eq!(preview(&card_with(r#"{"command":"cargo test\nrm -rf /"}"#)).as_deref(), Some("command: cargo test"));
+        assert_eq!(preview(&card_with("\ngit branch -D feat\nmore")).as_deref(), Some("git branch -D feat"));
+        let long = "x".repeat(500);
+        let cut = preview(&card_with(&long)).unwrap();
+        assert_eq!(cut.chars().count(), PREVIEW_MAX + 1);
+        assert!(cut.ends_with('…'));
+        // Hidden characters are escaped here as everywhere else the card draws text.
+        let bidi = preview(&card_with("a\u{202E}b")).unwrap();
+        assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
     }
 
     pub(in crate::fork) fn item(detail: &str) -> Value {
