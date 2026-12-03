@@ -264,6 +264,16 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "exec" if first == "sh" && a.get(1).map(from_host).and_then(|v| v.get(2).cloned()) == Some(json!("files")) => {
                     Some(json!({"code":0,"stdout":"d\u{0}src\u{0}f\u{0}README.md\u{0}","stderr":""}))
                 }
+                // FORK(move): move-pane resolves each folder with one sh probe; answer as outside a repo.
+                "exec"
+                    if first == "/bin/sh"
+                        && a.get(1).map(from_host).is_some_and(|v| {
+                            v.get(2) == Some(&json!("sh"))
+                                && v.get(1).and_then(Value::as_str).is_some_and(|s| s.contains("--git-common-dir --show-toplevel"))
+                        }) =>
+                {
+                    Some(json!({"code":0,"stdout":"/fixture\n/fixture/project\n","stderr":""}))
+                }
                 "exec" if first == "wsl.exe" && a.get(1).map(from_host) == Some(json!(["--list", "--quiet"])) => {
                     Some(json!({"code":0,"stdout":"Ubuntu\nDebian\ndocker-desktop\n","stderr":""}))
                 }
