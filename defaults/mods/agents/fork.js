@@ -19,6 +19,9 @@
 // - Cache: a finished Claude row's time column is the time left on its prompt
 //   cache (`agents.cacheTtlMin`, default 60), `cold` once it has run out.
 //
+// The sheet layout's sidebar (`sheet-side/agents.js`) is a second agents list;
+// it reaches the same one-space, pair and cache code from its own marked lines.
+//
 // Location needs nothing here: upstream already names a row's space wherever no
 // space header is above it.
 
@@ -217,6 +220,14 @@ export function pairs(list, on, rankOf, since) {
 
 const isClaude = (a) => a.program?.key === "claude";
 
+// sheet-side keys its sections by status name: a pair's section is its most
+// urgent member's (ranks as both lists count them: blocked 4 … idle 1), a lone
+// agent's its own `state`.
+const STATUS_OF_RANK = { 4: "blocked", 3: "done", 2: "working", 1: "idle" };
+export function sectionOf(sec, a, state) {
+  return (sec.paired(a) && STATUS_OF_RANK[sec.rank(a)]) || state || "idle";
+}
+
 // A pair member's name: its harness (Claude Code, Antigravity) when no tabmate
 // runs the same one, else null for upstream's name (its own title), so two
 // Claude sessions in one tab stay tellable apart. The header says the goal.
@@ -278,8 +289,8 @@ export function cacheLeft(when, now, ttlMin) {
 // A turn that ended while the app was closed is stamped at the next start and
 // reads warmer than it is. `agents.cacheTtlMin` sets the lifetime (default 60,
 // Claude Code's one-hour cache; the API's own default is 5).
-export function timeColumn(a, when, now, t, duration) {
-  const cell = div().flex_none().text_size(11);
+export function timeColumn(a, when, now, t, duration, size = 11) {
+  const cell = div().flex_none().text_size(size);
   if (!isClaude(a) || (a.status !== "done" && a.status !== "idle")) return cell.text_color(t.dim).child(duration(now - when));
   const ttl = Number(shared("agents.cacheTtlMin"));
   const left = cacheLeft(when, now, Number.isFinite(ttl) && ttl > 0 ? ttl : 60);

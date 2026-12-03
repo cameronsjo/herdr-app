@@ -318,6 +318,12 @@ test("agents: a pair sorts as one group in its most urgent member's section", as
   expect([p.paired(pinned[0]), p.paired(pinned[1])]).toEqual([false, true]);
 });
 
+// A mod can import only from its own folder, so the sheet sidebar ships a copy.
+test("agents: sheet-side's agents-fork.js is agents/fork.js, byte for byte", async () => {
+  const read = (p: string) => readFile(new URL(`../defaults/mods/${p}`, import.meta.url), "utf8");
+  expect(await read("sheet-side/agents-fork.js")).toBe(await read("agents/fork.js"));
+});
+
 test("agents: one space, and the cache's minutes left", async () => {
   const { soleSpace, cacheLeft } = await loadFork();
   expect(soleSpace([{ space: "s1" }, { space: "s1" }])).toBe(true);

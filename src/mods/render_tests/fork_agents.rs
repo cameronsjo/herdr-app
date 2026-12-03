@@ -88,11 +88,29 @@ fn pair_scene(
     two_spaces: bool,
     setup: &str,
 ) -> String {
+    pair_scene_in(cx, "agents", json!(props()), sort, statuses, two_spaces, setup)
+}
+
+/// The same scene drawn by the sheet layout's sidebar (`sheet-side`, its
+/// agents part), which keeps its own agent list.
+fn sheet_scene(cx: &mut TestAppContext, statuses: [&str; 3], two_spaces: bool, setup: &str) -> String {
+    pair_scene_in(cx, "sheet-side", json!({"part":"agents"}), "priority", statuses, two_spaces, setup)
+}
+
+fn pair_scene_in(
+    cx: &mut TestAppContext,
+    mod_name: &str,
+    mod_props: Value,
+    sort: &str,
+    statuses: [&str; 3],
+    two_spaces: bool,
+    setup: &str,
+) -> String {
     let staged = Staged::new();
     std::fs::write(
         staged.0.join("main.js"),
         format!(
-            "import Real from './mods/agents/main.js'; import {{ setShared }} from 'herdr';\n\
+            "import Real from './mods/{mod_name}/main.js'; import {{ setShared }} from 'herdr';\n\
              export default class Scenario extends Real {{ init(props, cx) {{ setShared('agents.sort', '{sort}'); {setup} super.init(props, cx); }} }}"
         ),
     )
@@ -114,7 +132,7 @@ fn pair_scene(
     let pane = |p: &str, t: &str, tab: &str, title: &str, status: &str, prog: &Value| json!({"pane":p,"terminal":t,"tab":tab,"title":title,"cwd":"/fixture/project","branch":"main","status":status,"app":prog["key"],"program":prog,"focused":false,"zoomed":false});
     let term = |t: &str, title: &str, status: &str, prog: &Value| json!({"address":t,"name":null,"title":title,"argv":[prog["key"]],"parent":null,"labels":{},"state":"running","status":status,"report":{"app":prog["key"]},"program":prog,"cwd":"/fixture/project"});
     let agent = |t: &str, p: &str, space: &str, space_name: &str, tab: &str, title: &str, status: &str, prog: &Value, seq: i64| json!({"address":t,"pane":p,"space":space,"space_name":space_name,"tab":tab,"tab_index":1,"tab_name":tab,"status":status,"app":prog["key"],"program":prog,"title":title,"seq":seq,"focused":false});
-    let mut values = fixture(false, props(), updates("current", "current"));
+    let mut values = fixture(false, mod_props, updates("current", "current"));
     values.insert("spaces".into(), spaces);
     values.insert("panes".into(), json!([
         pane("p1", "c1", "pair", "Settle the bucket layout", c1, &claude),
@@ -143,6 +161,33 @@ fn seeded(entries: &[(&str, &str, i64)]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("localStorage.setItem('changed', JSON.stringify({{ {body} }}));")
+}
+
+/// The same for sheet-side, which keeps its stamps under `agents.changed` as `{status, at}`.
+fn seeded_sheet(entries: &[(&str, &str, i64)]) -> String {
+    seeded(entries)
+        .replace("'changed'", "'agents.changed'")
+        .replace(" s: '", " status: '")
+}
+
+/// The sheet layout's sidebar gets the same pairs, one-space rows and cache timer.
+#[gpui::test]
+fn the_sheet_sidebar_shows_pairs_one_space_rows_and_the_cache_timer(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let seed = seeded_sheet(&[("c1", "idle", 18), ("g1", "idle", 18), ("c2", "idle", 75)]);
+    let tree = sheet_scene(cx, ["done", "idle", "done"], false, &seed);
+    let head = at(&tree, "pair-head-pair");
+    assert!(tree[head..].contains("Settle the bucket layout"), "{tree}");
+    assert!(head < at(&tree, "agent-c1") && head < at(&tree, "agent-g1"), "{tree}");
+    assert!(tree.contains("\"Antigravity\"") && !tree.contains("\"agy\""), "{tree}");
+    // One space: no row names it.
+    assert!(!tree.contains("\"Work\""), "{tree}");
+    // The pair lands whole in Done (c1's section), not split into Idle.
+    assert!(at(&tree, "agent-section-status-done") < head, "{tree}");
+    assert!(!tree.contains("agent-section-status-idle"), "{tree}");
+    assert!(tree.contains("\u{23f1}42m") && tree.contains("\"cold\""), "{tree}");
+    let two = sheet_scene(cx, ["done", "idle", "done"], true, &seed);
+    assert!(two.contains("\"Other\""), "{two}");
 }
 
 /// The index of `needle` in `tree`, or a panic naming it.
