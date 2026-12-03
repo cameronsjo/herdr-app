@@ -2,6 +2,8 @@
 # tests (only scripts/docs.test.ts), so these would otherwise run only in a local
 # `just test`. Fork-only file: upstream syncs never conflict on it.
 # FORK(decisions): also runs the Decisions pane tests in scripts/fork/.
+# FORK(agents): also runs scripts/agents.test.ts, which loads the agents mod
+# with its fork.js; upstream's ci.yml does not run it.
 name: fork-mods
 
 on:
@@ -42,4 +44,4 @@ jobs:
           # A master job writes no cache the Mac build could restore.
           no-cache: true
       - name: Test the fork's mods
-        run: bun test scripts/fork-mods.test.ts scripts/fork/
+        run: bun test scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts

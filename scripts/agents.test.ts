@@ -1,7 +1,14 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
+// FORK(agents): main.js imports the fork's helpers as `fork`; inline fork.js
+// in place of that import so every `new Function` below gets the binding. Its
+// own imports (div, run, shared) resolve to the same parameters main.js's do.
+const forkRaw = await readFile(new URL("../defaults/mods/agents/fork.js", import.meta.url), "utf8");
+const forkNames = [...forkRaw.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
+const forkModule = `const fork = (() => {\n${forkRaw.replace(/^import .*;[^\n]*\n/gm, "").replace(/^export /gm, "")}\nreturn { ${forkNames.join(", ")} };\n})();\n`;
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
+  .replace(/^import \* as fork from "\.\/fork\.js";[^\n]*\n/m, () => forkModule) // FORK(agents)
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
