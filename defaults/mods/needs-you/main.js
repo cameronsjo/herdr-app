@@ -52,10 +52,22 @@ function copyRole(props) {
   return "block";
 }
 
-// needs-you.open: the queue as a pane beside the focused one, as a view copy.
+// needs-you.open: the queue as a pane beside the focused one, as a view copy. Each call adds one.
 function paneSplitArgs() {
   return { direction: "right", mod: "needs-you", props: { view: "pane" } };
 }
+
+// What a needs-you.<command> asks of the background copy ("open:<x>" is open), or null.
+function commandAction(command) {
+  const name = String(command ?? "").split(":")[0];
+  return name === "open" || name === "refresh" ? name : null;
+}
+
+// The background copy is never drawn, so live data doesn't wake it: it recounts on this tick
+// for agents that turn blocked (it publishes only when the count or the file changed).
+const BADGE_TICK_MS = 2000;
+// A missing state folder (no relay yet) rejects the watch: try again, backing off to the second.
+const WATCH_RETRY_MS = [5000, 60000];
 
 function cleanLine(text) {
   return String(text ?? "").replace(/\s+/g, " ").trim();
@@ -191,42 +203,69 @@ export default class NeedsYou extends View {
     this.stateDir = `${base}/.local/state/astrolabe`;
     this.statePath = `${this.stateDir}/state.json`;
     this.watch = null;
+    this.raw = undefined; // the state.json text last parsed; undefined before the first read
+    this.reads = 0; // reload() calls started, so an older read never overwrites a newer one
+    this.published = null; // what the background copy last published
 
     if (checking()) return;
 
     if (this.role === "background") {
       cx.spawn(async () => {
         for (;;) {
-          const command = String(await nextCommand()).split(":")[0];
-          if (command === "open") this.openPane();
-          else if (command === "refresh") await this.reload();
+          const action = commandAction(await nextCommand());
+          if (action === "open") this.openPane();
+          else if (action === "refresh") await this.reload();
         }
       });
+      cx.timer.every(BADGE_TICK_MS, () => this.publish());
     }
 
     cx.spawn(async (cx) => {
-      await this.reload();
-      cx.notify();
+      if (await this.reload()) cx.notify();
+      let retry = WATCH_RETRY_MS[0];
       for (;;) {
-        this.watch = watchFolder(this.stateDir);
-        const changed = await this.watch;
+        let changed;
+        try {
+          this.watch = watchFolder(this.stateDir);
+          changed = await this.watch;
+        } catch {
+          await new Promise((done) => cx.timer.after(retry, done));
+          retry = Math.min(retry * 2, WATCH_RETRY_MS[1]);
+          if (await this.reload()) cx.notify();
+          continue;
+        }
         if (!Array.isArray(changed)) break;
-        await this.reload();
-        cx.notify();
+        retry = WATCH_RETRY_MS[0];
+        // The folder also holds the relay's event log, written per streamed token: an unchanged
+        // state.json skips the parse and the redraw.
+        if (await this.reload()) cx.notify();
       }
     });
   }
 
+  // Reads state.json; true when its text changed (and the snapshot with it).
   async reload() {
+    const read = ++this.reads;
+    let raw;
     try {
-      const raw = await readTextFile(this.statePath);
-      this.snapshot = parseStateSnapshot(raw);
+      raw = await readTextFile(this.statePath);
     } catch {
-      this.snapshot = null;
+      raw = null;
     }
-    // Only the background copy publishes and badges; the copies on screen only draw.
+    if (read !== this.reads) return false;
+    if (raw === this.raw) return false;
+    this.raw = raw;
+    this.snapshot = parseStateSnapshot(raw);
+    this.publish();
+    return true;
+  }
+
+  // Only the background copy publishes and badges; the copies on screen only draw.
+  publish() {
     if (this.role !== "background") return;
     const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
+    if (this.published && this.published.count === items.length && this.published.raw === this.raw) return;
+    this.published = { count: items.length, raw: this.raw };
     const merged = {
       ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
       pendingCount: items.length,
@@ -414,8 +453,8 @@ export default class NeedsYou extends View {
       .min_h(0)
       .min_w(0)
       .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
+      // A sidebar section's top rule; a pane has its own header above it.
+      .when(this.role !== "pane", (el) => el.border_t(1).border_color(t.border))
       .text_size(13)
       .child(
         h_flex()

@@ -1089,3 +1089,109 @@ test("needs-you: a copy's role comes from its props, and open splits a pane copy
   expect(paneSplitArgs()).toEqual({ direction: "right", mod: "needs-you", props: { view: "pane" } });
   expect(copyRole(paneSplitArgs().props)).toBe("pane");
 });
+
+test("needs-you: commandAction reads open and refresh, payload or not", async () => {
+  const { commandAction } = await load("needs-you", ["commandAction"]);
+  expect(commandAction("open")).toBe("open");
+  expect(commandAction("open:/tmp/x")).toBe("open");
+  expect(commandAction("refresh")).toBe("refresh");
+  expect(commandAction("approve")).toBeNull();
+  expect(commandAction(null)).toBeNull();
+});
+
+// A copy with stand-ins for the host: reads come from `files` in order, badges are recorded.
+async function needsYouCopy(role: string, files: Array<string | null | Promise<string | null>>, agentsNow: () => unknown[] = () => []) {
+  const badges: unknown[] = [];
+  const shared: Record<string, unknown> = {};
+  const env = {
+    readTextFile: async () => files.shift() ?? null,
+    agents: () => agentsNow(),
+    setBadge: (t: unknown) => badges.push(t),
+    setShared: (k: string, v: unknown) => { shared[k] = v; },
+  };
+  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const c = new NeedsYou();
+  Object.assign(c, { role, statePath: "/s/state.json", raw: undefined, reads: 0, published: null, snapshot: null });
+  return { c, badges, shared };
+}
+
+test("needs-you: an unchanged state.json skips the parse, the redraw and the badge", async () => {
+  const same = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool" }] });
+  const { c, badges } = await needsYouCopy("background", [same, same, JSON.stringify({ needsYou: [] })]);
+  expect(await c.reload()).toBe(true);
+  expect(await c.reload()).toBe(false);
+  expect(badges).toEqual(["1"]);
+  expect(await c.reload()).toBe(true);
+  expect(badges).toEqual(["1", null]);
+});
+
+test("needs-you: the background tick recounts agents that turn blocked, once per change", async () => {
+  let blocked = false;
+  const { c, badges, shared } = await needsYouCopy("background", [null], () => (blocked ? [{ status: "blocked", address: "t1" }] : []));
+  await c.reload();
+  c.publish();
+  expect(badges).toEqual([null]);
+  blocked = true;
+  c.publish();
+  c.publish();
+  expect(badges).toEqual([null, "1"]);
+  expect((shared["astrolabe.state"] as { pendingCount: number }).pendingCount).toBe(1);
+});
+
+test("needs-you: a copy on screen never badges or publishes", async () => {
+  for (const role of ["block", "pane"]) {
+    const { c, badges, shared } = await needsYouCopy(role, [JSON.stringify({ needsYou: [{ id: "a1" }] })], () => [{ status: "blocked", address: "t1" }]);
+    expect(await c.reload()).toBe(true);
+    c.publish();
+    expect(badges).toEqual([]);
+    expect(shared).toEqual({});
+  }
+});
+
+test("needs-you: an older read never overwrites a newer one", async () => {
+  let first!: (v: string) => void, second!: (v: string) => void;
+  const older = new Promise<string>((r) => (first = r));
+  const newer = new Promise<string>((r) => (second = r));
+  const { c } = await needsYouCopy("block", [older, newer]);
+  const a = c.reload();
+  const b = c.reload();
+  second(JSON.stringify({ needsYou: [{ id: "new" }] }));
+  expect(await b).toBe(true);
+  first(JSON.stringify({ needsYou: [{ id: "old" }] }));
+  expect(await a).toBe(false);
+  expect(c.snapshot.needsYou[0].id).toBe("new");
+});
+
+test("needs-you: a missing state folder retries the watch with a back-off instead of stopping", async () => {
+  const watches: number[] = [];
+  const waits: number[] = [];
+  const env = {
+    props: () => ({}),
+    home: () => "/h",
+    checking: () => false,
+    readTextFile: async () => null,
+    agents: () => [],
+    watchFolder: () => {
+      watches.push(1);
+      return watches.length <= 2 ? Promise.reject(new Error("/h/.local/state/astrolabe: No such file or directory")) : new Promise(() => {});
+    },
+  };
+  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); }, timer: { after(ms: number, done: () => void) { waits.push(ms); done(); }, every() {} } };
+  new NeedsYou().init(null, cx);
+  for (let i = 0; i < 20 && watches.length < 3; i++) await new Promise((r) => setTimeout(r, 0));
+  expect(watches.length).toBe(3);
+  expect(waits).toEqual([5000, 10000]);
+});
+
+test("needs-you: only the background copy starts the badge tick", async () => {
+  for (const [p, want] of [[{ background: true }, [2000]], [{ view: "pane" }, []], [{}, []]] as const) {
+    const ticks: number[] = [];
+    const env = { props: () => p, home: () => "/h", checking: () => false, readTextFile: async () => null, agents: () => [],
+      setBadge() {}, setShared() {}, nextCommand: () => new Promise(() => {}), watchFolder: () => new Promise(() => {}) };
+    const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+    const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); }, timer: { after() {}, every(ms: number) { ticks.push(ms); } } };
+    new NeedsYou().init(null, cx);
+    expect(ticks).toEqual([...want]);
+  }
+});
