@@ -555,10 +555,99 @@ pub(super) fn title(card: &Card) -> gpui::Div {
         .child(SharedString::from(visible(&card.title, false)))
 }
 
-/// "detail: N bytes, M lines".
-pub(super) fn size_line(card: &Card) -> String {
-    let lines = card.detail.split('\n').count();
-    format!("detail: {} bytes, {} line{}", card.detail.len(), lines, if lines == 1 { "" } else { "s" })
+/// The keys of a Claude tool input that say what the call touches, the one
+/// that can do the most first: a command outranks a URL, which outranks a path.
+const PREVIEW_KEYS: [&str; 8] = ["command", "url", "file_path", "notebook_path", "path", "pattern", "query", "description"];
+
+/// The most raw characters a preview keeps from the detail before it ends in "…".
+const PREVIEW_MAX: usize = 140;
+
+/// The first non-blank line of `text`, trimmed, and how many non-blank lines follow it.
+fn first_line(text: &str) -> Option<(&str, usize)> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    Some((first, lines.count()))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("+{n} {}", if n == 1 { one } else { many })
+}
+
+/// One escaped line saying what the request is about, or nothing when the
+/// detail is blank. A Claude tool input (a JSON object) shows its most
+/// dangerous listed field, such as `command: cargo test`; any other detail
+/// shows its first non-blank line. A cut line ends in "…"; later lines and
+/// the input's other fields are counted in [`Preview::marks`], apart from the text. Read-only text: the summary card has no Approve,
+/// and the review window still draws the whole detail.
+pub fn preview(card: &Card) -> Option<Preview> {
+    let detail = card.detail.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let parsed = serde_json::from_str::<Value>(detail).ok();
+    let object = parsed.as_ref().and_then(Value::as_object);
+    let picked = object.and_then(|obj| {
+        PREVIEW_KEYS.iter().find_map(|k| {
+            let (line, more) = obj.get(*k).and_then(Value::as_str).and_then(first_line)?;
+            Some((format!("{k}: {line}"), more, obj.len() - 1))
+        })
+    });
+    let (raw, more_lines, more_fields) = match picked {
+        Some(p) => p,
+        None => {
+            let (line, more) = first_line(detail)?;
+            (line.to_owned(), more, 0)
+        }
+    };
+    // Cut the raw text, then escape, so an escape is never split.
+    let cut = raw.chars().count() > PREVIEW_MAX;
+    let kept: String = raw.chars().take(PREVIEW_MAX).collect();
+    let mut text = visible(&kept, false);
+    if cut {
+        text.push('…');
+    }
+    let marks: Vec<String> = [(more_lines, "line", "lines"), (more_fields, "field", "fields")]
+        .into_iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| plural(n, one, many))
+        .collect();
+    Some(Preview { marks: (!marks.is_empty()).then(|| marks.join(" · ")), text })
+}
+
+/// A preview: what it left out, kept apart from the agent's text so the card
+/// can draw it where a narrow card can't clip it and the text can't imitate it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// "+N lines · +N fields", or nothing when the line shows everything.
+    pub marks: Option<String>,
+    /// The escaped line, ending in "…" when it was cut.
+    pub text: String,
+}
+
+/// The preview row: the marks first, as a badge that never shrinks, then the
+/// text, which is the only part a narrow card truncates.
+fn preview_row(p: Preview) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .w_full()
+        .min_w(px(0.))
+        .when_some(p.marks, |el, marks| {
+            el.child(
+                div()
+                    .flex_none()
+                    .px(px(5.))
+                    .rounded(px(4.))
+                    .bg(crate::settings::color("raised"))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(crate::settings::color("blocked"))
+                    .child(SharedString::from(marks)),
+            )
+        })
+        .child(small(p.text).flex_1().min_w(px(0.)).truncate())
 }
 
 /// A button; `label` is drawn as given (escape it first).
@@ -611,11 +700,34 @@ fn summary(card: Card) -> AnyElement {
                 }),
         )
         .child(button(format!("astrolabe-card-{}-deny", card.id), "Deny".into(), false, !status.busy).on_click(move |_, window, cx| deny(&denied, window, cx)));
+    // Compact, so several cards fit: kind and title with the time left, one
+    // preview line, then the buttons beside who asked.
+    let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
+    let who = format!("{} · {}", visible(&card.harness, false), visible(&card.session_id, false));
     frame()
-        .child(header(&card, true))
-        .child(title(&card))
-        .child(small(size_line(&card)))
-        .child(row)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(crate::settings::color("raised"))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(crate::settings::color("blocked"))
+                        .child(SharedString::from(kind_label(&card.kind))),
+                )
+                .child(title(&card).flex_1().min_w(px(0.)).truncate())
+                .when_some(left, |el, left| el.child(small(left).flex_none())),
+        )
+        .when_some(preview(&card), |el, p| el.child(preview_row(p)))
+        .child(row.child(small(who).flex_1().min_w(px(0.)).truncate()))
         .children(status_line(status.outcome))
         .into_any_element()
 }
@@ -627,6 +739,75 @@ pub(super) mod tests {
 
     pub(in crate::fork) fn state(items: Value) -> String {
         serde_json::json!({"version": 1, "relayPid": 1, "port": 48110, "pendingCount": 1, "needsYou": items, "forms": [], "spaces": {}}).to_string()
+    }
+
+    fn card_with(detail: &str) -> Card {
+        found(&state(serde_json::json!([item(detail)])), "apr_1")
+    }
+
+    /// The preview as (marks, text).
+    fn pv(detail: &str) -> Option<(Option<String>, String)> {
+        preview(&card_with(detail)).map(|p| (p.marks, p.text))
+    }
+
+    fn marked(marks: &str, text: &str) -> Option<(Option<String>, String)> {
+        Some((Some(marks.to_owned()), text.to_owned()))
+    }
+
+    fn plain(text: &str) -> Option<(Option<String>, String)> {
+        Some((None, text.to_owned()))
+    }
+
+    #[test]
+    fn the_preview_says_what_the_request_touches_and_hides_when_empty() {
+        assert_eq!(pv(""), None);
+        assert_eq!(pv("  \n "), None);
+        let write = r#"{"content":"astrolabe acceptance","file_path":"/tmp/accept/claude-approve.txt"}"#;
+        assert_eq!(pv(write), marked("+1 field", "file_path: /tmp/accept/claude-approve.txt"));
+        assert_eq!(pv(r#"{"file_path":"/tmp/x"}"#), plain("file_path: /tmp/x"));
+        let (marks, cut) = pv(&"x".repeat(500)).unwrap();
+        assert_eq!(marks, None);
+        assert_eq!(cut.chars().count(), PREVIEW_MAX + 1);
+        assert!(cut.ends_with('…'));
+        // Hidden characters are escaped here as everywhere else the card draws text.
+        let (_, bidi) = pv("a\u{202E}b").unwrap();
+        assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
+    }
+
+    #[test]
+    fn the_preview_marks_every_line_it_leaves_out() {
+        assert_eq!(pv(r#"{"command":"cargo test\nrm -rf /"}"#), marked("+1 line", "command: cargo test"));
+        // A value that starts with blank lines shows its first real line, not an empty "command:".
+        assert_eq!(pv(r#"{"command":"\n\nrm -rf /\nls\nls"}"#), marked("+2 lines", "command: rm -rf /"));
+        assert_eq!(pv("\ngit branch -D feat\nmore"), marked("+1 line", "git branch -D feat"));
+    }
+
+    #[test]
+    fn the_preview_shows_the_most_dangerous_field_and_counts_the_rest() {
+        let both = r#"{"file_path":"/tmp/harmless","command":"rm -rf /","url":"https://x.example"}"#;
+        assert_eq!(pv(both), marked("+2 fields", "command: rm -rf /"));
+        // A blank command falls through to the next listed field, still counting the rest.
+        assert_eq!(pv(r#"{"command":"  ","file_path":"/tmp/y"}"#), marked("+1 field", "file_path: /tmp/y"));
+    }
+
+    #[test]
+    fn the_marks_survive_a_long_first_line_and_stay_out_of_the_text() {
+        // The row truncates only the text, so marks kept apart from it can't be clipped.
+        let long = format!(r#"{{"command":"{}\nrm -rf /","url":"https://x.example"}}"#, "a".repeat(400));
+        let (marks, text) = pv(&long).unwrap();
+        assert_eq!(marks.as_deref(), Some("+1 line · +1 field"));
+        assert!(text.ends_with('…'), "{text:?}");
+        assert!(!text.contains("+1"), "{text:?}");
+        // A value that imitates a marker stays text; the real marks come only from the counts.
+        assert_eq!(pv(r#"{"command":"ls · +0 lines"}"#), plain("command: ls · +0 lines"));
+    }
+
+    #[test]
+    fn the_preview_cut_never_splits_an_escape() {
+        let detail = format!("{}\u{202E}tail", "a".repeat(PREVIEW_MAX - 1));
+        let (_, p) = pv(&detail).unwrap();
+        let shown_escape = visible("\u{202E}", false);
+        assert!(p.ends_with(&format!("{shown_escape}…")), "{p:?}");
     }
 
     pub(in crate::fork) fn item(detail: &str) -> Value {
