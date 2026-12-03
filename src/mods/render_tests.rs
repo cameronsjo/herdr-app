@@ -3,6 +3,8 @@
 mod fork_agents;
 // FORK(palette): the palette's family rows and the direction chooser, in render_tests/fork_palette.rs.
 mod fork_palette;
+// FORK(astrolabe): the needs-you queue's background, block and pane copies, in render_tests/fork_needs_you.rs.
+mod fork_needs_you;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};

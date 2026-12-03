@@ -1221,12 +1221,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
   worktree spaces as one block), and `name-sync` (a terminal started with a name names its
   tab when it is the tab's only named terminal and nobody named the tab; a tab still called
-  by the old name follows a new one).
+  by the old name follows a new one), and `needs-you` (`needs-you.open` opens Astrolabe's
+  needs-you queue in a pane beside the focused one; this copy owns the Dock badge).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
   of these in a layout block: that copy gets every command too, so `open-folder` would
-  make two spaces for one folder.
+  make two spaces for one folder. `needs-you`'s block and pane copies only draw and read no
+  commands, so the astrolabe layout's block is fine.
 <!-- FORK(move): moving and parking panes, in one block. -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
