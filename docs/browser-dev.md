@@ -113,7 +113,7 @@ the steps. Moving to Herdr's own browser later: [browser-transition.md](browser-
 `bash scripts/fork/daily-update install` adds a launchd agent that runs a
 copy of the script (`~/.local/share/herdr-fork/daily-update`) every 15
 minutes (`HERDR_DAILY_INTERVAL=<seconds>` at install sets another interval,
-at least 60; `status` prints the one in effect); it installs each new `fork/master` that passed CI (setup and trust:
+60 to 9999999; `status` prints the one in effect); it installs each new `fork/master` that passed CI (setup and trust:
 [fork/weekly-sync.md](fork/weekly-sync.md)). `daily-update status` shows what
 is built and installed, and the agent script's sha256 with where it came
 from (`fork/master <sha>` or `install from <checkout> at <sha>`).
