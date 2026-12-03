@@ -282,8 +282,9 @@ export function cacheLeft(when, now, ttlMin) {
 }
 
 // The row's time column. A finished Claude row (done or idle) shows the time
-// left on its prompt cache instead of its age: `⏱42m`, yellow (ansi3) under 10
-// minutes, `cold` once it ran out. The start is the row's last status change
+// left on its prompt cache instead of its age: `⏱ 42m`, green while warm,
+// yellow (ansi3) under 10 minutes, a dim `❄` once it ran out; a tooltip says
+// which. The start is the row's last status change
 // (`when`), which is when the agent stopped working: the list redraws when an
 // agent's status changes, so the stamp is the turn's end while the app is open.
 // A turn that ended while the app was closed is stamped at the next start and
@@ -294,8 +295,11 @@ export function timeColumn(a, when, now, t, duration, size = 11) {
   if (!isClaude(a) || (a.status !== "done" && a.status !== "idle")) return cell.text_color(t.dim).child(duration(now - when));
   const ttl = Number(shared("agents.cacheTtlMin"));
   const left = cacheLeft(when, now, Number.isFinite(ttl) && ttl > 0 ? ttl : 60);
-  if (!left) return cell.text_color(t.dim).child("cold");
-  return cell.text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : t.dim).child(`⏱${left}m`);
+  // Green while warm (cheap to resume), yellow when it is about to go, dim once cold.
+  const tip = div().id(`cache-${a.address}`);
+  if (!left) return tip.flex_none().text_size(size).text_color(t.dim).tooltip("Prompt cache expired").child("\u2744");
+  return tip.flex_none().text_size(size).text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
+    .tooltip(`Prompt cache warm: ${left} min left`).child(`⏱ ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows

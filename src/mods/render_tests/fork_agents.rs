@@ -185,7 +185,7 @@ fn the_sheet_sidebar_shows_pairs_one_space_rows_and_the_cache_timer(cx: &mut Tes
     // The pair lands whole in Done (c1's section), not split into Idle.
     assert!(at(&tree, "agent-section-status-done") < head, "{tree}");
     assert!(!tree.contains("agent-section-status-idle"), "{tree}");
-    assert!(tree.contains("\u{23f1}42m") && tree.contains("\"cold\""), "{tree}");
+    assert!(tree.contains("\u{23f1} 42m") && tree.contains("\"\u{2744}\""), "{tree}");
     let two = sheet_scene(cx, ["done", "idle", "done"], true, &seed);
     assert!(two.contains("\"Other\""), "{two}");
 }
@@ -247,26 +247,26 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let seed = seeded(&[("c1", "idle", 18), ("g1", "idle", 18), ("c2", "idle", 75)]);
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &seed);
-    assert!(tree.contains("\u{23f1}42m"), "{tree}");
-    assert!(tree.contains("\"cold\""), "{tree}");
+    assert!(tree.contains("\u{23f1} 42m"), "{tree}");
+    assert!(tree.contains("\"\u{2744}\""), "{tree}");
     // Antigravity keeps its plain age.
     assert!(tree.contains("\"18m\""), "{tree}");
     // The lifetime is a setting.
     let short = format!("setShared('agents.cacheTtlMin', 30); {seed}");
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &short);
-    assert!(tree.contains("\u{23f1}12m"), "{tree}");
+    assert!(tree.contains("\u{23f1} 12m"), "{tree}");
     // A lifetime that isn't a positive number falls back to 60.
     for bad in ["'x'", "0", "-5"] {
         let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &format!("setShared('agents.cacheTtlMin', {bad}); {seed}"));
-        assert!(tree.contains("\u{23f1}42m"), "{bad}: {tree}");
+        assert!(tree.contains("\u{23f1} 42m"), "{bad}: {tree}");
     }
     // A working Claude row keeps its plain age.
     let working = seeded(&[("c1", "working", 18), ("g1", "idle", 18), ("c2", "idle", 5)]);
     let tree = pair_scene(cx, "priority", ["working", "idle", "done"], false, &working);
-    assert!(tree.contains("\"18m\"") && tree.contains("\u{23f1}55m"), "{tree}");
-    // Under ten minutes left, the time turns yellow (the theme's ansi3).
+    assert!(tree.contains("\"18m\"") && tree.contains("\u{23f1} 55m"), "{tree}");
+    // Warm is green (the theme's done); under ten minutes left, yellow (ansi3).
     let theme = serde_json::to_value(&*crate::settings::theme()).unwrap();
-    let (yellow, dim) = (theme["ansi3"].as_str().unwrap(), theme["dim"].as_str().unwrap());
+    let (yellow, green) = (theme["ansi3"].as_str().unwrap(), theme["done"].as_str().unwrap());
     let color_before = |tree: &str, text: &str| {
         let i = at(tree, text);
         let open = ".text_color[Str(\"";
@@ -275,8 +275,10 @@ fn a_finished_claude_row_shows_its_cache_time_left(cx: &mut TestAppContext) {
     };
     let late = seeded(&[("c1", "idle", 55), ("g1", "idle", 1), ("c2", "idle", 20)]);
     let tree = pair_scene(cx, "priority", ["done", "idle", "done"], false, &late);
-    assert_eq!(color_before(&tree, "\u{23f1}5m"), yellow, "{tree}");
-    assert_eq!(color_before(&tree, "\u{23f1}40m"), dim, "{tree}");
+    assert_eq!(color_before(&tree, "\u{23f1} 5m"), yellow, "{tree}");
+    assert_eq!(color_before(&tree, "\u{23f1} 40m"), green, "{tree}");
+    // A tooltip says what the number is.
+    assert!(tree.contains("Prompt cache warm: 5 min left"), "{tree}");
 }
 
 /// FORK(outside-agents): agents outside Herdr's terminals come last, under "Elsewhere".

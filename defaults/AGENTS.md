@@ -1250,7 +1250,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   show as a pair: one group in the most urgent member's section, under the tab's name
   (else the Claude member's title), each named by its harness; pinned agents stay alone.
   A done or idle Claude row shows its prompt cache's time left (`⏱42m`, yellow under 10
-  minutes, then `cold`); shared `agents.cacheTtlMin` sets the lifetime (default 60).
+  minutes, then a dim `❄`; hover for what it means); shared `agents.cacheTtlMin` sets the lifetime (default 60).
 - `outside-agents` lists agents that run outside Herdr's terminals (cmux, a plain terminal,
   CI) under "Elsewhere" in the agents list: each keeps one `<id>.json` file in
   `~/.config/herdr-app/outside-agents/` (`$HERDR_APP_HOME/outside-agents/` when set), `{"name": "…", "status": "working", "title": "…",
