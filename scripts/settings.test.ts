@@ -1,8 +1,9 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineForkImports } from "./fork/inline-fork-imports"; // FORK(test-harness): main.js's fork imports
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
-const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
+const source = await inlineForkImports(await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8"), new URL("../defaults/frame/settings/", import.meta.url)); // FORK(test-harness)
 // settings.json as the mod sees it through readTextFile / writeTextFile.
 const disk: {
   raw: string | null;

@@ -1,8 +1,10 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineForkImports } from "./fork/inline-fork-imports"; // FORK(test-harness): main.js's fork imports
 
 async function harness(mod: string, values: Record<string, string>) {
-  const source = (await readFile(new URL(`../defaults/mods/${mod}/main.js`, import.meta.url), "utf8"))
+  const raw = await readFile(new URL(`../defaults/mods/${mod}/main.js`, import.meta.url), "utf8");
+  const source = (await inlineForkImports(raw, new URL(`../defaults/mods/${mod}/`, import.meta.url))) // FORK(test-harness)
     .replace(/^import .*;\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   const name = { agents: "Agents", spaces: "Spaces", tabs: "Tabs" }[mod]!;
   const data = new Map(Object.entries(values));
