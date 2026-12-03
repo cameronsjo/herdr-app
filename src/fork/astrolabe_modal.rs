@@ -51,6 +51,7 @@ use gpui::{
     canvas, deferred, div, prelude::*, px,
 };
 
+use super::astrolabe::DETAIL_MAX;
 use super::astrolabe_card::{self as card, Action, Card, Coverage, Lookup};
 use super::hardware::{self, Source};
 
@@ -384,8 +385,8 @@ fn panel_painted(bounds: Bounds<Pixels>, window: &mut Window) {
 }
 
 /// The most of a detail the modal lays out; past it the text is cut and says so.
-/// Approve is unavailable long before this (4096 bytes).
-pub const DETAIL_SHOWN_MAX: usize = 64 << 10;
+/// The same as the largest detail an Approve may send, so whatever is approved was laid out in full.
+pub const DETAIL_SHOWN_MAX: usize = DETAIL_MAX;
 
 /// The detail as drawn, at most [`DETAIL_SHOWN_MAX`] bytes of it, and the
 /// note that says it was cut.
@@ -646,12 +647,12 @@ mod tests {
 
     #[test]
     fn an_oversized_detail_shows_approve_disabled_with_the_reason() {
-        let big = found(&state(serde_json::json!([item(&"x".repeat(5000))])), "apr_1");
+        let big = found(&state(serde_json::json!([item(&"x".repeat(DETAIL_MAX + 1))])), "apr_1");
         let mut m = Modal::new(big, None, None);
         m.paints = SETTLE_PAINTS + 1;
         m.observe_detail(40.0, 0.0, 40.0);
         assert!(!m.approve_enabled(0));
-        assert!(m.may_approve(0, &mouse()).unwrap_err().contains("4096"));
+        assert!(m.may_approve(0, &mouse()).unwrap_err().contains(&DETAIL_MAX.to_string()));
     }
 
     /// A press is used once: a second click on the same press is refused.

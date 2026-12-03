@@ -185,7 +185,7 @@ pub fn request(card: &Card, action: &Action) -> Result<String, String> {
 }
 
 /// Why the option at `index` can't be approved at all, said up front: a
-/// `shown` string over the relay's 4096-byte limit, or a bad id.
+/// `shown` string over its limit (`DETAIL_MAX` for the detail, `SHOWN_MAX` for the rest), or a bad id.
 pub fn approve_blocked(card: &Card, index: usize) -> Option<String> {
     request(card, &Action::Approve(index)).err().map(|e| format!("Approve is unavailable: {e}"))
 }
@@ -700,14 +700,18 @@ pub(super) mod tests {
         assert!(request(&card, &Action::Approve(5)).is_err());
     }
 
-    /// A detail over the relay's 4096-byte shown limit: Approve is unavailable, and says why.
+    /// A detail over `DETAIL_MAX`: Approve is unavailable, and says why. A file write's
+    /// 5000-byte detail (past the other fields' 4096-byte limit) still approves.
     #[test]
     fn an_oversized_detail_blocks_approve_with_the_reason() {
-        let card = found(&state(serde_json::json!([item(&"x".repeat(5000))])), "apr_1");
+        let max = astrolabe::DETAIL_MAX;
+        let card = found(&state(serde_json::json!([item(&"x".repeat(max + 1))])), "apr_1");
         let reason = approve_blocked(&card, 0).expect("blocked");
-        assert!(reason.contains("5000 bytes") && reason.contains("4096"), "{reason}");
-        let fits = found(&state(serde_json::json!([item(&"x".repeat(4096))])), "apr_1");
-        assert_eq!(approve_blocked(&fits, 0), None);
+        assert!(reason.contains(&format!("{} bytes", max + 1)) && reason.contains(&max.to_string()), "{reason}");
+        for fits in [5000, max] {
+            let card = found(&state(serde_json::json!([item(&"x".repeat(fits))])), "apr_1");
+            assert_eq!(approve_blocked(&card, 0), None, "{fits}");
+        }
     }
 
     #[test]
