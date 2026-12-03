@@ -365,10 +365,10 @@ TUI: cameronsjo/herdr#107 (a tab moves to another space; moving the last one clo
 
 ### Move a pane to another tab or space, and park a pane
 
-TUI: cameronsjo/herdr #45, #47 and #138 (prefix+m moved a pane). Upstream has no `pane.move`, and the mod API can park and keep a terminal, so this shipped as mods, no Rust. Until 2026-12-02 these were personal mods in one machine's `~/.config/herdr-app/mods` with a stale clone of the `pane` header (`pane-move`, cloned before the browser bar), so the shipped header had no move button.
+TUI: cameronsjo/herdr#45, cameronsjo/herdr#47 and cameronsjo/herdr#138 (prefix+m moved a pane). Upstream has no `pane.move`, and the mod API can park and keep a terminal, so this shipped as mods, no Rust. Until 2026-12-02 these were personal mods in one machine's `~/.config/herdr-app/mods` with a stale clone of the `pane` header (`pane-move`, cloned before the browser bar), so the shipped header had no move button.
 
 - `defaults/mods/move-pane/`: a dialog listing this machine's tabs, a new tab and a new space; tabs in the pane's repo, a parent folder or a sibling repo come first under "Suggested". Enter lands the pane right of the target tab's focused pane, Shift+Enter below it. It parks the terminal (`terminal.park`) and keeps it where it should land (`terminal.keep`); a stalled move keeps it back as a tab where it came from.
 - `defaults/mods/smart-move/`: opens move-pane with `go: {kind: "smart"}`, which moves at once when exactly one tab is the same repo. A key can only `mod.open` a mod without props, hence the 1x1 popup that closes itself.
 - `defaults/mods/park-pane/` (same popup pattern): parks the focused terminal pane with an Undo toast, or closes a mod or browser pane. `defaults/mods/parked/` lists parked terminals and keeps one as a tab.
 - No keys are bound: `keys.macos.json` is upstream's file, and Cmd+W → `park-pane` changes what Cmd+W means. `defaults/AGENTS.md` names the bindings.
-- Seams: `defaults/mods/pane/main.js` (the shipped header) gets a move button on hover for terminal panes, its `openOverlay` import, and a `move()` method, three `FORK(move)` markers; `defaults/mods/pane/move.svg` is fork-only. `defaults/AGENTS.md` carries one `FORK(move)` block.
+- Seams: `defaults/mods/pane/main.js` (the shipped header) gets a move button on hover for terminal panes, its `openOverlay` import, and a `move()` method, four `FORK(move)` markers (with the header comment); `defaults/mods/pane/move.svg` is fork-only. `defaults/AGENTS.md` carries one `FORK(move)` block.

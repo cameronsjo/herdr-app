@@ -1,7 +1,8 @@
 // FORK(move): put the focused pane away while its terminal keeps running (no default key; the guide suggests Cmd+W).
 // Cmd+W: put the focused pane away without ending what runs in it. A terminal
 // pane is parked (terminal.park: the pane goes, the process keeps running in
-// herdr-core); the toast's Undo, or the parked mod (Cmd+Shift+T), keeps it again.
+// herdr-core); the toast's Undo, or the parked mod (Cmd+Shift+T), keeps it again as a
+// tab in the space shown then (terminal.keep places it in the active space).
 // A mod or browser pane has no process to save, so it is closed (pane.close).
 //
 // Why: Cmd+W was tab.close, which ends every terminal in the tab. herdr-core keeps
@@ -28,7 +29,7 @@ function act() {
   run("terminal.park", { terminal: t });
   notify({
     title: "Parked",
-    body: `${label} (${t}) is still running. The parked mod lists parked terminals.`,
+    body: `${label} (${t}) is still running. Undo brings it back as a tab in the space you're in; the parked mod lists parked terminals.`,
     level: "info",
     timeout: 8000,
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },
