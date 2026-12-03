@@ -1242,10 +1242,17 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.
-- The agents list reads two labels: `hc label <terminal> task="fix the login test"` puts a
+- The agents list reads three labels (`cache_until`, the third, is below): `hc label <terminal> task="fix the login test"` puts a
   one-line task under the agent's row (`task=` clears it), and `project=<name>` groups agents
   under that name in its "Grouped by project" sort. Its "Needs you" sort lists only agents
   that need the person. A terminal's name (`hc run --name`) is its row's detail.
+  With one space listed, rows omit its name. In the priority sorts, agents sharing a tab
+  show as a pair: one group in the most urgent member's section, under the tab's name
+  (else the Claude member's title), each named by its harness; pinned agents stay alone.
+  A done or idle row shows its prompt cache's time left (`⏱ 42m`, yellow under 10 minutes,
+  then a dim `❄`): exact when the harness's status line sets the terminal's `cache_until`
+  label (Unix seconds), else estimated from the last status change by shared
+  `agents.cacheTtlMin` (minutes; a number for Claude, default 60, or `{"antigravity": 30}`).
 - `outside-agents` lists agents that run outside Herdr's terminals (cmux, a plain terminal,
   CI) under "Elsewhere" in the agents list: each keeps one `<id>.json` file in
   `~/.config/herdr-app/outside-agents/` (`$HERDR_APP_HOME/outside-agents/` when set), `{"name": "…", "status": "working", "title": "…",

@@ -10,11 +10,24 @@
 // - "Grouped by project" (sort menu): agents under one header per `project`
 //   label (`hc label <terminal> project=herdr`), else per space.
 //
+// - One space: when every listed agent is in the same space, a row leaves the
+//   space's name out (it says nothing) and shows its detail instead.
+// - Pairs: in the priority sorts, agents sharing a tab (a Claude session and the
+//   peer it is working with) sort as one group, in their most urgent member's
+//   section, under a dim header naming the tab (or the Claude member's title);
+//   each member reads its harness. A pinned agent stays alone under Pinned.
+// - Cache: a finished row's time column is the time left on its prompt cache:
+//   exact from the `cache_until` label a status line publishes, else estimated
+//   (`agents.cacheTtlMin`, Claude's default 60); a snowflake once it ran out.
+//
+// The sheet layout's sidebar (`sheet-side/agents.js`) is a second agents list;
+// it reaches the same one-space, pair and cache code from its own marked lines.
+//
 // Location needs nothing here: upstream already names a row's space wherever no
 // space header is above it.
 
 import { div } from "gpui-kit";
-import { run } from "herdr";
+import { run, shared } from "herdr";
 
 export const FORK_SORTS = [
   { id: "needs", label: "Needs you", icon: "search" },
@@ -155,6 +168,168 @@ export function withTask(row, a, all, t, collapsed) {
 // else the terminal's own name; else upstream's detail.
 export function detailOf(all, address, personNamedTab, upstream) {
   return (personNamedTab ? upstream : null) ?? nameOf(all, address) ?? upstream;
+}
+
+// True when every agent in `list` is in one space: a row naming it says nothing.
+const soles = new WeakMap();
+export function soleSpace(list) {
+  if (!soles.has(list)) soles.set(list, list.length > 0 && list.every((a) => a.space === list[0].space));
+  return soles.get(list);
+}
+
+// The priority sorts' pairs: agents that share a tab with another listed agent
+// (a Claude session and the peer it is working with). `on`: the sort is a
+// priority one; else nothing pairs. A pinned agent never pairs (it stays alone
+// under Pinned); its partner still shows under the pair's header. Each pair
+// sorts as one group: the most urgent member's rank (`rankOf`), then the newest
+// member's `since`, then the newest member's `seq`, so a pair stays contiguous
+// and lands whole in one section. A lone agent's values are its own, which
+// keeps upstream's order for everything that is not a pair.
+export function pairs(list, on, rankOf, since) {
+  const byTab = new Map();
+  for (const a of on ? list : []) {
+    if (!byTab.has(a.tab)) byTab.set(a.tab, []);
+    byTab.get(a.tab).push(a);
+  }
+  const group = new Map();
+  for (const a of list) {
+    const tabmates = byTab.get(a.tab);
+    const mates = tabmates && tabmates.length > 1 && !a.pinned ? tabmates.filter((b) => !b.pinned) : null;
+    const m = mates ?? [a];
+    group.set(a.address, {
+      mates,
+      tabmates: tabmates ?? [a],
+      rank: Math.max(...m.map((b) => rankOf(b) ?? 0)),
+      since: Math.max(...m.map(since)),
+      seq: Math.max(...m.map((b) => b.seq ?? 0)),
+    });
+  }
+  const of = (a) => group.get(a.address);
+  const sec = {
+    paired: (a) => Boolean(of(a)?.mates),
+    rank: (a) => of(a)?.rank ?? rankOf(a),
+    since: (a) => of(a)?.since ?? since(a),
+    seq: (a) => of(a)?.seq ?? a.seq ?? 0,
+    tabmates: (a) => of(a)?.tabmates ?? [a],
+  };
+  // Upstream's priority order (rank, then newest stamp, then newest seq), keyed
+  // on each agent's group first so a pair stays together.
+  sec.compare = (x, y) => sec.rank(y) - sec.rank(x) || sec.since(y) - sec.since(x) || sec.seq(y) - sec.seq(x)
+    || since(y) - since(x) || (y.seq ?? 0) - (x.seq ?? 0);
+  return sec;
+}
+
+const isClaude = (a) => a.program?.key === "claude";
+
+// sheet-side keys its sections by status name: a pair's section is its most
+// urgent member's (ranks as both lists count them: blocked 4 … idle 1), a lone
+// agent's its own `state`.
+const STATUS_OF_RANK = { 4: "blocked", 3: "done", 2: "working", 1: "idle" };
+export function sectionOf(sec, a, state) {
+  return (sec.paired(a) && STATUS_OF_RANK[sec.rank(a)]) || state || "idle";
+}
+
+// A pair member's name: its harness (Claude Code, Antigravity) when no tabmate
+// runs the same one, else null for upstream's name (its own title), so two
+// Claude sessions in one tab stay tellable apart. The header says the goal.
+export function pairName(a, sec) {
+  if (!sec.paired(a) || !a.program?.name) return null;
+  const same = sec.tabmates(a).filter((b) => b.program?.key === a.program.key).length;
+  return same > 1 ? null : a.program.name;
+}
+
+// What a pair's header says: the tab's name when someone named it, else the
+// Claude member's title (`label(a)`, upstream's cleaned title), after the space
+// when the list spans spaces.
+function pairTitle(a, sec, tabs, label, sole) {
+  const tab = tabs.get(a.tab);
+  const mates = sec.tabmates(a);
+  const goal = tab?.named && tab.name ? tab.name : label(mates.find(isClaude) ?? mates[0]);
+  return text(sole ? goal : `${a.space_name || ""} · ${goal}`) ?? "";
+}
+
+// A section's rows: `withKids(a, i)` for each member, with each pair's members
+// behind a dim header and a rail. The header is a row, not a group: it neither
+// folds nor counts. `list`: the whole list, for whether it spans spaces.
+export function pairRows(members, withKids, t, sec, tabs, label, list) {
+  const out = [];
+  const sole = soleSpace(list);
+  for (let i = 0; i < members.length; i++) {
+    const a = members[i];
+    if (!sec.paired(a)) {
+      out.push(...withKids(a, i));
+      continue;
+    }
+    const rows = [];
+    let j = i;
+    for (; j < members.length && members[j].tab === a.tab && sec.paired(members[j]); j++) rows.push(...withKids(members[j], j));
+    i = j - 1;
+    out.push(div()
+      .id(`pair-${a.tab}`)
+      .flex()
+      .flex_col()
+      .flex_none()
+      .child(div().id(`pair-head-${a.tab}`).flex().items_center().px(8).pt(4).h(22).flex_none().text_size(11).text_color(t.dim)
+        .child(div().truncate().child(pairTitle(a, sec, tabs, label, sole))))
+      .child(div().flex().flex_col().flex_none().ml(12).border_l(1.5).border_color(t.input ?? t.border).children(rows)));
+  }
+  return out;
+}
+
+// Minutes left on a prompt cache that started `when` (ms), at `now`, with a
+// `ttlMin`-minute lifetime; 0 once it has run out.
+export function cacheLeft(when, now, ttlMin) {
+  return Math.max(0, Math.ceil((when + ttlMin * 60000 - now) / 60000));
+}
+
+// Lifetimes (minutes) for the estimate, by program key, when a status line
+// publishes no expiry. `agents.cacheTtlMin` is a number (Claude's, as before) or
+// an object by key (`{"claude": 60, "antigravity": 30}`). Claude Code's default
+// is 60 (its one-hour cache; the API's own default is 5); other harnesses have
+// none until set, so their rows keep the plain age.
+function ttlFor(key) {
+  const set = shared("agents.cacheTtlMin");
+  const raw = set !== null && typeof set === "object" ? set[key] : key === "claude" ? set : undefined;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n;
+  return key === "claude" ? 60 : null;
+}
+
+// The `cache_until` label (Unix seconds) a harness's status line publishes,
+// as ms, or null. A past time, or 0, is a cold cache, however long ago: the
+// status line says cold explicitly so the row never falls back to a guess.
+// Any process can set a label, so only a whole number counts, and a future
+// time at most a day ahead.
+export function cacheUntil(terminal, now) {
+  const v = label(terminal, "cache_until", 16);
+  if (v === null || !/^\d{1,11}$/.test(v)) return null;
+  const ms = Number(v) * 1000;
+  return ms - now <= 86400000 ? ms : null;
+}
+
+// The row's time column. A finished row (done or idle) shows the time left on
+// its prompt cache instead of its age: `⏱ 42m`, green while warm, yellow (ansi3)
+// under 10 minutes, a dim `❄` once it ran out; a tooltip says which and where
+// the number came from. The exact source is the `cache_until` label the
+// harness's status line publishes (Claude Code hands its status line the
+// expiry). Without one, a harness with a lifetime (`ttlFor`) gets an estimate
+// from the row's last status change (`when`): the list redraws when an agent's
+// status changes, so that is the turn's end while the app is open, but a turn
+// that ended while it was closed reads warmer than it is. `all`: terminals().
+export function timeColumn(a, when, now, t, duration, size = 11, all = []) {
+  const cell = div().flex_none().text_size(size);
+  const age = () => cell.text_color(t.dim).child(duration(now - when));
+  if (a.status !== "done" && a.status !== "idle") return age();
+  const until = cacheUntil(byAddress(all).get(a.address), now);
+  const ttl = until === null ? ttlFor(a.program?.key) : null;
+  if (until === null && ttl === null) return age();
+  const left = until !== null ? Math.max(0, Math.ceil((until - now) / 60000)) : cacheLeft(when, now, ttl);
+  const source = until !== null ? "from its status line" : `estimated: ${ttl} min from its last status change`;
+  // Green while warm (cheap to resume), yellow when it is about to go, dim once cold.
+  const tip = div().id(`cache-${a.address}`).flex_none().text_size(size);
+  if (!left) return tip.text_color(t.dim).tooltip(`Prompt cache expired (${source})`).child("\u2744");
+  return tip.text_color(left < 10 ? (t.ansi3 ?? t.blocked ?? t.dim) : (t.done ?? t.dim))
+    .tooltip(`Prompt cache warm: ${left} min left (${source})`).child(`\u23f1 ${left}m`);
 }
 
 // FORK(outside-agents): the agents outside Herdr's terminals this sort shows

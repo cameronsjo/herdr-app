@@ -1,6 +1,9 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+// FORK(agents): one-space rows, pairs and the cache timer. A mod can import only from
+// its own folder, so agents-fork.js is a byte-for-byte copy of agents/fork.js (a test checks).
+import * as fork from "./agents-fork.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -166,8 +169,8 @@ export class AgentList {
     const duration = age(now - this.changed[a.address].at);
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const pic = appIcon(a.program, 15, t);
-    const full = byPriority || a.pinned;
-    const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
+    const full = (byPriority || a.pinned) && !fork.soleSpace(this.ordered) && !this.sec.paired(a); // FORK(agents): one space, or a pair's header, goes without saying
+    const title = fork.pairName(a, this.sec) ?? (full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label)); // FORK(agents): a pair's member reads its harness
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
       .when(a.focused, el => el.bg(t.selected))
@@ -201,7 +204,7 @@ export class AgentList {
             this.togglePin(a, cx);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
+      .when(this.hovered !== a.address, el => el.child(fork.timeColumn(a, this.changed[a.address].at, now, t, age, 11.5, this.all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
       .child(mark(t, a.status, byPriority && !a.pinned));
   }
 
@@ -252,13 +255,14 @@ export class AgentList {
     this.track(list, now);
     const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
     const byPriority = !groupedBySpace();
-    if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
-      || this.changed[b.agent.address].at - this.changed[a.agent.address].at
-      || b.agent.seq - a.agent.seq);
+    const states = new Map(top.map(({ agent, state }) => [agent.address, state]));
+    this.sec = fork.pairs(top.map(({ agent }) => agent), byPriority, a => urgency(states.get(a.address)), a => this.changed[a.address].at); // FORK(agents): agents sharing a tab sort and show as one pair
+    if (byPriority) top.sort((a, b) => this.sec.compare(a.agent, b.agent)); // FORK(agents): upstream's urgency/age/seq order, a pair sorting as one
     const pinned = top.filter(item => item.agent.pinned);
     const rest = top.filter(item => !item.agent.pinned);
 
     const ordered = [...pinned, ...rest];
+    this.ordered = ordered.map(({ agent }) => agent); this.all = all; // FORK(agents): rows ask whether it spans spaces, and read cache labels
     setAgentOrder(ordered.map(({ agent }) => agent.address));
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
     if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
@@ -268,11 +272,12 @@ export class AgentList {
       .child(mark(t, a.status, true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab])); // FORK(agents): pair headers read tab names; one host read per render
     const shown = focused()?.agent;
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     for (const item of rest) {
       const { agent, state } = item;
-      const section = state ?? "idle";
+      const section = fork.sectionOf(this.sec, agent, state); // FORK(agents): a pair's section is its most urgent member's
       const id = byPriority ? `status-${section}` : `space-${agent.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
       else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
@@ -297,14 +302,14 @@ export class AgentList {
         .when(!open && !byPriority && top && top !== "idle", el => el.child(mark(t, top, true)))
         .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
       const choices = helperChoices();
-      return [header, ...(open ? members.flatMap(({ agent: a }) => {
+      return [header, ...(open ? fork.pairRows(members.map(({ agent }) => agent), a => { // FORK(agents): each pair under its header
         const kids = helpers.get(a.address);
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
         return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
-      }) : [])];
+      }, t, this.sec, tabs, a => titles.get(a.address).label, this.ordered) : [])]; // FORK(agents)
     });
   }
 }
