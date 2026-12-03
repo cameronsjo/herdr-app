@@ -11,7 +11,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, home, layout, nextCommand, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, home, layout, nextCommand, panes, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -52,9 +52,16 @@ function copyRole(props) {
   return "block";
 }
 
-// needs-you.open: the queue as a pane beside the focused one, as a view copy. Each call adds one.
+// needs-you.open: the agents list's own needs-you view (agents/fork.js needsPane) as a pane beside
+// the focused one, named PANE_NAME; a second open focuses it.
+const PANE_NAME = "Needs you";
 function paneSplitArgs() {
-  return { direction: "right", mod: "needs-you", props: { view: "pane" } };
+  return { direction: "right", mod: "agents", props: { view: "needs-you" } };
+}
+
+// The needs-you pane in the visible tab, if one is open.
+function openNeedsPane(all, tab) {
+  return all.find((p) => p.mod === "agents" && p.name === PANE_NAME && p.tab === tab) ?? null;
 }
 
 // What a needs-you.<command> asks of the background copy ("open:<x>" is open), or null.
@@ -210,10 +217,10 @@ export default class NeedsYou extends View {
     if (checking()) return;
 
     if (this.role === "background") {
-      cx.spawn(async () => {
+      cx.spawn(async (cx) => {
         for (;;) {
           const action = commandAction(await nextCommand());
-          if (action === "open") this.openPane();
+          if (action === "open") this.openPane(cx);
           else if (action === "refresh") await this.reload();
         }
       });
@@ -275,8 +282,20 @@ export default class NeedsYou extends View {
     setBadge(badgeTextForCount(items.length));
   }
 
-  openPane() {
+  // Focuses the visible tab's needs-you pane, else splits one and names it once it lands.
+  openPane(cx) {
+    const all = panes();
+    const open = openNeedsPane(all, focused()?.tab);
+    if (open) return run("pane.focus", { pane: open.pane });
+    const before = new Set(all.map((p) => p.pane));
     run("pane.split", paneSplitArgs());
+    let tries = 0;
+    const name = () => {
+      const made = panes().find((p) => p.mod === "agents" && !before.has(p.pane));
+      if (made) return run("pane.rename", { pane: made.pane, name: PANE_NAME });
+      if (++tries < 10) cx.timer.after(100, name);
+    };
+    cx.timer.after(0, name);
   }
 
   async openSessionPane(sessionId) {

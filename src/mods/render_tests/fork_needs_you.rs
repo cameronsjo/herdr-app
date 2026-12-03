@@ -8,6 +8,11 @@ use super::*;
 /// Loads the shipped needs-you mod with `props`, the sidebar `sidebar` px wide and
 /// agent t1 blocked, lets its first read finish, and returns the tree and its calls.
 fn needs_you(cx: &mut TestAppContext, props: Value, sidebar: u32, setup: &str) -> (String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>) {
+    draw(cx, "mods/needs-you", props, sidebar, setup)
+}
+
+/// The same for any shipped mod `entry`.
+fn draw(cx: &mut TestAppContext, entry: &str, props: Value, sidebar: u32, setup: &str) -> (String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>) {
     let staged = Staged::new();
     let calls = Rc::new(RefCell::new(Calls::default()));
     let mut values = fixture(true, props, updates("current", "current"));
@@ -15,8 +20,19 @@ fn needs_you(cx: &mut TestAppContext, props: Value, sidebar: u32, setup: &str) -
     for item in values.get_mut("agents").unwrap().as_array_mut().unwrap().iter_mut().filter(|i| i["address"] == "t1") {
         item["status"] = json!("blocked");
     }
-    let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
-    let root = staged.wrapper("mods/needs-you", setup);
+    // As describe_with_values: the agents mod keeps its state in localStorage.
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join("store.json"))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    // As Staged::wrapper, with setShared in scope for the setup.
+    std::fs::write(
+        staged.0.join("main.js"),
+        format!("import Real from './{entry}/main.js'; import {{ setShared }} from 'herdr'; export default class Scenario extends Real {{ init(props, cx) {{ super.init(props, cx); {setup} }} }}"),
+    )
+    .unwrap();
+    let root = staged.0.clone();
     let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
     let window = cx.add_window(|_, _| Empty);
     let mut session = window.update(cx, |_, window, cx| DescriptionSession::load(runtime, root, policy, window, cx).unwrap()).unwrap();
@@ -61,7 +77,28 @@ fn only_the_background_copy_badges_and_publishes(cx: &mut TestAppContext) {
 fn needs_you_open_splits_a_pane_copy_beside_the_focused_pane(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     // The command mock checks pane.split's arguments against the command table.
-    let (_, effects, _) = needs_you(cx, json!({ "background": true }), 268, "this.openPane();");
-    let split = json!({ "direction": "right", "mod": "needs-you", "props": { "view": "pane" } });
+    let (_, effects, _) = needs_you(cx, json!({ "background": true }), 268, "this.openPane(cx);");
+    let split = json!({ "direction": "right", "mod": "agents", "props": { "view": "needs-you" } });
     assert!(effects.contains(&("run".into(), vec![json!("pane.split"), split])), "{effects:?}");
+}
+
+/// The agents list's needs-you view (CAM-2029): the same rows and section headers as the
+/// sidebar's agents list, the relay's approvals above them as native cards, no rail, no
+/// sidebar header or sort button, and no change to the app's agent order.
+#[gpui::test]
+fn the_agents_list_is_the_needs_you_pane(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let state = "setShared('astrolabe.state', { needsYou: [{ id: 'apr_1', kind: 'tool', title: 'Write' }], pendingCount: 2 });";
+    let (pane, effects, _) = draw(cx, "mods/agents", json!({ "view": "needs-you" }), 44, state);
+    for want in ["\"Approvals\"", "ny-apr_1", "AstrolabeApproval", "\"Needs you\"", "ag-t1"] {
+        assert!(pane.contains(want), "missing {want}: {pane}");
+    }
+    assert!(!pane.contains("ag-t2"), "only agents that need you: {pane}");
+    assert!(!pane.contains("ag-sort") && !pane.contains("\"Agents\""), "no sidebar header in a pane: {pane}");
+    assert!(pane.find("ny-apr_1") < pane.find("ag-t1"), "approvals come first: {pane}");
+    assert!(!effects.iter().any(|(name, _)| name == "setAgentOrder"), "the pane leaves the agent order alone: {effects:?}");
+    // The sidebar's own copy is unchanged: its header, its rail, and no approvals.
+    let (side, effects, _) = draw(cx, "mods/agents", json!({}), 268, state);
+    assert!(side.contains("ag-sort") && !side.contains("ny-apr_1"), "{side}");
+    assert!(effects.iter().any(|(name, _)| name == "setAgentOrder"), "{effects:?}");
 }

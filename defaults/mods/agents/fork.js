@@ -27,12 +27,33 @@
 // space header is above it.
 
 import { div } from "gpui-kit";
-import { run, shared } from "herdr";
+import { props, run, shared } from "herdr";
+import { approvalCard } from "herdr-native";
 
 export const FORK_SORTS = [
   { id: "needs", label: "Needs you", icon: "search" },
   { id: "project", label: "Grouped by project", icon: "folder" },
 ];
+
+// FORK(astrolabe): this list as Astrolabe's needs-you pane (CAM-2029). `needs-you.open` splits
+// a copy with props {view: "needs-you"}: it shows only the "Needs you" sort, never turns into the
+// rail, leaves the sidebar's header, sort button, agent order and pin migration to the sidebar's
+// copy, and draws the relay's approvals above the agents as native `approvalCard(id)`s (Review and
+// Deny; Approve exists only in the review window the app draws). The background needs-you copy
+// publishes them in shared "astrolabe.state".
+export const needsPane = () => props()?.view === "needs-you";
+
+// The pane's Approvals group (header(g) draws it like any section), or null when none wait.
+export function approvalGroup() {
+  const items = shared("astrolabe.state")?.needsYou;
+  const members = (Array.isArray(items) ? items : [])
+    .filter((i) => i && typeof i.id === "string")
+    .map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" }));
+  return members.length ? { id: "sec-approvals", label: "Approvals", status: "blocked", members } : null;
+}
+
+// One approval's row: the app's own card, named by id and nothing else.
+export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2).child(approvalCard(m.id));
 
 // The sort menu's height for upstream's sorts plus these (31 per entry).
 export const menuHeight = (upstream) => upstream + 31 * FORK_SORTS.length;

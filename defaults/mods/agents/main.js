@@ -65,7 +65,7 @@ const SORTS = [
   { id: "grouped", label: "Grouped by space", icon: "layers" },
   ...fork.FORK_SORTS, // FORK(agents)
 ];
-const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
+const sortOf = () => SORTS.find((s) => s.id === (fork.needsPane() ? "needs" : shared("agents.sort"))) ?? SORTS[0]; // FORK(astrolabe): the needs-you pane shows only its sort
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -226,12 +226,12 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
-    const collapsed = narrow();
+    const collapsed = !fork.needsPane() && narrow(); // FORK(astrolabe): a pane is never the rail
     const sort = sortOf();
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
-    this.migratePins(all);
+    if (!fork.needsPane()) this.migratePins(all); // FORK(astrolabe): the sidebar's copy migrates pins
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
@@ -252,7 +252,7 @@ export default class Agents extends View {
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
+    if (!fork.needsPane()) setAgentOrder(list.map((a) => a.address)); // FORK(astrolabe): the needs-you pane's order isn't the app's
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -426,15 +426,16 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : fork.pairRows(g.members, withKids, t, sec, tabs, label, list))]); // FORK(agents): each pair under its header
     rows.push(...fork.outside(t, sort.id, collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }, byPriority))); // FORK(outside-agents)
+    const approvals = fork.needsPane() ? fork.approvalGroup() : null; // FORK(astrolabe): relay approvals above the agents
+    if (approvals) rows.unshift(header(approvals), ...(this.folded.has(approvals.id) ? [] : approvals.members.map(fork.approvalRow))); // FORK(astrolabe)
 
     return v_flex()
       .size_full()
       .min_h(0)
       .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
+      .when(!fork.needsPane(), (el) => el.border_t(1).border_color(t.border)) // FORK(astrolabe): a pane has its own header
       .text_size(13)
-      .when(!collapsed, (el) =>
+      .when(!collapsed && !fork.needsPane(), (el) => // FORK(astrolabe): the pane's header says Needs you
         el.child(
           h_flex()
             .px(16)
@@ -457,7 +458,7 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(list.length === 0 && !collapsed, (el) =>
+      .when(list.length === 0 && !collapsed && !approvals, (el) => // FORK(astrolabe): approvals are something
         // FORK(agents): needs you says so when agents run but none needs you.
         ((m) => (m === "" ? el : el.child(div().px(12).text_size(12).text_color(t.dim).child(m ?? "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not."))))(fork.empty(sort.id, this.listed.size > 0, shared("fork.outside-agents"))),
       )
