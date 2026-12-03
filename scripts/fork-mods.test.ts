@@ -285,8 +285,48 @@ test("browser-prototype's placeholder never shows a saved address's query or sig
 async function loadFork(intl: unknown = Intl) {
   const source = (await readFile(new URL("../defaults/mods/agents/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
-  return new Function("div", "Intl", `${source}; return { order, groups, nameOf, taskOf, detailOf, empty, FORK_SORTS, menuHeight };`)(() => ({}), intl);
+  return new Function("div", "Intl", `${source}; return { order, groups, nameOf, taskOf, detailOf, empty, FORK_SORTS, menuHeight, soleSpace, pairs, pairName, cacheLeft };`)(() => ({}), intl);
 }
+
+test("agents: a pair sorts as one group in its most urgent member's section", async () => {
+  const { pairs, pairName, order } = await loadFork();
+  const list = [
+    { address: "c1", tab: "p", seq: 1, program: { key: "claude", name: "Claude Code" } },
+    { address: "g1", tab: "p", seq: 2, program: { key: "antigravity", name: "Antigravity" } },
+    { address: "c2", tab: "s", seq: 3 },
+  ];
+  const rank = { c1: 2, g1: 1, c2: 1 } as Record<string, number>;
+  const since = { c1: 10, g1: 50, c2: 30 } as Record<string, number>;
+  const sec = pairs(list, true, (a: any) => rank[a.address], (a: any) => since[a.address]);
+  expect([sec.rank(list[1]), sec.since(list[0]), sec.seq(list[0])]).toEqual([2, 50, 2]);
+  expect([sec.paired(list[0]), sec.paired(list[2])]).toEqual([true, false]);
+  expect([pairName(list[1], sec), pairName(list[2], sec)]).toEqual(["Antigravity", null]);
+  // The order: c1 (rank 2) pulls g1 ahead of c2; within the pair, newest stamp first.
+  expect([...list].reverse().sort(sec.compare).map((a: any) => a.address)).toEqual(["g1", "c1", "c2"]);
+  // Two sessions of one harness in a tab keep their own names.
+  const twin = [list[0], { ...list[0], address: "c3", seq: 4 }, list[1]];
+  const t = pairs(twin, true, () => 1, () => 0);
+  expect([pairName(twin[0], t), pairName(twin[1], t), pairName(twin[2], t)]).toEqual([null, null, "Antigravity"]);
+  // Needs you keeps a blocked agent's partner.
+  const blocked = pairs(list, true, (a: any) => (a.address === "g1" ? 4 : 1), () => 0);
+  expect(order("needs", list, [], blocked.rank).map((a: any) => a.address)).toEqual(["c1", "g1"]);
+  // Not a priority sort: nothing pairs.
+  expect(pairs(list, false, (a: any) => rank[a.address], () => 0).paired(list[0])).toBe(false);
+  // A pinned agent stays alone; its partner still shows as the pair.
+  const pinned = [{ ...list[0], pinned: true }, list[1]];
+  const p = pairs(pinned, true, () => 1, () => 0);
+  expect([p.paired(pinned[0]), p.paired(pinned[1])]).toEqual([false, true]);
+});
+
+test("agents: one space, and the cache's minutes left", async () => {
+  const { soleSpace, cacheLeft } = await loadFork();
+  expect(soleSpace([{ space: "s1" }, { space: "s1" }])).toBe(true);
+  expect(soleSpace([{ space: "s1" }, { space: "s2" }])).toBe(false);
+  expect(soleSpace([])).toBe(false);
+  expect(cacheLeft(0, 18 * 60000, 60)).toBe(42);
+  expect(cacheLeft(0, 60 * 60000, 60)).toBe(0);
+  expect(cacheLeft(0, 30_000, 5)).toBe(5);
+});
 
 const agent = (address: string, space: string, extra = {}) => ({ address, space, space_name: space.toUpperCase(), ...extra });
 

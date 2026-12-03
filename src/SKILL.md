@@ -293,7 +293,8 @@ Never stop a server or session you didn't start.
   The values show in the terminal's argv (`hc ls`), so don't pass secrets this way.
 - Say what you're on in the agents list: `hc label $HC_TERMINAL_ID task="fix the login test"`
   puts that line under your row; `task=` clears it. `project=<name>` groups you with other
-  agents on that project.
+  agents on that project. Agents sharing a tab show as one pair under the tab's name, so
+  name the tab after the shared goal (`tab.rename`).
 - An agent running outside Herdr (cmux, a plain terminal) can still show in its agents
   list: write `~/.config/herdr-app/outside-agents/<id>.json` as
   `{"name":"cmux claude","status":"working","title":"fixing login","ttl":60}` and rewrite
