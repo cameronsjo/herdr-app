@@ -13,7 +13,7 @@ const AGENT_HEADER: f32 = 26.0;
 /// The height of a chromeless trusted loopback pane's slim native header strip
 /// (`AppWindow::fork_chromeless_header`): tall enough to house the 18px
 /// `pane_grip` strictly above the native webview (`(24 - 18) / 2 = 3px` top
-/// margin, `21px < 24px`) so hovering never covers/hides the WKWebView, and
+/// margin, `21px < 24px`) so the hover grip never sits over the page, and
 /// giving right-click access to Herdr's native pane context menu.
 const CHROMELESS_HEADER: f32 = 24.0;
 
@@ -51,6 +51,9 @@ pub(super) struct ForkBrowser {
     /// over a page's area until the next start moves it aside
     /// (cameronsjo/herdr-app#43). Read at start and when its files change.
     prototype_edited: bool,
+    /// Whether the Astrolabe review modal was open in this window at the
+    /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
+    modal_open: bool,
 }
 
 impl ForkBrowser {
@@ -68,6 +71,7 @@ impl ForkBrowser {
             #[cfg(all(target_os = "macos", feature = "browser-pane"))]
             taken_checked: None,
             prototype_edited: prototype_edited(),
+            modal_open: false,
         }
     }
 }
@@ -80,9 +84,9 @@ fn prototype_edited() -> bool {
 }
 
 /// Whether a pane frame's header is drawn over the pane (`reveal: "hover"`)
-/// rather than beside it. Never over a browser pane: GPUI can't draw over
-/// the page's native view, so it would show only where Herdr draws (an
-/// agent browser's header, which it would hide on hover).
+/// rather than beside it. Never over a browser pane: the page's native view
+/// takes the mouse moves over it, so the pane behind it never hears the
+/// hover that would show the header.
 pub(super) fn header_over(hover: bool, content: Option<&Content>) -> bool {
     hover && !content.is_some_and(block::is_browser)
 }
@@ -141,14 +145,15 @@ pub(super) fn needs_model_pane(name: &str, args: &Value) -> bool {
 /// A press that moves GPUI focus onto a control (a layout mod's input, a
 /// floating terminal) gives that control the keyboard, AppKit's included,
 /// even while the focused pane is a browser page. Capture runs before the
-/// control focuses itself; the check waits until after.
+/// control focuses itself; the check waits until after. A page's own native
+/// view taking the focus (the press gave its pane the keyboard) is no control.
 pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<AppWindow>) {
     let before = window.focused(cx);
     cx.defer_in(window, move |this, window, cx| {
         let after = window.focused(cx);
-        if let Some(f) = after.filter(|f| Some(f) != before.as_ref() && *f != this.focus) {
+        if let Some(f) = after.filter(|f| Some(f) != before.as_ref() && *f != this.focus && !this.fork.browsers.is_page_focus(f, cx)) {
             this.fork.control_focus = Some(f);
-            this.sync_browser_keys(window);
+            this.sync_browser_keys(window, cx);
         }
     });
 }
@@ -298,34 +303,59 @@ impl AppWindow {
         // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         self.fork.browsers.reconcile(&self.model, shown, window, cx);
-        self.sync_browser_keys(window);
+        self.sync_browser_keys(window, cx);
     }
 
-    /// Who has the keyboard (`browser::keyboard_page`): a dialog or popup, or
+    /// The Astrolabe review modal's layer (`astrolabe_modal::layer`), and a
+    /// keyboard sync after any render where it opened or closed in this
+    /// window. Opening and closing happen outside the window (a card's
+    /// button, Escape, Deny, the item going away), so without this a page
+    /// would keep the keys under a modal that just opened, or the focused
+    /// page wouldn't get them back until the next press.
+    pub(super) fn fork_astrolabe_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let layer = crate::fork::astrolabe_modal::layer(window);
+        let open = crate::fork::astrolabe_modal::open_in(window.window_handle().window_id());
+        if open != self.fork.modal_open {
+            self.fork.modal_open = open;
+            cx.defer_in(window, |this, window, cx| this.sync_browser_keys(window, cx));
+        }
+        layer
+    }
+
+    /// Who has the keyboard (`browser::keyboard_page`): a dialog, popup or the
+    /// Astrolabe review modal, or
     /// a control the person pressed while it keeps GPUI focus, else a layout
     /// block's page the person clicked, else the focused pane's page while its
     /// tab shows and no layout terminal block has focus, else GPUI. Runs after
     /// every request, press, focus loss, overlay change and page event, so a
     /// change that skips `sync` (a restore, a popup) still moves the keyboard.
-    pub(super) fn sync_browser_keys(&mut self, window: &mut Window) {
-        let dialog = self.overlays.iter().any(|o| o.kind.modal_keys());
+    /// A page that has GPUI's focus and shouldn't gives it back to what
+    /// `restore_focus` picks (never a page, so this ends there).
+    pub(super) fn sync_browser_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Astrolabe review modal is no overlay, but it holds the keyboard the same way.
+        let dialog = crate::fork::astrolabe_modal::holds_keys(self.overlays.iter().any(|o| o.kind.modal_keys()), window.window_handle().window_id());
         let control = self.fork.control_focus.as_ref().is_some_and(|f| f.is_focused(window));
         if !control {
             self.fork.control_focus = None;
         }
+        // An overlay that holds GPUI's focus (a Window overlay's mod focused its
+        // own input on open, with no press for `capture_press` to see) is a
+        // Herdr control too: the page under it doesn't take the keys.
+        let control = control || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx));
         if let Some(b) = &self.fork.layout_page
             && !self.shown_chrome().visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
         {
             self.fork.layout_page = None;
         }
         let pane_page = self.pane_page();
-        let covered = self.fork.browsers.covered();
         // A mod block holding the keyboard (`pane.go` onto a focusable mod,
         // upstream's `focus_block`) is a Herdr control too: the focused pane
         // stays the browser's, but typing goes to the mod.
         let control = control || self.focused_block.as_ref().is_some_and(|b| self.mod_block_shown(b));
-        let page = crate::browser::keyboard_page(dialog, control, self.fork.layout_page.as_deref(), pane_page.as_deref(), &covered).map(str::to_owned);
-        self.fork.browsers.keys(page.as_deref(), window);
+        let page = crate::browser::keyboard_page(dialog, control, self.fork.layout_page.as_deref(), pane_page.as_deref()).map(str::to_owned);
+        if self.fork.browsers.keys(page.as_deref(), window, cx) {
+            self.restore_focus(window, cx);
+        }
     }
 
     /// The focused pane's page, while its tab shows and no layout terminal
@@ -356,12 +386,7 @@ impl AppWindow {
             // A click on Herdr: a layout block's page lets go (a pane's page
             // keeps it until the click moves the focused pane).
             self.fork.layout_page = None;
-            return self.sync_browser_keys(window);
-        }
-        if u.covers {
-            // A page hid under an overlay (Herdr types meanwhile) or came back
-            // (it gets the keyboard again only if it still should have it).
-            return self.sync_browser_keys(window);
+            return self.sync_browser_keys(window, cx);
         }
         let pane = self.browser_pane(&u.browser);
         if let Some(url) = &u.url {
@@ -394,7 +419,7 @@ impl AppWindow {
                 return self.sync(window, cx);
             }
         }
-        self.sync_browser_keys(window);
+        self.sync_browser_keys(window, cx);
         self.publish(cx);
         cx.notify();
     }
@@ -760,7 +785,7 @@ impl AppWindow {
 
     /// The top header row height for `pane_grip`: chromeless panes use the
     /// slim native strip height (`CHROMELESS_HEADER`) so the 18px hover grip
-    /// sits strictly above the webview and never covers/hides it.
+    /// sits strictly above the webview, never over the page.
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
         if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
     }
@@ -873,8 +898,8 @@ impl AppWindow {
     ///
     /// The body is the `browser-prototype` mod's copy for this block, which
     /// draws the placeholder and says where the page goes (`nativeView`),
-    /// with a canvas after it that places the page every frame
-    /// (`browser::element`). The window draws the body itself when the page
+    /// with the page painted after it every frame (`browser::page`,
+    /// `browser::element`). The window draws the body itself when the page
     /// can't show here (`Browsers::drawn_by_mod`).
     pub(super) fn fork_render_browser(&self, n: &Node, browser: &str, url: &str, cx: &mut Context<Self>) -> AnyElement {
         let id = n.id.clone();
@@ -887,9 +912,8 @@ impl AppWindow {
         let look = crate::browser::Look { surface: c("surface"), text: c("foreground"), dim: c("dim") };
         let root = self.copies.get(&n.id).and_then(|c| c.root.clone());
         let owns = self.fork.browsers.owns(&n.id, browser);
-        let b = browser.to_owned();
         let body = if let Some(root) = root.filter(|_| !self.fork.prototype_edited && self.fork.browsers.drawn_by_mod(&n.id, browser)) {
-            let place = owns.then(|| canvas(|_, _, _| {}, move |bounds, _, window, _| crate::browser::place(&b, bounds, window)).absolute().inset_0());
+            let place = owns.then(|| crate::browser::page(browser, false, look.surface)).flatten();
             // The mod's root as `render_slot` draws a pane mod, without its
             // click handler: that one focuses the pane as a mod that keeps the
             // keyboard (publish, save), and the handler below would at once undo
@@ -909,7 +933,7 @@ impl AppWindow {
             // The window's own placeholder. Also when the mod didn't load (the mods' VM
             // failed, a broken edit) or was edited: the page then fills the body, so it
             // never depends on the mod runtime or code Herdr didn't ship.
-            let fill = owns.then(|| canvas(|_, _, _| {}, move |bounds, _, window, _| crate::browser::place_whole(&b, bounds, window)).absolute().inset_0());
+            let fill = owns.then(|| crate::browser::page(browser, true, look.surface)).flatten();
             div().size_full().relative().child(self.fork.browsers.element(&n.id, browser, url, look)).children(fill).into_any_element()
         };
         div()
@@ -938,17 +962,6 @@ impl AppWindow {
                     .child(body),
             )
             .into_any_element()
-    }
-
-    /// What a page hides under, for the log: "popup frame-palette".
-    pub(super) fn fork_cover_label(&self, o: &Overlay) -> String {
-        let kind = match o.kind {
-            OverlayKind::Dialog => "dialog",
-            OverlayKind::Popup => "popup",
-            OverlayKind::Toast => "toast",
-            OverlayKind::Window => "window",
-        };
-        format!("{kind} {}", self.copies.get(&o.slot).map_or(o.id.as_str(), |c| c.inst.name.as_str()))
     }
 }
 
@@ -1068,13 +1081,6 @@ mod tests {
             grip_bottom < CHROMELESS_HEADER,
             "pane_grip bottom ({grip_bottom}) must be strictly above webview top ({CHROMELESS_HEADER})"
         );
-        // Verify directly against `browser::covered`: hovering the grip over a
-        // chromeless pane (webview starts at y = CHROMELESS_HEADER) must NOT cover it.
-        let webview = crate::browser::Rect { x: 0.0, y: CHROMELESS_HEADER, w: 600.0, h: 800.0 };
-        let grip = crate::browser::Rect { x: 286.0, y: grip_top, w: 28.0, h: grip_h };
-        let covers = [("pane grip (p1)".into(), grip)];
-        let result = crate::browser::covered(&[("b1", webview)], &covers);
-        assert_eq!(result, vec![("b1", None)], "hovering pane_grip must never cover/hide the WKWebView");
     }
 }
 

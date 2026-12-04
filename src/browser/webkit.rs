@@ -156,10 +156,6 @@ pub fn clicked_herdr() {
     send(Event::ClickedHerdr);
 }
 
-pub fn covers_changed() {
-    send(Event::Covers);
-}
-
 /// A mouse press landed in `id`'s page (view.rs): AppKit makes the view first
 /// responder as the press goes through, which WebKit doesn't report, so the
 /// press is the person's choice of the page.
@@ -530,20 +526,26 @@ pub fn set_viewport(id: &str, viewport: Option<Viewport>) -> Result<(), String> 
     Ok(())
 }
 
-/// The block placed `id`'s container at `size` this frame (view.rs).
-pub fn fit(id: &str, _size: NSSize, _resized: bool) {
-    place_page(id);
+/// The block shows `id`'s container at `size` this frame (view.rs). GPUI
+/// sizes the container itself, after the frame, so the page goes by `size`.
+pub fn fit(id: &str, size: NSSize, _resized: bool) {
+    place_page_in(id, Some(size));
 }
 
 /// Puts the page in its container: filling it, or at its viewport's size.
 fn place_page(id: &str) {
+    place_page_in(id, None);
+}
+
+/// `place_page` in a container of `room` (None: the container's size now).
+fn place_page_in(id: &str, room: Option<NSSize>) {
     let Some((web, size, growing)) = STATE.with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.size, p.growing))) else { return };
     if growing {
         return;
     }
     // SAFETY: main-thread reads of the view tree.
     let Some(parent) = (unsafe { web.superview() }) else { return };
-    let room = parent.bounds().size;
+    let room = room.unwrap_or_else(|| parent.bounds().size);
     // SAFETY: a main-thread read of a live view.
     let zoom = unsafe { web.pageZoom() };
     if size.is_some() && !clips(&parent) {

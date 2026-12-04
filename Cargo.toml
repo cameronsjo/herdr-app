@@ -41,8 +41,8 @@ sha2 = "0.10"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 
 [features]
-# Browser panes (macOS only), engine-neutral: the block, key routing, the
-# overlay cover, consent, the agents' token proxy and allowlist. Not useful
+# Browser panes (macOS only), engine-neutral: the block, key routing,
+# consent, the agents' token proxy and allowlist. Not useful
 # alone: each engine feature below turns it on (pick one).
 browser-pane = [
     "dep:block2", "dep:raw-window-handle", "dep:tungstenite",

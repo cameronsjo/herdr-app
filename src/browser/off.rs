@@ -68,15 +68,13 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
-    pub fn keys(&mut self, _page: Option<&str>, _window: &mut Window) {}
-
-    pub fn covered(&self) -> Vec<String> {
-        Vec::new()
+    /// No pages: Herdr always has the keyboard.
+    pub fn keys(&mut self, _page: Option<&str>, _window: &mut Window, _cx: &mut App) -> bool {
+        false
     }
 
-    /// No pages, so overlays report nothing.
-    pub fn cover(&self, _label: String) -> Option<AnyElement> {
-        None
+    pub fn is_page_focus(&self, _focus: &gpui::FocusHandle, _cx: &App) -> bool {
+        false
     }
 
     /// No agent browsers, so no dialog.
@@ -119,8 +117,7 @@ impl Browsers {
     }
 }
 
-/// No pages to place.
-pub fn place_whole(_browser: &str, _bounds: gpui::Bounds<gpui::Pixels>, _window: &Window) {}
-
-/// No pages to place.
-pub fn place(_browser: &str, _block: gpui::Bounds<gpui::Pixels>, _window: &Window) {}
+/// No pages to show.
+pub fn page(_browser: &str, _whole: bool, _surface: gpui::Hsla) -> Option<AnyElement> {
+    None
+}

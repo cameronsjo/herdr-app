@@ -8,13 +8,14 @@
 //! opacity, transform, style or child reaches it. It paints with
 //! `deferred(..).with_priority(MODAL_PRIORITY)`, above every layer a mod can
 //! open (popups, toasts, tooltips, dialogs), and its full-window backdrop
-//! occludes the mouse, so nothing under it takes a click. It also reports the
-//! whole window as covered, so browser pages (native views above GPUI) hide.
+//! occludes the mouse, so nothing under it takes a click. Browser pages are
+//! GPUI native views, drawn under all GPUI content, so the modal draws over
+//! them and their clicks stop at the backdrop too.
 //!
 //! Approve sends only when all of these hold at the click:
 //! - Every row of the detail was inside the visible area while this modal
 //!   instance was open ([`Coverage`], reset each time it opens; rows count from
-//!   the third paint, after browser pages have hidden).
+//!   the third paint, once layout has settled).
 //! - The option's `shown` strings fit the relay's limit ([`card::approve_blocked`]).
 //! - The click was a mouse click: no key reaches Approve (its buttons take no
 //!   focus, and a keyboard click event is refused).
@@ -62,7 +63,7 @@ pub const MODAL_PRIORITY: usize = usize::MAX;
 /// How long Approve must sit enabled and still before a press counts.
 pub const ARM_DELAY: Duration = Duration::from_millis(500);
 
-/// Paints before the detail's rows count: a page cover takes effect a frame late.
+/// Paints before the detail's rows count, so the first layout has settled.
 const SETTLE_PAINTS: u32 = 2;
 
 /// Tallest the detail box grows before it scrolls.
@@ -250,6 +251,25 @@ pub fn close() {
     OPEN.with_borrow_mut(|open| *open = None);
 }
 
+/// Whether a modal is open in window `here`. It holds the keyboard there, so
+/// the window counts it as a dialog: no browser page under it takes the keys.
+pub fn open_in(here: WindowId) -> bool {
+    OPEN.with_borrow(|open| open.as_ref().is_some_and(|m| m.window.is_none_or(|w| w == here)))
+}
+
+/// Whether a dialog holds the keyboard in window `here`: an overlay that
+/// keeps keys from pages (`overlay_dialog`), or this modal open there.
+/// `sync_browser_keys` asks this, so no page under the modal takes the keys.
+pub fn holds_keys(overlay_dialog: bool, here: WindowId) -> bool {
+    overlay_dialog || open_in(here)
+}
+
+/// The open modal's focus handle in window `here`: where `restore_focus`
+/// puts the keyboard back while it is open (it outranks every overlay).
+pub fn focus_in(here: WindowId) -> Option<FocusHandle> {
+    OPEN.with_borrow(|open| open.as_ref().filter(|m| m.window.is_none_or(|w| w == here)).and_then(|m| m.focus.clone()))
+}
+
 /// Runs `f` on the open modal.
 pub fn with_open<R>(f: impl FnOnce(&mut Modal) -> R) -> Option<R> {
     OPEN.with_borrow_mut(|open| open.as_mut().map(f))
@@ -268,9 +288,8 @@ pub fn open(card: Card, window: &mut Window, cx: &mut App) {
 }
 
 /// What the window root draws: the open modal, if it belongs to this window
-/// and its item is still the one it opened on. `cover` hides browser pages
-/// under it (none in a build without them).
-pub fn layer(cover: Option<AnyElement>, window: &mut Window) -> Option<AnyElement> {
+/// and its item is still the one it opened on.
+pub fn layer(window: &mut Window) -> Option<AnyElement> {
     let here = window.window_handle().window_id();
     let (shown, print, busy) = with_open(|m| (m.window.is_none_or(|w| w == here)).then(|| (m.card.clone(), m.print, m.busy))).flatten()?;
     if !busy && !matches!(card::current(&shown.id), Lookup::Found(now) if card::fingerprint(&now) == print) {
@@ -278,10 +297,10 @@ pub fn layer(cover: Option<AnyElement>, window: &mut Window) -> Option<AnyElemen
         close();
         return None;
     }
-    Some(deferred(backdrop(cover, &shown)).with_priority(MODAL_PRIORITY).into_any_element())
+    Some(deferred(backdrop(&shown)).with_priority(MODAL_PRIORITY).into_any_element())
 }
 
-fn backdrop(cover: Option<AnyElement>, shown: &Rc<Card>) -> impl IntoElement {
+fn backdrop(shown: &Rc<Card>) -> impl IntoElement {
     div()
         .id("astrolabe-approval-backdrop")
         .absolute()
@@ -295,7 +314,6 @@ fn backdrop(cover: Option<AnyElement>, shown: &Rc<Card>) -> impl IntoElement {
             close();
             window.refresh();
         })
-        .children(cover)
         .child(panel(shown))
 }
 
@@ -754,8 +772,28 @@ mod tests {
 
     impl gpui::Render for Host {
         fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            div().size_full().relative().children(layer(None, window))
+            div().size_full().relative().children(layer(window))
         }
+    }
+
+    /// Open in a window, the modal holds that window's keyboard (no page takes it).
+    #[gpui::test]
+    fn an_open_modal_holds_its_windows_keyboard(cx: &mut gpui::TestAppContext) {
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(serde_json::json!([item("rm -rf build")]))));
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        let here = cx.update(|window, _| window.window_handle().window_id());
+        assert!(!open_in(here), "nothing open yet");
+        cx.update(|window, cx| open(card(), window, cx));
+        cx.run_until_parked();
+        assert!(open_in(here), "the open modal holds the keyboard");
+        assert!(focus_in(here).is_some(), "restore_focus has the modal to go back to");
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), None, "no page under the modal takes the keys");
+        close();
+        assert!(!open_in(here), "closed, the keyboard is free again");
+        assert!(focus_in(here).is_none());
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), Some("b1"), "closed, the page gets the keys back");
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 
     /// Drawn in a window: Enter and Space send nothing, Escape closes, nothing is approved.
