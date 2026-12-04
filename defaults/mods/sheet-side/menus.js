@@ -1,6 +1,8 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
+// FORK(astrolabe): the shown layout, to leave the worktree entries out of the astrolabe layout's menu.
+import { layout } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -121,10 +123,12 @@ export class SidebarMenu {
         ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
         props: { space: id, action } });
     } });
+    // FORK(astrolabe): the app makes and removes no worktree on the astrolabe layout (CAM-2383).
+    const offersWorktrees = layout()?.terminal_menu !== "astrolabe-menu";
     return [
       command("Rename", "square-pen", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
-      ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
+      ...(offersWorktrees && this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []), // FORK(astrolabe): offersWorktrees
+      ...(offersWorktrees && this.git === "linked" ? [worktree("Remove worktree", "remove")] : []), // FORK(astrolabe): offersWorktrees
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];

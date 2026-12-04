@@ -2,6 +2,9 @@
 //! Linear CAM-2019). The background copy badges the Dock and publishes
 //! `astrolabe.state`; a layout block and a pane only draw. A pane goes by its own
 //! width, so it draws the whole queue when the sidebar is a rail.
+//!
+//! Also the + menu and the sidebar's space menu, which offer no worktree action on
+//! the astrolabe layout (Linear CAM-2383).
 
 use super::*;
 
@@ -173,4 +176,42 @@ fn the_welcome_offers_the_needs_you_panel_only_in_layouts_that_have_it(cx: &mut 
         values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
     });
     assert!(!astrolabe.contains("\"Needs you\"") && astrolabe.contains("\"Files\""), "{astrolabe}");
+}
+
+fn astrolabe_layout(values: &mut BTreeMap<String, Value>) {
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+}
+
+/// The app makes no worktree on the astrolabe layout: its + menu has neither worktree row and is
+/// two rows shorter. The main layout keeps upstream's rows.
+#[gpui::test]
+fn the_astrolabe_plus_menu_offers_no_worktree(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (main, _, _) = draw(cx, "mods/new-menu", json!({}), 268, "");
+    for want in ["New worktree", "Open worktree", ".h[Number(229.0)]"] {
+        assert!(main.contains(want), "missing {want}: {main}");
+    }
+    let (menu, _, _) = draw_with(cx, "mods/new-menu", json!({}), 268, "", astrolabe_layout);
+    for want in ["New space", "Needs you", ".h[Number(167.0)]"] {
+        assert!(menu.contains(want), "missing {want}: {menu}");
+    }
+    assert!(!menu.to_lowercase().contains("worktree"), "{menu}");
+}
+
+/// The sidebar's space menu on a linked checkout: New, Open and Remove worktree on the main
+/// layout, none of them on the astrolabe layout.
+#[gpui::test]
+fn the_astrolabe_space_menu_offers_no_worktree(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let props = json!({ "menu": "space", "space": "s1" });
+    let linked = "this.menu.git = 'linked';";
+    let (main, _, _) = draw(cx, "mods/sheet-side", props.clone(), 268, linked);
+    for want in ["New worktree", "Open worktree", "Remove worktree"] {
+        assert!(main.contains(want), "missing {want}: {main}");
+    }
+    let (menu, _, _) = draw_with(cx, "mods/sheet-side", props, 268, linked, astrolabe_layout);
+    for want in ["\"Rename\"", "\"Color\"", "\"Close\""] {
+        assert!(menu.contains(want), "missing {want}: {menu}");
+    }
+    assert!(!menu.to_lowercase().contains("worktree"), "{menu}");
 }

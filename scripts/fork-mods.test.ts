@@ -948,6 +948,20 @@ test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pa
   expect(upstream.items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null).map((i: unknown[]) => i[1])).not.toContain("move-pane");
 });
 
+// FORK(astrolabe): the clone leaves out upstream's checkout entries (CAM-2383).
+test("astrolabe-menu: a space's menu has no worktree entry", async () => {
+  const input = { tab: "space", target: { id: "w1" } };
+  const labels = async (mod: string) => (await load(mod, ["items"])).items(input, "linked").map((i: unknown[]) => i[0]);
+  const clone = await labels("astrolabe-menu");
+  expect(clone).toContain("Rename");
+  expect(clone).toContain("Close");
+  expect(clone.filter((label: string) => /worktree/i.test(label))).toEqual([]);
+  // Upstream's menu keeps them, so the same input does reach the entries.
+  const upstream = await labels("menu");
+  expect(upstream).toContain("New worktree");
+  expect(upstream).toContain("Remove worktree");
+});
+
 // FORK(astrolabe): a tripwire, not the control. The relay is what refuses a mod's approve or deny:
 // it accepts only the Herdr binary as the caller (peer_auth.rs) and an Approve only with the shown
 // text. This catches the plain spellings in the shipped mods, so a new approve path is a red test
@@ -1089,10 +1103,10 @@ test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (ne
   expect(source).not.toContain("tab.focus");
 });
 
-test("astrolabe-channel enforces Coordinator read-only policy and dirty-worktree protection", async () => {
-  const { defaultChannel, compileCoordinatorPolicy, createThreadRecord, evaluateWorktreeCleanup } = await load(
+test("astrolabe-channel enforces Coordinator read-only policy and records no worktree state", async () => {
+  const { defaultChannel, compileCoordinatorPolicy, createThreadRecord } = await load(
     "astrolabe-channel",
-    ["defaultChannel", "compileCoordinatorPolicy", "createThreadRecord", "evaluateWorktreeCleanup"],
+    ["defaultChannel", "compileCoordinatorPolicy", "createThreadRecord"],
   );
 
   const ch = defaultChannel("sp_1", "Astrolabe", "/Users/cameron/Projects/astrolabe");
@@ -1110,10 +1124,25 @@ test("astrolabe-channel enforces Coordinator read-only policy and dirty-worktree
   expect(childThread.threadChild).toBe(true);
   expect(childThread.approvalTtlMs).toBe(15 * 60 * 1000);
 
-  ch.ownedTreePaths.push("/wt/1");
-  expect(evaluateWorktreeCleanup(ch, "/wt/1", true).action).toBe("keep_dirty");
-  expect(evaluateWorktreeCleanup(ch, "/wt/1", false).action).toBe("discard");
-  expect(evaluateWorktreeCleanup(ch, "/wt/other", false).action).toBe("ignore");
+  // The app tracks no worktree (CAM-2383): neither record keeps one, even when handed a path.
+  expect(ch).not.toHaveProperty("ownedTreePaths");
+  expect(ch).not.toHaveProperty("keptDirtyWorktrees");
+  expect(childThread).not.toHaveProperty("worktreePath");
+});
+
+// FORK(astrolabe): no Astrolabe mod makes, tracks, removes or prompts about a worktree (CAM-2383).
+test("no Astrolabe mod has worktree code", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = new URL("../defaults/mods/", import.meta.url);
+  const files = (await readdir(root, { recursive: true })).map(String).filter((f) => f.startsWith("astrolabe-") && f.endsWith(".js"));
+  expect(files.length).toBeGreaterThan(4);
+  const code = async (f: string) => (await readFile(new URL(f, root), "utf8")).replace(/^\s*\/\/.*$/gm, "");
+  const worktree = /worktree|ownedTree|keptDirty/i;
+  // Control: the same read and pattern find upstream's worktree mod.
+  expect(await code("worktree/main.js")).toMatch(worktree);
+  const bad: string[] = [];
+  for (const f of files) if (worktree.test(await code(f))) bad.push(f);
+  expect(bad).toEqual([]);
 });
 
 test("astrolabe-channel WebKit URL safety gate blocks unsafe schemes/hosts, flags punycode, and enforces profile: agent", async () => {

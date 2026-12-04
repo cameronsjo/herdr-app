@@ -1,10 +1,10 @@
 ---
-status: planned
-next: "orchestrator plan gate rules D1 -> build T1-T4 on this branch -> review at head and the ready flip by the orchestrator -> merge by the operator"
+status: in-flight
+next: "build T1-T4 on this branch -> the screen check, review at head and the ready flip by the orchestrator -> merge by the operator"
 branch: cam-2383-choreherdr-app-astrolabe-channel-stops-tracking-and
-pr: —
+pr: cameronsjo/herdr-app#136
 updated: 2026-12-04
-approved_session_id: —
+approved_session_id: 5407b8c1-652a-4670-be27-ad09a32302f7
 date: 2026-12-04
 session_id: 5407b8c1-652a-4670-be27-ad09a32302f7
 model: claude-sonnet-5-5
@@ -40,7 +40,9 @@ Base: `origin/master` at `be61bec`. No layout file, `pane`, `sheet-pane` or Rust
 
 Nothing else the layout draws offers one: the tab menu is upstream's `menu` tab case, which has no worktree entry; the `worktree` mod declares no palette entry; no key is bound; the app has no worktree command. The `worktree` mod itself can still be opened by name (`mod.open --name worktree` shows its New worktree dialog) or by another mod with props, on every layout; neither is an entry this layout offers. The destination for new checkouts is the `worktrees.directory` key in `settings.json` and is not part of the layout.
 
-## Decision D1: Open and Remove worktree on this layout (open)
+## Decision D1: Open and Remove worktree on this layout (ruled: C)
+
+Ruled C by the orchestrator at the plan gate on 2026-12-04; the operator may overrule before merge.
 
 The issue fixes New worktree. Remove is the app removing a worktree, with a `--force` delete of a dirty one. Open looks harmless and is not:
 
@@ -213,9 +215,9 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Change the channel test as § Pinned tests says. Add `no Astrolabe mod has worktree code`: read every `.js` file under `defaults/mods/astrolabe-*/` (assert more than four were read), drop whole-line `//` comments, and expect no match for `/worktree|ownedTree|keptDirty/i`; as the control, expect the same pattern to match `defaults/mods/worktree/main.js`. Run: both red.
-- [ ] Remove `ownedTreePaths` and `keptDirtyWorktrees` from `defaultChannel`, `worktreePath` from `createThreadRecord`, and `evaluateWorktreeCleanup` with its comment. Drop "+ lazy worktree lifecycle" from the header. The channel `version` stays 1: no shipped code reads the file's contents (`astrolabe.init_channel` only checks that it exists).
-- [ ] Run: the channel test green; the scan test stays red on `astrolabe-menu` until T2.
+- [x] Change the channel test as § Pinned tests says. Add `no Astrolabe mod has worktree code`: read every `.js` file under `defaults/mods/astrolabe-*/` (assert more than four were read), drop whole-line `//` comments, and expect no match for `/worktree|ownedTree|keptDirty/i`; as the control, expect the same pattern to match `defaults/mods/worktree/main.js`. Run: both red.
+- [x] Remove `ownedTreePaths` and `keptDirtyWorktrees` from `defaultChannel`, `worktreePath` from `createThreadRecord`, and `evaluateWorktreeCleanup` with its comment. Drop "+ lazy worktree lifecycle" from the header. The channel `version` stays 1: no shipped code reads the file's contents (`astrolabe.init_channel` only checks that it exists).
+- [x] Run: the channel test green; the scan test stays red on `astrolabe-menu` until T2.
 
 ### T2 — The astrolabe layout offers no worktree action
 
@@ -223,16 +225,16 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Add to `fork_needs_you.rs`, using its `draw` and `draw_with` and `include_str!` of `astrolabe.json`, and name the menus in the file's doc comment:
+- [x] Add to `fork_needs_you.rs`, using its `draw` and `draw_with` and `include_str!` of `astrolabe.json`, and name the menus in the file's doc comment:
   - `the_astrolabe_plus_menu_offers_no_worktree`: `mods/new-menu` on `main.json` shows New worktree and Open worktree with `.h[Number(229.0)]`; on the astrolabe layout it shows New space and Needs you, neither worktree row, with `.h[Number(167.0)]`.
   - `the_astrolabe_space_menu_offers_no_worktree`: `mods/sheet-side` with props `{"menu":"space","space":"s1"}` and setup `this.menu.git = 'linked';` shows New, Open and Remove worktree on `main.json`; on the astrolabe layout it shows Rename, Color and Close and none of the three.
-- [ ] Add to `fork-mods.test.ts` `astrolabe-menu: a space's menu has no worktree entry`: `items({ tab: "space", target: { id: "w1" } }, "linked")` has the labels Rename and Close; upstream's `menu` with the same input keeps New worktree and Remove worktree.
-- [ ] Run all three: red.
-- [ ] `new-menu/main.js`: add `import { layout } from "herdr";` on its own line under a marker. In `render`, under a marker, `const offersWorktrees = layout()?.terminal_menu !== "astrolabe-menu";`; add the two worktree rows only when it is true (marked); make the height's fixed part `offersWorktrees ? 198 : 136` and rewrite the comment above it: upstream's 167, plus 31 for Needs you, minus 62 without the worktree rows.
-- [ ] `sheet-side/menus.js`: the same import line and constant (in `spaceItems`), each marked; gate the New and Open entry and the Remove entry on it, marked.
-- [ ] `scripts/agents.test.ts`: add `layout: () => null,` to the globals of the test that evaluates `new-menu`, marked.
-- [ ] `astrolabe-menu/main.js`: the `space` case keeps Rename and Close. Remove what only the worktree entries used: `checkout`, `place`, the `git` state and its lookup, the `git` argument of `items`, the `worktree` branch in `choose`, its icon case, and the imports left unused. In the header comment, replace the line saying a command "worktree" opens the worktree dialog with one saying upstream's checkout entries are left out on purpose, pointing to the ledger.
-- [ ] Run: green, and verification rows 3 and 4.
+- [x] Add to `fork-mods.test.ts` `astrolabe-menu: a space's menu has no worktree entry`: `items({ tab: "space", target: { id: "w1" } }, "linked")` has the labels Rename and Close; upstream's `menu` with the same input keeps New worktree and Remove worktree.
+- [x] Run all three: red.
+- [x] `new-menu/main.js`: add `import { layout } from "herdr";` on its own line under a marker. In `render`, under a marker, `const offersWorktrees = layout()?.terminal_menu !== "astrolabe-menu";`; add the two worktree rows only when it is true (marked); make the height's fixed part `offersWorktrees ? 198 : 136` and rewrite the comment above it: upstream's 167, plus 31 for Needs you, minus 62 without the worktree rows.
+- [x] `sheet-side/menus.js`: the same import line and constant (in `spaceItems`), each marked; gate the New and Open entry and the Remove entry on it, marked.
+- [x] `scripts/agents.test.ts`: add `layout: () => null,` to the globals of the test that evaluates `new-menu`, marked.
+- [x] `astrolabe-menu/main.js`: the `space` case keeps Rename and Close. Remove what only the worktree entries used: `checkout`, `place`, the `git` state and its lookup, the `git` argument of `items`, the `worktree` branch in `choose`, its icon case, and the imports left unused. In the header comment, replace the line saying a command "worktree" opens the worktree dialog with one saying upstream's checkout entries are left out on purpose, pointing to the ledger.
+- [x] Run: green, and verification rows 3 and 4.
 - [ ] Staged breaks, each alone from a copy kept inside the worktree and restored with `cp`: (a) put `keptDirtyWorktrees: []` back → the channel test and the scan test red; (b) `offersWorktrees = true` in `new-menu` → the + menu test red; (c) remove `new-menu`'s `layout` import line → the + menu test red; (d) `offersWorktrees = true` in `menus.js` → the space menu test red; (e) put a space worktree entry back in `astrolabe-menu` → its test and the scan test red. All green on the restored files.
 
 ### T3 — Docs
@@ -257,7 +259,7 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 
 ## Follow-ups this change does not carry
 
-- The Open worktree dialog's create on Enter affects every layout that offers it. It belongs in an issue on `cameronsjo/herdr-app` (nothing goes to `herdrdev`).
+- The Open worktree dialog's create on Enter affects every layout that offers it. Filed as CAM-2404; nothing goes to `herdrdev`.
 - Whether other layouts, `main` included, should also stop offering worktrees is the operator's call. Recommended: not in this change.
 - The astrolabe pane header shows the folder without the branch, so it does not show which worktree a session is in. The header follow-up from CAM-2354 is where that arrives.
 
