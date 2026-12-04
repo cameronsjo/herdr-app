@@ -552,9 +552,17 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         })
         .when_some(help, |el, help| el.child(card::small(help.to_owned())))
         .child(row)
-        .when_some(hint, |el, hint| el.child(card::small(hint)))
+        // The early hint and the status line keep their lines whenever there is
+        // an Approve: the panel is centered, so a line coming or going would move
+        // Approve, and a move restarts its wait (and turns the next early click
+        // into a Blocked one).
+        .when(has_choice, |el| el.child(card::small(hint.unwrap_or_else(|| "\u{a0}".to_owned()))))
         .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
-        .children(card::status_line(status))
+        .map(|el| match card::status_line(status) {
+            Some(line) => el.child(line),
+            None if has_choice => el.child(div().w_full().text_size(px(11.)).child("\u{a0}")),
+            None => el,
+        })
 }
 
 /// The help line under the detail, if any: what Deny means for this kind, or
@@ -1240,6 +1248,32 @@ mod tests {
         }
         close();
         assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    }
+
+    /// Review finding: the early hint and the status line come and go under a
+    /// centered panel; neither may move Approve.
+    #[gpui::test]
+    fn the_hint_and_status_lines_never_move_approve(cx: &mut gpui::TestAppContext) {
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(serde_json::json!([item("rm -rf build")]))));
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        cx.update(|window, cx| open(card(), window, cx));
+        let mut at = || {
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            with_open(|m| m.buttons[0]).flatten().map(|b| b.origin).expect("Approve painted")
+        };
+        let plain = at();
+        with_open(|m| m.early = Some(0));
+        assert_eq!(at(), plain, "the early hint moved Approve");
+        with_open(|m| (m.early, m.status) = (None, Some(Err("Approve moved just before it was pressed.".into()))));
+        assert_eq!(at(), plain, "the status line moved Approve");
+        with_open(|m| m.status = Some(Ok("Sent.".into())));
+        assert_eq!(at(), plain, "a relay answer moved Approve");
+        close();
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 
     struct Host;

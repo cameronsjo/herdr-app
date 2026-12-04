@@ -1,9 +1,9 @@
 ---
 status: in-flight
-next: "cos reviews and merges cameronsjo/herdr-app#122 -> retarget cameronsjo/herdr-app#124 to master -> cos merges it -> T7 (astrolabe allow-flag issue, Linear links)"
+next: "review marker on cameronsjo/herdr-app#124 at head -> cos merges it (pointer-rest screenshot parked until Cameron asks) -> CAM-2033 to In Review"
 branch: cam-2033-approve-dwell-fill
 pr: cameronsjo/herdr-app#122, cameronsjo/herdr-app#124
-updated: 2026-12-03
+updated: 2026-12-04
 approved_session_id: 34b5d16f-7459-4355-9e87-a6a329d18a63
 date: 2026-12-03
 session_id: 34b5d16f-7459-4355-9e87-a6a329d18a63
@@ -135,7 +135,7 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 
 - [x] T1 worktree, plan commit, draft PR 1
 - [x] T2 CAM-2032 code + tests + staged break
-- [ ] T3 polish, Opus security review, fixes, screenshot, send head to cos
+- [x] T3 polish, Opus security review, fixes, screenshot, send head to cos
 - [x] T4 worktree from PR 1 head, draft PR 2
 - [x] T5 CAM-2033 code + tests + staged break
 - [ ] T6 polish, Opus security review, fixes, screenshot, send head to cos
