@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineForkImports } from "./fork/inline-fork-imports"; // FORK(test-harness): main.js's fork imports
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
-  const source = (await readFile(url, "utf8")).replace(/^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
+  const source = (await inlineForkImports(await readFile(url, "utf8"), new URL(".", url))).replace( // FORK(test-harness)
+    /^import .*;\n/gm, "").replace(/^export (default )?/gm, "");
   return new Function(...Object.keys(bindings), source + "\nreturn " + name)(...Object.values(bindings));
 }
 
