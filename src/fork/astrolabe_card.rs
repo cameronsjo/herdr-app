@@ -154,13 +154,21 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     card_from(item, id).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
+/// The relay's id for the "no" option it lists itself (Claude's Deny).
+pub const DENY_ID: &str = "deny";
+/// Kinds and harness the modal treats specially, as the relay names them.
+pub const KIND_PI_SELECT: &str = "pi_select";
+pub const KIND_PI_CONFIRM: &str = "pi_confirm";
+pub const HARNESS_PI: &str = "pi";
+
 /// Whether the option at `index` is an approve choice: the relay marked it
-/// with an allow scope, or the item is a Pi select, where every option is an
-/// answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
+/// with an allow scope, or the item is a Pi select (harness `pi`), where every
+/// option is an answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
 /// they are not drawn as approve. This keeps the drawing honest; the relay's
 /// own allow set is what decides.
 pub fn approves(card: &Card, index: usize) -> bool {
-    card.options.get(index).is_some_and(|o| o.id != "deny" && (card.kind == "pi_select" || o.scope.is_some()))
+    let select = card.harness == HARNESS_PI && card.kind == KIND_PI_SELECT;
+    card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || o.scope.is_some()))
 }
 
 /// The buttons, in the relay's order: a listed option with id `deny` denies,
@@ -173,7 +181,7 @@ pub fn buttons(card: &Card) -> Vec<Button> {
         .iter()
         .enumerate()
         .filter_map(|(i, o)| {
-            let action = if o.id == "deny" {
+            let action = if o.id == DENY_ID {
                 Action::Deny
             } else if approves(card, i) {
                 Action::Approve(i)
@@ -533,8 +541,8 @@ pub(super) fn frame() -> gpui::Div {
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "tool" => "Tool",
-        "pi_confirm" => "Confirm",
-        "pi_select" => "Select",
+        KIND_PI_CONFIRM => "Confirm",
+        KIND_PI_SELECT => "Select",
         "terminal_approval" => "Terminal",
         "egress" => "Network",
         "url_open" => "Link",
@@ -946,6 +954,9 @@ pub(super) mod tests {
         let drawn = |kind: &str, options: Value| {
             let mut it = item("x");
             it["kind"] = kind.into();
+            if kind.starts_with("pi_") || kind == "egress" {
+                it["harness"] = HARNESS_PI.into();
+            }
             it["options"] = options;
             buttons(&found(&state(serde_json::json!([it])), "apr_1")).into_iter().map(|b| (b.label, b.action)).collect::<Vec<_>>()
         };
@@ -961,6 +972,11 @@ pub(super) mod tests {
         let select = drawn("pi_select", serde_json::json!([{"id": "a", "label": "a"}, {"id": "b", "label": "b"}, {"id": "c", "label": "c"}, {"id": "d", "label": "d"}]));
         assert_eq!(select.iter().filter(|(_, a)| matches!(a, Action::Approve(_))).count(), 4);
         assert_eq!(select.last(), Some(&deny));
+        // The select rule is Pi's: another harness's item of that kind needs a scope like any other.
+        let mut foreign = item("x");
+        foreign["kind"] = KIND_PI_SELECT.into();
+        foreign["options"] = serde_json::json!([{"id": "no", "label": "no"}]);
+        assert!(!approves(&found(&state(serde_json::json!([foreign])), "apr_1"), 0));
         // A scope of another type is no scope: the option is not drawn, Deny still is.
         assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": 1}])), [deny.clone()]);
         // An option with id deny never approves, scope or not.

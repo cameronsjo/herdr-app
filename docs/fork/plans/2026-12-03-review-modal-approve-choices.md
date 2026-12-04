@@ -1,8 +1,8 @@
 ---
-status: planned
+status: in-flight
 next: "worktree cam-2032 -> commit plan -> draft PR 1 -> implement CAM-2032 -> security review -> screenshot -> cos; then CAM-2033 stacked on it"
 branch: cam-2032-review-modal-approve-choices
-pr: "—"
+pr: cameronsjo/herdr-app#122
 updated: 2026-12-03
 approved_session_id: 34b5d16f-7459-4355-9e87-a6a329d18a63
 date: 2026-12-03
@@ -133,8 +133,8 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 
 ## Tasks
 
-- [ ] T1 worktree, plan commit, draft PR 1
-- [ ] T2 CAM-2032 code + tests + staged break
+- [x] T1 worktree, plan commit, draft PR 1
+- [x] T2 CAM-2032 code + tests + staged break
 - [ ] T3 polish, Opus security review, fixes, screenshot, send head to cos
 - [ ] T4 worktree from PR 1 head, draft PR 2
 - [ ] T5 CAM-2033 code + tests + staged break
@@ -143,6 +143,6 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 
 ## Deviations
 
-- PR 1 tests: dropped the bullet "a non-string `scope` → `Lookup::Malformed`"; it contradicted step 1 (non-string → not an approve choice, Deny kept), which the panel settled. Base is `origin/master` at `eaecc3d` (herdr-app#120 renamed `needs-you`; it touches no modal file).
+- PR 1 tests: dropped the bullet "a non-string `scope` → `Lookup::Malformed`"; it contradicted step 1 (non-string → not an approve choice, Deny kept), which the panel settled. Polish (code review) also: the Pi select rule requires harness `pi`, matching the relay's (harness, kind) key; the Pi confirm help line stays when Approve is blocked; kind and id strings are constants. Base is `origin/master` at `eaecc3d` (herdr-app#120 renamed `needs-you`; it touches no modal file).
 
 ## Learnings

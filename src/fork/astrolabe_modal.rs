@@ -384,7 +384,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(card::title(shown))
         .child(detail_box(shown))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
-        .when(has_choice && !read_all, |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
+        .when(scroll_hint(has_choice, read_all), |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
         .when_some(help, |el, help| el.child(card::small(help.to_owned())))
         .child(row)
         .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
@@ -398,11 +398,16 @@ fn help_line(kind: &str, has_choice: bool, blocked: bool) -> Option<&'static str
         return Some("Herdr can't approve this item; Deny is the only answer here.");
     }
     match kind {
-        _ if blocked => None,
-        "pi_select" => Some("Pick the answer to send to the agent. Nothing is preselected; Deny cancels the question."),
-        "pi_confirm" => Some("Deny sends the agent's Cancel."),
+        // Blocked, the block reason stands in for "pick an answer"; what Deny sends still matters.
+        card::KIND_PI_SELECT if !blocked => Some("Pick the answer to send to the agent. Nothing is preselected; Deny cancels the question."),
+        card::KIND_PI_CONFIRM => Some("Deny sends the agent's Cancel."),
         _ => None,
     }
+}
+
+/// Whether the "scroll to enable Approve" hint shows: only while an Approve is still to be enabled.
+fn scroll_hint(has_choice: bool, read_all: bool) -> bool {
+    has_choice && !read_all
 }
 
 /// The panel was painted at `bounds`: count the paint (asking for frames
@@ -806,7 +811,10 @@ mod tests {
         assert!(help_line("pi_select", true, false).is_some_and(|h| h.contains("Deny cancels the question")));
         assert_eq!(help_line("tool", true, false), None);
         assert_eq!(help_line("pi_select", true, true), None, "the block reason is shown instead");
+        assert_eq!(help_line("pi_confirm", true, true), Some("Deny sends the agent's Cancel."), "blocked, Deny's meaning still shows");
         assert_eq!(help_line("tool", false, false), Some("Herdr can't approve this item; Deny is the only answer here."));
+        assert!(scroll_hint(true, false) && !scroll_hint(true, true));
+        assert!(!scroll_hint(false, false), "no approve choice: nothing to enable by scrolling");
     }
 
     /// The modal approves exactly the six strings it drew.
