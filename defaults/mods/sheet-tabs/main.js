@@ -2,7 +2,8 @@ import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { needsYouButton, needsYouCount, needsYouShown, needsYouWidth } from "./fork-needs-you.js"; // FORK(astrolabe)
+// FORK(astrolabe): the Needs you button (next line); above, not on the line, so upstream tests that strip import lines still match.
+import { needsYouButton, needsYouCount, needsYouShown, needsYouWidth } from "./fork-needs-you.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -136,7 +137,7 @@ export default class Tabs extends View {
       const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
-      const want = enabled.includes(stored) && findNode(body, stored) ? stored : null; // FORK(astrolabe): never restore a panel this layout lacks
+      const want = enabled.includes(stored) && (!Array.isArray(body?.children) || findNode(body, stored)) ? stored : null; // FORK(astrolabe): never restore a panel this layout's body lists no child for
       if (switching && want !== now) {
         this.showPanel(want, cx);
         return;
