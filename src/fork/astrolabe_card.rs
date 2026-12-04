@@ -160,15 +160,19 @@ pub const DENY_ID: &str = "deny";
 pub const KIND_PI_SELECT: &str = "pi_select";
 pub const KIND_PI_CONFIRM: &str = "pi_confirm";
 pub const HARNESS_PI: &str = "pi";
+/// The allow scopes the relay writes (`ApprovalScope`, serialized lowercase).
+/// Any other value, the empty string included, is not an allow mark.
+pub const ALLOW_SCOPES: [&str; 3] = ["once", "session", "space"];
 
 /// Whether the option at `index` is an approve choice: the relay marked it
-/// with an allow scope, or the item is a Pi select (harness `pi`), where every
+/// with one of its allow scopes ([`ALLOW_SCOPES`]), or the item is a Pi select (harness `pi`), where every
 /// option is an answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
 /// they are not drawn as approve. This keeps the drawing honest; the relay's
 /// own allow set is what decides.
 pub fn approves(card: &Card, index: usize) -> bool {
     let select = card.harness == HARNESS_PI && card.kind == KIND_PI_SELECT;
-    card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || o.scope.is_some()))
+    let allow = |scope: &Option<String>| scope.as_deref().is_some_and(|s| ALLOW_SCOPES.contains(&s));
+    card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || allow(&o.scope)))
 }
 
 /// The buttons, in the relay's order: a listed option with id `deny` denies,
@@ -983,6 +987,13 @@ pub(super) mod tests {
         assert!(!approves(&found(&state(serde_json::json!([foreign])), "apr_1"), 0));
         // A scope of another type is no scope: the option is not drawn, Deny still is.
         assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": 1}])), [deny.clone()]);
+        // Only the relay's own scope values mark allow: anything else fails closed.
+        for scope in ["", "deny", "none", "forever", "Once"] {
+            assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": scope}])), [deny.clone()], "scope {scope:?}");
+        }
+        for scope in ALLOW_SCOPES {
+            assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow", "scope": scope}]))[0].1, Action::Approve(0), "scope {scope:?}");
+        }
         // An option with id deny never approves, scope or not.
         assert_eq!(drawn("tool", serde_json::json!([{"id": "deny", "label": "Deny", "scope": "once"}])), [deny]);
     }
