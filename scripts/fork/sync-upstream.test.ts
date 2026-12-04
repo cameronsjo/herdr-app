@@ -1,0 +1,186 @@
+// FORK(browser): tests for scripts/fork/sync-upstream's remote detection and
+// self-healing (cameronsjo/herdr-app#127), against local bare repos standing in
+// for github.com/herdrdev/herdr-app and github.com/cameronsjo/herdr-app through
+// insteadOf rewrites in a throwaway global git config. Nothing here touches the
+// network. Runs under /bin/bash on macOS (3.2), the oldest bash that runs it.
+import { test, expect, beforeEach, afterEach } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+
+const SCRIPT = join(import.meta.dir, "sync-upstream");
+const BASH = existsSync("/bin/bash") ? "/bin/bash" : "bash";
+const skip = process.platform === "win32";
+const UP_URL = "https://github.com/herdrdev/herdr-app.git";
+const FORK_URL = "git@github.com:cameronsjo/herdr-app.git";
+
+let dir = "", up = "", fork = "", root = "", wts = "", env: Record<string, string> = {};
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
+}
+
+function commit(cwd: string, file: string, body: string, msg: string) {
+  writeFileSync(join(cwd, file), body);
+  git(cwd, "add", file);
+  git(cwd, "commit", "-qm", msg);
+}
+
+function run() {
+  const r = spawnSync(BASH, [join(root, "scripts/fork/sync-upstream")], { cwd: root, encoding: "utf8", env });
+  return { rc: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+function syncWorktrees() {
+  return existsSync(wts) ? readdirSync(wts).filter((d) => d.startsWith("sync-upstream-")).sort() : [];
+}
+
+function syncBranches() {
+  return git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/sync/upstream-*").split("\n").filter(Boolean).sort();
+}
+
+beforeEach(() => {
+  if (skip) return;
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "sync-upstream-test-")));
+  up = join(dir, "herdrdev/herdr-app.git");
+  fork = join(dir, "cameronsjo/herdr-app.git");
+  root = join(dir, "herdr-app");
+  wts = join(dir, "herdr-app-worktrees");
+  const gitconfig = join(dir, "gitconfig");
+  writeFileSync(gitconfig, [
+    "[user]", "\tname = t", "\temail = t@t",
+    "[init]", "\tdefaultBranch = master",
+    `[url "${up}"]`, `\tinsteadOf = ${UP_URL}`,
+    `[url "${fork}"]`, `\tinsteadOf = ${FORK_URL}`,
+  ].join("\n") + "\n");
+  env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
+  // Upstream: one commit. The fork: upstream's commit, the script, a fork commit.
+  const seed = join(dir, "seed");
+  git(dir, "init", "-q", seed);
+  commit(seed, "shared.txt", "base\n", "upstream base");
+  git(dir, "init", "-q", "--bare", up);
+  git(seed, "push", "-q", up, "master");
+  mkdirSync(join(seed, "scripts/fork"), { recursive: true });
+  writeFileSync(join(seed, "scripts/fork/sync-upstream"), readFileSync(SCRIPT, "utf8"));
+  chmodSync(join(seed, "scripts/fork/sync-upstream"), 0o755);
+  git(seed, "add", ".");
+  git(seed, "commit", "-qm", "fork: the script");
+  commit(seed, "fork.txt", "fork\n", "fork commit");
+  git(dir, "init", "-q", "--bare", fork);
+  git(seed, "push", "-q", fork, "master");
+  // The local layout: one remote, origin = the fork.
+  git(dir, "clone", "-q", FORK_URL, root);
+});
+
+afterEach(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+test.skipIf(skip)("already current: adds a fetch-only upstream remote and creates nothing", () => {
+  const r = run();
+  expect(r.out).toContain("added remote upstream");
+  expect(r.out).toContain("upstream is remote upstream, the fork is remote origin");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
+  expect(git(root, "remote", "get-url", "--push", "upstream")).toBe("DISABLED");
+  expect(syncWorktrees()).toEqual([]);
+  expect(syncBranches()).toEqual([]);
+});
+
+test.skipIf(skip)("cloud layout: finds origin = upstream and fork = the fork by URL, adds nothing", () => {
+  git(root, "remote", "rename", "origin", "fork");
+  git(root, "remote", "add", "origin", UP_URL);
+  const r = run();
+  expect(r.out).toContain("upstream is remote origin, the fork is remote fork");
+  expect(r.out).not.toContain("added remote");
+  expect(r.rc).toBe(0);
+  expect(git(root, "remote").split("\n").sort()).toEqual(["fork", "origin"]);
+});
+
+test.skipIf(skip)("no remote for the fork: exit 2, names the remotes", () => {
+  git(root, "remote", "set-url", "origin", "https://example.com/other.git");
+  const r = run();
+  expect(r.rc).toBe(2);
+  expect(r.out).toContain("no remote points at cameronsjo/herdr-app");
+});
+
+test.skipIf(skip)("sweeps merged sync worktrees and branches, keeps unmerged ones", () => {
+  git(root, "worktree", "add", "-q", join(wts, "sync-upstream-20200101"), "-b", "sync/upstream-20200101", "origin/master");
+  git(root, "branch", "sync/upstream-20200102", "origin/master~1");
+  const keep = join(wts, "sync-upstream-20200103");
+  git(root, "worktree", "add", "-q", keep, "-b", "sync/upstream-20200103", "origin/master");
+  commit(keep, "unmerged.txt", "x\n", "not on the fork yet");
+  git(root, "branch", "sync/upstream-20200106", "sync/upstream-20200103");
+  const dirty = join(wts, "sync-upstream-20200104");
+  git(root, "worktree", "add", "-q", dirty, "-b", "sync/upstream-20200104", "origin/master");
+  writeFileSync(join(dirty, "wip.txt"), "uncommitted\n");
+  const r = run();
+  expect(r.rc).toBe(0);
+  expect(r.out).toContain("removed merged sync worktree");
+  expect(r.out).toContain("deleted merged sync branch sync/upstream-20200102");
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200103", "sync-upstream-20200104"]);
+  // 20200106: unmerged and checked out nowhere, so only the ancestry check keeps it.
+  expect(syncBranches()).toEqual(["sync/upstream-20200103", "sync/upstream-20200104", "sync/upstream-20200106"]);
+});
+
+test.skipIf(skip)("a locked merged worktree is left in place, and the run still succeeds", () => {
+  const locked = join(wts, "sync-upstream-20200105");
+  git(root, "worktree", "add", "-q", locked, "-b", "sync/upstream-20200105", "origin/master");
+  git(root, "worktree", "lock", locked);
+  const r = run();
+  expect(r.out).toContain("left merged sync worktree");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200105"]);
+});
+
+test.skipIf(skip)("a clean merge gets past the conflict check to regeneration", () => {
+  // Upstream adds a new file: nothing conflicts. Regeneration then stops on the
+  // fixture's missing Cargo.toml (or bun), which is past what this test pins.
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "new-upstream.txt", "new\n", "upstream adds a file");
+  git(u, "push", "-q", "origin", "master");
+  const r = run();
+  expect(r.out).not.toContain("Conflicts remain");
+  expect(r.out).toMatch(/regenerating|bun not found/);
+});
+
+test.skipIf(skip)("a merge in progress from an earlier day is resumed, not swept or duplicated", () => {
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "fork.txt", "upstream\n", "upstream touches fork.txt");
+  git(u, "push", "-q", "origin", "master");
+  const old = join(wts, "sync-upstream-20200101");
+  git(root, "remote", "add", "upstream", UP_URL);
+  git(root, "fetch", "-q", "upstream");
+  git(root, "worktree", "add", "-q", old, "-b", "sync/upstream-20200101", "origin/master");
+  spawnSync("git", ["merge", "--no-commit", "--no-ff", "upstream/master"], { cwd: old, env });
+  expect(existsSync(join(root, ".git/worktrees/sync-upstream-20200101/MERGE_HEAD"))).toBe(true);
+  const r = run();
+  expect(r.out).toContain("resuming the earlier sync on sync/upstream-20200101");
+  expect(r.out).toContain("Conflicts remain");
+  expect(r.rc).toBe(1);
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200101"]);
+});
+
+test.skipIf(skip)("a merge in progress is resumed, not swept or skipped", () => {
+  // Upstream changes the file the fork also changed: the merge conflicts.
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "fork.txt", "upstream\n", "upstream touches fork.txt");
+  git(u, "push", "-q", "origin", "master");
+  const first = run();
+  if (first.rc !== 1) console.log(first.out);
+  expect(first.rc).toBe(1);
+  expect(first.out).toContain("Conflicts remain");
+  const made = syncWorktrees();
+  expect(made.length).toBe(1);
+  // A merged stale worktree beside it still goes; the conflicted one stays.
+  git(root, "worktree", "add", "-q", join(wts, "sync-upstream-20200101"), "-b", "sync/upstream-20200101", "origin/master");
+  const again = run();
+  expect(again.rc).toBe(1);
+  expect(again.out).toContain("Conflicts remain");
+  expect(syncWorktrees()).toEqual(made);
+});

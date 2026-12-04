@@ -5,7 +5,7 @@ A Claude cloud routine on Cameron's main account (the Cadence claude.ai project,
 ## What the routine does
 
 1. Reviews upstream's delta for supply-chain risk (build scripts, dependencies, workflows, installers, network and credential code, and agent configuration: `CLAUDE.md`, `CLAUDE.local.md`, `.claude/` at any depth, `.mcp.json`) before running anything from it; a security hold stops the sync and opens an issue.
-2. Runs `scripts/fork/sync-upstream` (exit 0: merged or already current; 1: conflicts remain; 2: any other failure); on exit 1, resolves the conflicts by `CLAUDE.md` § Syncing upstream and re-runs it until it exits 0.
+2. Runs `scripts/fork/sync-upstream` (exit 0: merged or already current; 1: conflicts remain; 2: any other failure). It finds the upstream and fork remotes by URL, exits before creating a worktree when upstream has nothing new, and removes sync worktrees and branches the fork has already merged. On exit 1, resolves the conflicts by `CLAUDE.md` § Syncing upstream and re-runs it until it exits 0.
 3. Records each conflict decision in `docs/fork/CHANGES.md` under the sync's dated heading, adds the footprint row, and commits.
 4. Pushes the sync branch, opens a PR with the review in its body, and, for a conflict-free sync whose review is clean, turns on auto-merge with `gh pr merge -R cameronsjo/herdr-app --auto --merge` (a merge commit: squash or rebase would rewrite upstream's history and conflict at the next sync).
 

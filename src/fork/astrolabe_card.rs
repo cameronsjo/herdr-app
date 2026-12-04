@@ -57,6 +57,10 @@ const STATE_MAX: u64 = 8 << 20;
 pub struct Choice {
     pub id: String,
     pub label: String,
+    /// The relay's allow scope (`once`, `session`, ...): set on the options
+    /// the relay answers as allow, absent on its "no" options (Pi `cancel`,
+    /// Claude `deny`). Part of the fingerprint, so a change closes the modal.
+    pub scope: Option<String>,
 }
 
 /// One relay approval, every string exactly as `state.json` has it.
@@ -106,7 +110,9 @@ fn string_field(item: &Value, key: &str) -> Result<String, String> {
 
 fn choice_from(option: &Value) -> Result<Choice, String> {
     let field = |key: &str| string_field(option, key).map_err(|e| format!("an option: {e}"));
-    Ok(Choice { id: field("id")?, label: field("label")? })
+    // A scope of any other type is read as none: it can hide an Approve, never add one.
+    let scope = option.get("scope").and_then(Value::as_str).map(str::to_owned);
+    Ok(Choice { id: field("id")?, label: field("label")?, scope })
 }
 
 fn card_from(item: &Value, id: &str) -> Result<Card, String> {
@@ -148,15 +154,46 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     card_from(item, id).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
+/// The relay's id for the "no" option it lists itself (Claude's Deny).
+pub const DENY_ID: &str = "deny";
+/// Kinds and harness the modal treats specially, as the relay names them.
+pub const KIND_PI_SELECT: &str = "pi_select";
+pub const KIND_PI_CONFIRM: &str = "pi_confirm";
+pub const HARNESS_PI: &str = "pi";
+/// The allow scopes the relay writes (`ApprovalScope`, serialized lowercase).
+/// Any other value, the empty string included, is not an allow mark.
+pub const ALLOW_SCOPES: [&str; 3] = ["once", "session", "space"];
+
+/// Whether the option at `index` is an approve choice: the relay marked it
+/// with one of its allow scopes ([`ALLOW_SCOPES`]), or the item is a Pi select (harness `pi`), where every
+/// option is an answer. Other options (Pi's `cancel`) are answered as deny by the relay, so
+/// they are not drawn as approve. This keeps the drawing honest; the relay's
+/// own allow set is what decides.
+pub fn approves(card: &Card, index: usize) -> bool {
+    let select = card.harness == HARNESS_PI && card.kind == KIND_PI_SELECT;
+    let allow = |scope: &Option<String>| scope.as_deref().is_some_and(|s| ALLOW_SCOPES.contains(&s));
+    card.options.get(index).is_some_and(|o| o.id != DENY_ID && (select || allow(&o.scope)))
+}
+
 /// The buttons, in the relay's order: a listed option with id `deny` denies,
-/// every other listed option approves with that option, and a Deny is added
-/// when the relay listed none.
+/// each approve choice ([`approves`]) approves with that option (its index in
+/// [`Card::options`]), other options are not drawn, and a Deny is added when
+/// the relay listed none. Deny is the one way to say no.
 pub fn buttons(card: &Card) -> Vec<Button> {
     let mut out: Vec<Button> = card
         .options
         .iter()
         .enumerate()
-        .map(|(i, o)| Button { label: o.label.clone(), action: if o.id == "deny" { Action::Deny } else { Action::Approve(i) } })
+        .filter_map(|(i, o)| {
+            let action = if o.id == DENY_ID {
+                Action::Deny
+            } else if approves(card, i) {
+                Action::Approve(i)
+            } else {
+                return None;
+            };
+            Some(Button { label: o.label.clone(), action })
+        })
         .collect();
     if !out.iter().any(|b| b.action == Action::Deny) {
         out.push(Button { label: "Deny".into(), action: Action::Deny });
@@ -508,8 +545,8 @@ pub(super) fn frame() -> gpui::Div {
 fn kind_label(kind: &str) -> &'static str {
     match kind {
         "tool" => "Tool",
-        "pi_confirm" => "Confirm",
-        "pi_select" => "Select",
+        KIND_PI_CONFIRM => "Confirm",
+        KIND_PI_SELECT => "Select",
         "terminal_approval" => "Terminal",
         "egress" => "Network",
         "url_open" => "Link",
@@ -652,6 +689,11 @@ fn preview_row(p: Preview) -> gpui::Div {
 
 /// A button; `label` is drawn as given (escape it first).
 pub(super) fn button(id: String, label: String, primary: bool, enabled: bool) -> Stateful<gpui::Div> {
+    button_frame(id, primary, enabled).child(SharedString::from(label))
+}
+
+/// A button's box with no label: the review modal's Approve lays a fill under its label.
+pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful<gpui::Div> {
     div()
         .id(ElementId::Name(id.into()))
         .h(px(24.))
@@ -665,7 +707,6 @@ pub(super) fn button(id: String, label: String, primary: bool, enabled: bool) ->
         .when(primary, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
         .when(enabled, |b| b.cursor_pointer())
         .when(!enabled, |b| b.opacity(0.45))
-        .child(SharedString::from(label))
 }
 
 pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
@@ -814,9 +855,27 @@ pub(super) mod tests {
         serde_json::json!({
             "id": "apr_1", "spaceId": "sp", "sessionId": "cc-1", "harness": "claude-code", "kind": "tool",
             "title": "Bash", "detail": detail,
-            "options": [{"id": "allow", "label": "Allow once"}, {"id": "deny", "label": "Deny"}],
+            "options": [{"id": "allow", "label": "Allow once", "scope": "once"}, {"id": "deny", "label": "Deny"}],
             "remainingAwakeMs": 90000
         })
+    }
+
+    /// A Pi confirm as the relay lists it: Confirm is the allow option, Cancel is a no.
+    pub(in crate::fork) fn pi_confirm_item() -> Value {
+        let mut it = item("Delete the build folder?");
+        it["harness"] = "pi".into();
+        it["kind"] = "pi_confirm".into();
+        it["title"] = "Confirm".into();
+        it["options"] = serde_json::json!([{"id": "confirm", "label": "Confirm", "scope": "once"}, {"id": "cancel", "label": "Cancel"}]);
+        it
+    }
+
+    /// The shared fixtures still mean what their callers assume: option 0 is an approve choice.
+    #[test]
+    fn the_shared_fixtures_offer_an_approve_choice() {
+        for it in [item("x"), pi_confirm_item()] {
+            assert!(approves(&found(&state(serde_json::json!([it])), "apr_1"), 0));
+        }
     }
 
     pub(in crate::fork) fn found(json: &str, id: &str) -> Card {
@@ -873,12 +932,80 @@ pub(super) mod tests {
     #[test]
     fn buttons_follow_the_relay_and_always_offer_deny() {
         let mut it = item("x");
-        it["options"] = serde_json::json!([{"id": "once", "label": "Allow once"}, {"id": "session", "label": "Allow for session"}]);
+        it["options"] = serde_json::json!([{"id": "once", "label": "Allow once", "scope": "once"}, {"id": "session", "label": "Allow for session", "scope": "session"}]);
         let card = found(&state(serde_json::json!([it])), "apr_1");
         let labels: Vec<_> = buttons(&card).into_iter().map(|b| (b.label, b.action)).collect();
         assert_eq!(labels, [("Allow once".to_owned(), Action::Approve(0)), ("Allow for session".to_owned(), Action::Approve(1)), ("Deny".to_owned(), Action::Deny)]);
         assert_eq!(shown_of(&request(&card, &Action::Approve(1)).unwrap())["option_label"], "Allow for session");
         assert!(request(&card, &Action::Approve(5)).is_err());
+    }
+
+    /// Linear CAM-2032: a Pi confirm draws one approve choice, Confirm, and Deny is
+    /// the one no. Cancel is not drawn; its index stays out of every button.
+    #[test]
+    fn a_pi_confirm_draws_one_approve_choice_and_deny() {
+        let card = found(&state(serde_json::json!([pi_confirm_item()])), "apr_1");
+        assert_eq!(buttons(&card), [Button { label: "Confirm".into(), action: Action::Approve(0) }, Button { label: "Deny".into(), action: Action::Deny }]);
+        assert!(approves(&card, 0) && !approves(&card, 1) && !approves(&card, 2));
+        // The Confirm button sends Confirm's own id and label, raw.
+        let line = request(&card, &Action::Approve(0)).unwrap();
+        assert!(line.starts_with("{\"op\":\"approve\",\"id\":\"apr_1\",\"option_id\":\"confirm\","), "{line}");
+        assert_eq!(
+            shown_of(&line),
+            serde_json::json!({"title": "Confirm", "detail": "Delete the build folder?", "option_label": "Confirm", "session_id": "cc-1", "harness": "pi", "kind": "pi_confirm"})
+        );
+    }
+
+    /// Each kind the relay sends, drawn as the relay answers it.
+    #[test]
+    fn approve_choices_follow_the_relays_allow_options() {
+        let drawn = |kind: &str, options: Value| {
+            let mut it = item("x");
+            it["kind"] = kind.into();
+            if kind.starts_with("pi_") || kind == "egress" {
+                it["harness"] = HARNESS_PI.into();
+            }
+            it["options"] = options;
+            buttons(&found(&state(serde_json::json!([it])), "apr_1")).into_iter().map(|b| (b.label, b.action)).collect::<Vec<_>>()
+        };
+        let deny = ("Deny".to_owned(), Action::Deny);
+        // Claude: Allow once and the relay's own Deny.
+        assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": "once"}, {"id": "deny", "label": "Deny"}])), [("Allow once".to_owned(), Action::Approve(0)), deny.clone()]);
+        // Egress: both options allow, each with its own scope; a native Deny is added.
+        assert_eq!(
+            drawn("egress", serde_json::json!([{"id": "once", "label": "Allow once", "scope": "once"}, {"id": "thread", "label": "Allow for this thread", "scope": "session"}])),
+            [("Allow once".to_owned(), Action::Approve(0)), ("Allow for this thread".to_owned(), Action::Approve(1)), deny.clone()]
+        );
+        // A Pi select: every option is an answer, though none carries a scope.
+        let select = drawn("pi_select", serde_json::json!([{"id": "a", "label": "a"}, {"id": "b", "label": "b"}, {"id": "c", "label": "c"}, {"id": "d", "label": "d"}]));
+        assert_eq!(select.iter().filter(|(_, a)| matches!(a, Action::Approve(_))).count(), 4);
+        assert_eq!(select.last(), Some(&deny));
+        // The select rule is Pi's: another harness's item of that kind needs a scope like any other.
+        let mut foreign = item("x");
+        foreign["kind"] = KIND_PI_SELECT.into();
+        foreign["options"] = serde_json::json!([{"id": "no", "label": "no"}]);
+        assert!(!approves(&found(&state(serde_json::json!([foreign])), "apr_1"), 0));
+        // A scope of another type is no scope: the option is not drawn, Deny still is.
+        assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": 1}])), [deny.clone()]);
+        // Only the relay's own scope values mark allow: anything else fails closed.
+        for scope in ["", "deny", "none", "forever", "Once"] {
+            assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow once", "scope": scope}])), [deny.clone()], "scope {scope:?}");
+        }
+        for scope in ALLOW_SCOPES {
+            assert_eq!(drawn("tool", serde_json::json!([{"id": "allow", "label": "Allow", "scope": scope}]))[0].1, Action::Approve(0), "scope {scope:?}");
+        }
+        // An option with id deny never approves, scope or not.
+        assert_eq!(drawn("tool", serde_json::json!([{"id": "deny", "label": "Deny", "scope": "once"}])), [deny]);
+    }
+
+    /// The fingerprint covers each option's scope: a rewrite of it closes an open modal.
+    #[test]
+    fn the_fingerprint_covers_scope() {
+        let mut other = item("x");
+        other["options"][0]["scope"] = "session".into();
+        let a = found(&state(serde_json::json!([item("x")])), "apr_1");
+        let b = found(&state(serde_json::json!([other])), "apr_1");
+        assert_ne!(fingerprint(&a), fingerprint(&b));
     }
 
     /// A detail over `DETAIL_MAX`: Approve is unavailable, and says why. A file write's
