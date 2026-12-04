@@ -93,6 +93,24 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
+/// A mod pane has no terminal and no browser: it takes `sheet-pane`'s own header,
+/// and the move guard (`p.terminal`) is what keeps the move button off it.
+#[gpui::test]
+fn a_hovered_mod_pane_has_no_move_button_and_no_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut p = props();
+    p["terminal"] = Value::Null;
+    let mut values = fixture(true, p, updates("current", "current"));
+    let pane = &mut values.get_mut("panes").unwrap()[0];
+    pane["terminal"] = Value::Null;
+    pane["mod"] = json!("files");
+    pane["status"] = Value::Null;
+    let tree = head(cx, values, Some(HOVERED));
+    assert!(tree.contains("ph-r-p1"), "the hover group draws: {tree}");
+    assert!(!tree.contains("ph-m-p1"), "a mod pane has no terminal to move: {tree}");
+    assert!(!tree.contains("mods/pane/back.svg"), "no browser bar on a mod pane: {tree}");
+}
+
 #[gpui::test]
 fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
