@@ -325,6 +325,17 @@ impl Modal {
         (enabled && (arming || (resting && !ready))) || ready != drawn_ready
     }
 
+    /// What a refused click leaves on the status line. Early shows as the quiet
+    /// hint (`early`), not as an error: an earlier refusal of ours goes (its
+    /// advice no longer applies), a relay answer stays. Blocked shows its reason.
+    pub fn note_refusal(&mut self, refusal: &Refusal) {
+        match refusal {
+            Refusal::Early(_) if self.local_refusal => (self.status, self.local_refusal) = (None, false),
+            Refusal::Early(_) => {}
+            Refusal::Blocked(reason) => (self.status, self.local_refusal) = (Some(Err(reason.clone())), true),
+        }
+    }
+
     /// A mouse-move event at `position` (`hardware`: from the trackpad or
     /// mouse): which Approve button the pointer is on. True when an aim
     /// started or reset, so the buttons redraw.
@@ -718,19 +729,7 @@ fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut
                 m.status = None;
                 m.local_refusal = false;
             }
-            // Early shows as the quiet hint (`m.early`), not as an error. An
-            // earlier refusal of ours goes (its advice no longer applies); a
-            // relay answer stays.
-            Err(Refusal::Early(_)) => {
-                if m.local_refusal {
-                    m.status = None;
-                    m.local_refusal = false;
-                }
-            }
-            Err(Refusal::Blocked(reason)) => {
-                m.status = Some(Err(reason.clone()));
-                m.local_refusal = true;
-            }
+            Err(refusal) => m.note_refusal(refusal),
         }
         line.map(|line| (line, m.card.id.clone()))
     });
@@ -953,15 +952,19 @@ mod tests {
         assert_eq!(m.early, None);
     }
 
-    /// An early click leaves a relay answer already on the status line in place.
+    /// An early click leaves a relay answer on the status line, and clears an
+    /// earlier refusal of the modal's own, whose advice no longer applies.
     #[test]
-    fn an_early_click_keeps_the_status_line() {
-        let t0 = Instant::now();
-        let mut m = ready(t0);
-        m.status = Some(Err("the relay refused: shown text differs".into()));
-        m.presses[0] = Some(hardware_press(t0 + Duration::from_millis(300)));
-        assert!(matches!(m.may_approve(0, &mouse()), Err(Refusal::Early(_))));
-        assert_eq!(m.status, Some(Err("the relay refused: shown text differs".into())), "may_approve itself never touches status");
+    fn an_early_click_keeps_a_relay_answer_and_clears_our_own_refusal() {
+        let mut m = ready(Instant::now());
+        let relay = Some(Err("the relay refused: shown text differs".to_owned()));
+        m.status = relay.clone();
+        m.note_refusal(&Refusal::Early("early-arm"));
+        assert_eq!(m.status, relay, "a relay answer stays");
+        m.note_refusal(&Refusal::Blocked("Approve moved just before it was pressed".into()));
+        assert!(m.status.as_ref().is_some_and(|s| s.as_ref().is_err_and(|e| e.contains("moved"))));
+        m.note_refusal(&Refusal::Early("early-aim"));
+        assert_eq!(m.status, None, "our own earlier refusal goes");
     }
 
     /// CAM-2033, security review: the button moving under a still pointer is a
