@@ -107,6 +107,6 @@ export default class NewMenu extends View {
       .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
       .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)))
       // FORK(astrolabe): Astrolabe's needs-you queue as a pane beside the focused one, on any layout.
-      .child(this.row("needs-you", svg("mods/workspace-chrome/circle-check.svg").size(14), "Needs you", () => run("needs-you.open")));
+      .child(this.row("needs-you", svg("mods/workspace-chrome/circle-check.svg").size(14), "Needs you", () => run("astrolabe-needs-you.open")));
   }
 }

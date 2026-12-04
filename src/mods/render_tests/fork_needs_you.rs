@@ -1,4 +1,4 @@
-//! FORK(astrolabe): the needs-you queue's copies (`defaults/mods/needs-you/main.js`,
+//! FORK(astrolabe): the needs-you queue's copies (`defaults/mods/astrolabe-needs-you/main.js`,
 //! Linear CAM-2019). The background copy badges the Dock and publishes
 //! `astrolabe.state`; a layout block and a pane only draw. A pane goes by its own
 //! width, so it draws the whole queue when the sidebar is a rail.
@@ -8,7 +8,7 @@ use super::*;
 /// Loads the shipped needs-you mod with `props`, the sidebar `sidebar` px wide and
 /// agent t1 blocked, lets its first read finish, and returns the tree and its calls.
 fn needs_you(cx: &mut TestAppContext, props: Value, sidebar: u32, setup: &str) -> (String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>) {
-    draw(cx, "mods/needs-you", props, sidebar, setup)
+    draw(cx, "mods/astrolabe-needs-you", props, sidebar, setup)
 }
 
 /// The same for any shipped mod `entry`.
@@ -168,7 +168,7 @@ fn the_welcome_offers_the_needs_you_panel_only_in_layouts_that_have_it(cx: &mut 
     cx.update(herdr_shell::init);
     let (main, _, _) = draw(cx, "frame/welcome", json!({}), 268, "this.page = 3;");
     assert!(main.contains("\"Needs you\"") && main.contains("\"Files\""), "{main}");
-    assert!(main.contains("\"mods/agents\"") && !main.contains("\"mods/needs-you\""), "the card names the mod that draws it: {main}");
+    assert!(main.contains("\"mods/agents\"") && !main.contains("\"mods/astrolabe-needs-you\""), "the card names the mod that draws it: {main}");
     let (astrolabe, _, _) = draw_with(cx, "frame/welcome", json!({}), 268, "this.page = 3;", |values| {
         values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
     });

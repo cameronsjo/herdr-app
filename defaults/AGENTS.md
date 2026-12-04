@@ -1221,7 +1221,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
   worktree spaces as one block), and `name-sync` (a terminal started with a name names its
   tab when it is the tab's only named terminal and nobody named the tab; a tab still called
-  by the old name follows a new one), and `needs-you` (`needs-you.open` opens Astrolabe's
+  by the old name follows a new one), and `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
@@ -1230,7 +1230,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
   of these in a layout block: that copy gets every command too, so `open-folder` would
-  make two spaces for one folder. `needs-you`'s block copy only draws and reads no
+  make two spaces for one folder. `astrolabe-needs-you`'s block copy only draws and reads no
   commands, so the astrolabe layout's block is fine.
 <!-- FORK(move): moving and parking panes, in one block. -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
@@ -1581,7 +1581,7 @@ All of it is in `herdr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
-- No mod API approves or denies an Astrolabe approval. `needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
+- No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this
