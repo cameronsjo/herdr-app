@@ -290,7 +290,8 @@ export default class NeedsYou extends View {
     const before = new Set(all.map((p) => p.pane));
     run("pane.split", paneSplitArgs());
     let tries = 0;
-    const name = () => {
+    // Each timer callback gets its own cx; retries use that one, never openPane's.
+    const name = (cx) => {
       const made = panes().find((p) => p.mod === "agents" && !before.has(p.pane));
       if (made) return run("pane.rename", { pane: made.pane, name: PANE_NAME });
       if (++tries < 10) cx.timer.after(100, name);

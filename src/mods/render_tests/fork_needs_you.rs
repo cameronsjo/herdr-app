@@ -168,6 +168,7 @@ fn the_welcome_offers_the_needs_you_panel_only_in_layouts_that_have_it(cx: &mut 
     cx.update(herdr_shell::init);
     let (main, _, _) = draw(cx, "frame/welcome", json!({}), 268, "this.page = 3;");
     assert!(main.contains("\"Needs you\"") && main.contains("\"Files\""), "{main}");
+    assert!(main.contains("\"mods/agents\"") && !main.contains("\"mods/needs-you\""), "the card names the mod that draws it: {main}");
     let (astrolabe, _, _) = draw_with(cx, "frame/welcome", json!({}), 268, "this.page = 3;", |values| {
         values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
     });

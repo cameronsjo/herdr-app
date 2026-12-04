@@ -18,7 +18,7 @@ const APPEARANCES = [
 const PANELS = [
   { id: "files", icon: "files", title: "Files", about: "The folder you're in as a tree. Open a file to read it, highlighted." },
   { id: "changes", icon: "git-compare", title: "Changes", about: "What your agents changed: every file with its diff, and a commit box." },
-  { id: "needs-you", icon: "circle-check", title: "Needs you", about: "What's waiting on you: approvals, questions, blocked agents." }, // FORK(astrolabe)
+  { id: "needs-you", mod: "agents", icon: "circle-check", title: "Needs you", about: "What's waiting on you: approvals, questions, blocked agents." }, // FORK(astrolabe): drawn by the agents mod
 ];
 // FORK(astrolabe): a card only for a panel this layout's panel-body stack has (the astrolabe
 // layout has no Needs you panel; its sidebar block of that id doesn't count).
@@ -424,7 +424,7 @@ export default class Welcome extends View {
               .gap(8)
               .items_center()
               .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(p.title))
-              .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.id}`)),
+              .child(div().px(6).py(0.5).rounded(5).bg(t.hover).text_size(11).text_color(t.dim).child(`mods/${p.mod ?? p.id}`)), // FORK(astrolabe): a panel drawn by another mod names it
           )
           .child(this.para(t, p.about)),
       )
