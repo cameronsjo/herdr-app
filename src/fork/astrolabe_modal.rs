@@ -547,6 +547,10 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .w(px(640.))
         .max_w(gpui::relative(0.92))
         .max_h(gpui::relative(1.))
+        // Whatever can't fit is cut off, not drawn below the panel: content
+        // there would sit outside the area the screen check covers, and
+        // clicks are clipped to it too.
+        .overflow_hidden()
         .relative()
         .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
         .child(card::header(shown, false))
@@ -651,8 +655,7 @@ fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
         .id("astrolabe-approval-detail")
         .w_full()
         .max_h(px(DETAIL_MAX_HEIGHT))
-        // The one part of the panel that gives way in a short window (a scroll
-        // box with no minimum height; flex items shrink by default).
+        // The one part of the panel that gives way in a short window.
         .min_h(px(0.))
         .overflow_y_scroll()
         .rounded(px(5.))
@@ -717,8 +720,8 @@ fn approve_button(id: String, label: String, index: usize, look: Look, reduce_mo
             let at = Instant::now();
             // This dispatch's judgement, taken once; a press with none (or another spot's) is Unknown.
             let source = DISPATCH.take().filter(|(p, _)| *p == ev.position).map_or(Source::Unknown, |(_, s)| s);
-            let panel = with_open(|m| m.panel).flatten();
-            let screen = hardware::screen_check(window, panel);
+            let area = with_open(|m| screen_area(m.panel, m.buttons.get(index).copied().flatten())).flatten();
+            let screen = hardware::screen_check(window, area);
             with_open(|m| {
                 if let Some(slot) = m.presses.get_mut(index) {
                     *slot = Some(Press { at, source, screen });
@@ -727,6 +730,17 @@ fn approve_button(id: String, label: String, index: usize, look: Look, reduce_mo
         })
         .on_click(move |click, window, cx| approve_click(index, click, window, cx))
         .child(canvas(|_, _, _| {}, move |bounds, (), window, _| button_painted(index, bounds, look.ready, window)).absolute().top_0().left_0().size_full())
+}
+
+/// The area the screen check covers at a press: the panel, and the pressed
+/// Approve too, so no part of the button lies outside what is checked even if
+/// it ever drew past the panel (the panel clips its content, so it shouldn't).
+fn screen_area(panel: Option<Bounds<Pixels>>, button: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+    match (panel, button) {
+        (Some(panel), Some(button)) => Some(panel.union(&button)),
+        // No panel drawn yet: the screen check refuses, as before.
+        (panel, _) => panel,
+    }
 }
 
 /// An Approve button was painted at `bounds`: note where, and redraw while it
@@ -1293,7 +1307,7 @@ mod tests {
     /// Review finding: pinned to the top, a tall panel in a short window must
     /// give way in its detail box, not push Approve and the footer off screen.
     #[gpui::test]
-    fn a_short_window_keeps_approve_and_the_footer_on_screen(cx: &mut gpui::TestAppContext) {
+    fn a_short_window_keeps_approve_inside_the_panel_on_screen(cx: &mut gpui::TestAppContext) {
         let long = "a line of a long tool input\n".repeat(80);
         let items = serde_json::json!([item(&long)]);
         card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(items.clone())));
@@ -1313,6 +1327,20 @@ mod tests {
         assert!(approve.bottom() <= panel.bottom(), "Approve outside the panel: {approve:?} in {panel:?}");
         close();
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
+    }
+
+    /// Review finding: the screen check covers the pressed Approve even where
+    /// it lies outside the panel.
+    #[test]
+    fn the_screen_check_covers_the_pressed_approve() {
+        let panel = bounds(0.0, 0.0);
+        let outside = bounds(0.0, 500.0);
+        let area = screen_area(Some(panel), Some(outside)).expect("an area");
+        assert!(area.top() <= outside.top() && area.bottom() >= outside.bottom() && area.left() <= outside.left() && area.right() >= outside.right(), "{area:?}");
+        assert!(area.top() <= panel.top() && area.bottom() >= panel.bottom(), "{area:?}");
+        assert_eq!(screen_area(Some(panel), None), Some(panel));
+        assert_eq!(screen_area(None, Some(outside)), None, "no panel drawn: refused, never just the button");
+        assert_eq!(screen_area(None, None), None);
     }
 
     struct Host;
