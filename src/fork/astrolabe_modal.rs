@@ -37,6 +37,12 @@
 //! can't stop a hostile process running as the operator from deceiving the
 //! operator at the OS level, an event tap among its tools.
 //!
+//! Which options draw as Approve: those the relay marked with an allow scope,
+//! or every option of a Pi select ([`card::approves`]). Other options (Pi's
+//! Cancel) are not drawn, and Deny is the one way to say no. This keeps the
+//! drawing honest; it is not one of the guarantees above, because the relay's
+//! own allow set decides what an option id means.
+//!
 //! Escape, a click on the backdrop and Close shut it; closing never approves.
 //! One modal is open at a time.
 
@@ -192,7 +198,7 @@ impl Modal {
 
     /// Whether the Approve for option `index` is drawn enabled.
     pub fn approve_enabled(&self, index: usize) -> bool {
-        !self.busy && self.coverage.complete() && card::approve_blocked(&self.card, index).is_none()
+        !self.busy && self.coverage.complete() && card::approves(&self.card, index) && card::approve_blocked(&self.card, index).is_none()
     }
 
     /// A mouse-move event at `position` (`hardware`: from the trackpad or
@@ -212,6 +218,9 @@ impl Modal {
         }
         if self.busy {
             return Err("a decision for this approval is already being sent".into());
+        }
+        if !card::approves(&self.card, index) {
+            return Err("that option is not an approve choice".into());
         }
         if let Some(reason) = card::approve_blocked(&self.card, index) {
             return Err(reason);
@@ -325,7 +334,8 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
     .unwrap_or_default();
     let now = Instant::now();
     let armed: Vec<bool> = with_open(|m| m.arms.iter().map(|a| a.armed(now)).collect()).unwrap_or_default();
-    let blocked = (0..shown.options.len()).find_map(|i| card::approve_blocked(shown, i));
+    let choosable: Vec<usize> = (0..shown.options.len()).filter(|&i| card::approves(shown, i)).collect();
+    let blocked = choosable.iter().find_map(|&i| card::approve_blocked(shown, i));
     // Approve choices on their own row; Deny sits with Close in the footer.
     let (mut choices, mut denies) = (Vec::new(), Vec::new());
     for (n, b) in card::buttons(shown).into_iter().enumerate() {
@@ -346,7 +356,8 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
             }
         }
     }
-    let select_help = shown.kind == "pi_select" && blocked.is_none();
+    let has_choice = !choosable.is_empty();
+    let help = help_line(&shown.kind, has_choice, blocked.is_some());
     let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(choices);
     let close_button = card::button(format!("astrolabe-modal-{}-close", shown.id), "Close".into(), false, true).on_click(|_, window, _| {
         close();
@@ -373,13 +384,30 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(card::title(shown))
         .child(detail_box(shown))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
-        .when(!read_all, |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
-        .when(select_help, |el| {
-            el.child(card::small("Pick the answer to send to the agent. Nothing is preselected; Deny cancels the question.".to_owned()))
-        })
+        .when(scroll_hint(has_choice, read_all), |el| el.child(card::small("Scroll the detail to its end to enable Approve.".to_owned())))
+        .when_some(help, |el, help| el.child(card::small(help.to_owned())))
         .child(row)
         .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
         .children(card::status_line(status))
+}
+
+/// The help line under the detail, if any: what Deny means for this kind, or
+/// that the item has no approve choice at all.
+fn help_line(kind: &str, has_choice: bool, blocked: bool) -> Option<&'static str> {
+    if !has_choice {
+        return Some("Herdr can't approve this item; Deny is the only answer here.");
+    }
+    match kind {
+        // Blocked, the block reason stands in for "pick an answer"; what Deny sends still matters.
+        card::KIND_PI_SELECT if !blocked => Some("Pick the answer to send to the agent. Nothing is preselected; Deny cancels the question."),
+        card::KIND_PI_CONFIRM => Some("Deny sends the agent's Cancel."),
+        _ => None,
+    }
+}
+
+/// Whether the "scroll to enable Approve" hint shows: only while an Approve is still to be enabled.
+fn scroll_hint(has_choice: bool, read_all: bool) -> bool {
+    has_choice && !read_all
 }
 
 /// The panel was painted at `bounds`: count the paint (asking for frames
@@ -540,11 +568,13 @@ fn approve_click(index: usize, click: &ClickEvent, window: &mut Window, cx: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fork::astrolabe_card::tests::{found, item, shown_of, state};
+    use crate::fork::astrolabe_card::tests::{found, item, pi_confirm_item, shown_of, state};
     use gpui::{KeyboardButton, KeyboardClickEvent, MouseClickEvent, point, size};
 
     fn card() -> Card {
-        found(&state(serde_json::json!([item("rm -rf build")])), "apr_1")
+        let card = found(&state(serde_json::json!([item("rm -rf build")])), "apr_1");
+        assert!(card::approves(&card, 0), "the fixture's option 0 must stay an approve choice");
+        card
     }
 
     fn bounds(x: f32, y: f32) -> Bounds<Pixels> {
@@ -755,6 +785,36 @@ mod tests {
         assert_eq!(detail_text("short"), ("short".to_owned(), None));
         let big = found(&state(serde_json::json!([item(&huge)])), "apr_1");
         assert!(card::approve_blocked(&big, 0).is_some());
+    }
+
+    /// Linear CAM-2032: Pi's Cancel is not an approve choice. Even with every
+    /// other condition met for it, it is never enabled and never sends.
+    #[test]
+    fn a_hidden_no_option_never_approves() {
+        let t0 = Instant::now();
+        let mut m = Modal::new(found(&state(serde_json::json!([pi_confirm_item()])), "apr_1"), None, None);
+        m.paints = SETTLE_PAINTS + 1;
+        assert!(m.observe_detail(40.0, 0.0, 40.0));
+        for i in [0, 1] {
+            m.arms[i].observe(true, bounds(0.0, 30.0 * i as f32), t0);
+            m.buttons[i] = Some(bounds(0.0, 30.0 * i as f32));
+        }
+        m.pointer_moved(point(px(10.), px(40.)), true, t0);
+        m.presses[1] = Some(hardware_press(t0 + ARM_DELAY));
+        assert!(m.approve_enabled(0) && !m.approve_enabled(1));
+        assert_eq!(m.may_approve(1, &mouse()), Err("that option is not an approve choice".into()));
+    }
+
+    #[test]
+    fn the_help_line_says_what_deny_means_and_when_nothing_approves() {
+        assert_eq!(help_line("pi_confirm", true, false), Some("Deny sends the agent's Cancel."));
+        assert!(help_line("pi_select", true, false).is_some_and(|h| h.contains("Deny cancels the question")));
+        assert_eq!(help_line("tool", true, false), None);
+        assert_eq!(help_line("pi_select", true, true), None, "the block reason is shown instead");
+        assert_eq!(help_line("pi_confirm", true, true), Some("Deny sends the agent's Cancel."), "blocked, Deny's meaning still shows");
+        assert_eq!(help_line("tool", false, false), Some("Herdr can't approve this item; Deny is the only answer here."));
+        assert!(scroll_hint(true, false) && !scroll_hint(true, true));
+        assert!(!scroll_hint(false, false), "no approve choice: nothing to enable by scrolling");
     }
 
     /// The modal approves exactly the six strings it drew.
