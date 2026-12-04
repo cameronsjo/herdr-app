@@ -770,17 +770,19 @@ test("astrolabe layout JSON defines spaces, its agents list, its needs-you queue
     for (const c of node?.children ?? []) walk(c);
   };
   walk(doc);
-  expect(mods).toContain("spaces");
+  // The spaces list is the stock sheet-side one (CAM-2354), not the old spaces mod.
+  expect(mods).not.toContain("spaces");
   // The agents list stays the sidebar's main list; the needs-you queue is a short list under it.
   expect(mods).toContain("astrolabe-agents");
   expect(mods).toContain("astrolabe-needs-you");
   expect(mods).toContain("astrolabe-status");
   expect(mods).toContain("files");
   expect(mods).toContain("changes");
-  // The sidebar lists: agents comes before needs-you and gets at least as much room.
+  // The sidebar lists: spaces, then agents, then needs-you, which gets less room than agents.
   const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
-  const order = lists.children.map((c: any) => c.content?.mod);
-  expect(order).toEqual(["spaces", "astrolabe-agents", "astrolabe-needs-you"]);
+  expect(lists.children[0].content).toEqual({ mod: "sheet-side", props: { part: "spaces" } });
+  const order = lists.children.map((c: any) => c.content?.props?.part ? `${c.content.mod}:${c.content.props.part}` : c.content?.mod);
+  expect(order).toEqual(["sheet-side:spaces", "astrolabe-agents", "astrolabe-needs-you"]);
   const weight = (mod: string) => lists.children.find((c: any) => c.content?.mod === mod).size.weight;
   expect(weight("astrolabe-needs-you")).toBeLessThan(weight("astrolabe-agents"));
   // The floor fits one approval card with a wrapped second button row (about 170 px).
@@ -801,6 +803,55 @@ test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe
   expect(mods).toContain("astrolabe-needs-you");
   expect(doc.terminal_menu).toBe("astrolabe-menu");
   for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu"]) expect(mods).not.toContain(old);
+});
+
+// FORK(astrolabe): the layout sits on upstream 0.1.19's one-row frame (CAM-2354), built from
+// main.json. The sheet-* mods find the sidebar, sheet-left-margin, panel and panel-body by id.
+test("astrolabe layout sits on the one-row frame", async () => {
+  const doc = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
+  const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
+  const px = (id: string) => find(doc, id)?.size?.px;
+  const content = (id: string) => find(doc, id)?.content;
+
+  // Sidebar: 268 px, full height (the root's first child), stock top and foot.
+  expect(doc.children[0].id).toBe("sidebar");
+  expect(px("sidebar")).toBe(268);
+  expect(content("sidebar-top")).toEqual({ mod: "sheet-side", props: { part: "top" } });
+  expect(px("sidebar-top")).toBe(46);
+  expect(content("sidebar-footer")).toEqual({ mod: "sheet-side", props: { part: "foot" } });
+  expect(px("sidebar-footer")).toBe(32);
+  // The two fork lists draw their own top rules, so the lists column has no divider.
+  expect(find(doc, "sidebar-lists").divider).toBeUndefined();
+
+  // Work column: one 46 px tab row, the sheet, an 8 px bottom margin, then the 28 px status row.
+  const work = find(doc, "work");
+  expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "work-body", "work-bottom", "status"]);
+  expect(content("tabs")).toEqual({ mod: "sheet-tabs" });
+  expect(px("tabs")).toBe(46);
+  expect(px("work-bottom")).toBe(8);
+  expect(content("status")).toEqual({ mod: "astrolabe-status" });
+  expect(px("status")).toBe(28);
+
+  // The sheet: 11 px corners, 8 px right margin, a left margin shown only while the sidebar hides.
+  expect(find(doc, "sheet").corners.radii).toEqual([11, 11, 11, 11]);
+  expect(px("sheet-right-margin")).toBe(8);
+  expect(px("sheet-left-margin")).toBe(8);
+  expect(find(doc, "sheet-left-margin").hidden).toBe(true);
+
+  // Panes split by hairlines; the header is the fork's pane mod at 32 px (D1, the operator's ruling).
+  const main = find(doc, "main");
+  expect(main.background).toBe("border");
+  expect(main.content.pane.gap).toBe(1);
+  expect(main.content.pane.header.height).toBe(32);
+  expect(main.content.pane.header.content).toEqual({ mod: "pane" });
+
+  // The panel keeps Files and Changes and no Needs you child (the sidebar block is this layout's).
+  expect(find(doc, "panel")).not.toBeNull();
+  expect(find(doc, "panel-body").children.map((c: any) => c.id)).toEqual(["files", "changes"]);
+
+  // Root options: no sidebar_button (its Hide would hide the needs-you block) and no helpers.
+  expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
+  expect(doc.preview).toBeUndefined();
 });
 
 // FORK(astrolabe): drift alarm. A mod can't import another mod's code, so astrolabe-agents and

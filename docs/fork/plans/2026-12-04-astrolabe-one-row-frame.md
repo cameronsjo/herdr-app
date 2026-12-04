@@ -234,11 +234,13 @@ git grep -nE -e 'findNode\(' -e 'find\(layout' -e 'layout\.(show|hide|resize|sel
 **Files:** Modify `defaults/layouts/astrolabe.json`.
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Build it from `main.json` at `24b036c` by the Target rule: each node takes all of `main.json`'s keys for its id, then the Target overrides. Then: three `sidebar-lists` blocks and no divider on `sidebar-lists`; no `agents` (`sheet-side {part: agents}`) block; `panel-body` children `files` and `changes` only (`bare: true`); `status` after `work-bottom`; root `options` exactly `pane_gaps` and `space_marks`; `terminal_menu: "astrolabe-menu"`; no `preview`.
-- [ ] Header `main.content.pane.header.content.mod`: `"pane"` under D1 A, `"sheet-pane"` under B, C.
-- [ ] `jq . defaults/layouts/astrolabe.json >/dev/null` parses; `jq -r '.. | .id? // empty' defaults/layouts/astrolabe.json | sort | uniq -d` prints nothing (no duplicate ids).
+- [x] Build it from `main.json` at `24b036c` by the Target rule: each node takes all of `main.json`'s keys for its id, then the Target overrides. Then: three `sidebar-lists` blocks and no divider on `sidebar-lists`; no `agents` (`sheet-side {part: agents}`) block; `panel-body` children `files` and `changes` only (`bare: true`); `status` after `work-bottom`; root `options` exactly `pane_gaps` and `space_marks`; `terminal_menu: "astrolabe-menu"`; no `preview`.
+- [x] Header `main.content.pane.header.content.mod`: `"pane"` under D1 A, `"sheet-pane"` under B, C.
+- [x] `jq . defaults/layouts/astrolabe.json >/dev/null` parses; `jq -r '.. | .id? // empty' defaults/layouts/astrolabe.json | sort | uniq -d` prints nothing (no duplicate ids).
 
 ### T1c — Under D1 C only: move the browser bar and move button onto `sheet-pane`
+
+Not built: D1 was ruled A (see Deviations). The follow-up that moves the browser bar and move button onto `sheet-pane` can start from this task.
 
 **Files:** Move `defaults/mods/pane/browser.js` and the icons it and `move()` load (`back`, `forward`, `reload`, `zoom-in`, `zoom-out`, `viewport`, `external`, `devtools`, `move` `.svg`; list them with `git diff --name-status upstream/master -- defaults/mods/pane`) to `defaults/mods/sheet-pane/`; modify `defaults/mods/sheet-pane/main.js` (marked seams: the `BrowserBar` import, the browser-pane branch in `render`, the `openOverlay` import and the hover move button for a terminal pane, each `FORK(browser)` or `FORK(move)`); return `defaults/mods/pane/main.js` to upstream's text (`git show upstream/master:defaults/mods/pane/main.js`); update the shipped-mod render tests and `src/mods/render_tests.rs`'s `FORK(move)` fixture arm to draw `mods/sheet-pane`; the seams lists in `docs/fork/CHANGES.md` § Browser pane and § Move a pane to another tab or space, and park a pane.
 **Dispatch:** In-context for the move; a fresh unnamed Opus security reviewer for the review.
@@ -252,8 +254,8 @@ git grep -nE -e 'findNode\(' -e 'find\(layout' -e 'layout\.(show|hide|resize|sel
 **Files:** Modify `scripts/fork-mods.test.ts`.
 **Dispatch:** In-context. **Report:** —
 
-- [ ] In the line-764 test: replace `expect(mods).toContain("spaces")` with a check that a block's content is `{ mod: "sheet-side", props: { part: "spaces" } }`; change the order expectation to `["sheet-side:spaces", "astrolabe-agents", "astrolabe-needs-you"]` (mod, plus `:` and `props.part` when set). Keep the weight and 180 px floor checks.
-- [ ] New test, `FORK(astrolabe)`-commented, "astrolabe layout sits on the one-row frame":
+- [x] In the line-764 test: replace `expect(mods).toContain("spaces")` with a check that a block's content is `{ mod: "sheet-side", props: { part: "spaces" } }`; change the order expectation to `["sheet-side:spaces", "astrolabe-agents", "astrolabe-needs-you"]` (mod, plus `:` and `props.part` when set). Keep the weight and 180 px floor checks.
+- [x] New test, `FORK(astrolabe)`-commented, "astrolabe layout sits on the one-row frame":
   - `doc.children[0].id === "sidebar"`, `size.px === 268`;
   - `sidebar-top`: `sheet-side`, `part: "top"`, 46 px; `sidebar-footer`: `sheet-side`, `part: "foot"`, 32 px; `sidebar-lists` has no `divider`;
   - `work.children[0]` is `tabs`: `sheet-tabs`, 46 px;
@@ -262,19 +264,19 @@ git grep -nE -e 'findNode\(' -e 'find\(layout' -e 'layout\.(show|hide|resize|sel
   - `panel` and `panel-body` exist; `panel-body` child ids exactly `["files","changes"]`;
   - `status`: `astrolabe-status`, 28 px, `work`'s last child, right after `work-bottom`;
   - `Object.keys(doc.options).sort()` equals `["pane_gaps","space_marks"]`; `doc.preview` is undefined.
-- [ ] `bun test scripts/fork-mods.test.ts` green.
-- [ ] Staged breaks (owed: new regression assertions). `cp` the layout to the scratchpad first. Each break alone, then run the file, then restore with `cp`: (a) `sidebar` 284 px → the frame test fails on 268; (b) `status` moved above `work-bottom` → fails on the order; (c) the spaces block's `part` set to `"agents"` → the line-764 test fails; (d) `sidebar_button` added to `options` → the options assertion fails. Green on the restored file.
+- [x] `bun test scripts/fork-mods.test.ts` green.
+- [x] Staged breaks (owed: new regression assertions). `cp` the layout to the scratchpad first. Each break alone, then run the file, then restore with `cp`: (a) `sidebar` 284 px → the frame test fails on 268; (b) `status` moved above `work-bottom` → fails on the order; (c) the spaces block's `part` set to `"agents"` → the line-764 test fails; (d) `sidebar_button` added to `options` → the options assertion fails. Green on the restored file.
 
 ### T3 — Record the change in `docs/fork/CHANGES.md`
 
 **Files:** Modify `docs/fork/CHANGES.md` (§ Astrolabe layout).
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Add as the section's latest entry:
+- [x] Add as the section's latest entry:
 
   > Moved 2026-12-04 (Linear CAM-2354) onto upstream 0.1.19's one-row frame, built from `defaults/layouts/main.json`: a 268 px full-height sidebar with stock `sheet-side` top (46 px) and foot (32 px), one 46 px `sheet-tabs` row, and one sheet with 11 px corners and 8 px right and bottom margins, its panes split by hairlines under 32 px headers (`<header mod per D1>`). Between the sidebar's ends sit three blocks: `sheet-side` with `part: "spaces"`, `astrolabe-agents` and `astrolabe-needs-you` (weight 0.5, 180 px floor), with no divider since the two fork lists draw their own rules; relay approvals stay in the sidebar. The 28 px `astrolabe-status` row sits under the sheet's bottom margin. The panel keeps Files and Changes (`bare`) and no Needs you child. The root adds `main.json`'s `pane_gaps` (default off; "8" brings back gapped, rounded panes) and `space_marks` options, but not `sidebar_button`: its Hide would hide the needs-you block, this layout's only approval surface. The layout no longer names `workspace-chrome`, `spaces`, `tabs` (or `pane`, under D1 B and C); their folders stay, since `sheet-tabs`, `sheet-pane` and `astrolabe-status` load icons from `workspace-chrome`, `tabs` and `pane`. The brand row's go-to-tab button leaves (`cmd-p` stays) and Add machine moves into the foot's machine menu. The stock header and terminal padding take about one terminal row per pane. On the next start an unedited installed copy is replaced without a note, an edited one moves to `astrolabe-edited.json` (or the next free name), and the sidebar starts at 268 px. `scripts/fork-mods.test.ts` pins the frame's sizes.
 
-- [ ] Under D1 A or B, add one line naming the header follow-up issue the orchestrator or operator filed.
+- [x] Under D1 A or B, add one line naming the header follow-up issue the orchestrator or operator filed.
 
 ### T4 — Checks and the dev-build screen check
 
