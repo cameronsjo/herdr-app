@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Astrolabe spaces",
+  "description": "Cameron's project spaces for Astrolabe's top bar. Lives at ~/.config/herdr-app/astrolabe/spaces.json. Read by the astrolabe-spaces mod.",
+  "type": "object",
+  "required": ["version", "spaces"],
+  "properties": {
+    "version": { "const": 1 },
+    "spaces": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["name", "folder"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Shown in the space picker. Unique, ignoring case." },
+          "folder": { "type": "string", "minLength": 1, "description": "Absolute, or starting with ~/ for the home folder." },
+          "model": { "type": "string", "minLength": 1, "default": "opus", "description": "Default model for new sessions, as the harness takes it (opus, sonnet, a full model id)." },
+          "permissionMode": { "enum": ["default", "acceptEdits", "plan", "bypassPermissions"], "default": "default", "description": "Default permission mode for new Claude Code sessions." },
+          "order": { "type": "integer", "description": "Lower comes first. Spaces without one follow, in file order." }
+        }
+      }
+    }
+  }
+}

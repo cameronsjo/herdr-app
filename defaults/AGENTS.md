@@ -1229,7 +1229,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
-  welcome screen's panel list or added to `workspace.panels`).
+  welcome screen's panel list or added to `workspace.panels`), and `astrolabe-spaces` (reads
+  `astrolabe/spaces.json` in the app home and publishes it as shared `astrolabe.spaces`;
+  `astrolabe-spaces.reload` re-reads it).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

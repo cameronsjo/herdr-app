@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "spaces": [
+    { "name": "factory", "folder": "~/Projects/factory", "model": "opus", "permissionMode": "default", "order": 1 },
+    { "name": "forgectl", "folder": "~/Projects/forgectl", "model": "opus", "permissionMode": "default", "order": 2 },
+    { "name": "herdr-app", "folder": "~/Projects/herdr-app", "model": "opus", "permissionMode": "default", "order": 3 },
+    { "name": "astrolabe", "folder": "~/Projects/astrolabe", "model": "opus", "permissionMode": "default", "order": 4 },
+    { "name": "the-estate", "folder": "~/Projects/the-estate", "model": "opus", "permissionMode": "default", "order": 5 }
+  ]
+}
