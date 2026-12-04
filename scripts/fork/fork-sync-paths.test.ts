@@ -26,12 +26,15 @@ beforeAll(() => {
   writeFileSync(join(dir, "step.sh"), runBlock(1));
   writeFileSync(join(dir, "report.sh"), runBlock(2));
   mkdirSync(join(dir, "bin"));
-  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\nprintf '%b\\n' "$STUB_FILES"\n`);
+  // `pulls/7` is the PR's live state (what the rules read); anything else lists files or PRs.
+  writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%b\\n' "$STUB_FILES" ;;\nesac\n`);
   chmodSync(join(dir, "bin/gh"), 0o755);
 });
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-type Pr = { ref?: string; repo?: string; title?: string; auto?: boolean; files: string[]; changed?: number };
+// The PR as the API reads it now; `eventSha` is the head the run's event named (a re-run keeps an old one).
+type Pr = { ref?: string; repo?: string | null; title?: string; auto?: boolean; files: string[]; changed?: number; eventSha?: string; rawPr?: string; prFails?: boolean };
+const HEAD = "a".repeat(40);
 function check(pr: Pr) {
   rmSync(join(dir, "sync-paths.txt"), { force: true });
   const r = spawnSync("bash", [join(dir, "step.sh")], {
@@ -39,10 +42,14 @@ function check(pr: Pr) {
     env: {
       PATH: `${join(dir, "bin")}:${process.env.PATH}`,
       RUNNER_TEMP: dir,
-      REPO: "cameronsjo/herdr-app", PR: "7",
-      HEAD_REF: pr.ref ?? "fix/thing", HEAD_REPO: pr.repo ?? "cameronsjo/herdr-app", TITLE: pr.title ?? "fix: a thing",
-      AUTO_MERGE: pr.auto ? "true" : "false",
-      CHANGED_FILES: String(pr.changed ?? pr.files.length),
+      REPO: "cameronsjo/herdr-app", PR: "7", EVENT_HEAD_SHA: pr.eventSha ?? HEAD,
+      STUB_PR_FAIL: pr.prFails ? "1" : "",
+      STUB_PR: pr.rawPr ?? JSON.stringify({
+        head: { sha: HEAD, ref: pr.ref ?? "fix/thing", repo: pr.repo === null ? null : { full_name: pr.repo ?? "cameronsjo/herdr-app" } },
+        title: pr.title ?? "fix: a thing",
+        auto_merge: pr.auto ? { merge_method: "merge" } : null,
+        changed_files: pr.changed ?? pr.files.length,
+      }),
       STUB_FILES: pr.files.join("\\n"),
     },
   });
@@ -62,7 +69,32 @@ test("it runs again when auto-merge is turned on or off, and on every push", () 
   const types = yml.match(/types: \[([^\]]*)\]/)![1].split(",").map((s) => s.trim());
   for (const t of ["opened", "synchronize", "reopened", "edited", "auto_merge_enabled", "auto_merge_disabled"]) expect(types).toContain(t);
   expect(yml).toContain("pull_request_target:");
-  expect(yml).toContain("AUTO_MERGE: ${{ github.event.pull_request.auto_merge != null }}");
+  // What it judges comes from the PR's live state, not the event (a re-run replays an old event).
+  expect(yml).toContain("EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}");
+  expect(yml).not.toContain("github.event.pull_request.auto_merge");
+  expect(yml).not.toContain("github.event.pull_request.title");
+});
+
+test.skipIf(skip)("the rules read the PR's live state from the API", () => {
+  rmSync(join(dir, "gh.log"), { force: true });
+  expect(check({ auto: true, files: ["scripts/fork/x"] }).code).toBe(1);
+  expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain("api repos/cameronsjo/herdr-app/pulls/7\n");
+});
+
+test.skipIf(skip)("a run whose event names an old head fails: its result would describe another commit", () => {
+  const r = check({ eventSha: "b".repeat(40), files: ["src/a.rs"] });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain(`the PR's head is now ${HEAD}`);
+});
+
+test.skipIf(skip)("a live read that fails or comes back empty fails closed", () => {
+  expect(check({ prFails: true, files: ["src/a.rs"] }).code).toBe(1);
+  expect(check({ rawPr: "{}", files: ["src/a.rs"] }).code).toBe(1);
+  expect(check({ rawPr: JSON.stringify({ head: { sha: null } }), files: ["src/a.rs"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a head whose repository is gone counts as a foreign head", () => {
+  expect(check({ repo: null, files: [".mcp.json"] }).code).toBe(1);
 });
 
 test.skipIf(skip)("auto-merge on a person's branch touching a protected path fails", () => {
@@ -196,7 +228,10 @@ test("the App's key is read only in the step that posts, and only from the maste
   expect(yml).toContain("environment: sync-paths-app");
   expect(yml.match(/secrets\.SYNC_PATHS_APP_KEY/g)?.length).toBe(1);
   // A cancelled run posts too (as a failure): posting nothing would leave an earlier pass standing.
-  expect(yml).toContain("if: ${{ always() && vars.SYNC_PATHS_APP_ID != '' }}");
+  // A new variable name: a re-run of a run from before the live-state rules checks the old
+  // name, which stays unset, so it can never post.
+  expect(yml).toContain("if: ${{ always() && vars.SYNC_PATHS_APP_ID_V2 != '' }}");
+  expect(yml).not.toContain("vars.SYNC_PATHS_APP_ID !=");
   // The Actions job still fails on its own, so the check stays meaningful before the App is set up.
   expect(yml).toContain("if: ${{ always() && steps.rules.outcome != 'success' }}");
   expect(yml).not.toContain("cancelled()");

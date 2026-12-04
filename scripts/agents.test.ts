@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineForkImports } from "./fork/inline-fork-imports"; // FORK(test-harness): main.js's fork imports
 
-const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
+const source = (await inlineForkImports(await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"), new URL("../defaults/mods/agents/", import.meta.url))) // FORK(test-harness)
   .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {

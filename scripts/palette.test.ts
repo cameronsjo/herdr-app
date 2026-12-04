@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineForkImports } from "./fork/inline-fork-imports"; // FORK(test-harness): main.js's fork imports
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -18,7 +19,7 @@ class Element {
     return proxy;
   }
 }
-const source = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
+const source = await inlineForkImports(await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8"), new URL("../defaults/frame/palette/", import.meta.url)); // FORK(test-harness)
 const element = () => new Element();
 let platform = "linux";
 const icons: string[] = [];
