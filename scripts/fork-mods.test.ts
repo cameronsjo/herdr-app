@@ -1408,3 +1408,69 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     expect(ticks).toEqual([...want]);
   }
 });
+
+// FORK(astrolabe): the spaces file (Linear CAM-2352). parseSpaces checks the rules in
+// defaults/mods/astrolabe-spaces/spaces.schema.json; the shipped sample passes them.
+test("astrolabe-spaces reads the shipped sample: five spaces in order, ~ expanded, defaults filled", async () => {
+  const { parseSpaces } = await load("astrolabe-spaces", ["parseSpaces"]);
+  const sample = await readFile(new URL("../defaults/mods/astrolabe-spaces/spaces.sample.json", import.meta.url), "utf8");
+  const r = parseSpaces(sample, "/Users/me/");
+  expect(r.ok).toBe(true);
+  expect(r.spaces.map((s: any) => s.name)).toEqual(["factory", "forgectl", "herdr-app", "astrolabe", "the-estate"]);
+  expect(r.spaces[0]).toEqual({ name: "factory", folder: "~/Projects/factory", path: "/Users/me/Projects/factory", model: "opus", permissionMode: "default", order: 1 });
+  const bare = parseSpaces(JSON.stringify({ version: 1, spaces: [{ name: " x ", folder: "/srv/x" }] }), "/h");
+  expect(bare.spaces).toEqual([{ name: "x", folder: "/srv/x", path: "/srv/x", model: "opus", permissionMode: "default", order: null }]);
+});
+
+test("astrolabe-spaces sorts by order, then file order, unordered last", async () => {
+  const { parseSpaces } = await load("astrolabe-spaces", ["parseSpaces"]);
+  const spaces = [
+    { name: "a", folder: "/a" },
+    { name: "b", folder: "/b", order: 2 },
+    { name: "c", folder: "/c" },
+    { name: "d", folder: "/d", order: 1 },
+    { name: "e", folder: "/e", order: 2 },
+  ];
+  const r = parseSpaces(JSON.stringify({ version: 1, spaces }), "/h");
+  expect(r.spaces.map((s: any) => s.name)).toEqual(["d", "b", "e", "a", "c"]);
+});
+
+test("astrolabe-spaces names the one problem in a bad file, and never throws", async () => {
+  const { parseSpaces, problemText } = await load("astrolabe-spaces", ["parseSpaces", "problemText"]);
+  const bad = (doc: unknown) => parseSpaces(typeof doc === "string" ? doc : JSON.stringify(doc), "/h");
+  const one = (s: object) => bad({ version: 1, spaces: [s] }).error;
+  expect(parseSpaces(null, "/h")).toEqual({ ok: false, spaces: [], error: "missing" });
+  expect(bad("{ nope").error).toStartWith("it isn't valid JSON");
+  expect(bad("[]").error).toContain("JSON object");
+  expect(bad({ spaces: [] }).error).toBe('"version" must be 1');
+  expect(bad({ version: 2, spaces: [] }).error).toBe('"version" must be 1, not 2');
+  expect(bad({ version: 1 }).error).toBe('"spaces" must be a list');
+  expect(bad({ version: 1, spaces: Array.from({ length: 51 }, (_, i) => ({ name: `s${i}`, folder: "/x" })) }).error).toContain("the most is 50");
+  expect(bad({ version: 1, spaces: ["x"] }).error).toBe("spaces[0] must be an object");
+  expect(one({ folder: "/x" })).toBe('spaces[0] needs a "name"');
+  expect(one({ name: "x".repeat(41), folder: "/x" })).toContain("longer than 40");
+  expect(bad({ version: 1, spaces: [{ name: "A", folder: "/a" }, { name: "a", folder: "/b" }] }).error).toBe('two spaces are named "a"');
+  expect(one({ name: "x" })).toBe('space "x" needs a "folder"');
+  expect(one({ name: "x", folder: "Projects/x" })).toBe('space "x": "folder" must start with / or ~/');
+  expect(one({ name: "x", folder: "/x", model: "" })).toContain('"model"');
+  expect(one({ name: "x", folder: "/x", permissionMode: "yolo" })).toContain("default, acceptEdits, plan, bypassPermissions");
+  expect(one({ name: "x", folder: "/x", order: 1.5 })).toContain("whole number");
+  // An empty list is a valid file: no spaces yet.
+  expect(bad({ version: 1, spaces: [] })).toEqual({ ok: true, spaces: [], error: null });
+  // The person reads one sentence with the path in it.
+  expect(problemText({ error: "missing" }, "/app/astrolabe/spaces.json")).toContain("No spaces file at /app/astrolabe/spaces.json");
+  expect(problemText({ error: '"spaces" must be a list' }, "/p")).toBe('/p can\'t be used: "spaces" must be a list.');
+});
+
+test("astrolabe-spaces runs in the background and its schema matches the sample", async () => {
+  const fork = await readFile(new URL("../src/window/fork_mods.rs", import.meta.url), "utf8");
+  expect(fork).toMatch(/BACKGROUND: &\[&str\] = &\[[^\]]*"astrolabe-spaces"/);
+  const schema = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-spaces/spaces.schema.json", import.meta.url), "utf8"));
+  const sample = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-spaces/spaces.sample.json", import.meta.url), "utf8"));
+  const item = schema.properties.spaces.items;
+  for (const s of sample.spaces) {
+    for (const key of Object.keys(s)) expect(Object.keys(item.properties)).toContain(key);
+    for (const key of item.required) expect(s).toHaveProperty(key);
+    expect(item.properties.permissionMode.enum).toContain(s.permissionMode);
+  }
+});

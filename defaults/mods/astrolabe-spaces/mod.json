@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Astrolabe spaces",
+  "commands": [
+    { "command": "astrolabe-spaces.reload", "title": "Astrolabe: Reload spaces file", "words": "astrolabe spaces projects reload config" }
+  ]
+}
