@@ -329,7 +329,7 @@
                       "lone": true,
                       "header": {
                         "content": {
-                          "mod": "pane"
+                          "mod": "sheet-pane"
                         },
                         "program_background": true,
                         "height": 32

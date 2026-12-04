@@ -5,6 +5,8 @@ mod fork_agents;
 mod fork_palette;
 // FORK(astrolabe): the needs-you queue's background, block and pane copies, in render_tests/fork_needs_you.rs.
 mod fork_needs_you;
+// FORK(browser): sheet-pane's browser bar and move button, in render_tests/fork_pane_header.rs.
+mod fork_pane_header;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};

@@ -1,10 +1,10 @@
 ---
-status: proposed
-next: "D1 ruling and plan review by the orchestrator -> T0 security review of the bar's code -> build on this branch (T1-T6) -> Opus security review of the diff -> merge by the operator"
+status: blocked
+next: "orchestrator rules on T0 finding I1 (public_url keeps the path) -> T4 staged breaks, T5, T6, polish -> Opus security review of the diff -> merge by the operator"
 branch: cam-2393-featherdr-app-new-pane-header-browser-bar-move
-pr: draft PR opened with this commit
+pr: cameronsjo/herdr-app#135
 updated: 2026-12-04
-approved_session_id: pending
+approved_session_id: plan gate passed at 8b4c8f3 (orchestrator, 2026-12-04)
 date: 2026-12-04
 session_id: 5bf404e8-2b3f-41e5-bffa-683644b3e59a
 model: claude-opus-5-5
@@ -222,43 +222,43 @@ Staged breaks (each alone, run the named suite, restore with `cp` from the scrat
 
 **Dispatch:** a fresh, unnamed Opus security reviewer given the files, not a diff.
 
-- [ ] Files: `defaults/mods/pane/browser.js` (its merge, PR #7, has no review object), `defaults/mods/pane/main.js` (the move seam), `defaults/mods/sheet-pane/main.js`, `defaults/mods/move-pane/` (what the dialog does with `{target: {pane, terminal}}`), `src/browser/mod.rs` `public_url`, `src/browser/block.rs` `mod_props`. Findings fixed or handed up before T2.
+- [x] Files: `defaults/mods/pane/browser.js` (its merge, PR #7, has no review object), `defaults/mods/pane/main.js` (the move seam), `defaults/mods/sheet-pane/main.js`, `defaults/mods/move-pane/` (what the dialog does with `{target: {pane, terminal}}`), `src/browser/mod.rs` `public_url`, `src/browser/block.rs` `mod_props`. Findings fixed or handed up before T2.
 
 ### T1 — Move the features onto `sheet-pane`, `pane` back to upstream
 
 **Files:** Add `defaults/mods/sheet-pane/fork.js`; `git mv defaults/mods/pane/browser.js defaults/mods/sheet-pane/browser.js`; modify `defaults/mods/sheet-pane/main.js`, `defaults/mods/pane/main.js`.
 **Dispatch:** In-context. **Report:** —
 
-- [ ] `fork.js` exports `browserBar(p)` (a `BrowserBar` when `(props() ?? p)?.terminal == null`, else null), `browserHead(view, t, p, cx)` (the header row for a browser pane: `pane-head-<pane>`, `px(14)`, theme background, `on_hover`, click focuses, `this.bar.render(t, p, cx, view.hovered)`, and on hover `view.button` split right, split down, zoom, close), and `moveButton(t, pane, terminal)` (`pane`'s `move()`, icon `mods/pane/move.svg`).
-- [ ] `sheet-pane/main.js`, minimal diff, upstream's lines in their order: `// FORK(browser): …` above `import { browserBar, browserHead, moveButton } from "./fork.js";`; `init(p) { this.hovered = false; this.bar = browserBar(p); } // FORK(browser)`; after `if (!p) return div();`, `if (p.browser && this.bar) return browserHead(this, base, p, cx); // FORK(browser)` (with `render(_props, cx)`'s `cx` taken from upstream's signature if it has none: one more marked line); first inside `.when(this.hovered, el => el`, `.when(Boolean(p.terminal), el => el.child(moveButton(t, pane, p.terminal))) // FORK(move)`.
-- [ ] `git show upstream/master:defaults/mods/pane/main.js > defaults/mods/pane/main.js`; `git diff upstream/master -- defaults/mods/pane/main.js` is empty.
+- [x] `fork.js` exports `browserBar(p)` (a `BrowserBar` when `(props() ?? p)?.terminal == null`, else null), `browserHead(view, t, p, cx)` (the header row for a browser pane: `pane-head-<pane>`, `px(14)`, theme background, `on_hover`, click focuses, `this.bar.render(t, p, cx, view.hovered)`, and on hover `view.button` split right, split down, zoom, close), and `moveButton(t, pane, terminal)` (`pane`'s `move()`, icon `mods/pane/move.svg`).
+- [x] `sheet-pane/main.js`, minimal diff, upstream's lines in their order: `// FORK(browser): …` above `import { browserBar, browserHead, moveButton } from "./fork.js";`; `init(p) { this.hovered = false; this.bar = browserBar(p); } // FORK(browser)`; after `if (!p) return div();`, `if (p.browser && this.bar) return browserHead(this, base, p, cx); // FORK(browser)` (with `render(_props, cx)`'s `cx` taken from upstream's signature if it has none: one more marked line); first inside `.when(this.hovered, el => el`, `.when(Boolean(p.terminal), el => el.child(moveButton(t, pane, p.terminal))) // FORK(move)`.
+- [x] `git show upstream/master:defaults/mods/pane/main.js > defaults/mods/pane/main.js`; `git diff upstream/master -- defaults/mods/pane/main.js` is empty.
 
 ### T2 — The layout names `sheet-pane`
 
 **Files:** Modify `defaults/layouts/astrolabe.json`, `scripts/fork-mods.test.ts`.
 **Dispatch:** In-context. **Report:** —
 
-- [ ] `main.content.pane.header.content` → `{ "mod": "sheet-pane" }`; `program_background: true` and `height: 32` stay; no `position`.
-- [ ] The frame test and the line-794 test as in § Pinned tests. Staged break (a).
+- [x] `main.content.pane.header.content` → `{ "mod": "sheet-pane" }`; `program_background: true` and `height: 32` stay; no `position`.
+- [x] The frame test and the line-794 test as in § Pinned tests. Staged break (a).
 
 ### T3 — Allowlist test
 
 **Files:** Modify `scripts/fork-mods.test.ts`.
 **Dispatch:** In-context. **Report:** —
 
-- [ ] New test, `FORK(browser)`, over `sheet-pane/fork.js`, `sheet-pane/browser.js` and `sheet-pane/main.js`, comments stripped first: each file's `herdr` import names are a subset of `{panes, props, run, theme, home, openOverlay, browsers}` (`main.js`: exactly upstream's set); no file imports `herdr-native`; every `run("…")` literal is in `{pane.focus, pane.split, pane.zoom, pane.close, browser.navigate, browser.back, browser.forward, browser.reload, browser.zoom, browser.viewport, browser.open_external, browser.devtools}` (read the list from the code at T3 and record it), and every non-literal `run(` argument is a `button()` parameter whose call sites pass literals from that set; `openOverlay` appears only with `mod: "move-pane"`.
-- [ ] Staged breaks (f), (g), (j).
+- [x] New test, `FORK(browser)`, over `sheet-pane/fork.js`, `sheet-pane/browser.js` and `sheet-pane/main.js`, comments stripped first: each file's `herdr` import names are a subset of `{panes, props, run, theme, home, openOverlay, browsers}` (`main.js`: exactly upstream's set); no file imports `herdr-native`; every `run("…")` literal is in `{pane.focus, pane.split, pane.zoom, pane.close, browser.navigate, browser.back, browser.forward, browser.reload, browser.zoom, browser.viewport, browser.open_external, browser.devtools}` (read the list from the code at T3 and record it), and every non-literal `run(` argument is a `button()` parameter whose call sites pass literals from that set; `openOverlay` appears only with `mod: "move-pane"`.
+- [x] Staged breaks (f), (g), (j).
 
 ### T4 — Render tests: `src/mods/render_tests/fork_pane_header.rs`
 
 **Files:** Add `src/mods/render_tests/fork_pane_header.rs`; modify `src/mods/render_tests.rs` (comment line plus `mod fork_pane_header;`, as at lines 2-7).
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Spike first (claim 10): describe `mods/sheet-pane` for a browser pane (below). If `InputState` or `follow()`'s `cx.timer` throws in the description session, the fallback is `this.bar.follow = () => {}` in the wrapper's setup; record it as a Deviation.
-- [ ] Terminal pane (populated fixture, `p1`): the header names `Pi` (the fixture's agent program; `p1` has no `name`) and shows `~/project · main`; with `p1` `status: "blocked"`, `Needs you`.
-- [ ] Title filter: `p1` with `program.agent` and `program.shell` false and `title: "t1"` → named `Pi`, never `t1`.
-- [ ] Hovered terminal pane (`staged.wrapper("mods/sheet-pane", "this.hovered = true")`): ids `ph-m-p1`, `ph-r-p1`, `ph-d-p1`, `ph-z-p1`, `ph-x-p1`, and `mods/pane/move.svg`.
-- [ ] Browser pane: `let mut p = props(); p["terminal"] = Value::Null;` (keeps `pane: "p1"`), `p1` with `browser` set and no `terminal`, one `browsers()` entry for it with a url that has no query, `viewport: null`, zoom 100. Unhovered: the tree has `mods/pane/back.svg` and the entry's url, no `~/project`, no `mods/pane/viewport.svg`. Hovered: `mods/pane/viewport.svg` present, `ph-m-p1` absent. A comment says the address shown is whatever `browsers()` gives; stripping it is the host's job (`public_url`).
+- [x] Spike first (claim 10): describe `mods/sheet-pane` for a browser pane (below). If `InputState` or `follow()`'s `cx.timer` throws in the description session, the fallback is `this.bar.follow = () => {}` in the wrapper's setup; record it as a Deviation.
+- [x] Terminal pane (populated fixture, `p1`): the header names `Pi` (the fixture's agent program; `p1` has no `name`) and shows `~/project · main`; with `p1` `status: "blocked"`, `Needs you`.
+- [x] Title filter: `p1` with `program.agent` and `program.shell` false and `title: "t1"` → named `Pi`, never `t1`.
+- [x] Hovered terminal pane (`staged.wrapper("mods/sheet-pane", "this.hovered = true")`): ids `ph-m-p1`, `ph-r-p1`, `ph-d-p1`, `ph-z-p1`, `ph-x-p1`, and `mods/pane/move.svg`.
+- [x] Browser pane: `let mut p = props(); p["terminal"] = Value::Null;` (keeps `pane: "p1"`), `p1` with `browser` set and no `terminal`, one `browsers()` entry for it with a url that has no query, `viewport: null`, zoom 100. Unhovered: the tree has `mods/pane/back.svg` and the entry's url, no `~/project`, no `mods/pane/viewport.svg`. Hovered: `mods/pane/viewport.svg` present, `ph-m-p1` absent. A comment says the address shown is whatever `browsers()` gives; stripping it is the host's job (`public_url`).
 - [ ] Staged breaks (d), (e), (h), (i); `cargo test --locked --features browser-webkit fork_pane_header` red for each, green restored.
 
 ### T5 — Checks and the dev-build screen check
@@ -295,5 +295,11 @@ T1 becomes: add `defaults/mods/astrolabe-pane/` (`main.js` from `sheet-pane/main
 - **Q4. The relay issue's id**, for T6's stub line and the CHANGES entry. The orchestrator has it.
 
 ## Deviations
+
+- **2026-12-04 — Plan gate passed at `8b4c8f3`; answers.** D1 ruled B (the orchestrator took the recommendation; the operator can overrule before merge). Q2 stays with the operator. Q3 filed as CAM-2397 (not in this PR). Q4: the relay change is CAM-2395; approval-path hardening is CAM-2396.
+- **2026-12-04 — `render()` took `cx`: one more marked line.** Upstream's `sheet-pane` declares `render()` with no argument; mods' `render` receives `cx` first (`api/gpui-kit.d.ts:575`, as `pane` uses it), so the seam is `render(cx) { // FORK(browser)`. `sheet-pane/main.js` carries 5 marked seams (import with its comment, `init`, `render(cx)`, the early return, the move button), not 4.
+- **2026-12-04 — T3's allowlist is the exact command list, not `pane.*`/`browser.*`.** Every command-shaped string literal in the three files must be one of the 12 commands the code uses today (read from the code: `pane.focus`, `pane.split`, `pane.zoom`, `pane.close`, `browser.navigate`, `browser.back`, `browser.forward`, `browser.reload`, `browser.zoom`, `browser.viewport`, `browser.open_external`, `browser.devtools`), as T0's N3 asked; import sources are pinned too (`gpui-kit`, `gpui-base`, `herdr`, `./fork.js`, `./browser.js`). Staged breaks (a), (f), (g), (j) each turned only the intended test red (a: the frame test and the line-794 test) and the restored file green.
+- **2026-12-04 — T4 spike: the bar draws in the description session with no fallback.** `InputState` in `init` and `follow()`'s `cx.timer` in `render` ran clean; `cargo test --locked --features browser-webkit fork_pane_header` 5 passed. The browser-pane test asserts the bar's id and icons, not the address text: the field's value is set on a timer after render (`follow`), so a description never shows it.
+- **2026-12-04 — T0 found an Important defect in existing code; build stopped after T4, as the build brief directs.** I1: `public_url` (`src/browser/mod.rs:340`) strips userinfo, query and fragment but keeps the path, so a token carried in a path (a password-reset or magic-login link) reaches every mod's `browsers()` and `panes()`, `herdr-app ls`, and the bar's address field, while its doc comment says magic links stay out of reach and its test covers no path token. Not caused by this change; the move widens where the bar shows it (the `main` layout gains the bar). Nits: N1, `address()` sends a dotless host or a pasted token to the search engine instead of `https://` (as the host's `normalize_url` would); N2, `browser.navigate`, `open_external` and `devtools` act on person-profile browsers from any mod or the socket (no new reach: an agent can already run `open`). Held, per T0: dangerous schemes are refused host-side (`agent::allowed_url`), `open_external` opens only the app's own http(s) record via argv, mods cannot turn agent access on, no file reads approval state. Not done: T4's staged breaks (d), (e), (h), (i), T5, T6, polish. T1-T4's work is committed here so it is not lost; the branch stays a draft. T0 ran alongside T1-T4 rather than before T2 (a read-only review of `be61bec`'s code, which T1-T4 move but do not change); the finding concerns code the move carries unchanged.
 
 ## Learnings
