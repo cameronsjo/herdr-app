@@ -80,6 +80,9 @@ const SETTLE_PAINTS: u32 = 2;
 
 /// Tallest the detail box grows before it scrolls.
 const DETAIL_MAX_HEIGHT: f32 = 360.0;
+/// The panel's distance from the window's top and the room kept below it.
+const PANEL_TOP: f32 = 72.0;
+const PANEL_BOTTOM: f32 = 16.0;
 
 /// Why a press on Approve did not send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -472,10 +475,12 @@ fn backdrop(shown: &Rc<Card>) -> impl IntoElement {
         .flex()
         // Pinned to the top, not centered: a line under Approve that comes,
         // goes or wraps (the early hint, the status line) never moves Approve,
-        // and a move restarts its wait.
+        // and a move restarts its wait. The panel is capped at what is left of
+        // the window (its detail box gives way), so the footer stays on screen.
         .items_start()
         .justify_center()
-        .pt(px(72.))
+        .pt(px(PANEL_TOP))
+        .pb(px(PANEL_BOTTOM))
         .on_mouse_down(MouseButton::Left, |_, window, _| {
             close();
             window.refresh();
@@ -541,6 +546,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .w(px(640.))
         .max_w(gpui::relative(0.92))
+        .max_h(gpui::relative(1.))
         .relative()
         .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
         .child(card::header(shown, false))
@@ -557,9 +563,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .when_some(help, |el, help| el.child(card::small(help.to_owned())))
         .child(row)
         // The early hint and the status line keep their lines whenever there is
-        // an Approve: the panel is centered, so a line coming or going would move
-        // Approve, and a move restarts its wait (and turns the next early click
-        // into a Blocked one).
+        // an Approve, so the panel's height doesn't jump as they come and go.
         .when(has_choice, |el| el.child(card::small(hint.unwrap_or_else(|| "\u{a0}".to_owned()))))
         .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
         .map(|el| match card::status_line(status) {
@@ -647,6 +651,9 @@ fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
         .id("astrolabe-approval-detail")
         .w_full()
         .max_h(px(DETAIL_MAX_HEIGHT))
+        // The one part of the panel that gives way in a short window (a scroll
+        // box with no minimum height; flex items shrink by default).
+        .min_h(px(0.))
         .overflow_y_scroll()
         .rounded(px(5.))
         .bg(crate::settings::color("raised"))
@@ -1254,8 +1261,8 @@ mod tests {
         assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
     }
 
-    /// Review finding: the early hint and the status line come and go under a
-    /// centered panel; neither may move Approve.
+    /// Review finding: the early hint and the status line come, go and wrap
+    /// under Approve; none of that may move it (the panel is pinned to the top).
     #[gpui::test]
     fn the_hint_and_status_lines_never_move_approve(cx: &mut gpui::TestAppContext) {
         card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(serde_json::json!([item("rm -rf build")]))));
@@ -1279,6 +1286,31 @@ mod tests {
         let long = "a refusal long enough to wrap onto several lines of the panel, naming a program path such as /Applications/Some Long Application Name.app/Contents/MacOS/some-helper-binary ".repeat(3);
         with_open(|m| (m.early, m.status) = (Some(0), Some(Err(long))));
         assert_eq!(at(), plain, "a wrapped status line moved Approve");
+        close();
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
+    }
+
+    /// Review finding: pinned to the top, a tall panel in a short window must
+    /// give way in its detail box, not push Approve and the footer off screen.
+    #[gpui::test]
+    fn a_short_window_keeps_approve_and_the_footer_on_screen(cx: &mut gpui::TestAppContext) {
+        let long = "a line of a long tool input\n".repeat(80);
+        let items = serde_json::json!([item(&long)]);
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(state(items.clone())));
+        let long_card = found(&state(items), "apr_1");
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        let height = px(420.);
+        cx.simulate_resize(gpui::size(px(1000.), height));
+        cx.update(|window, cx| open(long_card, window, cx));
+        for _ in 0..4 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let (panel, approve) = with_open(|m| (m.panel, m.buttons[0])).expect("open");
+        let (panel, approve) = (panel.expect("panel painted"), approve.expect("Approve painted"));
+        assert!(panel.bottom() <= height, "the panel runs off the window: {panel:?}");
+        assert!(approve.bottom() <= panel.bottom(), "Approve outside the panel: {approve:?} in {panel:?}");
         close();
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
