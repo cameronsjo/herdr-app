@@ -1,6 +1,6 @@
 ---
 status: in-flight
-next: "T1 layout JSON (D1 = A) -> T2 tests + staged breaks -> T3 CHANGES.md -> T4 checks (screen check not blocking) -> T5 polish, push, PR body -> review at head and ready flip by the orchestrator; later: the browser bar and move button onto sheet-pane, a follow-up the operator files (Done-when 7)"
+next: "review at head and the ready flip by the orchestrator -> merge by the operator; then the header follow-up (browser bar and move button onto sheet-pane, Done-when 7), filed by the operator"
 branch: cam-2354-featherdr-app-astrolabe-layout-moves-to-the-one-row
 pr: cameronsjo/herdr-app#134
 updated: 2026-12-04
@@ -309,6 +309,7 @@ Not built: D1 was ruled A (see Deviations). The follow-up that moves the browser
 - **2026-12-04 — T2 and T3 applied with the literal `pane`.** Their task text keeps the gate's D1-conditional wording (`"pane"` or `"sheet-pane"`, `<header mod per D1>`); the test asserts `{ mod: "pane" }`, and the CHANGES entry names `pane` and adds the header follow-up line without an issue number.
 - **2026-12-04 — `just test` red locally on `herdr-shell` only; left to CI.** The bun suites and every `herdr-app` test pass. `herdr-shell` failed 8 tests in the build session; with `GIT_CONFIG_GLOBAL=/dev/null` (a global `tag.gpgSign` broke the fixtures' `git tag`) 5 still fail: two git-dependency fixtures, the module-lifecycle git fetch, a localhost WebSocket test and a script-editor render test. The branch changes nothing under `crates/` or `src/`, so the failures belong to the build session's sandbox, not this change; compiler warnings cannot rise for the same reason.
 - **2026-12-04 — Screen check, partial.** `herdr-app shot` works in a scratch-home `--webkit` dev build. Checked: full-height sidebar with top and foot; Spaces, Agents and Needs you with one rule above each fork list; one tab row joined to the sheet; the status row under the sheet; the browser bar in the `pane` header; Files opens its panel; folded to the rail, the needs-you count and "»" show. Not checked: the width "»" restores (needs a click), `pane_gaps` "8", a full-screen program under the header, and the approval card (dropped at the gate). Screenshots stay out of the repo.
+- **2026-12-04 — Review fix round 1 (review at `7d2b5f4`: one Important, three nits).** The frame test found nodes by id anywhere, so it pinned sizes but not order; it now pins the child order of the root, `sidebar`, `work-body` and `sheet`, and five staged breaks (work before sidebar, top and foot swapped, margins swapped, panel before main, and the review's combined swap) each turn only that test red. The CHANGES entry no longer says `spaces` stays for icons (no mod loads a file from it); no mod folder is removed, and an edited copy of the old layout still names all three old mods. `next:` now names what is left.
 - **2026-12-04 — Merged `origin/master` (`f6651d6`)** and updated the clean-room handoff stub's `next:` and phase 1 status, as the build brief asked.
 
 ## Learnings

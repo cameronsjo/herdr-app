@@ -813,6 +813,12 @@ test("astrolabe layout sits on the one-row frame", async () => {
   const px = (id: string) => find(doc, id)?.size?.px;
   const content = (id: string) => find(doc, id)?.content;
 
+  // The frame's order: lookups by id find a node anywhere, so pin each container's children.
+  const ids = (id: string) => (id === "root" ? doc : find(doc, id)).children.map((c: any) => c.id);  expect(ids("root")).toEqual(["sidebar", "work"]);
+  expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "sidebar-footer"]);
+  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
+  expect(ids("sheet")).toEqual(["main", "panel"]);
+
   // Sidebar: 268 px, full height (the root's first child), stock top and foot.
   expect(doc.children[0].id).toBe("sidebar");
   expect(px("sidebar")).toBe(268);
