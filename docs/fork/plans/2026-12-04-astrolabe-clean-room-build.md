@@ -56,7 +56,7 @@ No decision blocks the build. Four issues name something to check before writing
 
 - Canceled: CAM-2353 (top bar), CAM-2367 (new theme).
 - Dropped from the design: star names, Open buttons, the Music pane, a status row, a Start an order button, a pin mark on agent rows.
-- Kept from today's window after an inventory on 2026-12-04 (decisions 30 to 33): the network pill (now on pane headers, after the relay change), the task line, the prompt-cache timer, Elsewhere, a Parked row, a Files toggle, and the stock sidebar top and footer.
+- Kept from today's window after an inventory on 2026-12-04 (decisions 30 to 33): the network pill (on the status row today; on pane headers after the relay change), the task line, the prompt-cache timer, Elsewhere, a Parked row, a Files toggle, and the stock sidebar top and footer.
 
 ### State
 

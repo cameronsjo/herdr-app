@@ -1,6 +1,6 @@
 // FORK(browser, move): what the fork adds to upstream's sheet-pane header, reached from
 // sheet-pane/main.js by marked seams (the sheet-tabs/fork-needs-you.js pattern), so an
-// upstream change to main.js meets four short lines, not this code.
+// upstream change to main.js meets five short lines, not this code.
 //   browserBar(p)              the browser bar for a pane with no terminal (a browser pane)
 //   browserHead(view, t, p, cx) a browser pane's header: the bar, then split, zoom and close on hover
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog

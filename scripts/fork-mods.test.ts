@@ -869,8 +869,9 @@ test("astrolabe layout sits on the one-row frame", async () => {
 // added to any of the three files turns this red rather than slipping past a list of bad words.
 test("sheet-pane: the browser bar and move button use only their allowed imports and commands", async () => {
   const read = (p: string) => readFile(new URL("../defaults/mods/sheet-pane/" + p, import.meta.url), "utf8");
-  // Comments out (a // after a ":" or a quote is a URL or a string, not a comment).
-  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+  // Block comments and whole-line comments out. A trailing `// …` stays: stripping it could
+  // eat code after a "//" inside a string, and leaving it only makes the checks stricter.
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
   for (const f of ["main.js", "fork.js", "browser.js"]) files[f] = code(await read(f));
 
@@ -882,19 +883,26 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
   ];
   for (const [f, src] of Object.entries(files)) {
-    const sources = [...src.matchAll(/^\s*import\b[^;]*?from\s*"([^"]+)"/gm)].map((m) => m[1]);
+    // Only static `import { … }` / `import X` lines: no namespace import, dynamic import or re-export.
+    expect(`${f}: ${src.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe(`${f}: none`);
+    const imports = src.match(/^\s*import\b[^;]*;/gm) ?? [];
+    for (const i of imports) expect(i).toMatch(/^\s*import\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+"[^"]+";$/);
+    const sources = imports.map((i) => i.match(/"([^"]+)";$/)?.[1] ?? "<unparsed>");
     expect(sources.length).toBeGreaterThan(0);
     for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
-    // Every command-shaped string is an allowed command; run() takes a literal or button()'s parameter.
-    for (const [, c] of src.matchAll(/"([a-z]+\.[a-z_]+)"/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
+    // Every command-shaped string, in any quotes, is an allowed command; run() takes a
+    // double-quoted literal or button()'s parameter, never a template.
+    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "command").toBe(true);
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
     for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"move-pane"/);
   }
   // main.js keeps upstream's herdr imports exactly; the fork's reach comes in through fork.js.
+  // An upstream sync that adds a herdr import to sheet-pane fails here on purpose: check the
+  // new name is upstream's, then add it to this list.
   expect([...files["main.js"].matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()))).toEqual(["panes", "props", "run", "theme", "home"]);
   // The move button and the bar are reached: fork.js opens move-pane, and the bar navigates.
   expect(files["fork.js"]).toContain('openOverlay({ mod: "move-pane"');
