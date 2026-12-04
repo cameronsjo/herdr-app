@@ -148,6 +148,8 @@ fn the_tab_bar_offers_the_needs_you_panel_only_where_the_layout_has_it(cx: &mut 
     let narrow = format!("{counted} this.rowWidth = 450;");
     let (icons, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, &narrow);
     assert!(icons.contains("panel-needs-you-dot") && !icons.contains("panel-needs-you-count"), "{icons}");
+    let (idle, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, PANELS_ON);
+    assert!(idle.contains("panel-needs-you") && !idle.contains("panel-needs-you-count"), "nothing waiting: no slot inside the button: {idle}");
     let (off, _, _) = draw(cx, "mods/sheet-tabs", json!({}), 268, "this.rowWidth = 1400;");
     assert!(!off.contains("panel-needs-you"), "off until picked: {off}");
     let (missing, _, _) = draw_with(cx, "mods/sheet-tabs", json!({}), 268, PANELS_ON, |values| {

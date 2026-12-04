@@ -16,6 +16,7 @@ const LABEL_WIDTH = 124;
 const ICON_WIDTH = 32;
 const COUNT_SLOT = 22;
 const DOT = 6;
+const GAP = 6; // panelButton's gap between its children
 
 // True when the tab bar should offer the panel.
 export function needsYouShown(root, enabled) {
@@ -39,6 +40,9 @@ export function needsYouCount(state) {
 // click); nothing here acts on an approval.
 export function needsYouButton(panelButton, labels, count, t) {
   const button = panelButton(NEEDS_YOU, "Needs you", NEEDS_YOU_ICON);
+  // With nothing waiting, the slot's room (and panelButton's 6 px gap) sits outside the button, so the
+  // selected highlight hugs the label and the bar's width still doesn't change.
+  if (labels && count === 0) return button.mr(COUNT_SLOT + GAP);
   if (labels) {
     return button.child(
       div()
@@ -48,20 +52,18 @@ export function needsYouButton(panelButton, labels, count, t) {
         .flex()
         .items_center()
         .justify_center()
-        .when(count > 0, (el) =>
-          el.child(
-            div()
-              .px(5)
-              .h(16)
-              .rounded(5)
-              .bg(t.blocked + "26")
-              .text_size(10.5)
-              .font_semibold()
-              .text_color(t.blocked)
-              .flex()
-              .items_center()
-              .child(count > 99 ? "99+" : String(count)),
-          ),
+        .child(
+          div()
+            .px(5)
+            .h(16)
+            .rounded(5)
+            .bg(t.blocked + "26")
+            .text_size(10.5)
+            .font_semibold()
+            .text_color(t.blocked)
+            .flex()
+            .items_center()
+            .child(count > 99 ? "99+" : String(count)),
         ),
     );
   }
