@@ -1,5 +1,5 @@
 ---
-status: in-flight
+status: done
 next: "review marker on cameronsjo/herdr-app#124 at head -> cos merges it (pointer-rest screenshot parked until Cameron asks) -> CAM-2033 to In Review"
 branch: cam-2033-approve-dwell-fill
 pr: cameronsjo/herdr-app#122, cameronsjo/herdr-app#124
@@ -138,8 +138,8 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 - [x] T3 polish, Opus security review, fixes, screenshot, send head to cos
 - [x] T4 worktree from PR 1 head, draft PR 2
 - [x] T5 CAM-2033 code + tests + staged break
-- [ ] T6 polish, Opus security review, fixes, screenshot, send head to cos
-- [ ] T7 file the astrolabe allow-flag issue; link both Linear tickets to their PRs; move them to In Review
+- [x] T6 polish, Opus security review, fixes, screenshot, send head to cos (screenshot skipped on Cameron's call, 2026-12-04; #122 and #124 merged)
+- [x] T7 file the astrolabe allow-flag issue; link both Linear tickets to their PRs; move them to In Review
 
 ## Deviations
 
