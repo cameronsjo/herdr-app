@@ -147,6 +147,8 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 
 - PR 2 looks: the waiting fill is the accent at 0.35 opacity under the label (not a full-accent fill), so the label in `foreground` stays readable over it; a not-ready fill stops at 0.98 so only a ready button is full. `card::button_frame` (the button box without its label) was split out of `card::button` so the fill can sit under the label.
 - PR 2, from review: the "Scroll the detail to its end" line keeps its height (drawn clear) once reading is done, so the Approve row never moves as it turns on; Approve turning on at a new place counts as a move (Blocked); the button repaints when its drawn ready state differs from the state at paint; the early hint clears once that Approve is ready; an early click leaves the status line alone; per-option block reasons are worked out once per open for drawing (the click still reads them fresh); the Pi help lines need harness `pi`.
+- PR 2, second review round: the waiting look's border made the box 2 px smaller than the disabled and ready looks, so turning ready restarted its own wait (measured by a layout test); every look now has the same 1 px accent border. The reserved scroll-hint line is an empty no-break-space line, not clear text. Drawing reads the cached block reasons; an early click clears only the modal's own earlier refusal; the paint-time frame decision is `Modal::painted`, unit-tested.
+- CAM-2032 follow-up from cos's review: `approves` allowlists the relay's scope values (`once`, `session`, `space`); any other value is not an allow mark.
 - Screenshot: taken from PR 2's dev build, which carries PR 1, to need Cameron's hands once (the fill needs real pointer moves).
 
 ## Learnings
