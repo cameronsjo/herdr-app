@@ -188,16 +188,16 @@ Row 6's four local failures at the base are `dependencies::tests::package_depend
 
 | # | Claim the plan relies on | Probe (one read-only command) | Step that acts on it | At pickup | At the acting step |
 | -: | ---- | ---- | ---- | ---- | ---- |
-| 1 | The only shipped layout with a `terminal_menu` is astrolabe, set to `astrolabe-menu` | `git grep -n terminal_menu -- defaults/layouts` | T2 | | |
-| 2 | `layout()` gives mods the shown layout's node, `terminal_menu` included | `git grep -nE -e 'pub fn publish_layout' -e 'pub terminal_menu' -- src` | T2, T4 screen check | | |
-| 3 | Only the channel mod and its test use the worktree names | `git grep -n -e keptDirtyWorktrees -e ownedTreePaths -e evaluateWorktreeCleanup -e createThreadRecord -- defaults scripts src` | T1 | | |
-| 4 | `astrolabe-needs-you` mentions no worktree (control: `astrolabe-menu` does) | `git grep -c -i worktree -- defaults/mods/astrolabe-needs-you defaults/mods/astrolabe-menu` | Done-when 2 | | |
-| 5 | New worktree is named by `new-menu`, `sheet-side/menus.js`, `astrolabe-menu`, `menu` and the dialog's own title, nowhere else in mods or frames | `git grep -n 'New worktree' -- defaults/mods defaults/frame` | T2 | | |
-| 6 | The relay has no worktree approval kind | `git -C <astrolabe checkout> grep -n -A9 'enum ApprovalKind' origin/main -- crates/astrolabe-protocol/src/lib.rs` | Approvals | | |
-| 7 | Upstream's three menus list the entries with no layout or settings condition | `git grep -n -B1 'New worktree' upstream/master -- defaults/mods/new-menu defaults/mods/sheet-side defaults/mods/menu` | T2 | | |
-| 8 | The dialog's `submit` handler and `work()` have no open-mode check | `git grep -n -A6 -e 'on("submit"' -e 'async work(cx)' -- defaults/mods/worktree/main.js` | D1 | | |
-| 9 | The `agents.test.ts` test that evaluates `new-menu` lists no `layout` among its globals (`tabs.test.ts`, which also evaluates it, has one) | `git grep -n -A15 'a failed agent check keeps cached' -- scripts/agents.test.ts` | T2 | | |
-| 10 | `mod.open` can show the + menu in a dev build, as a dialog (the probe changes only the scratch app's view) | `<scratch root>/herdr-app do mod.open --name new-menu` | T4 screen check | | |
+| 1 | The only shipped layout with a `terminal_menu` is astrolabe, set to `astrolabe-menu` | `git grep -n terminal_menu -- defaults/layouts` | T2 | not run | as claimed |
+| 2 | `layout()` gives mods the shown layout's node, `terminal_menu` included | `git grep -nE -e 'pub fn publish_layout' -e 'pub terminal_menu' -- src` | T2, T4 screen check | not run | both symbols present |
+| 3 | Only the channel mod and its test use the worktree names | `git grep -n -e keptDirtyWorktrees -e ownedTreePaths -e evaluateWorktreeCleanup -e createThreadRecord -- defaults scripts src` | T1 | not run | as claimed |
+| 4 | `astrolabe-needs-you` mentions no worktree (control: `astrolabe-menu` does) | `git grep -c -i worktree -- defaults/mods/astrolabe-needs-you defaults/mods/astrolabe-menu` | Done-when 2 | not run | as claimed |
+| 5 | New worktree is named by `new-menu`, `sheet-side/menus.js`, `astrolabe-menu`, `menu` and the dialog's own title, nowhere else in mods or frames | `git grep -n 'New worktree' -- defaults/mods defaults/frame` | T2 | not run | as claimed |
+| 6 | The relay has no worktree approval kind | `git -C <astrolabe checkout> grep -n -A9 'enum ApprovalKind' origin/main -- crates/astrolabe-protocol/src/lib.rs` | Approvals | not run | as claimed |
+| 7 | Upstream's three menus list the entries with no layout or settings condition | `git grep -n -B1 'New worktree' upstream/master -- defaults/mods/new-menu defaults/mods/sheet-side defaults/mods/menu` | T2 | not run | as claimed |
+| 8 | The dialog's `submit` handler and `work()` have no open-mode check | `git grep -n -A6 -e 'on("submit"' -e 'async work(cx)' -- defaults/mods/worktree/main.js` | D1 | not run | as claimed |
+| 9 | The `agents.test.ts` test that evaluates `new-menu` lists no `layout` among its globals (`tabs.test.ts`, which also evaluates it, has one) | `git grep -n -A15 'a failed agent check keeps cached' -- scripts/agents.test.ts` | T2 | not run | as claimed |
+| 10 | `mod.open` can show the + menu in a dev build, as a dialog (the probe changes only the scratch app's view) | `<scratch root>/herdr-app do mod.open --name new-menu` | T4 screen check | not run | not run |
 
 Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev build and has not been run.
 
@@ -235,7 +235,7 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 - [x] `scripts/agents.test.ts`: add `layout: () => null,` to the globals of the test that evaluates `new-menu`, marked.
 - [x] `astrolabe-menu/main.js`: the `space` case keeps Rename and Close. Remove what only the worktree entries used: `checkout`, `place`, the `git` state and its lookup, the `git` argument of `items`, the `worktree` branch in `choose`, its icon case, and the imports left unused. In the header comment, replace the line saying a command "worktree" opens the worktree dialog with one saying upstream's checkout entries are left out on purpose, pointing to the ledger.
 - [x] Run: green, and verification rows 3 and 4.
-- [ ] Staged breaks, each alone from a copy kept inside the worktree and restored with `cp`: (a) put `keptDirtyWorktrees: []` back → the channel test and the scan test red; (b) `offersWorktrees = true` in `new-menu` → the + menu test red; (c) remove `new-menu`'s `layout` import line → the + menu test red; (d) `offersWorktrees = true` in `menus.js` → the space menu test red; (e) put a space worktree entry back in `astrolabe-menu` → its test and the scan test red. All green on the restored files.
+- [x] Staged breaks, each alone from a copy kept inside the worktree and restored with `cp`: (a) put `keptDirtyWorktrees: []` back → the channel test and the scan test red; (b) `offersWorktrees = true` in `new-menu` → the + menu test red; (c) remove `new-menu`'s `layout` import line → the + menu test red; (d) `offersWorktrees = true` in `menus.js` → the space menu test red; (e) put a space worktree entry back in `astrolabe-menu` → its test and the scan test red. All green on the restored files.
 
 ### T3 — Docs
 
@@ -243,14 +243,14 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Add § Ledger entry above as the latest entry of § Astrolabe layout, and extend the `astrolabe-menu` bullet in that section: since CAM-2383 it has no worktree entries.
-- [ ] Insert § Agent note into `defaults/AGENTS.md`.
+- [x] Add § Ledger entry above as the latest entry of § Astrolabe layout, and extend the `astrolabe-menu` bullet in that section: since CAM-2383 it has no worktree entries.
+- [x] Insert § Agent note into `defaults/AGENTS.md`.
 
 ### T4 — Checks, screen check, polish, push
 
 **Dispatch:** In-context. **Report:** —
 
-- [ ] Verification rows 1 to 6; fill the live-state cells.
+- [x] Verification rows 1 to 6; fill the live-state cells.
 - [ ] Commit with explicit paths; verification rows 7 and 8.
 - [ ] Screen check of the + menu's rows in a scratch home: `FRESH=1 scripts/browser-dev-run --background --webkit`, then through that root's `herdr-app`: `do layout.switch --name astrolabe`, `do mod.open --name new-menu`, `shot`. It shows Terminal, the agents list, New space and Needs you, and no worktree row. It opens as a dialog, so it shows the rows and that the running window gives mods the terminal menu name, not the popup's size. The scratch home does not isolate the relay, so the window may show real pending approvals: click nothing, keep the image out of the repo and the PR, delete it after reading, and quit with `do app.quit`. If `mod.open` or `shot` refuses, record it.
 - [ ] Left to the operator, recorded as not run until done: right-click a space in a repository and one on a linked checkout; each shows Rename, Color and Close, with no blank area.
@@ -265,4 +265,12 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 
 ## Deviations
 
+- T4's screen check was not run on this branch. At the plan gate the orchestrator took it over, since a dev build shows real pending approvals, so no dev app was started and claim 10 stays unprobed. The right-click check stays with the operator.
+- The live-state probes were not run at build pickup. Claims 1 to 9 ran after T2, against `origin/master` (the tree before this change; the branch was 0 commits behind).
+- T1 and T2 went into one commit, `62236bf`, made before verification row 6 and the staged breaks. The docs followed in their own commit.
+- The ledger entry cites Linear CAM-2404 for the Open dialog's create on Enter, which the planned text did not.
+
 ## Learnings
+
+- Staged breaks: (a) and (e) each reddened their two `fork-mods.test.ts` tests; (b) and (d) each reddened their one render test; (c), the missing `layout` import, also reddened upstream's `shipped_initial_descriptions`.
+- The render tests hand mods the layout file directly. That the running window publishes `terminal_menu` to mods is shown only by the screen check.
