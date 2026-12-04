@@ -27,12 +27,54 @@
 // space header is above it.
 
 import { div } from "gpui-kit";
-import { run, shared } from "herdr";
+import { h_flex } from "gpui-base";
+import { props, run, shared } from "herdr";
+import { approvalCard } from "herdr-native";
 
 export const FORK_SORTS = [
   { id: "needs", label: "Needs you", icon: "search" },
   { id: "project", label: "Grouped by project", icon: "folder" },
 ];
+
+// FORK(astrolabe): this list as Astrolabe's needs-you pane (CAM-2029). `needs-you.open` splits
+// a copy with props {view: "needs-you"}: it shows only the "Needs you" sort, never turns into the
+// rail, leaves the sidebar's header, sort button, agent order and pin migration to the sidebar's
+// copy, and draws the relay's approvals above the agents as native `approvalCard(id)`s (Review and
+// Deny; Approve exists only in the review window the app draws). The background needs-you copy
+// publishes them in shared "astrolabe.state".
+export const needsPane = () => props()?.view === "needs-you";
+
+// FORK(astrolabe): the same view as a panel in the main layout's panel-body stack, beside Files and
+// Changes (props {view: "needs-you", bare: true}; the tab bar's Needs you button opens it). It
+// takes the panel's background and draws the header Files and Changes draw with `bare`.
+export const needsPanel = () => needsPane() && props()?.bare === true;
+
+// What the background needs-you copy counted (approvals, forms and blocked agents, deduplicated).
+export function pendingCount() {
+  const n = shared("astrolabe.state")?.pendingCount;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+// The panel's header: 32 pt, a medium "Needs you", the count on the right.
+export function panelHeader(t) {
+  const n = pendingCount();
+  return h_flex().id("ny-panel-header").h(32).flex_none().px(14).gap(8).items_center().text_size(12.5)
+    .child(div().font_medium().text_color(t.foreground).child("Needs you"))
+    .child(div().flex_1())
+    .when(n > 0, (el) => el.child(div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child(n > 99 ? "99+" : String(n))));
+}
+
+// The pane's Approvals group (header(g) draws it like any section), or null when none wait.
+export function approvalGroup() {
+  const items = shared("astrolabe.state")?.needsYou;
+  const members = (Array.isArray(items) ? items : [])
+    .filter((i) => i && typeof i.id === "string")
+    .map((i) => ({ address: `approval:${i.id}`, id: i.id, status: "blocked" }));
+  return members.length ? { id: "sec-approvals", label: "Approvals", status: "blocked", members } : null;
+}
+
+// One approval's row: the app's own card, named by id and nothing else.
+export const approvalRow = (m) => div().id(`ny-${m.id}`).w_full().min_w(0).flex_none().py(2).child(approvalCard(m.id));
 
 // The sort menu's height for upstream's sorts plus these (31 per entry).
 export const menuHeight = (upstream) => upstream + 31 * FORK_SORTS.length;

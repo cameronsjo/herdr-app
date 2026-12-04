@@ -870,6 +870,27 @@ test("needs-you draws a relay approval only as the native approvalCard, named by
   }
 });
 
+// FORK(astrolabe): the agents list's needs-you pane draws approvals too (CAM-2029): only as native cards.
+test("agents: the needs-you pane draws a relay approval only as the native approvalCard, named by id", async () => {
+  const read = (p: string) => readFile(new URL("../defaults/mods/" + p, import.meta.url), "utf8");
+  const source = await read("agents/fork.js");
+  for (const word of ["astrolabeResolve", "option_label", "\"approve\"", "\"deny\""]) {
+    expect(source.includes(word)).toBe(false);
+  }
+  const calls: [string, unknown[]][] = [];
+  const chain: any = new Proxy(() => chain, { get: (_t, name) => (...args: unknown[]) => (calls.push([String(name), args]), chain) });
+  const cards: unknown[][] = [];
+  const src = source.replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const shared = (k: string) => (k === "astrolabe.state" ? { needsYou: [{ id: "apr_1", title: "Bash", detail: "rm -rf build" }, { title: "no id" }] } : undefined);
+  const env = { div: () => chain, approvalCard: (...args: unknown[]) => (cards.push(args), { card: args[0] }), props: () => ({ view: "needs-you" }), shared, run: () => null };
+  const f = new Function(...Object.keys(env), src + "; return { needsPane, approvalGroup, approvalRow };")(...Object.values(env));
+  expect(f.needsPane()).toBe(true);
+  const g = f.approvalGroup();
+  expect(g.members.map((m: { id: string }) => m.id)).toEqual(["apr_1"]);
+  f.approvalRow(g.members[0]);
+  expect(cards).toEqual([["apr_1"]]);
+});
+
 test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {
   const { dedupeNeedsYou, buildFocusCommand } = await load("needs-you", ["dedupeNeedsYou", "buildFocusCommand"]);
   const items = dedupeNeedsYou([], [], [
@@ -1086,8 +1107,20 @@ test("needs-you: a copy's role comes from its props, and open splits a pane copy
   // A layout's own pane id is not a pane copy, and a truthy string is not the background.
   expect(copyRole({ pane: "p1" })).toBe("block");
   expect(copyRole({ background: "yes" })).toBe("block");
-  expect(paneSplitArgs()).toEqual({ direction: "right", mod: "needs-you", props: { view: "pane" } });
-  expect(copyRole(paneSplitArgs().props)).toBe("pane");
+  // The pane is the agents list's own needs-you view (agents/fork.js needsPane), CAM-2029.
+  expect(paneSplitArgs()).toEqual({ direction: "right", mod: "agents", props: { view: "needs-you" } });
+});
+
+test("needs-you: open finds the shown tab's needs-you pane, by mod, name and tab", async () => {
+  const { openNeedsPane } = await load("needs-you", ["openNeedsPane"]);
+  const all = [
+    { pane: "p1", mod: null, name: "Needs you", tab: "tab1" },
+    { pane: "p2", mod: "agents", name: null, tab: "tab1" },
+    { pane: "p3", mod: "agents", name: "Needs you", tab: "tab2" },
+    { pane: "p4", mod: "agents", name: "Needs you", tab: "tab1" },
+  ];
+  expect(openNeedsPane(all, "tab1")?.pane).toBe("p4");
+  expect(openNeedsPane(all, "tab3")).toBeNull();
 });
 
 test("needs-you: commandAction reads open and refresh, payload or not", async () => {
