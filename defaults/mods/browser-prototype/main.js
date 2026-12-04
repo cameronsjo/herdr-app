@@ -6,7 +6,7 @@
 // nativeView. The page is a native view: Herdr shows it only while this block
 // shows, menus and dialogs draw over it, and Herdr keeps the keyboard, agent
 // access and the agent header (above this mod) to itself.
-// The bar above the page is the pane mod's (pane/browser.js).
+// The bar above the page is sheet-pane's (sheet-pane/browser.js, drawn through sheet-pane/fork.js).
 
 import { View, div } from "gpui-kit";
 import { nativeView } from "herdr-native";

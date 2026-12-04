@@ -1201,10 +1201,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
-  as examples of sidebar, tab and pane header mods.
-  The shipped `spaces`, `agents`, `tabs`, `pane` (a browser pane gets
+  as examples of sidebar, tab and pane header mods (on a browser pane `sheet-pane` draws
   back, forward, reload, an address field, zoom, a viewport picker and DevTools from its
-  `browser.js` <!-- FORK(browser) -->), `workspace-chrome`,
+  `browser.js` <!-- FORK(browser) -->).
+  The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
   `picker`, `peek`, `markdown` (a markdown file rendered in a pane:

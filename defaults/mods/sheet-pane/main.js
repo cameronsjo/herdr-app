@@ -1,6 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
+// FORK(browser, move): the browser bar and the move button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+import { browserBar, browserHead, moveButton } from "./fork.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -34,7 +36,7 @@ function programInk(theme, background) {
 }
 
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  init(p) { this.hovered = false; this.bar = browserBar(p); } // FORK(browser): the bar is state, made here, never in render
 
   button(t, id, icon, command, args) {
     return div()
@@ -50,12 +52,13 @@ export default class Pane extends View {
       .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
-  render() {
+  render(cx) { // FORK(browser): cx, for the browser bar
     const pane = props()?.pane;
     const all = panes();
     const p = all.find(p => p.pane === pane);
     if (!p) return div();
     const base = theme();
+    if (p.browser && this.bar) return browserHead(this, base, p, cx); // FORK(browser)
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
@@ -86,6 +89,7 @@ export default class Pane extends View {
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el
+        .when(Boolean(p.terminal), el => el.child(moveButton(t, pane, p.terminal))) // FORK(move)
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))

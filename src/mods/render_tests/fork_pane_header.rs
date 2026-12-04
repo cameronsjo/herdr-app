@@ -1,0 +1,123 @@
+//! FORK(browser, move): stock `sheet-pane` carries the fork's browser bar and move
+//! button (`defaults/mods/sheet-pane/fork.js`, CAM-2393), drawn against upstream's
+//! populated fixture: a terminal pane keeps `sheet-pane`'s look and gets the move
+//! button on hover; a browser pane gets the bar in place of icon, name and folder.
+
+use super::*;
+
+const HOVERED: &str = "this.hovered = true;";
+
+/// The populated fixture with `edit` applied to pane p1.
+fn with_p1(edit: impl FnOnce(&mut Value)) -> BTreeMap<String, Value> {
+    let mut values = fixture(true, props(), updates("current", "current"));
+    edit(&mut values.get_mut("panes").unwrap()[0]);
+    values
+}
+
+/// p1 as a browser pane (no terminal), with one page open in it. The address the bar
+/// shows is whatever browsers() gives; stripping the query, fragment and userinfo is
+/// the host's job (`browser::public_url`), not the mod's.
+fn browser_values() -> BTreeMap<String, Value> {
+    let mut p = props();
+    p["terminal"] = Value::Null; // keeps pane "p1"
+    let mut values = fixture(true, p, updates("current", "current"));
+    let pane = &mut values.get_mut("panes").unwrap()[0];
+    pane["terminal"] = Value::Null;
+    pane["browser"] = json!("b1");
+    pane["url"] = json!("https://example.test/docs");
+    pane["status"] = Value::Null;
+    values.insert(
+        "browsers".into(),
+        json!([{"browser":"b1","url":"https://example.test/docs","title":"Docs","profile":"person","chrome":"full",
+                "last_agent":null,"loading":false,"can_go_back":true,"can_go_forward":false,"space":"s1","pane":"p1",
+                "agent_access":false,"focused":true,"zoom":100,"viewport":null}]),
+    );
+    values
+}
+
+fn head(cx: &mut TestAppContext, values: BTreeMap<String, Value>, setup: Option<&str>) -> String {
+    let staged = Staged::new();
+    describe_with_values(cx, &staged, "mods/sheet-pane", values, setup).unwrap()
+}
+
+#[gpui::test]
+fn sheet_pane_keeps_its_look_on_a_terminal_pane(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    // p1 has no name and runs an agent program, so the header names the program.
+    let tree = head(cx, with_p1(|_| {}), None);
+    assert!(tree.contains("Pi"), "{tree}");
+    assert!(tree.contains("~/project · main"), "{tree}");
+    assert!(!tree.contains("mods/pane/back.svg"), "no browser bar on a terminal pane: {tree}");
+    assert!(!tree.contains("ph-m-p1"), "the move button shows only on hover: {tree}");
+
+    let tree = head(cx, with_p1(|p| p["status"] = json!("blocked")), None);
+    assert!(tree.contains("Needs you"), "{tree}");
+}
+
+#[gpui::test]
+fn sheet_pane_never_names_a_pane_by_its_terminal_address(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(
+        cx,
+        with_p1(|p| {
+            p["title"] = json!("t1");
+            p["program"]["agent"] = json!(false);
+            p["program"]["shell"] = json!(false);
+        }),
+        None,
+    );
+    assert!(tree.contains("Pi"), "{tree}");
+    assert!(!tree.contains("\"t1\""), "{tree}");
+}
+
+#[gpui::test]
+fn a_hovered_terminal_pane_gets_the_move_button_first(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, with_p1(|_| {}), Some(HOVERED));
+    for id in ["ph-m-p1", "ph-r-p1", "ph-d-p1", "ph-z-p1", "ph-x-p1"] {
+        assert!(tree.contains(id), "missing {id}: {tree}");
+    }
+    assert!(tree.contains("mods/pane/move.svg"), "{tree}");
+    let at = |id: &str| tree.find(id).unwrap();
+    assert!(at("ph-m-p1") < at("ph-r-p1"), "the move button leads the hover buttons: {tree}");
+}
+
+#[gpui::test]
+fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), None);
+    assert!(tree.contains("pb-p1"), "{tree}");
+    assert!(tree.contains("mods/pane/back.svg"), "{tree}");
+    assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
+    assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
+    assert!(!tree.contains("ph-r-p1"), "{tree}");
+}
+
+/// A mod pane has no terminal and no browser: it takes `sheet-pane`'s own header,
+/// and the move guard (`p.terminal`) is what keeps the move button off it.
+#[gpui::test]
+fn a_hovered_mod_pane_has_no_move_button_and_no_bar(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut p = props();
+    p["terminal"] = Value::Null;
+    let mut values = fixture(true, p, updates("current", "current"));
+    let pane = &mut values.get_mut("panes").unwrap()[0];
+    pane["terminal"] = Value::Null;
+    pane["mod"] = json!("files");
+    pane["status"] = Value::Null;
+    let tree = head(cx, values, Some(HOVERED));
+    assert!(tree.contains("ph-r-p1"), "the hover group draws: {tree}");
+    assert!(!tree.contains("ph-m-p1"), "a mod pane has no terminal to move: {tree}");
+    assert!(!tree.contains("mods/pane/back.svg"), "no browser bar on a mod pane: {tree}");
+}
+
+#[gpui::test]
+fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), Some(HOVERED));
+    assert!(tree.contains("mods/pane/viewport.svg"), "the bar sees the header's hover: {tree}");
+    for id in ["ph-r-p1", "ph-d-p1", "ph-z-p1", "ph-x-p1"] {
+        assert!(tree.contains(id), "missing {id}: {tree}");
+    }
+    assert!(!tree.contains("ph-m-p1"), "a browser pane has no terminal to move: {tree}");
+}
