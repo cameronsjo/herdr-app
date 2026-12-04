@@ -1,4 +1,4 @@
-// A browser pane's header (the pane mod's, for a pane with PaneInfo.browser):
+// A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
 // back, forward, reload, the address, zoom, the viewport, open in the default
 // browser, DevTools. Only commands any mod may run. The address is what
 // browsers() gives (no query or fragment unless agent access is on). Enter
@@ -53,7 +53,7 @@ export function viewportLabel(viewport) {
 }
 
 export default class BrowserBar {
-  // Created from the pane mod's init: state can't be made during render.
+  // Created from sheet-pane's init (fork.js browserBar): state can't be made during render.
   constructor() {
     this.input = InputState.new({ placeholder: "Search or enter an address" });
     this.editing = false;

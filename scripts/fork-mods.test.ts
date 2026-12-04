@@ -796,13 +796,16 @@ test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe
   const mods: string[] = [];
   const walk = (node: any) => {
     if (node?.content?.mod) mods.push(node.content.mod);
+    // The pane header is a mod too (CAM-2393): stock sheet-pane, which carries the browser bar now.
+    if (node?.content?.pane?.header?.content?.mod) mods.push(node.content.pane.header.content.mod);
     for (const c of node?.children ?? []) walk(c);
   };
   walk(doc);
   expect(mods).toContain("astrolabe-agents");
   expect(mods).toContain("astrolabe-needs-you");
+  expect(mods).toContain("sheet-pane");
   expect(doc.terminal_menu).toBe("astrolabe-menu");
-  for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu"]) expect(mods).not.toContain(old);
+  for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu", "pane"]) expect(mods).not.toContain(old);
 });
 
 // FORK(astrolabe): the layout sits on upstream 0.1.19's one-row frame (CAM-2354), built from
@@ -844,12 +847,13 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(px("sheet-left-margin")).toBe(8);
   expect(find(doc, "sheet-left-margin").hidden).toBe(true);
 
-  // Panes split by hairlines; the header is the fork's pane mod at 32 px (D1, the operator's ruling).
+  // Panes split by hairlines under stock sheet-pane headers at 32 px, which carry the browser bar
+  // and the move button since CAM-2393.
   const main = find(doc, "main");
   expect(main.background).toBe("border");
   expect(main.content.pane.gap).toBe(1);
   expect(main.content.pane.header.height).toBe(32);
-  expect(main.content.pane.header.content).toEqual({ mod: "pane" });
+  expect(main.content.pane.header.content).toEqual({ mod: "sheet-pane" });
 
   // The panel keeps Files and Changes and no Needs you child (the sidebar block is this layout's).
   expect(find(doc, "panel")).not.toBeNull();
@@ -858,6 +862,51 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the needs-you block) and no helpers.
   expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
   expect(doc.preview).toBeUndefined();
+});
+
+// FORK(browser): the pane header's fork code (sheet-pane's seams, fork.js, the browser bar) reaches
+// the app through a fixed set of imports and commands (CAM-2393). An allowlist, so a new power
+// added to any of the three files turns this red rather than slipping past a list of bad words.
+test("sheet-pane: the browser bar and move button use only their allowed imports and commands", async () => {
+  const read = (p: string) => readFile(new URL("../defaults/mods/sheet-pane/" + p, import.meta.url), "utf8");
+  // Block comments and whole-line comments out. A trailing `// …` stays: stripping it could
+  // eat code after a "//" inside a string, and leaving it only makes the checks stricter.
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const files: Record<string, string> = {};
+  for (const f of ["main.js", "fork.js", "browser.js"]) files[f] = code(await read(f));
+
+  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers"];
+  const COMMANDS = [
+    "pane.focus", "pane.split", "pane.zoom", "pane.close",
+    "browser.navigate", "browser.back", "browser.forward", "browser.reload",
+    "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
+  ];
+  for (const [f, src] of Object.entries(files)) {
+    // Only static `import { … }` / `import X` lines: no namespace import, dynamic import or re-export.
+    expect(`${f}: ${src.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe(`${f}: none`);
+    const imports = src.match(/^\s*import\b[^;]*;/gm) ?? [];
+    for (const i of imports) expect(i).toMatch(/^\s*import\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+"[^"]+";$/);
+    const sources = imports.map((i) => i.match(/"([^"]+)";$/)?.[1] ?? "<unparsed>");
+    expect(sources.length).toBeGreaterThan(0);
+    for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
+    const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+    for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
+    // Every command-shaped string, in any quotes, is an allowed command; run() takes a
+    // double-quoted literal or button()'s parameter, never a template.
+    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
+    for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "command").toBe(true);
+    // The only overlay is the move dialog.
+    const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"move-pane"/);
+  }
+  // main.js keeps upstream's herdr imports exactly; the fork's reach comes in through fork.js.
+  // An upstream sync that adds a herdr import to sheet-pane fails here on purpose: check the
+  // new name is upstream's, then add it to this list.
+  expect([...files["main.js"].matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()))).toEqual(["panes", "props", "run", "theme", "home"]);
+  // The move button and the bar are reached: fork.js opens move-pane, and the bar navigates.
+  expect(files["fork.js"]).toContain('openOverlay({ mod: "move-pane"');
+  expect(files["browser.js"]).toContain('run("browser.navigate"');
 });
 
 // FORK(astrolabe): drift alarm. A mod can't import another mod's code, so astrolabe-agents and
