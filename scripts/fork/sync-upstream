@@ -9,8 +9,16 @@
 # keeping its fixes: resume across midnight, MERGE_HEAD-based resume, every
 # unmerged porcelain state, physical paths.
 #
+# Remotes are found by URL, not by name: the local checkout has origin = the
+# fork, a cloud sync clone has origin = upstream and fork = the fork. With no
+# remote for upstream, it adds one named `upstream`, fetch-only.
+#
+# Self-healing: it exits before creating anything when upstream has nothing
+# new, and it removes sync worktrees and branches that are already merged into
+# the fork (clean, no merge in progress, nothing the fork lacks).
+#
 # Usage: scripts/fork/sync-upstream
-# Env:   ORIGIN_REMOTE (default origin), FORK_REMOTE (default fork),
+# Env:   ORIGIN_REMOTE, FORK_REMOTE (override the remote found by URL),
 #        BASE_BRANCH (default master, the fork branch to sync)
 # Exit:  0 merged or already current; 1 conflicts (or conflict markers) remain:
 #        resolve, re-run; 2 any other failure (setup, a git or regeneration step).
@@ -35,14 +43,35 @@ FORK_REPO="cameronsjo/herdr-app"
 SCRIPT_DIR=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 COMMON_DIR=$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir)
 ROOT_DIR=$(cd -P -- "$COMMON_DIR/.." && pwd -P)
-ORIGIN_REMOTE=${ORIGIN_REMOTE:-origin}
-FORK_REMOTE=${FORK_REMOTE:-fork}
 BASE_BRANCH=${BASE_BRANCH:-master}
 BRANCH="sync/upstream-$(date +%Y%m%d)"
 WORKTREES_DIR="$(cd -P -- "$ROOT_DIR/.." && pwd -P)/herdr-app-worktrees"
 WORKTREE_DIR="$WORKTREES_DIR/${BRANCH//\//-}"
 
 cd "$ROOT_DIR"
+# The remote whose configured fetch URL is github.com/<slug> (the raw URL, before
+# any insteadOf rewrite), or nothing.
+remote_for() {
+  local r url
+  for r in $(git remote); do
+    url=$(git config --get "remote.$r.url" || true)
+    if [[ "$url" =~ github\.com[:/]$1(\.git)?/?$ ]]; then echo "$r"; return 0; fi
+  done
+  return 0
+}
+ORIGIN_REMOTE=${ORIGIN_REMOTE:-$(remote_for "$ORIGIN_REPO")}
+FORK_REMOTE=${FORK_REMOTE:-$(remote_for "$FORK_REPO")}
+if [[ -z "$FORK_REMOTE" ]]; then
+  echo "error: no remote points at $FORK_REPO (remotes: $(git remote | tr '\n' ' '))" >&2
+  exit 2
+fi
+if [[ -z "$ORIGIN_REMOTE" ]]; then
+  git remote get-url upstream >/dev/null 2>&1 && { echo "error: remote 'upstream' exists but is not $ORIGIN_REPO" >&2; exit 2; }
+  git remote add upstream "https://github.com/$ORIGIN_REPO.git"
+  ORIGIN_REMOTE=upstream
+  echo "==> added remote upstream = $ORIGIN_REPO"
+fi
+echo "==> upstream is remote $ORIGIN_REMOTE, the fork is remote $FORK_REMOTE"
 # The remotes must point where the fork's rules say: merging the fork into
 # itself would report "already current" forever, and upstream is fetch-only.
 origin_url=$(git remote get-url "$ORIGIN_REMOTE" 2>/dev/null) || { echo "error: remote '$ORIGIN_REMOTE' is not configured (expected $ORIGIN_REPO)" >&2; exit 2; }
@@ -80,7 +109,42 @@ if [[ -n "$resume_dir" && "$resume_dir" != "$WORKTREE_DIR" ]]; then
   echo "==> resuming the earlier sync on $BRANCH"
 fi
 
-if command grep -qxF "worktree $WORKTREE_DIR" <<<"$worktree_list"; then
+# Sweep sync worktrees and branches the fork already has: clean, no merge in
+# progress, and every commit reachable from $FORK_REMOTE/$BASE_BRANCH (a merged
+# sync PR, or a no-op run by an older copy of this script). Anything else stays.
+fork_base="$FORK_REMOTE/$BASE_BRANCH"
+swept=0
+while IFS= read -r line; do
+  case "$line" in "worktree $WORKTREES_DIR/sync-upstream-"*) ;; *) continue ;; esac
+  dir=${line#worktree }
+  [[ "$dir" == "$resume_dir" ]] && continue
+  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
+  [[ -f "$git_dir/MERGE_HEAD" ]] && continue
+  [[ -z "$(git -C "$dir" status --porcelain)" ]] || continue
+  git merge-base --is-ancestor "$(git -C "$dir" rev-parse HEAD)" "$fork_base" || continue
+  # --force: an initialized vendor/ghostty submodule blocks a plain remove.
+  git worktree remove --force "$dir"
+  echo "==> removed merged sync worktree $dir"
+  swept=$((swept + 1))
+done <<<"$worktree_list"
+[[ "$swept" -gt 0 ]] && worktree_list=$(git worktree list --porcelain)
+while IFS= read -r ref; do
+  [[ -n "$ref" ]] || continue
+  [[ $'\n'"$worktree_list"$'\n' == *$'\n'"branch refs/heads/$ref"$'\n'* ]] && continue
+  git merge-base --is-ancestor "refs/heads/$ref" "$fork_base" || continue
+  git branch -D "$ref" >/dev/null
+  echo "==> deleted merged sync branch $ref"
+done <<<"$(git for-each-ref --format='%(refname:short)' 'refs/heads/sync/upstream-*')"
+
+# Nothing new upstream and nothing to resume: stop before creating anything.
+if [[ -z "$resume_dir" ]] && git merge-base --is-ancestor "$ORIGIN_REMOTE/master" "$fork_base"; then
+  echo "==> already current with $ORIGIN_REMOTE/master ($fork_base has it)"
+  exit 0
+fi
+
+# A pattern match, not grep: bash 3.2 (macOS /bin/bash) fires the ERR trap for a
+# grep that fails inside an `if`.
+if [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $WORKTREE_DIR"$'\n'* ]]; then
   echo "==> reusing worktree $WORKTREE_DIR"
 elif git show-ref --verify --quiet "refs/heads/$BRANCH"; then
   echo "error: branch $BRANCH exists without its worktree $WORKTREE_DIR; delete the branch or add the worktree back" >&2
@@ -91,7 +155,9 @@ else
 fi
 cd "$WORKTREE_DIR"
 # The build and THIRD-PARTY-NOTICES (its license) need it; a new worktree has none.
-git submodule update --init --depth 1 vendor/ghostty
+if git config -f .gitmodules --get submodule.vendor/ghostty.path >/dev/null 2>&1; then
+  git submodule update --init --depth 1 vendor/ghostty
+fi
 
 merge_in_progress=false
 [[ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]] && merge_in_progress=true
