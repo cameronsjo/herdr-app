@@ -282,11 +282,11 @@ Not built: D1 was ruled A (see Deviations). The follow-up that moves the browser
 
 **Dispatch:** In-context. **Report:** —
 
-- [ ] `bun test scripts/fork-mods.test.ts scripts/fork/sheet-tabs-panel.test.ts` (the second pins the `panel-body` child rule this layout relies on)
-- [ ] `df -h /` shows over 20 GB free; then `cargo test --locked --features browser-webkit fork_needs_you` (runs `mods::render_tests::fork_needs_you::*`, the welcome test included)
-- [ ] `cargo test --locked --features browser-webkit shipped_layouts` (runs `shipped_layouts_and_keys` and `shipped_layouts_name_every_node`)
+- [x] `bun test scripts/fork-mods.test.ts scripts/fork/sheet-tabs-panel.test.ts` (the second pins the `panel-body` child rule this layout relies on)
+- [x] `df -h /` shows over 20 GB free; then `cargo test --locked --features browser-webkit fork_needs_you` (runs `mods::render_tests::fork_needs_you::*`, the welcome test included)
+- [x] `cargo test --locked --features browser-webkit shipped_layouts` (runs `shipped_layouts_and_keys` and `shipped_layouts_name_every_node`)
 - [ ] `just test` (upstream CI's gate); compiler warnings no higher than `origin/master`'s.
-- [ ] Dev-build screen check, blocking: `scripts/browser-dev-run` (isolated home), switch to the astrolabe layout, `screencapture` each state and check:
+- [ ] Dev-build screen check (made non-blocking at the gate; see Deviations): `scripts/browser-dev-run` (isolated home), switch to the astrolabe layout, `screencapture` each state and check:
   - full-height sidebar, the top's fold button, the foot; the three lists with one hairline above Agents and one above Needs you, not two;
   - one tab row, the active tab joined to the sheet; 8 px right and bottom margins; the status row under them; the bottom-left corner where the status rule (28 px) meets the foot's (32 px);
   - Files and Changes buttons open their panels;
@@ -298,7 +298,7 @@ Not built: D1 was ruled A (see Deviations). The follow-up that moves the browser
 
 ### T5 — Polish, push, PR body
 
-- [ ] run the pre-PR polish pass (review and fix, the repo's tooling); fold findings
+- [x] run the pre-PR polish pass (review and fix, the repo's tooling); fold findings
 - [ ] Tick tasks, fill the live-state cells, add Deviations; commit with explicit paths; `git push --no-follow-tags origin cam-2354-featherdr-app-astrolabe-layout-moves-to-the-one-row`; assert `git ls-remote` equals the head SHA.
 - [ ] Refresh the PR body with before and after screenshots, the check results and (under C) the seams footprint. The ready flip, after a review at head, is the orchestrator's.
 
@@ -306,6 +306,9 @@ Not built: D1 was ruled A (see Deviations). The follow-up that moves the browser
 
 - **2026-12-04 — D1 ruled A at the gate; T1c not built.** The plan recommended C. A ships with Done-when 7 unmet and the D1 A workaround row in force (accepted by the operator at the D1 ruling); a follow-up the operator files carries line 7. T3's follow-up line names it without an issue number.
 - **2026-12-04 — T4 screen check made non-blocking.** This machine's shell has no screen-recording grant, so `screencapture` fails; the gate made the check one `herdr-app shot` attempt in the isolated dev build, with the pending-approval step dropped (no approval item is created or pressed).
+- **2026-12-04 — T2 and T3 applied with the literal `pane`.** Their task text keeps the gate's D1-conditional wording (`"pane"` or `"sheet-pane"`, `<header mod per D1>`); the test asserts `{ mod: "pane" }`, and the CHANGES entry names `pane` and adds the header follow-up line without an issue number.
+- **2026-12-04 — `just test` red locally on `herdr-shell` only; left to CI.** The bun suites and every `herdr-app` test pass. `herdr-shell` failed 8 tests in the build session; with `GIT_CONFIG_GLOBAL=/dev/null` (a global `tag.gpgSign` broke the fixtures' `git tag`) 5 still fail: two git-dependency fixtures, the module-lifecycle git fetch, a localhost WebSocket test and a script-editor render test. The branch changes nothing under `crates/` or `src/`, so the failures belong to the build session's sandbox, not this change; compiler warnings cannot rise for the same reason.
+- **2026-12-04 — Screen check, partial.** `herdr-app shot` works in a scratch-home `--webkit` dev build. Checked: full-height sidebar with top and foot; Spaces, Agents and Needs you with one rule above each fork list; one tab row joined to the sheet; the status row under the sheet; the browser bar in the `pane` header; Files opens its panel; folded to the rail, the needs-you count and "»" show. Not checked: the width "»" restores (needs a click), `pane_gaps` "8", a full-screen program under the header, and the approval card (dropped at the gate). Screenshots stay out of the repo.
 - **2026-12-04 — Merged `origin/master` (`f6651d6`)** and updated the clean-room handoff stub's `next:` and phase 1 status, as the build brief asked.
 
 ## Learnings
