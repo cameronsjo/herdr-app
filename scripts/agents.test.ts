@@ -132,6 +132,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
       View: class {}, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+      layout: () => null, // FORK(test-harness): new-menu's fork import
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
     };
     const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));

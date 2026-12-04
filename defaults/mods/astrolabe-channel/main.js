@@ -1,4 +1,4 @@
-// FORK(astrolabe): Space-as-Project-Channel (Coordinator/Threads + lazy worktree lifecycle)
+// FORK(astrolabe): Space-as-Project-Channel (Coordinator/Threads)
 // and WebKit URL-open safety gate (scheme allowlist, loopback/RFC1918/CGNAT block,
 // IDN/punycode homograph detection, tool/server attribution, profile: "agent" isolation).
 
@@ -25,8 +25,6 @@ function defaultChannel(spaceId, name, folder) {
       disabledTools: [...COORDINATOR_DISABLED_TOOLS],
     },
     threads: [],
-    ownedTreePaths: [],
-    keptDirtyWorktrees: [],
     networkPosture: "pkg_mgrs",
     allowedDomains: [],
   };
@@ -50,33 +48,14 @@ function compileCoordinatorPolicy(channel) {
 /**
  * Create a child-thread record tagged `threadChild: true` with shorter 15-min awake TTL.
  */
-function createThreadRecord({ threadId, harness, worktreePath = null, threadChild = true }) {
+function createThreadRecord({ threadId, harness, threadChild = true }) {
   return {
     threadId,
     harness,
-    worktreePath,
     threadChild: Boolean(threadChild),
     approvalTtlMs: threadChild ? THREAD_CHILD_TTL_MS : STANDARD_TTL_MS,
     status: "active",
   };
-}
-
-/**
- * Lazy git worktree cleanup policy: dirty worktrees are NEVER auto-deleted; they are
- * recorded in `keptDirtyWorktrees` so `astrolabe-needs-you` can prompt Cameron explicitly.
- */
-function evaluateWorktreeCleanup(channel, worktreePath, isDirty) {
-  const owned = Array.isArray(channel?.ownedTreePaths) ? channel.ownedTreePaths : [];
-  if (!owned.includes(worktreePath)) {
-    return { action: "ignore", reason: "worktree not owned by this channel" };
-  }
-  if (isDirty) {
-    return {
-      action: "keep_dirty",
-      reason: "dirty worktree is never auto-deleted; surfaced in needs-you",
-    };
-  }
-  return { action: "discard", reason: "clean owned worktree eligible for cleanup" };
 }
 
 function isBlockedIpv4Host(host) {

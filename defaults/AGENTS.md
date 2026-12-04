@@ -341,7 +341,9 @@ Properties any node can have:
 - Root only: `"terminal_menu": "my-menu"` chooses the mod for terminal
   right-clicks (including Shift+right-click). Omit it for the shipped `menu`;
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
-  layout before changing this field. Other menus are unchanged.
+  layout before changing this field. Other menus are unchanged. (Exception:
+  the value `astrolabe-menu` also takes the worktree entries out of the + menu
+  and `sheet-side`'s space menu.) <!-- FORK(astrolabe) -->
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
@@ -1212,7 +1214,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
   space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
-  that first tab; checkouts go to
+  that first tab (on a layout whose `terminal_menu` is `astrolabe-menu`, the + menu, `sheet-side`'s space menu and `astrolabe-menu` have no worktree entry; there, don't open this dialog: make and remove checkouts with `git worktree add` and `git worktree remove`, without `--force`, put a new one where the dialog would, and show it as a space with `space.new {folder, machine}`, where `machine` is the checkout's machine, since a script that omits it gets this computer) <!-- FORK(astrolabe) -->; checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
   default sidebar nests worktree spaces under their repo's and shows each
