@@ -341,7 +341,9 @@ Properties any node can have:
 - Root only: `"terminal_menu": "my-menu"` chooses the mod for terminal
   right-clicks (including Shift+right-click). Omit it for the shipped `menu`;
   an unknown mod logs a warning and falls back to `menu`. Clone a shipped
-  layout before changing this field. Other menus are unchanged.
+  layout before changing this field. Other menus are unchanged. (Exception:
+  the value `astrolabe-menu` also takes the worktree entries out of the + menu
+  and `sheet-side`'s space menu.) <!-- FORK(astrolabe) -->
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.

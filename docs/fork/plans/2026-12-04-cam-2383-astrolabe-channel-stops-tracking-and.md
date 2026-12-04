@@ -1,6 +1,6 @@
 ---
 status: in-flight
-next: "build T1-T4 on this branch -> the screen check, review at head and the ready flip by the orchestrator -> merge by the operator"
+next: "the screen check, review at head and the ready flip by the orchestrator -> merge by the operator"
 branch: cam-2383-choreherdr-app-astrolabe-channel-stops-tracking-and
 pr: cameronsjo/herdr-app#136
 updated: 2026-12-04
@@ -251,11 +251,11 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 **Dispatch:** In-context. **Report:** —
 
 - [x] Verification rows 1 to 6; fill the live-state cells.
-- [ ] Commit with explicit paths; verification rows 7 and 8.
+- [x] Commit with explicit paths; verification rows 7 and 8.
 - [ ] Screen check of the + menu's rows in a scratch home: `FRESH=1 scripts/browser-dev-run --background --webkit`, then through that root's `herdr-app`: `do layout.switch --name astrolabe`, `do mod.open --name new-menu`, `shot`. It shows Terminal, the agents list, New space and Needs you, and no worktree row. It opens as a dialog, so it shows the rows and that the running window gives mods the terminal menu name, not the popup's size. The scratch home does not isolate the relay, so the window may show real pending approvals: click nothing, keep the image out of the repo and the PR, delete it after reading, and quit with `do app.quit`. If `mod.open` or `shot` refuses, record it.
 - [ ] Left to the operator, recorded as not run until done: right-click a space in a repository and one on a linked checkout; each shows Rename, Color and Close, with no blank area.
-- [ ] run the pre-PR polish pass over the branch; fold findings
-- [ ] Tick tasks, add Deviations, commit, push the branch, assert the remote head equals the local one, refresh the PR body with the results and the seam footprint.
+- [x] run the pre-PR polish pass over the branch; fold findings
+- [x] Tick tasks, add Deviations, commit, push the branch, assert the remote head equals the local one, refresh the PR body with the results and the seam footprint.
 
 ## Follow-ups this change does not carry
 
@@ -270,6 +270,8 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 - T1 and T2 went into one commit, `62236bf`, made before verification row 6 and the staged breaks. The docs followed in their own commit.
 - The ledger entry cites Linear CAM-2404 for the Open dialog's create on Enter, which the planned text did not.
 - Code review changed the planned doc text. The agent note passes `machine` to `space.new` (a script that omits it gets this computer), says where a new checkout goes, and names the three menus the check covers; the ledger says Open folder works on this computer only. D1's advice to use Open folder has the same limit.
+- The docs pass added a second note to `defaults/AGENTS.md`: the `terminal_menu` bullet said other menus are unchanged, which is no longer so for `astrolabe-menu`.
+- Declined from review: skipping the unread git probe in `sheet-side`'s space menu on the astrolabe layout (inherited, one probe per click, and it would add a line to an upstream file), and narrowing the no-worktree-code scan, whose broad match the plan pinned.
 
 ## Learnings
 
