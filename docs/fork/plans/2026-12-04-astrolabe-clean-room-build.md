@@ -1,6 +1,6 @@
 ---
 status: in-flight
-next: "CAM-2354: move defaults/layouts/astrolabe.json onto the one-row frame. Plan it as its own plan file first, then build."
+next: "CAM-2393 next (CAM-2354 is in review as PR #134). Plan it as its own plan file first, then build."
 branch: master
 updated: 2026-12-04
 date: 2026-12-04
@@ -30,7 +30,7 @@ On 2026-12-04 a clean-room design pass replaced most of the Dec 3 "Astrolabe dec
 
 | What | Status | Next |
 |---|---|---|
-| Phase 1, frame: CAM-2354, CAM-2393, CAM-2380, CAM-2381, CAM-2382, CAM-2352, CAM-2384, CAM-2383 | CAM-2354 is planned, not started | CAM-2354 first. It is a frame swap only: nothing visible today leaves in it, and its body carries four rulings. CAM-2393, CAM-2380 and CAM-2381 are blocked by it. CAM-2384 is blocked by CAM-2352. |
+| Phase 1, frame: CAM-2354, CAM-2393, CAM-2380, CAM-2381, CAM-2382, CAM-2352, CAM-2384, CAM-2383 | CAM-2354 is in review (PR #134) | CAM-2354 first. It is a frame swap only: nothing visible today leaves in it, and its body carries four rulings. CAM-2393, CAM-2380 and CAM-2381 are blocked by it. CAM-2384 is blocked by CAM-2352. |
 | CAM-2350, CAM-2351 in `cameronsjo/astrolabe` | in review, built to the Dec 3 spec | Before merge: take the worktree option and star names out of astrolabe#18. Each issue has a comment saying so. |
 | Phase 2, saying yes: CAM-2385 | not started | Two PRs: relay contract, then the review window. |
 | Phase 3, asks and the Factory: CAM-2359, CAM-2360, CAM-2361, CAM-2362, CAM-2363, CAM-2364 | not started | CAM-2360, CAM-2362 and CAM-2363 are backend work and can run beside phase 1. |

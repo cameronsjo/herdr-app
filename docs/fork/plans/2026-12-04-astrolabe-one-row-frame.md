@@ -1,10 +1,10 @@
 ---
-status: planned
-next: "operator rules D1 (pane header) -> orchestrator gates the plan -> T1 layout JSON (+ T1c under D1 C) -> T2 tests + staged breaks -> T3 CHANGES.md -> T4 checks + dev-build screen check -> T5 polish, push, PR body, ready flip by the orchestrator"
+status: in-flight
+next: "T1 layout JSON (D1 = A) -> T2 tests + staged breaks -> T3 CHANGES.md -> T4 checks (screen check not blocking) -> T5 polish, push, PR body -> review at head and ready flip by the orchestrator; later: the browser bar and move button onto sheet-pane, a follow-up the operator files (Done-when 7)"
 branch: cam-2354-featherdr-app-astrolabe-layout-moves-to-the-one-row
-pr: "—"
+pr: cameronsjo/herdr-app#134
 updated: 2026-12-04
-approved_session_id: —
+approved_session_id: bab0894a-f8ab-4b34-9bb9-fcca22706ddb
 date: 2026-12-04
 session_id: bab0894a-f8ab-4b34-9bb9-fcca22706ddb
 model: claude-opus-5-5
@@ -22,7 +22,9 @@ This change moves the astrolabe layout onto that frame. It is a frame swap: ever
 
 Base: `origin/master` at `24b036c`. Under D1 options A and B only `defaults/layouts/astrolabe.json`, `scripts/fork-mods.test.ts` and `docs/fork/CHANGES.md` change; option C also changes `defaults/mods/sheet-pane/` and `defaults/mods/pane/` (T1c). No Rust changes, no approval or relay code.
 
-## Open decision D1: the pane header (the operator's call; blocks T1)
+## Decision D1: the pane header (ruled: A)
+
+**Ruling, 2026-12-04 (the operator, relayed through the orchestrator at the plan gate): option A.** The header stays the `pane` mod at height 32; this PR is a layout-only frame swap, so no file under `defaults/mods/` changes, T1c is not built, and there are no Rust changes. Done-when line 7 is knowingly not met here; a follow-up the operator files moves the browser bar and move button onto `sheet-pane`. The status row stays 28 px, and the gate kept the plan's other choices (`sidebar_button` left out, `pane_gaps` and `space_marks` copied, stock `terminal_padding`, no `sidebar-lists` divider). The analysis below is as presented at the gate.
 
 The issue's line "pane headers come from stock `sheet-pane`" and its rule "nothing visible or answerable today leaves" cannot both hold with `sheet-pane` as shipped:
 
@@ -299,5 +301,9 @@ git grep -nE -e 'findNode\(' -e 'find\(layout' -e 'layout\.(show|hide|resize|sel
 - [ ] Refresh the PR body with before and after screenshots, the check results and (under C) the seams footprint. The ready flip, after a review at head, is the orchestrator's.
 
 ## Deviations
+
+- **2026-12-04 — D1 ruled A at the gate; T1c not built.** The plan recommended C. A ships with Done-when 7 unmet and the D1 A workaround row in force (accepted by the operator at the D1 ruling); a follow-up the operator files carries line 7. T3's follow-up line names it without an issue number.
+- **2026-12-04 — T4 screen check made non-blocking.** This machine's shell has no screen-recording grant, so `screencapture` fails; the gate made the check one `herdr-app shot` attempt in the isolated dev build, with the pending-approval step dropped (no approval item is created or pressed).
+- **2026-12-04 — Merged `origin/master` (`f6651d6`)** and updated the clean-room handoff stub's `next:` and phase 1 status, as the build brief asked.
 
 ## Learnings
