@@ -44,5 +44,7 @@ jobs:
           bun-version: 1.4.4
           # A master job writes no cache the Mac build could restore.
           no-cache: true
+      # --timeout 20000: upstream's files.test.ts spawns a real shell per case; on
+      # windows-latest one case takes 3-5 s against bun's 5 s default.
       - name: Test the fork's mods
-        run: bun test scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
+        run: bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts
