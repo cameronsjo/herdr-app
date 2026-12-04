@@ -54,7 +54,7 @@ cd "$ROOT_DIR"
 remote_for() {
   local r url
   for r in $(git remote); do
-    url=$(git config --get "remote.$r.url" || true)
+    url=$(git config --get "remote.$r.url" | tr '[:upper:]' '[:lower:]' || true)
     if [[ "$url" =~ github\.com[:/]$1(\.git)?/?$ ]]; then echo "$r"; return 0; fi
   done
   return 0
@@ -87,6 +87,9 @@ echo "==> fetching $ORIGIN_REMOTE and $FORK_REMOTE"
 git fetch "$ORIGIN_REMOTE" --prune --no-tags
 git fetch "$FORK_REMOTE" --prune --no-tags
 
+# Drop registrations whose directory is gone, so a deleted sync worktree is
+# not "reused".
+git worktree prune
 # Capture first: `grep -q` under pipefail can SIGPIPE the producer.
 worktree_list=$(git worktree list --porcelain)
 
@@ -120,10 +123,16 @@ while IFS= read -r line; do
   [[ "$dir" == "$resume_dir" ]] && continue
   git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
   [[ -f "$git_dir/MERGE_HEAD" ]] && continue
-  [[ -z "$(git -C "$dir" status --porcelain)" ]] || continue
+  # A failed status must read as dirty, not as an empty (clean) result.
+  st=$(git -C "$dir" status --porcelain) || continue
+  [[ -z "$st" ]] || continue
   git merge-base --is-ancestor "$(git -C "$dir" rev-parse HEAD)" "$fork_base" || continue
-  # --force: an initialized vendor/ghostty submodule blocks a plain remove.
-  git worktree remove --force "$dir"
+  # --force: an initialized vendor/ghostty submodule blocks a plain remove. A
+  # locked worktree still refuses; leave it rather than fail the sync.
+  if ! git worktree remove --force "$dir"; then
+    echo "==> left merged sync worktree $dir (remove failed; locked?)"
+    continue
+  fi
   echo "==> removed merged sync worktree $dir"
   swept=$((swept + 1))
 done <<<"$worktree_list"
@@ -142,8 +151,9 @@ if [[ -z "$resume_dir" ]] && git merge-base --is-ancestor "$ORIGIN_REMOTE/master
   exit 0
 fi
 
-# A pattern match, not grep: bash 3.2 (macOS /bin/bash) fires the ERR trap for a
-# grep that fails inside an `if`.
+# Pattern matches, not `command grep`: bash 3.2 (macOS /bin/bash) fires the ERR
+# trap when a command run through the `command` builtin fails, even inside an
+# `if` or before `|| true`.
 if [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $WORKTREE_DIR"$'\n'* ]]; then
   echo "==> reusing worktree $WORKTREE_DIR"
 elif git show-ref --verify --quiet "refs/heads/$BRANCH"; then
@@ -197,7 +207,10 @@ for gen in "${REGENERATED[@]}"; do
   git checkout MERGE_HEAD -- "$gen" && git add -- "$gen"
 done
 
-remaining=$(command grep -E '^(DD|AU|UD|UA|DU|AA|UU)' <<<"$(git status --porcelain)" || true)
+remaining=""
+while IFS= read -r st_line; do
+  case "$st_line" in DD*|AU*|UD*|UA*|DU*|AA*|UU*) remaining+="$st_line"$'\n' ;; esac
+done <<<"$(git status --porcelain)"
 if [[ -n "$remaining" ]]; then
   echo
   echo "Conflicts remain. Before resolving, see CLAUDE.md § Syncing upstream (rename check, re-applying the fork's lines)."

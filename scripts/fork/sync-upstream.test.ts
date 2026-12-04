@@ -111,6 +111,7 @@ test.skipIf(skip)("sweeps merged sync worktrees and branches, keeps unmerged one
   const keep = join(wts, "sync-upstream-20200103");
   git(root, "worktree", "add", "-q", keep, "-b", "sync/upstream-20200103", "origin/master");
   commit(keep, "unmerged.txt", "x\n", "not on the fork yet");
+  git(root, "branch", "sync/upstream-20200106", "sync/upstream-20200103");
   const dirty = join(wts, "sync-upstream-20200104");
   git(root, "worktree", "add", "-q", dirty, "-b", "sync/upstream-20200104", "origin/master");
   writeFileSync(join(dirty, "wip.txt"), "uncommitted\n");
@@ -119,7 +120,49 @@ test.skipIf(skip)("sweeps merged sync worktrees and branches, keeps unmerged one
   expect(r.out).toContain("removed merged sync worktree");
   expect(r.out).toContain("deleted merged sync branch sync/upstream-20200102");
   expect(syncWorktrees()).toEqual(["sync-upstream-20200103", "sync-upstream-20200104"]);
-  expect(syncBranches()).toEqual(["sync/upstream-20200103", "sync/upstream-20200104"]);
+  // 20200106: unmerged and checked out nowhere, so only the ancestry check keeps it.
+  expect(syncBranches()).toEqual(["sync/upstream-20200103", "sync/upstream-20200104", "sync/upstream-20200106"]);
+});
+
+test.skipIf(skip)("a locked merged worktree is left in place, and the run still succeeds", () => {
+  const locked = join(wts, "sync-upstream-20200105");
+  git(root, "worktree", "add", "-q", locked, "-b", "sync/upstream-20200105", "origin/master");
+  git(root, "worktree", "lock", locked);
+  const r = run();
+  expect(r.out).toContain("left merged sync worktree");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200105"]);
+});
+
+test.skipIf(skip)("a clean merge gets past the conflict check to regeneration", () => {
+  // Upstream adds a new file: nothing conflicts. Regeneration then stops on the
+  // fixture's missing Cargo.toml (or bun), which is past what this test pins.
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "new-upstream.txt", "new\n", "upstream adds a file");
+  git(u, "push", "-q", "origin", "master");
+  const r = run();
+  expect(r.out).not.toContain("Conflicts remain");
+  expect(r.out).toMatch(/regenerating|bun not found/);
+});
+
+test.skipIf(skip)("a merge in progress from an earlier day is resumed, not swept or duplicated", () => {
+  const u = join(dir, "u");
+  git(dir, "clone", "-q", UP_URL, u);
+  commit(u, "fork.txt", "upstream\n", "upstream touches fork.txt");
+  git(u, "push", "-q", "origin", "master");
+  const old = join(wts, "sync-upstream-20200101");
+  git(root, "remote", "add", "upstream", UP_URL);
+  git(root, "fetch", "-q", "upstream");
+  git(root, "worktree", "add", "-q", old, "-b", "sync/upstream-20200101", "origin/master");
+  spawnSync("git", ["merge", "--no-commit", "--no-ff", "upstream/master"], { cwd: old, env });
+  expect(existsSync(join(root, ".git/worktrees/sync-upstream-20200101/MERGE_HEAD"))).toBe(true);
+  const r = run();
+  expect(r.out).toContain("resuming the earlier sync on sync/upstream-20200101");
+  expect(r.out).toContain("Conflicts remain");
+  expect(r.rc).toBe(1);
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200101"]);
 });
 
 test.skipIf(skip)("a merge in progress is resumed, not swept or skipped", () => {
