@@ -1212,7 +1212,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
   space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
-  that first tab (on a layout whose `terminal_menu` is `astrolabe-menu`, neither the space menu nor the + menu has a worktree entry; there, don't open this dialog: make and remove checkouts with `git worktree add` and `git worktree remove`, without `--force`, and show one as a space with `space.new {folder}`) <!-- FORK(astrolabe) -->; checkouts go to
+  that first tab (on a layout whose `terminal_menu` is `astrolabe-menu`, the + menu, `sheet-side`'s space menu and `astrolabe-menu` have no worktree entry; there, don't open this dialog: make and remove checkouts with `git worktree add` and `git worktree remove`, without `--force`, put a new one where the dialog would, and show it as a space with `space.new {folder, machine}`, where `machine` is the checkout's machine, since a script that omits it gets this computer) <!-- FORK(astrolabe) -->; checkouts go to
   `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
   `~/.herdr/worktrees`; see settings.json above); the
   default sidebar nests worktree spaces under their repo's and shows each

@@ -110,7 +110,7 @@ export default class NewMenu extends View {
       .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))
       // FORK(astrolabe): upstream's two worktree rows, unchanged, only where the layout offers them.
       .when(offersWorktrees, el => el
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), "New worktree…",() => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
       .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)))
       ) // FORK(astrolabe): end of the worktree rows.
       // FORK(astrolabe): Astrolabe's needs-you queue as a pane beside the focused one, on any layout.

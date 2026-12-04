@@ -269,6 +269,7 @@ Probes 1 to 9 returned as claimed while planning. Probe 10 needs a running dev b
 - The live-state probes were not run at build pickup. Claims 1 to 9 ran after T2, against `origin/master` (the tree before this change; the branch was 0 commits behind).
 - T1 and T2 went into one commit, `62236bf`, made before verification row 6 and the staged breaks. The docs followed in their own commit.
 - The ledger entry cites Linear CAM-2404 for the Open dialog's create on Enter, which the planned text did not.
+- Code review changed the planned doc text. The agent note passes `machine` to `space.new` (a script that omits it gets this computer), says where a new checkout goes, and names the three menus the check covers; the ledger says Open folder works on this computer only. D1's advice to use Open folder has the same limit.
 
 ## Learnings
 
