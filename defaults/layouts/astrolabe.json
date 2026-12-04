@@ -61,7 +61,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "agents"
+                "mod": "astrolabe-agents"
               }
             },
             {
@@ -72,7 +72,7 @@
               },
               "min": 180,
               "content": {
-                "mod": "needs-you"
+                "mod": "astrolabe-needs-you"
               }
             }
           ]
@@ -190,5 +190,6 @@
         }
       ]
     }
-  ]
+  ],
+  "terminal_menu": "astrolabe-menu"
 }

@@ -761,7 +761,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines spaces, agents, needs-you, main, panel, and astrolabe-status", async () => {
+test("astrolabe layout JSON defines spaces, its agents list, its needs-you queue, main, panel, and astrolabe-status", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -771,20 +771,75 @@ test("astrolabe layout JSON defines spaces, agents, needs-you, main, panel, and 
   };
   walk(doc);
   expect(mods).toContain("spaces");
-  // The agents list stays the sidebar's main list; needs-you is a short queue under it.
-  expect(mods).toContain("agents");
-  expect(mods).toContain("needs-you");
+  // The agents list stays the sidebar's main list; the needs-you queue is a short list under it.
+  expect(mods).toContain("astrolabe-agents");
+  expect(mods).toContain("astrolabe-needs-you");
   expect(mods).toContain("astrolabe-status");
   expect(mods).toContain("files");
   expect(mods).toContain("changes");
   // The sidebar lists: agents comes before needs-you and gets at least as much room.
   const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
   const order = lists.children.map((c: any) => c.content?.mod);
-  expect(order).toEqual(["spaces", "agents", "needs-you"]);
+  expect(order).toEqual(["spaces", "astrolabe-agents", "astrolabe-needs-you"]);
   const weight = (mod: string) => lists.children.find((c: any) => c.content?.mod === mod).size.weight;
-  expect(weight("needs-you")).toBeLessThan(weight("agents"));
+  expect(weight("astrolabe-needs-you")).toBeLessThan(weight("astrolabe-agents"));
   // The floor fits one approval card with a wrapped second button row (about 170 px).
-  expect(lists.children.find((c: any) => c.content?.mod === "needs-you").min).toBeGreaterThanOrEqual(180);
+  expect(lists.children.find((c: any) => c.content?.mod === "astrolabe-needs-you").min).toBeGreaterThanOrEqual(180);
+});
+
+// FORK(astrolabe): Astrolabe names only its own copies of the mods it changed, so the
+// upstream agents and menu stay as shipped for the other layouts.
+test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe-menu, and no upstream copy of them", async () => {
+  const doc = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
+  const mods: string[] = [];
+  const walk = (node: any) => {
+    if (node?.content?.mod) mods.push(node.content.mod);
+    for (const c of node?.children ?? []) walk(c);
+  };
+  walk(doc);
+  expect(mods).toContain("astrolabe-agents");
+  expect(mods).toContain("astrolabe-needs-you");
+  expect(doc.terminal_menu).toBe("astrolabe-menu");
+  for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu"]) expect(mods).not.toContain(old);
+});
+
+// FORK(astrolabe): drift alarm. A mod can't import another mod's code, so astrolabe-agents and
+// astrolabe-menu are whole clones. When upstream's agents or menu changes, this goes red: port the
+// change into the clone, then record the new hash here.
+const CLONED_FROM: Record<string, { from: string; sha256: string }> = {
+  "astrolabe-agents/main.js": { from: "agents/main.js", sha256: "6de778f3844816a05f02dc086417df52b573c36e6b83131ceacda9960a48eaf0" },
+  "astrolabe-menu/main.js": { from: "menu/main.js", sha256: "de4076fc42cbef479d459efa2200b4dcdb72dd13b166095c792b00e6458fdf9c" },
+};
+test("astrolabe clones: upstream agents and menu are still the versions the clones came from", async () => {
+  const { createHash } = await import("node:crypto");
+  const read = (p: string) => readFile(new URL("../defaults/mods/" + p, import.meta.url), "utf8");
+  for (const [clone, { from, sha256 }] of Object.entries(CLONED_FROM)) {
+    const now = createHash("sha256").update(await read(from)).digest("hex");
+    if (now !== sha256) {
+      throw new Error(`defaults/mods/${from} changed since ${clone} was cloned from it. Port the change into defaults/mods/${clone}, then set CLONED_FROM["${clone}"].sha256 to ${now} in scripts/fork-mods.test.ts.`);
+    }
+  }
+  // fork.js carries no Astrolabe-only change: the clone's copy is upstream's, byte for byte.
+  if ((await read("astrolabe-agents/fork.js")) !== (await read("agents/fork.js"))) {
+    throw new Error("defaults/mods/astrolabe-agents/fork.js differs from defaults/mods/agents/fork.js: copy agents/fork.js over it.");
+  }
+});
+
+// FORK(astrolabe): no mod approves or denies an Astrolabe approval, whatever its name. The relay
+// refuses a mod's approve on its own (peer path, shown text), and this keeps any mod from trying.
+test("no mod execs astrolabe-ctl to approve or deny, or talks to operator.sock", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = new URL("../defaults/mods/", import.meta.url);
+  const files = (await readdir(root, { recursive: true })).filter((f) => String(f).endsWith(".js"));
+  expect(files.length).toBeGreaterThan(30);
+  const bad: string[] = [];
+  for (const f of files) {
+    const source = await readFile(new URL(String(f), root), "utf8");
+    if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
+    if (/exec\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
+    if (/astrolabe-ctl/.test(source) && /["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: runs astrolabe-ctl and names approve/deny`);
+  }
+  expect(bad).toEqual([]);
 });
 
 test("astrolabe-status formats Space network posture pills accurately", async () => {
@@ -803,7 +858,7 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
 });
 
 test("needs-you deduplicates relay approvals, forms, and blocked herdr agents and builds operator.sock ctl args", async () => {
-  const { parseStateSnapshot, dedupeNeedsYou, badgeTextForCount, buildCtlArgs } = await load("needs-you", [
+  const { parseStateSnapshot, dedupeNeedsYou, badgeTextForCount, buildCtlArgs } = await load("astrolabe-needs-you", [
     "parseStateSnapshot",
     "dedupeNeedsYou",
     "badgeTextForCount",
@@ -857,14 +912,14 @@ test("needs-you draws a relay approval only as the native approvalCard, named by
     div: () => chain,
     approvalCard: (...args: unknown[]) => (cards.push(args), { card: args[0] }),
   };
-  const { NeedsYou, dedupeNeedsYou } = await load("needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
+  const { NeedsYou, dedupeNeedsYou } = await load("astrolabe-needs-you", ["NeedsYou", "dedupeNeedsYou"], env);
   const [item] = dedupeNeedsYou([{ id: "apr_1", sessionId: "s", kind: "tool", title: "Bash", detail: "rm -rf build", options: [{ id: "allow", label: "Allow" }] }], [], []);
   expect(new NeedsYou().renderCard(item, {})).toBe(chain);
   // The id, and only the id, goes to the card; nothing else of the item reaches it.
   expect(cards).toEqual([["apr_1"]]);
   expect(calls.filter(([name]) => name === "child").map(([, args]) => args)).toEqual([[{ card: "apr_1" }]]);
   // No JS path approves: the mod names no approval API and builds nothing the relay checks.
-  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("../defaults/mods/astrolabe-needs-you/main.js", import.meta.url), "utf8");
   for (const word of ["astrolabeResolve", "shown", "option_label", "\"approve\"", "\"deny\""]) {
     expect(source.includes(word)).toBe(false);
   }
@@ -892,7 +947,7 @@ test("agents: the needs-you pane draws a relay approval only as the native appro
 });
 
 test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (never unknown tab.focus)", async () => {
-  const { dedupeNeedsYou, buildFocusCommand } = await load("needs-you", ["dedupeNeedsYou", "buildFocusCommand"]);
+  const { dedupeNeedsYou, buildFocusCommand } = await load("astrolabe-needs-you", ["dedupeNeedsYou", "buildFocusCommand"]);
   const items = dedupeNeedsYou([], [], [
     { status: "blocked", address: "t1", pane: "p1", tab: "c1", space: "s2", title: "Claude", reason: "question" },
     { status: "blocked", address: "t2", tab: "c2", space: "s2", title: "Codex", reason: "permission" },
@@ -905,7 +960,7 @@ test("needs-you Jump to terminal uses valid pane.focus / tab.select commands (ne
   expect(buildFocusCommand(items[2])).toEqual({ command: "tab.select", args: { id: "c3" } });
   expect(buildFocusCommand(items[3])).toBeNull();
 
-  const source = await readFile(new URL("../defaults/mods/needs-you/main.js", import.meta.url), "utf8");
+  const source = await readFile(new URL("../defaults/mods/astrolabe-needs-you/main.js", import.meta.url), "utf8");
   expect(source).not.toContain("tab.focus");
 });
 
@@ -1099,7 +1154,7 @@ test("move-pane moves nothing when the park never lands, and close() keeps a par
 
 // FORK(astrolabe): needs-you's copies (CAM-2019). Only the background copy badges and takes commands.
 test("needs-you: a copy's role comes from its props, and open splits a pane copy", async () => {
-  const { copyRole, paneSplitArgs } = await load("needs-you", ["copyRole", "paneSplitArgs"]);
+  const { copyRole, paneSplitArgs } = await load("astrolabe-needs-you", ["copyRole", "paneSplitArgs"]);
   expect(copyRole({ background: true })).toBe("background");
   expect(copyRole({ view: "pane" })).toBe("pane");
   expect(copyRole(null)).toBe("block");
@@ -1112,7 +1167,7 @@ test("needs-you: a copy's role comes from its props, and open splits a pane copy
 });
 
 test("needs-you: open finds the shown tab's needs-you pane, by mod, name and tab", async () => {
-  const { openNeedsPane } = await load("needs-you", ["openNeedsPane"]);
+  const { openNeedsPane } = await load("astrolabe-needs-you", ["openNeedsPane"]);
   const all = [
     { pane: "p1", mod: null, name: "Needs you", tab: "tab1" },
     { pane: "p2", mod: "agents", name: null, tab: "tab1" },
@@ -1124,7 +1179,7 @@ test("needs-you: open finds the shown tab's needs-you pane, by mod, name and tab
 });
 
 test("needs-you: commandAction reads open and refresh, payload or not", async () => {
-  const { commandAction } = await load("needs-you", ["commandAction"]);
+  const { commandAction } = await load("astrolabe-needs-you", ["commandAction"]);
   expect(commandAction("open")).toBe("open");
   expect(commandAction("open:/tmp/x")).toBe("open");
   expect(commandAction("refresh")).toBe("refresh");
@@ -1142,7 +1197,7 @@ async function needsYouCopy(role: string, files: Array<string | null | Promise<s
     setBadge: (t: unknown) => badges.push(t),
     setShared: (k: string, v: unknown) => { shared[k] = v; },
   };
-  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
   const c = new NeedsYou();
   Object.assign(c, { role, statePath: "/s/state.json", raw: undefined, reads: 0, published: null, snapshot: null });
   return { c, badges, shared };
@@ -1209,7 +1264,7 @@ test("needs-you: a missing state folder retries the watch with a back-off instea
       return watches.length <= 2 ? Promise.reject(new Error("/h/.local/state/astrolabe: No such file or directory")) : new Promise(() => {});
     },
   };
-  const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
   const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); }, timer: { after(ms: number, done: () => void) { waits.push(ms); done(); }, every() {} } };
   new NeedsYou().init(null, cx);
   for (let i = 0; i < 20 && watches.length < 3; i++) await new Promise((r) => setTimeout(r, 0));
@@ -1222,7 +1277,7 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     const ticks: number[] = [];
     const env = { props: () => p, home: () => "/h", checking: () => false, readTextFile: async () => null, agents: () => [],
       setBadge() {}, setShared() {}, nextCommand: () => new Promise(() => {}), watchFolder: () => new Promise(() => {}) };
-    const { NeedsYou } = await load("needs-you", ["NeedsYou"], env);
+    const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
     const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); }, timer: { after() {}, every(ms: number) { ticks.push(ms); } } };
     new NeedsYou().init(null, cx);
     expect(ticks).toEqual([...want]);

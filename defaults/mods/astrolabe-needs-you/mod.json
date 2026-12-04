@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Needs You",
+  "commands": [
+    { "command": "astrolabe-needs-you.open", "title": "Astrolabe: Open Needs You in a pane", "words": "astrolabe approvals needs you queue pane" },
+    { "command": "astrolabe-needs-you.refresh", "title": "Astrolabe: Refresh Needs You queue", "words": "astrolabe refresh approvals egress" }
+  ]
+}
