@@ -16,7 +16,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
 | 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
-| 2026-12-03 | `5878172` (synced, 0.1.20; 1298 at the pre-sync tip `d190c7a`) | 1285 | 36 | 128 | 204 |
+| 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
 
 ## Unmarked seams
 
