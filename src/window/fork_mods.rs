@@ -128,7 +128,7 @@ pub(super) mod tests {
             std::fs::write(&main, probe).unwrap();
             cx.update(|window, cx| view.update(cx, |this, cx| this.files_changed(vec![format!("mods/{name}/main.js").into()], window, cx)));
         }
-        // Under outside-agents' two-second start: its file reads run on real threads,
+        // Under outside-agents' and astrolabe-spaces' two-second start: their file reads run on real threads,
         // which the test scheduler refuses.
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();

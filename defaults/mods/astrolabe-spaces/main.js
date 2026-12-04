@@ -29,6 +29,9 @@ const MAX_SPACES = 50;
 const MAX_NAME = 40;
 // A missing astrolabe/ folder rejects the watch: try again, backing off to the second.
 const WATCH_RETRY_MS = [5000, 60000];
+// The first read waits this long after load, as outside-agents' does. The read and the seed
+// write run on real threads, which the window tests' scheduler refuses before this.
+const START = 2000;
 
 function expandHome(folder, homeDir) {
   const base = String(homeDir ?? "").replace(/\/+$/, "");
@@ -138,6 +141,7 @@ export default class AstrolabeSpaces extends View {
     });
 
     cx.spawn(async (cx) => {
+      await new Promise((done) => cx.timer.after(START, done));
       await this.load();
       let retry = WATCH_RETRY_MS[0];
       for (;;) {
