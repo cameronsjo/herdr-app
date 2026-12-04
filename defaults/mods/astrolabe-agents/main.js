@@ -390,7 +390,8 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // The row leads with what the agent says it is doing: a named tab, else its title.
+      // The row leads with what the agent says it is doing: the terminal's own name (fork.detailOf),
+      // else paneLabel's pane name, agent-title label, live title, tab name.
       const full = (byPriority || isPinned || fork.namesSpace(sort.id, all, a.address)) && !fork.soleSpace(list) && !sec.paired(a); // FORK(agents)
       const title = fork.pairName(a, sec) ?? more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a)); // FORK(agents): a pair's member reads its harness
       // The title leads; the repo is a short dim tag, dropped under a repo sub-header or when the title or space already says it.
