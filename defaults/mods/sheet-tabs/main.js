@@ -137,7 +137,7 @@ export default class Tabs extends View {
       const switching = this.space !== undefined;
       this.space = space.id;
       this.pending = null;
-      const want = enabled.includes(stored) && (!Array.isArray(body?.children) || findNode(body, stored)) ? stored : null; // FORK(astrolabe): never restore a panel this layout's body lists no child for
+      const want = enabled.includes(stored) && body && (!Array.isArray(body.children) || findNode(body, stored)) ? stored : null; // FORK(astrolabe): never restore a panel this layout's body lists no child for
       if (switching && want !== now) {
         this.showPanel(want, cx);
         return;

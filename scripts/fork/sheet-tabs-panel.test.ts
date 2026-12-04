@@ -33,6 +33,13 @@ test("a space switch never restores a saved panel the layout's body has no child
   expect(actions.some(([cmd]) => cmd === "layout.show")).toBe(false);
 });
 
+test("a layout with no panel body restores nothing", async () => {
+  const { view, actions, cx } = await tabs({ panels: '{"s2":"needs-you"}' });
+  view.syncPanel({ id: "s1" }, { hidden: true }, null, ["files", "needs-you"], cx);
+  view.syncPanel({ id: "s2" }, { hidden: true }, null, ["files", "needs-you"], cx);
+  expect(actions.some(([cmd]) => cmd === "layout.show")).toBe(false);
+});
+
 test("a space switch restores a saved panel the layout's body has", async () => {
   const { view, actions, cx } = await tabs({ panels: '{"s2":"needs-you"}' });
   view.syncPanel({ id: "s1" }, { hidden: true }, withChildren("files", "needs-you"), ["files", "needs-you"], cx);

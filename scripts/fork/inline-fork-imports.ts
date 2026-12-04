@@ -11,7 +11,7 @@
 import { readFile } from "node:fs/promises";
 
 const RELATIVE_IMPORT = /^import (?:\* as (\w+)|\{([^}]*)\}|(\w+)) from "\.\/([\w./-]+\.js)";[^\n]*\n/gm;
-const ANY_RELATIVE_IMPORT = /^import [^\n]* from "\.\//m;
+const ANY_RELATIVE_IMPORT = /^import (?:[^\n]* from )?"\.\.?\//m;
 const NAMED_EXPORT = /^export (?:async )?(?:const|let|function\*?|class) (\w+)/gm;
 
 type Import = { line: string; ns?: string; named?: string; def?: string; url: URL };
@@ -19,7 +19,7 @@ type Import = { line: string; ns?: string; named?: string; def?: string; url: UR
 function importsOf(source: string, dir: URL, file: string): Import[] {
   const found = [...source.matchAll(RELATIVE_IMPORT)].map(([line, ns, named, def, path]) => ({ line, ns, named, def, url: new URL(path, dir) }));
   const left = source.replace(RELATIVE_IMPORT, "");
-  if (ANY_RELATIVE_IMPORT.test(left)) throw new Error(`${file} has a local import form scripts/fork/inline-fork-imports.ts cannot carry (only \`* as x\`, \`{ a, b as c }\` or a default name)`);
+  if (ANY_RELATIVE_IMPORT.test(left)) throw new Error(`${file} has a local import form scripts/fork/inline-fork-imports.ts cannot carry (only \`* as x\`, \`{ a, b as c }\` or a default name, from a \`./\` path; no side-effect or \`../\` import)`);
   return found;
 }
 
