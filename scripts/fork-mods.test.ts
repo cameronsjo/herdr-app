@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 // `env`: stand-ins for the herdr imports a function under test calls (exec, spaces, ...).
 async function load(name: string, names: string[], env: Record<string, unknown> = {}) {
   const source = (await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8"))
-    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
 }
 
@@ -825,9 +825,77 @@ test("astrolabe clones: upstream agents and menu are still the versions the clon
   }
 });
 
-// FORK(astrolabe): no mod approves or denies an Astrolabe approval, whatever its name. The relay
-// refuses a mod's approve on its own (peer path, shown text), and this keeps any mod from trying.
-test("no mod execs astrolabe-ctl to approve or deny, or talks to operator.sock", async () => {
+// FORK(astrolabe): astrolabe-agents' "Priority, by repo" helpers.
+async function forkJs(env: Record<string, unknown> = {}) {
+  const source = (await readFile(new URL("../defaults/mods/agents/fork.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
+  const stubs = { div: () => ({}), approvalCard: () => ({}), props: () => ({}), shared: () => undefined, run: () => null, ...env };
+  return new Function(...Object.keys(stubs), source + "; return { pairs, FORK_SORTS, needsPane };")(...Object.values(stubs));
+}
+async function astrolabeAgents(names: string[]) {
+  const fork = await forkJs();
+  return load("astrolabe-agents", names, { fork, shared: () => undefined, setShared: () => {} });
+}
+
+test("astrolabe-agents: repo keys shorten, and an unknown repo sorts last", async () => {
+  const { normRepo, repoOrder } = await astrolabeAgents(["normRepo", "repoOrder"]);
+  expect(normRepo(".dotfiles")).toBe("dotfiles");
+  expect(normRepo("cadence-ecosystem")).toBe("cadence");
+  expect(normRepo(undefined)).toBe("~");
+  expect(normRepo(".")).toBe("~");
+  expect(["b", "~", "a"].sort(repoOrder)).toEqual(["a", "b", "~"]);
+});
+
+test("astrolabe-agents: sorting by repo keeps a tab's pair together", async () => {
+  const { byRepoThenPriority } = await astrolabeAgents(["byRepoThenPriority"]);
+  const { pairs } = await forkJs();
+  // Two agents in tab T sit in different repos; a lone agent's repo falls between them.
+  const a1 = { address: "a1", tab: "T", seq: 3, repo: "a" };
+  const a2 = { address: "a2", tab: "T", seq: 2, repo: "z" };
+  const b = { address: "b", tab: "U", seq: 1, repo: "m" };
+  const list = [b, a2, a1];
+  const sec = pairs(list, true, () => 2, () => 0);
+  const sorted = [...list].sort(byRepoThenPriority(sec, (x: { repo: string }) => x.repo)).map((x) => x.address);
+  const i = sorted.indexOf("a1");
+  expect(Math.abs(i - sorted.indexOf("a2"))).toBe(1);
+  // Status still comes first: a blocked agent leads whatever its repo.
+  const c = { address: "c", tab: "V", seq: 0, repo: "zz" };
+  const sec2 = pairs([b, c], true, (x: { address: string }) => (x.address === "c" ? 4 : 2), () => 0);
+  expect([b, c].sort(byRepoThenPriority(sec2, (x: { repo: string }) => x.repo)).map((x) => x.address)).toEqual(["c", "b"]);
+});
+
+test("astrolabe-agents: a repo sub-header starts each run of clustered rows", async () => {
+  const { startsRepoRun } = await astrolabeAgents(["startsRepoRun"]);
+  const rows = [{ r: "a", c: true }, { r: "a", c: true }, { r: "a", c: false }, { r: "a", c: true }, { r: "b", c: true }];
+  const starts = rows.map((_, i) => startsRepoRun(rows, i, (x: { c: boolean }) => x.c, (x: { r: string }) => x.r));
+  // A row that can't cluster (paired or pinned) ends the run, so the next clustered row gets a header again.
+  expect(starts).toEqual([true, false, false, true, true]);
+});
+
+test("astrolabe-agents: the sort lives under its own key", async () => {
+  const source = await readFile(new URL("../defaults/mods/astrolabe-agents/main.js", import.meta.url), "utf8");
+  expect(source).toContain('setShared("astrolabe.agents.sort"');
+  expect(source).not.toMatch(/shared\("agents\.sort"\)/);
+  expect(source).toContain('mod: "astrolabe-agents", kind: "popup"');
+});
+
+test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pane", async () => {
+  const { items } = await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: {} }],
+    panes: () => [{ pane: "p1" }],
+  });
+  const list = items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null);
+  expect(list).toContainEqual(["Move to…", "move-pane", { target: { pane: "p1", terminal: "t1" } }]);
+  // Upstream's menu stays without it.
+  const upstream = await load("menu", ["items"], { terminals: () => [{ address: "t1", labels: {} }], panes: () => [{ pane: "p1" }] });
+  expect(upstream.items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null).map((i: unknown[]) => i[1])).not.toContain("move-pane");
+});
+
+// FORK(astrolabe): a tripwire, not the control. The relay is what refuses a mod's approve or deny:
+// it accepts only the Herdr binary as the caller (peer_auth.rs) and an Approve only with the shown
+// text. This catches the plain spellings in the shipped mods, so a new approve path is a red test
+// before it is a relay refusal. It can't see user mods or a spelling built at runtime.
+test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operator.sock", async () => {
   const { readdir } = await import("node:fs/promises");
   const root = new URL("../defaults/mods/", import.meta.url);
   const files = (await readdir(root, { recursive: true })).filter((f) => String(f).endsWith(".js"));
@@ -837,7 +905,7 @@ test("no mod execs astrolabe-ctl to approve or deny, or talks to operator.sock",
     const source = await readFile(new URL(String(f), root), "utf8");
     if (source.includes("operator.sock")) bad.push(`${f}: names operator.sock`);
     if (/exec\(\s*["'`]astrolabe-ctl["'`][\s\S]{0,200}?["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: execs astrolabe-ctl approve/deny`);
-    if (/astrolabe-ctl/.test(source) && /["'`](approve|deny)["'`]/.test(source)) bad.push(`${f}: runs astrolabe-ctl and names approve/deny`);
+    if (/astrolabe-ctl/.test(source) && /\b(approve|deny)\b/.test(source)) bad.push(`${f}: names astrolabe-ctl and the word approve/deny`);
   }
   expect(bad).toEqual([]);
 });

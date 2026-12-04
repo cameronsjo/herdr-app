@@ -89,6 +89,19 @@ const SORTS = [
   ...fork.FORK_SORTS, // FORK(agents)
 ];
 const sortOf = () => SORTS.find((s) => s.id === (fork.needsPane() ? "needs" : shared("astrolabe.agents.sort"))) ?? SORTS[0]; // FORK(astrolabe): the needs-you pane shows only its sort
+// FORK(astrolabe) "Priority, by repo": an agent's `repo` label (herdr-threads sets it), shortened;
+// "~" when unknown.
+const normRepo = (r) => (typeof r === "string" ? r.replace(/^\./, "").replace(/-ecosystem$/, "") : "") || "~";
+// Repo order, unknown ("~") last whatever the collation.
+const repoOrder = (x, y) => (x === "~") - (y === "~") || x.localeCompare(y);
+// A pair sorts under one repo (its first unpinned tab-mate's), so sorting by repo never splits it.
+const sortRepo = (a, sec, repoKey) => repoKey(sec.paired(a) ? sec.tabmates(a).find((b) => !b.pinned) ?? a : a);
+// Status first, then repo, then upstream's priority order (which keeps a pair together).
+const byRepoThenPriority = (sec, repoKey) => (x, y) =>
+  sec.rank(y) - sec.rank(x) || repoOrder(sortRepo(x, sec, repoKey), sortRepo(y, sec, repoKey)) || sec.compare(x, y);
+// Whether row i of a section starts a repo run, and so gets the repo sub-header above it.
+const startsRepoRun = (members, i, clustered, repoKey) =>
+  clustered(members[i]) && (i === 0 || !clustered(members[i - 1]) || repoKey(members[i - 1]) !== repoKey(members[i]));
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -271,16 +284,16 @@ export default class Agents extends View {
     const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
-    // An agent's repo (the `repo` label herdr-threads sets), shortened; "~" when unknown, so it sorts last.
-    const normRepo = (r) => (typeof r === "string" ? r.replace(/^\./, "").replace(/-ecosystem$/, "") : "");
-    const repoLabels = new Map(all.map((x) => [x.address, x?.labels?.repo]));
-    const repoKey = (a) => normRepo(repoLabels.get(a.address)) || "~";
+    const repoKeys = new Map(all.map((x) => [x.address, normRepo(x?.labels?.repo)]));
+    const repoKey = (a) => repoKeys.get(a.address) ?? "~";
     const sec = fork.pairs(list, byPriority, rankOf, (a) => this.since(a)); // FORK(agents): agents sharing a tab sort and show as one pair
-    if (byPriority) list = [...list].sort((x, y) => (byRepo ? sec.rank(y) - sec.rank(x) || repoKey(x).localeCompare(repoKey(y)) : 0) || sec.compare(x, y));
+    if (byPriority) list = [...list].sort(byRepo ? byRepoThenPriority(sec, repoKey) : sec.compare); // FORK(agents): upstream's order, a pair sorting as one
     list = fork.order(sort.id, list, all, sec.rank); // FORK(agents): needs you keeps a blocked agent's partner
     const clusterSize = new Map();
-    for (const a of list) { const k = `${rankOf(a) || RANK.idle}|${repoKey(a)}`; clusterSize.set(k, (clusterSize.get(k) ?? 0) + 1); }
-    const clustered = (a) => byRepo && !a.pinned && !sec.paired(a) && repoKey(a) !== "~" && clusterSize.get(`${rankOf(a) || RANK.idle}|${repoKey(a)}`) > 1;
+    // Only unpinned, unpaired rows join a repo run: pinned rows sit in Pinned and a pair has its own header.
+    const clusterKey = (a) => `${rankOf(a) || RANK.idle}|${repoKey(a)}`;
+    for (const a of list) if (!a.pinned && !sec.paired(a)) clusterSize.set(clusterKey(a), (clusterSize.get(clusterKey(a)) ?? 0) + 1);
+    const clustered = (a) => byRepo && !a.pinned && !sec.paired(a) && repoKey(a) !== "~" && (clusterSize.get(clusterKey(a)) ?? 0) > 1;
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
@@ -459,7 +472,7 @@ export default class Agents extends View {
       ? list.flatMap(withKids)
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : fork.pairRows(g.members, (a, i) => {
         // "Priority, by repo": a small repo sub-header above the first of each repo's run.
-        const sub = clustered(a) && (i === 0 || repoKey(g.members[i - 1]) !== repoKey(a))
+        const sub = startsRepoRun(g.members, i, clustered, repoKey)
           ? [div().id(`sub-${g.id}-${repoKey(a)}`).pl(14).pt(4).h(22).flex_none().flex().items_center().text_size(11).text_color(t.dim).child(repoKey(a))]
           : [];
         return [...sub, ...withKids(a, i)];
