@@ -16,6 +16,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-27 | `4c14b47` (synced) | 1080 | 33 | 99 | 165 |
 | 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
+| 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
 
 ## Unmarked seams
 
@@ -36,6 +37,18 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-03: `be05601` → `5878172` (43 commits, 0.1.19 and 0.1.20)
+
+Supply-chain review: **HELD (workflow and signing change only)**. `ci.yml` runs every Bun script test (`bun run test:scripts`) and adds a cargo-deny step behind `just test`; `release.yml` moves macOS signing into its own job. New direct dependency `unicode-bidi 0.3.18` (RTL text), already in the lock; every new lock entry matches its crates.io checksum. `scripts/gpui-base.Cargo.lock` pins the vendored gpui-base test build. No `build.rs`, credential or agent-configuration changes.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `justfile` | `test` runs `bun run test:scripts` | `fork-mods.test.ts` line | upstream's recipes, the fork line in both `[linux]` and `[macos]` |
+| `src/mods.rs` | legacy mod-home import loop | app home created `0700` (unmarked line, from the pre-sync diff) | the fork's `0700` block, then upstream's loop |
+| `src/window.rs` | `adopt` takes verified `(address, space, tab)` tuples | a labeled tab that moved space is joined where it is now | upstream's signature; the fork maps each tuple through `fork::spaces::space_for_adoption` (`FORK(spaces)`) |
+
+Beyond the conflicts: `src/window/fork_spaces.rs`'s test calls the new `adopt` shape. Upstream's script tests now run in its CI and failed on the fork's mod imports; cameronsjo/herdr-app#113 fixes the harnesses before this merges. No `Content::Mod` or `ShellRuntime` change upstream. Upstream changed no `log_safe`/`log_escaped`/`public_url` call. The count is 102, down from 108 at `b20f1ed`: #99 (merged into this sync at `d190c7a`) deleted six `src/browser/view.rs` debug lines with the code they logged, and both log lines it added use `log_safe`.
 
 ### 2026-12-02: `f166966` → `be05601` (134 commits, GPUI 0.3.14)
 
