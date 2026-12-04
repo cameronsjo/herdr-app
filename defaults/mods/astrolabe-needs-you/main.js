@@ -2,8 +2,8 @@
 // Watches ~/.local/state/astrolabe/state.json via watchFolder and deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates.
 // Three kinds of copy (copyRole): the background copy (src/window/fork_mods.rs, on every layout)
-// owns the macOS Dock setBadge count and shared "astrolabe.state", and takes needs-you.open and
-// needs-you.refresh; a layout block (the astrolabe sidebar) and a pane (needs-you.open) only draw
+// owns the macOS Dock setBadge count and shared "astrolabe.state", and takes astrolabe-needs-you.open and
+// astrolabe-needs-you.refresh; a layout block (the astrolabe sidebar) and a pane (astrolabe-needs-you.open) only draw
 // the queue, so no two copies badge. A relay approval is drawn by the app's native
 // approvalCard (src/fork/astrolabe_card.rs), given only the item's id: a read-only summary with Review
 // and Deny. Approve exists only in the review window the app draws itself. No mod API approves or denies.
@@ -45,14 +45,14 @@ function find(node, id) {
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 // Which copy this is, from its props: "background" (fork_mods.rs passes background: true),
-// "pane" (opened by needs-you.open), else "block" (a layout names it).
+// "pane" (opened by astrolabe-needs-you.open), else "block" (a layout names it).
 function copyRole(props) {
   if (props?.background === true) return "background";
   if (props?.view === "pane") return "pane";
   return "block";
 }
 
-// needs-you.open: the agents list's own needs-you view (agents/fork.js needsPane) as a pane beside
+// astrolabe-needs-you.open: the agents list's own needs-you view (agents/fork.js needsPane) as a pane beside
 // the focused one, named PANE_NAME; a second open focuses it.
 const PANE_NAME = "Needs you";
 function paneSplitArgs() {
@@ -64,7 +64,7 @@ function openNeedsPane(all, tab) {
   return all.find((p) => p.mod === "agents" && p.name === PANE_NAME && p.tab === tab) ?? null;
 }
 
-// What a needs-you.<command> asks of the background copy ("open:<x>" is open), or null.
+// What a astrolabe-needs-you.<command> asks of the background copy ("open:<x>" is open), or null.
 function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
   return name === "open" || name === "refresh" ? name : null;

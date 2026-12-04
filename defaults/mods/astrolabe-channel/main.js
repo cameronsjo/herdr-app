@@ -63,7 +63,7 @@ function createThreadRecord({ threadId, harness, worktreePath = null, threadChil
 
 /**
  * Lazy git worktree cleanup policy: dirty worktrees are NEVER auto-deleted; they are
- * recorded in `keptDirtyWorktrees` so `needs-you` can prompt Cameron explicitly.
+ * recorded in `keptDirtyWorktrees` so `astrolabe-needs-you` can prompt Cameron explicitly.
  */
 function evaluateWorktreeCleanup(channel, worktreePath, isDirty) {
   const owned = Array.isArray(channel?.ownedTreePaths) ? channel.ownedTreePaths : [];

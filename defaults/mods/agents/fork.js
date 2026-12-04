@@ -36,7 +36,7 @@ export const FORK_SORTS = [
   { id: "project", label: "Grouped by project", icon: "folder" },
 ];
 
-// FORK(astrolabe): this list as Astrolabe's needs-you pane (CAM-2029). `needs-you.open` splits
+// FORK(astrolabe): this list as Astrolabe's needs-you pane (CAM-2029). `astrolabe-needs-you.open` splits
 // a copy with props {view: "needs-you"}: it shows only the "Needs you" sort, never turns into the
 // rail, leaves the sidebar's header, sort button, agent order and pin migration to the sidebar's
 // copy, and draws the relay's approvals above the agents as native `approvalCard(id)`s (Review and
