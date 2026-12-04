@@ -470,8 +470,12 @@ fn backdrop(shown: &Rc<Card>) -> impl IntoElement {
         .occlude()
         .bg(gpui::black().opacity(0.55))
         .flex()
-        .items_center()
+        // Pinned to the top, not centered: a line under Approve that comes,
+        // goes or wraps (the early hint, the status line) never moves Approve,
+        // and a move restarts its wait.
+        .items_start()
         .justify_center()
+        .pt(px(72.))
         .on_mouse_down(MouseButton::Left, |_, window, _| {
             close();
             window.refresh();
@@ -1272,6 +1276,9 @@ mod tests {
         assert_eq!(at(), plain, "the status line moved Approve");
         with_open(|m| m.status = Some(Ok("Sent.".into())));
         assert_eq!(at(), plain, "a relay answer moved Approve");
+        let long = "a refusal long enough to wrap onto several lines of the panel, naming a program path such as /Applications/Some Long Application Name.app/Contents/MacOS/some-helper-binary ".repeat(3);
+        with_open(|m| (m.early, m.status) = (Some(0), Some(Err(long))));
+        assert_eq!(at(), plain, "a wrapped status line moved Approve");
         close();
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
