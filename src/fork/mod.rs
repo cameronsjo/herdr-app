@@ -2,6 +2,7 @@
 //! its own module here and reaches upstream code through `FORK(<feature>)`
 //! seams only (`CLAUDE.md` § Merge-friendly by construction).
 
+pub mod a11y;
 pub mod approval;
 pub mod astrolabe;
 pub mod astrolabe_card;

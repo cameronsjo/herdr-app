@@ -1,9 +1,9 @@
 ---
 status: in-flight
-next: "worktree cam-2032 -> commit plan -> draft PR 1 -> implement CAM-2032 -> security review -> screenshot -> cos; then CAM-2033 stacked on it"
-branch: cam-2032-review-modal-approve-choices
-pr: cameronsjo/herdr-app#122
-updated: 2026-12-03
+next: "review marker on cameronsjo/herdr-app#124 at head -> cos merges it (pointer-rest screenshot parked until Cameron asks) -> CAM-2033 to In Review"
+branch: cam-2033-approve-dwell-fill
+pr: cameronsjo/herdr-app#122, cameronsjo/herdr-app#124
+updated: 2026-12-04
 approved_session_id: 34b5d16f-7459-4355-9e87-a6a329d18a63
 date: 2026-12-03
 session_id: 34b5d16f-7459-4355-9e87-a6a329d18a63
@@ -135,14 +135,21 @@ Security-control change (U9): Opus drives, Opus reviews. Implementation stays in
 
 - [x] T1 worktree, plan commit, draft PR 1
 - [x] T2 CAM-2032 code + tests + staged break
-- [ ] T3 polish, Opus security review, fixes, screenshot, send head to cos
-- [ ] T4 worktree from PR 1 head, draft PR 2
-- [ ] T5 CAM-2033 code + tests + staged break
+- [x] T3 polish, Opus security review, fixes, screenshot, send head to cos
+- [x] T4 worktree from PR 1 head, draft PR 2
+- [x] T5 CAM-2033 code + tests + staged break
 - [ ] T6 polish, Opus security review, fixes, screenshot, send head to cos
 - [ ] T7 file the astrolabe allow-flag issue; link both Linear tickets to their PRs; move them to In Review
 
 ## Deviations
 
-- PR 1 tests: dropped the bullet "a non-string `scope` → `Lookup::Malformed`"; it contradicted step 1 (non-string → not an approve choice, Deny kept), which the panel settled. Polish (code review) also: the Pi select rule requires harness `pi`, matching the relay's (harness, kind) key; the Pi confirm help line stays when Approve is blocked; kind and id strings are constants. Base is `origin/master` at `eaecc3d` (herdr-app#120 renamed `needs-you`; it touches no modal file).
+- PR 1 tests: dropped the bullet "a non-string `scope` → `Lookup::Malformed`"; it contradicted step 1 (non-string → not an approve choice, Deny kept), which the panel settled. Polish (code review) also: the Pi select rule requires harness `pi`, matching the relay's (harness, kind) key; the Pi confirm help line stays when Approve is blocked; kind and id strings are constants. Base is `origin/master` at `eaecc3d` (cameronsjo/herdr-app#120 renamed `needs-you`; it touches no modal file).
+
+- PR 2 looks: the waiting fill is the accent at 0.35 opacity under the label (not a full-accent fill), so the label in `foreground` stays readable over it; a not-ready fill stops at 0.98 so only a ready button is full. `card::button_frame` (the button box without its label) was split out of `card::button` so the fill can sit under the label.
+- PR 2, from review: the "Scroll the detail to its end" line keeps its height (drawn clear) once reading is done, so the Approve row never moves as it turns on; Approve turning on at a new place counts as a move (Blocked); the button repaints when its drawn ready state differs from the state at paint; the early hint clears once that Approve is ready; an early click leaves the status line alone; per-option block reasons are worked out once per open for drawing (the click still reads them fresh); the Pi help lines need harness `pi`.
+- PR 2, second review round: the waiting look's border made the box 2 px smaller than the disabled and ready looks, so turning ready restarted its own wait (measured by a layout test); every look now has the same 1 px accent border. The reserved scroll-hint line is an empty no-break-space line, not clear text. Drawing reads the cached block reasons; an early click clears only the modal's own earlier refusal; the paint-time frame decision is `Modal::painted`, unit-tested.
+- PR 2, third and fourth review rounds: the panel was centered, so the early hint and the status line coming, going or wrapping moved Approve (restarting its wait, turning the next early click Blocked). The panel now sits 72 px from the window top instead of centered, and both lines keep a reserved line while the item has an Approve; a layout test pins Approve's position across the hint, a short and a wrapped status. Pinned to the top, the panel is capped at the window height with the detail box giving way, so a short window keeps Approve and the footer on screen (layout test in a 420 px window). Fifth round: the capped panel clips what still can't fit (overflow hidden, which also clips clicks), and the screen check at a press covers the panel and the pressed Approve together (`screen_area`), so no part of Approve can lie outside what is checked.
+- CAM-2032 follow-up from cos's review: `approves` allowlists the relay's scope values (`once`, `session`, `space`); any other value is not an allow mark.
+- Screenshot: taken from PR 2's dev build, which carries PR 1, to need Cameron's hands once (the fill needs real pointer moves).
 
 ## Learnings
