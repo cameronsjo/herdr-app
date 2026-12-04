@@ -685,6 +685,11 @@ fn preview_row(p: Preview) -> gpui::Div {
 
 /// A button; `label` is drawn as given (escape it first).
 pub(super) fn button(id: String, label: String, primary: bool, enabled: bool) -> Stateful<gpui::Div> {
+    button_frame(id, primary, enabled).child(SharedString::from(label))
+}
+
+/// A button's box with no label: the review modal's Approve lays a fill under its label.
+pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful<gpui::Div> {
     div()
         .id(ElementId::Name(id.into()))
         .h(px(24.))
@@ -698,7 +703,6 @@ pub(super) fn button(id: String, label: String, primary: bool, enabled: bool) ->
         .when(primary, |b| b.bg(crate::settings::color("accent")).text_color(crate::settings::color("background")))
         .when(enabled, |b| b.cursor_pointer())
         .when(!enabled, |b| b.opacity(0.45))
-        .child(SharedString::from(label))
 }
 
 pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
