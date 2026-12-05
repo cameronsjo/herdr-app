@@ -288,9 +288,21 @@ Never stop a server or session you didn't start.
 - Open a folder without making a second space for it:
   `herdr-app do open-folder.open:~/code/app` goes to the space already there, else makes one.
 - Move the shown space with its git worktree spaces: `herdr-app do space-groups.up` (or `.down`).
-- A terminal started with a name (`hc run --name fix-login …`) names its tab when
-  it is the tab's only named terminal and nobody named the tab; a tab still called
-  by the old name follows a new one.
+- A tab names itself (`name-sync`). A terminal started with a name (`hc run --name fix-login …`)
+  names its tab when it is the only named terminal there and nobody named the tab; a tab
+  still called by the old name follows a new one. With no named terminal (a tab from the + agent
+  menu included), the first agent's first task names the tab, once: its `topic` label, which is
+  the first non-blank line of the first user message, trimmed (the rule the Astrolabe relay uses);
+  else its `agent-title` label; else, for Claude Code that has worked, its terminal title
+  (`agents()` `title`). A launcher or prompt
+  hook sets `topic` before the agent starts work: `hc label <terminal> "topic=$line"`. The line is
+  the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
+  item, and never paste it into command text, where a quote in it lets the shell run the rest.
+  `topic` names the tab; `task` is the line under a row and names nothing.
+- Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
+  `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
+  looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab
+  their shared goal; otherwise leave a name that is there.
 - Extra environment variables for an agent go through `env` in its argv
   (macOS and Linux): `herdr-app do tab.new --name api --argv '["env","API_MODE=dev","claude"]'`.
   The values show in the terminal's argv (`hc ls`), so don't pass secrets this way.
