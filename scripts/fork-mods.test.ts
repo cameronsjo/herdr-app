@@ -1441,7 +1441,7 @@ test("needs-you deduplicates relay approvals, forms, and blocked herdr agents an
   expect(buildCtlArgs("pane-url", "ses_2")).toEqual(["pane-url", "session", "ses_2"]);
 });
 
-test("needs-you reads a real relay state.json snapshot and the old field spellings", async () => {
+test("needs-you reads a real relay state.json snapshot", async () => {
   const { parseStateSnapshot, dedupeNeedsYou } = await load("astrolabe-needs-you", ["parseStateSnapshot", "dedupeNeedsYou"]);
 
   // Written by the relay on sjomba, 2026-12-01 (cameronsjo/herdr-app#97).
@@ -1465,14 +1465,6 @@ test("needs-you reads a real relay state.json snapshot and the old field spellin
   const items = dedupeNeedsYou(pending.needsYou, pending.forms, []);
   expect(items.map((i: any) => i.id)).toEqual(["frm_9"]);
   expect(items[0].detail).toBe("select");
-
-  // Older spellings are still read, but the relay's names win when both are present.
-  const legacy = parseStateSnapshot(JSON.stringify({ schemaVersion: 3, pendingForms: [{ id: "frm_old", sessionId: "s", title: "t" }] }));
-  expect(legacy.version).toBe(3);
-  expect(legacy.forms.map((f: any) => f.id)).toEqual(["frm_old"]);
-  const both = parseStateSnapshot(JSON.stringify({ version: 1, schemaVersion: 3, forms: [], pendingForms: [{ id: "frm_old" }] }));
-  expect(both.version).toBe(1);
-  expect(both.forms).toEqual([]);
 });
 
 test("needs-you draws a relay approval only as the native approvalCard, named by id", async () => {

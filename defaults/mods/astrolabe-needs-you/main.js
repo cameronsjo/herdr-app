@@ -94,19 +94,12 @@ function parseStateSnapshot(raw) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return {
-      // The relay's StateSnapshot names are `version` and `forms`; the older
-      // `schemaVersion` and `pendingForms` spellings are read only as a fallback.
-      version:
-        typeof parsed.version === "number"
-          ? parsed.version
-          : typeof parsed.schemaVersion === "number"
-            ? parsed.schemaVersion
-            : 1,
+      version: typeof parsed.version === "number" ? parsed.version : 1,
       relayPid: typeof parsed.relayPid === "number" ? parsed.relayPid : 0,
       port: typeof parsed.port === "number" ? parsed.port : 48110,
       pendingCount: typeof parsed.pendingCount === "number" ? parsed.pendingCount : 0,
       needsYou: Array.isArray(parsed.needsYou) ? parsed.needsYou : [],
-      forms: Array.isArray(parsed.forms) ? parsed.forms : Array.isArray(parsed.pendingForms) ? parsed.pendingForms : [],
+      forms: Array.isArray(parsed.forms) ? parsed.forms : [],
       spaces: parsed.spaces && typeof parsed.spaces === "object" ? parsed.spaces : {},
     };
   } catch {
