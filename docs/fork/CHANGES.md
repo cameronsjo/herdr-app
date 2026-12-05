@@ -258,6 +258,13 @@ Added 2026-11-16 (Linear CAM-877). A native pane for cadence:ask-questions slate
 - Keys work only when no field has the keyboard (`a`-`h` pick, `n`/`p` move, `s` skip, `r` take the recommended options on the review page). Send has no key.
 - `scripts/fork/decisions.test.ts` (fork-only) runs the slate logic and the mod against stand-ins; `.github/workflows/fork-mods.yml` (fork-only) runs it, since upstream's CI runs only its own Bun tests. The shipped-mod render test in `src/mods/render_tests.rs` loads the mod with no `dir`, which draws the empty pane and reads nothing.
 
+## Render budget in test builds
+
+Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render or layout call after 50 ms of wall-clock time (`Budgets::default` in `crates/herdr-shell/src/engine/quickjs/sandbox.rs`). The help mod's render (every keybind row, 68 in `defaults/keys.json`) is the heaviest shipped render, about 1-2 ms on a Linux sandbox, yet `mods::render_tests::shipped_initial_descriptions` hit the 50 ms cut-off three times in one day on the `windows-2022` runner. A thread preempted mid-render on a shared runner loses wall-clock time it never spent running script, so the budget is a scheduling lottery there. Test builds now get a 400 ms render budget, 8x production and still under the 500 ms event budget that `the_render_budget_is_tighter_than_the_event_budget` holds it to; production keeps 50 ms.
+
+- Seam: the `render` field of `Budgets::default` picks 400 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so release and install builds (resolver 2) never see it; a dev binary from `cargo build --all-targets` does.
+- If upstream changes its budgets or measures CPU time instead of wall-clock time, take upstream's and drop the seam.
+
 ## Pane close refuses a tab id
 
 Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
