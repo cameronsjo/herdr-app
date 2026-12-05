@@ -600,9 +600,10 @@ Smaller ones:
 - **An edited `browser-prototype` is detected from `installed.json`.** The
   window stops drawing the mod over pages when the mod's files differ from
   the fingerprints Herdr recorded in `installed.json`, read when the window
-  opens and again only when the mod folder changes. That guards against a broken edit, not against someone
-  who can also rewrite `installed.json`: they can already run code as you,
-  which is outside the threat model (cameronsjo/herdr-app#59).
+  opens and again only when the mod folder changes. That guards against a
+  broken edit, not against someone who can also rewrite `installed.json`:
+  they can already run code as you, which is outside the threat model
+  (cameronsjo/herdr-app#59).
 - **Takeover's first call fails.** When a second agent attaches to the same
   page, the first agent's connection ends and the page reopens; the new
   agent's first request gets `herdr: the page isn't there right now (opening

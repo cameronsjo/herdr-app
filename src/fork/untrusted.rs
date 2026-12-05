@@ -136,6 +136,12 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
 /// pid known to be ours (an unreaped child keeps it), and only then are the
 /// group and the child killed and reaped. An error or an exit status means
 /// there is nothing left to signal.
+///
+/// Known limit: if something outside this code reaped git and its pid was
+/// reused by *another* child of this process before `try_wait` runs, that
+/// child would be killed. Nothing in `src/` reaps children it didn't spawn,
+/// and the window is a pid wrap within microseconds, so it is accepted; a
+/// pidfd and `pidfd_send_signal` would close it (cameronsjo/herdr-app#169).
 #[cfg(target_os = "linux")]
 fn stop_unasked(child: &mut std::process::Child, kill_group: impl Fn()) {
     if let Ok(None) = child.try_wait() {

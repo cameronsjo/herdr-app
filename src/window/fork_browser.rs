@@ -80,9 +80,10 @@ impl ForkBrowser {
 /// installed (`mods::kinds` counts it as edited). Never where browsers
 /// don't run: there the window draws every browser block anyway. It trusts
 /// the fingerprints in `installed.json`, read when the window opens and
-/// again only when the mod folder changes (`files_changed`): it guards against a broken edit, not
-/// against someone who can also rewrite `installed.json`, which is outside
-/// the threat model (cameronsjo/herdr-app#59).
+/// again only when the mod folder changes (`files_changed`): it guards
+/// against a broken edit, not against someone who can also rewrite
+/// `installed.json`, which is outside the threat model
+/// (cameronsjo/herdr-app#59).
 fn prototype_edited() -> bool {
     crate::browser::AVAILABLE && crate::mods::kinds(&std::collections::BTreeSet::from([block::BROWSER_MOD.to_owned()])).1 > 0
 }
@@ -1251,6 +1252,8 @@ mod window_tests {
         // the refocus on a bare click when the slot is in neither.
         once(slot, "let in_pane = self.model.tab_of(slot).is_some();", "upstream's pane test in fn render_slot (copied by fork_render_browser: update the copy)");
         once(slot, ".when(!in_overlay && !in_pane, |d| {", "upstream's refocus gate in fn render_slot (copied by fork_render_browser: update the copy)");
+        once(slot, "d.capture_any_mouse_down(cx.listener(", "upstream's refocus listener in fn render_slot (copied by fork_render_browser: update the copy)");
+        once(slot, "this.refocus_pane(window, cx)", "upstream's refocus in fn render_slot (copied by fork_render_browser: update the copy)");
         // The fork copy: the same test on the block's node id. `render_block`
         // passes a layout node, never an `overlay:` slot, so it skips that prefix.
         let fork = include_str!("fork_browser.rs").replace("\r\n", "\n");
