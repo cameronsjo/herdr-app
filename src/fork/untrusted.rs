@@ -27,7 +27,8 @@ const EXIT_GRACE: Duration = Duration::from_millis(100);
 /// `EXIT_GRACE` after the child exits when that is later: a child that leaves
 /// something running with its pipes open gives None, not a wait. The command
 /// runs in its own process group, and the whole group is killed when it is
-/// given up on, so nothing it left running keeps the reader threads blocked.
+/// given up on, so nothing it left running keeps the reader threads blocked;
+/// being its own group also keeps a Ctrl-C in the app's terminal from reaching it.
 #[cfg(target_os = "linux")]
 pub fn output_within(command: &mut std::process::Command, deadline: Duration) -> Option<std::process::Output> {
     output_within_grace(command, deadline, EXIT_GRACE)
@@ -40,14 +41,34 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().ok()?;
     // The child leads its own group: its pid is the group id. Killing the
-    // group reaches whatever it left running with the pipes open. The group
-    // id stays reserved while any member lives, so after the child is reaped
-    // this reaches only its leftovers (or nothing).
-    let group = libc::pid_t::try_from(child.id()).ok();
+    // group reaches whatever it left running with the pipes open. The child
+    // is left unreaped (a zombie keeps its pid) until after the last killpg,
+    // so the group id can't have been handed to another process by then.
+    let Ok(group) = libc::pid_t::try_from(child.id()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let kill_group = || {
-        if let Some(group) = group {
-            // SAFETY: killpg takes plain integers and touches no memory.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+        // SAFETY: killpg takes plain integers and touches no memory.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    };
+    // Some(true) once the child has exited, without reaping it; None when
+    // that can't be asked.
+    let exited = || -> Option<bool> {
+        loop {
+            // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // SAFETY: `info` is a valid siginfo_t for waitid to fill in.
+            let r = unsafe { libc::waitid(libc::P_PID, group as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG) };
+            if r == 0 {
+                // With WNOHANG, si_pid stays 0 while the child is running.
+                // SAFETY: waitid succeeded, so the fields si_pid reads are set.
+                return Some(unsafe { info.si_pid() } != 0);
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return None;
+            }
         }
     };
     // Read both pipes on threads, so a full pipe never stalls the child. Each
@@ -67,24 +88,27 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
     drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>), false);
     drop(tx);
     let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(10)),
+    let give_up = |child: &mut std::process::Child| {
+        kill_group();
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    loop {
+        match exited() {
+            Some(true) => break,
+            Some(false) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                kill_group();
-                let _ = child.kill();
-                let _ = child.wait();
+                give_up(&mut child);
                 return None;
             }
         }
-    };
+    }
     let until = (start + deadline).max(Instant::now() + grace);
     let (mut stdout, mut stderr) = (None, None);
     while stdout.is_none() || stderr.is_none() {
         let received = until.checked_duration_since(Instant::now()).and_then(|left| rx.recv_timeout(left).ok());
         let Some((is_stdout, bytes)) = received else {
-            kill_group();
+            give_up(&mut child);
             return None;
         };
         if is_stdout {
@@ -93,6 +117,8 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
             stderr = Some(bytes);
         }
     }
+    // It has exited already, so this reaps it without waiting.
+    let status = child.wait().ok()?;
     Some(std::process::Output { status, stdout: stdout?, stderr: stderr? })
 }
 
@@ -160,20 +186,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let pid_file = root.join("pid");
-        // Stopped at the deadline: the grandchild goes with the child.
-        let script = r#"sleep 30 & echo $! > "$0"; wait"#;
-        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_millis(300));
+        // The grandchild's pid, written by the script (waited for, bounded).
+        let read_pid = || {
+            let start = std::time::Instant::now();
+            loop {
+                let pid = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().to_string();
+                if !pid.is_empty() || start.elapsed() > std::time::Duration::from_secs(5) {
+                    return pid;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // Stopped at the deadline: the grandchild goes with the child. The
+        // pid is written to a temp name and moved, so it is never read half done.
+        let script = r#"sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; wait"#;
+        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_secs(1));
         assert!(out.is_none());
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        assert!(gone(pid.trim()), "the grandchild outlived the deadline kill");
+        let pid = read_pid();
+        assert!(!pid.is_empty(), "the script wrote no pid");
+        assert!(gone(&pid), "the grandchild outlived the deadline kill");
         // The child exits, but the grandchild holds its stdout past the
         // deadline: given up on, and killed so the readers are freed.
         let _ = std::fs::remove_file(&pid_file);
-        let script = r#"sleep 30 & echo $! > "$0"; echo started"#;
-        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_millis(300));
+        let script = r#"sleep 30 & echo $! > "$0.tmp"; mv "$0.tmp" "$0"; echo started"#;
+        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_secs(1));
         assert!(out.is_none());
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        assert!(gone(pid.trim()), "the grandchild holding the pipe outlived the give-up");
+        let pid = read_pid();
+        assert!(!pid.is_empty(), "the script wrote no pid");
+        assert!(gone(&pid), "the grandchild holding the pipe outlived the give-up");
         let _ = std::fs::remove_dir_all(&root);
     }
 

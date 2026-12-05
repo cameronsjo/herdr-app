@@ -81,6 +81,26 @@ test("open-folder resolves every local space's folder once, when nothing matches
   expect(calls).toEqual(["/tmp/x"]);
 });
 
+test("open-folder prefers a space made in the folder under another spelling to one whose terminal is there", async () => {
+  const calls: string[] = [];
+  const ran: unknown[] = [];
+  const env = {
+    exec: async (_cmd: string, _args: string[], opts: { cwd: string }) => {
+      calls.push(opts.cwd);
+      return { code: 0, stdout: `${opts.cwd.startsWith("/private/") ? "" : "/private"}${opts.cwd}\n`, stderr: "" };
+    },
+    // w1 was made as /tmp/x and has no terminal; w2's terminal is in /private/tmp/x.
+    spaces: () => [space("w1", "/tmp/x"), space("w2", "/elsewhere", ["t2"])],
+    panes: () => [{ tab: "t2", cwd: "/private/tmp/x" }],
+    home: () => "/home/me",
+    run: (name: string, args: unknown) => ran.push([name, args]),
+  };
+  const { OpenFolder } = await load("open-folder", ["OpenFolder"], env);
+  await OpenFolder.prototype.open.call({}, "/private/tmp/x", false);
+  expect(ran).toEqual([["space.select", { id: "w1" }]]);
+  expect(calls.sort()).toEqual(["/elsewhere", "/private/tmp/x", "/tmp/x"]);
+});
+
 test("open-folder reads open:<folder> and pick", async () => {
   const { parse, absolute, normal, existing } = await load("open-folder", ["parse", "absolute", "normal", "existing"]);
   expect(absolute(normal("~/x", "/home/me"))).toBe(true);
@@ -350,6 +370,9 @@ test("name-sync remembers a give-up while its tab flaps in and out", async () =>
   const other = due([{ id: "c2", name: "z" }], tries, 301);
   expect(other.now).toEqual([{ id: "c2", name: "z" }]);
   expect(due([r], other.tries, 302)).toMatchObject({ now: [], gaveUp: [] });
+  // A closed tab's give-up goes with it; one still there stays.
+  expect([...due([], tries, 301, new Set(["c1"])).tries.keys()]).toEqual(["c1\nx"]);
+  expect(due([], tries, 301, new Set(["c2"])).tries.size).toBe(0);
 });
 
 test("name-sync: a tick asks for a rename that never shows with a backoff", async () => {

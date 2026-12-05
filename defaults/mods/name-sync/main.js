@@ -220,12 +220,16 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
 // next} from earlier looks; a request no longer made (it showed, or the name
 // changed) is forgotten, except one given up on: that stays until its tab is
 // asked for another name, so a tab missing for a look (hidden, its pane
-// swapped) doesn't start the tries and the warning over. `gaveUp`: the renames
-// given up on at this look, to report.
-function due(renames, tries, look) {
+// swapped) doesn't start the tries and the warning over; it goes with its tab.
+// `present`: the tab ids there now (null: keep every give-up). `gaveUp`: the
+// renames given up on at this look, to report.
+function due(renames, tries, look, present = null) {
   const now = [], gaveUp = [], kept = new Map();
   const asked = new Set(renames.map((r) => r.id));
-  for (const [k, prev] of tries) if (prev.gaveUp && !asked.has(k.slice(0, k.indexOf("\n")))) kept.set(k, prev);
+  for (const [k, prev] of tries) {
+    const id = k.slice(0, k.indexOf("\n"));
+    if (prev.gaveUp && !asked.has(id) && (!present || present.has(id))) kept.set(k, prev);
+  }
   for (const r of renames) {
     const k = `${r.id}\n${r.name}`;
     if (kept.has(k)) continue;
@@ -272,7 +276,7 @@ export default class NameSync extends View {
     const all = terminals(), where = tabsByTerminal(panes());
     const { renames, seen } = plan(all, tabs, this.last, where);
     const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
-    const asked = due([...renames, ...tasks.renames], this.tries, this.looks);
+    const asked = due([...renames, ...tasks.renames], this.tries, this.looks, new Set(tabs.keys()));
     this.tries = asked.tries;
     for (const r of asked.now) run("tab.rename", r);
     for (const r of asked.gaveUp) {
