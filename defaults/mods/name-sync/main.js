@@ -13,11 +13,14 @@
 // background copies aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
-import { terminals, spaces, panes, agents, machines, run, checking } from "herdr";
+import { terminals, spaces, panes, agents, machines, run, notify, checking } from "herdr";
 
 const EVERY = 2000;
 // Looks before a remote machine missing from machines() is taken to be removed.
 const SETTLED = 30;
+// A rename that never shows on its tab is asked for this many times, each wait
+// twice the last (1, 2, 4, ... looks), then given up until its name changes.
+const TRIES = 6;
 
 // Terminal address -> the tab whose pane shows it, from the app's own model.
 // Not the terminal's herdr.tab label: an agent can rewrite its labels, and
@@ -47,6 +50,9 @@ function plan(all, tabs, last, where) {
   const listed = new Set(all.map((t) => t.address));
   const machines = new Set(all.map((t) => machineOf(t.address)));
   const seen = Object.fromEntries(Object.entries(last).filter(([address]) => !listed.has(address) && !machines.has(machineOf(address))));
+  // A live terminal shown in no pane right now (swapped out, not yet adopted)
+  // keeps its record, so a rename meanwhile still follows once it is shown again.
+  for (const t of all) if (t.state === "live" && !tabOf(t) && last[t.address]) seen[t.address] = last[t.address];
   for (const t of named) {
     const id = tabOf(t), tab = tabs.get(id), name = t.name.trim(), prev = last[t.address];
     // Nothing to decide yet (its tab isn't shown yet, or another named terminal
@@ -210,6 +216,32 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
   return { renames, state };
 }
 
+// Which of `renames` to ask for at look `look`. `tries`: "id\nname" -> {tries,
+// next} from earlier looks; a request no longer made (it showed, or the name
+// changed) is forgotten. `gaveUp`: the renames given up on at this look, to report.
+function due(renames, tries, look) {
+  const now = [], gaveUp = [], kept = new Map();
+  for (const r of renames) {
+    const k = `${r.id}\n${r.name}`;
+    if (kept.has(k)) continue;
+    const prev = tries.get(k);
+    if (prev && (look < prev.next || prev.gaveUp)) {
+      kept.set(k, prev);
+      continue;
+    }
+    // Still not shown a wait after the last try: given up, and said so once.
+    if (prev && prev.tries >= TRIES) {
+      gaveUp.push(r);
+      kept.set(k, { ...prev, gaveUp: true });
+      continue;
+    }
+    const n = (prev?.tries ?? 0) + 1;
+    now.push(r);
+    kept.set(k, { tries: n, next: look + 2 ** (n - 1) });
+  }
+  return { now, gaveUp, tries: kept };
+}
+
 export default class NameSync extends View {
   init(_props, cx) {
     if (checking()) return;
@@ -225,6 +257,7 @@ export default class NameSync extends View {
       this.tasks = Object.fromEntries(Object.entries(stored ?? {}).filter(([, v]) => v?.done === true || typeof v?.owner === "string"));
     } catch {}
     this.looks = 0;
+    this.tries = new Map();
     cx.timer.every(EVERY, () => this.tick());
     this.tick();
   }
@@ -234,7 +267,12 @@ export default class NameSync extends View {
     const all = terminals(), where = tabsByTerminal(panes());
     const { renames, seen } = plan(all, tabs, this.last, where);
     const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
-    for (const r of [...renames, ...tasks.renames]) run("tab.rename", r);
+    const asked = due([...renames, ...tasks.renames], this.tries, this.looks);
+    this.tries = asked.tries;
+    for (const r of asked.now) run("tab.rename", r);
+    for (const r of asked.gaveUp) {
+      notify({ title: "name-sync", body: `The tab ${JSON.stringify(r.id)} didn't take the name ${JSON.stringify(r.name)}; not asking again until the name changes.`, level: "warning" });
+    }
     if (JSON.stringify(seen) !== JSON.stringify(this.last)) {
       this.last = seen;
       localStorage.setItem("names", JSON.stringify(seen));
