@@ -12,6 +12,15 @@ The fix is a GitHub App that only this repo installs. The workflow posts the rul
 - A check run belongs to a commit, not a PR, so a passing PR would also pass every other PR whose head is the same commit. Before posting a pass, the step lists the open PRs at that head; if there is any other, it posts a failure for all of them, and Cameron merges with the admin bypass. This narrows the shared-head case without closing it: see `docs/fork/CHANGES.md` § Known limits.
 - The Actions job keeps failing on its own when the rules fail, so the check means the same thing before the App is set up as after.
 
+## The Actions policy that lets it run
+
+Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos. Without an exception, every `sync-paths` run ends in `startup_failure` ("workflow file issue"), and every PR waits on the required check (cameronsjo/herdr-app#111).
+
+- Repo Actions policy 21211 is the exception that lets the job run. It is a `restrict_action_events` policy with `allowed_events: [pull_request_target]`, scoped by `conditions.workflow_path.include: [.github/workflows/fork-sync-paths.yml]`.
+- The policy list shows `conditions: null`. To see the scope, read the policy itself: `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/cameronsjo/herdr-app/actions/policies/21211`.
+- If you rename the workflow file, update the policy's `workflow_path` in the same change. Otherwise `sync-paths` stops running and every PR is blocked.
+- A `startup_failure` run can't be retried. A new PR event runs it again, for example `gh pr ready <n> -R cameronsjo/herdr-app --undo && gh pr ready <n> -R cameronsjo/herdr-app`.
+
 ## Setting it up (Cameron, once)
 
 1. **Create the App.** Go to GitHub → Settings → Developer settings → GitHub Apps → New GitHub App.
