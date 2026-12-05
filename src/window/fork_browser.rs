@@ -78,7 +78,11 @@ impl ForkBrowser {
 
 /// Whether the shipped `browser-prototype` mod differs from what Herdr
 /// installed (`mods::kinds` counts it as edited). Never where browsers
-/// don't run: there the window draws every browser block anyway.
+/// don't run: there the window draws every browser block anyway. It trusts
+/// the fingerprints in `installed.json` and is re-read only when the mod
+/// folder changes (`files_changed`): it guards against a broken edit, not
+/// against someone who can also rewrite `installed.json`, which is outside
+/// the threat model (cameronsjo/herdr-app#59).
 fn prototype_edited() -> bool {
     crate::browser::AVAILABLE && crate::mods::kinds(&std::collections::BTreeSet::from([block::BROWSER_MOD.to_owned()])).1 > 0
 }
@@ -1229,5 +1233,26 @@ mod window_tests {
         let browser = once(render, "if let Some(b) = crate::browser::block::block(content) { return self.fork_render_browser(", "the browser early return in fn render_block");
         let matched = once(render, "match content {", "upstream's content match in fn render_block");
         assert!(browser < matched, "the browser early return must come before `match content` in render_block");
+    }
+
+    /// `fork_render_browser` repeats `render_slot`'s overlay-layout test to
+    /// decide whether a bare click on a layout browser block refocuses the
+    /// pane (cameronsjo/herdr-app#59). This pins upstream's expression: a sync
+    /// that changes how `render_slot` finds overlay layouts fails here, and
+    /// the copy in `fork_render_browser` (src/window/fork_browser.rs) must be
+    /// updated to match before the test is.
+    #[test]
+    fn the_browser_click_copies_render_slots_overlay_test() {
+        let upstream = "self.overlays.iter().any(|o| o.layout.as_ref().is_some_and(|l| l.find(slot).is_some()))";
+        let source = window_rs();
+        let slot = fn_body(&source, "render_slot");
+        once(slot, &format!("let in_overlay = slot.starts_with(\"overlay:\") || {upstream};"), "upstream's overlay test in fn render_slot (copied by fork_render_browser: update the copy)");
+        // The fork copy: the same test on the block's node id. `render_block`
+        // passes a layout node, never an `overlay:` slot, so it skips that prefix.
+        let fork = include_str!("fork_browser.rs").replace("\r\n", "\n");
+        let start = fork.find("fn fork_render_browser(").expect("fn fork_render_browser is in fork_browser.rs");
+        let rest = &fork[start..];
+        let body = &rest[..rest.find("\n    }\n").expect("fn fork_render_browser has an end")];
+        once(body, &format!("!{}", upstream.replace("l.find(slot)", "l.find(&n.id)")), "render_slot's overlay test, copied in fn fork_render_browser");
     }
 }
