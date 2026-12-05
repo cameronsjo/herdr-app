@@ -9,8 +9,8 @@
 #   1. stores a fine-grained token in the Keychain item herdr-fork-gh-token,
 #      asking for it when the item is missing (--new-token replaces it);
 #   2. picks the release the agent would: of the browser-<sha> releases whose
-#      commit is an ancestor of master, the one closest to master's head, whose
-#      tag points at <sha>;
+#      commit is an ancestor of master, the one closest to master's head, at
+#      most 5 merges (first-parent commits) behind it, whose tag points at <sha>;
 #   3. downloads that release's daily-update and checks it with
 #      gh attestation verify and every pin daily-update uses, and that the
 #      attestation names this file (its name and sha256);
@@ -36,7 +36,7 @@ item=herdr-fork-gh-token
 state="$HOME/.local/share/herdr-fork"
 agent="$state/daily-update"
 identity="https://github.com/$repo/.github/workflows/fork-mac-build.yml@refs/heads/master"
-max_behind=5   # daily-update's first_install_max_behind: the same bound as the agent's first install
+max_behind=5   # daily-update's first_install_max_behind: the same bound (in merges) as the agent's first install
 
 die() { local rc=$1; shift; echo "bootstrap-download-only: $*" >&2; exit "$rc"; }
 
@@ -83,13 +83,35 @@ while IFS= read -r tag; do
   if [[ -z $best_n ]] || (( ahead < best_n )); then best=$sha best_n=$ahead; fi
 done <<<"$tags"
 [[ -n $best ]] || die 1 "no browser-<sha> release on master"
-(( best_n <= max_behind )) ||
-  die 1 "the newest release on master, browser-${best:0:8}, is $best_n commits behind master (more than $max_behind); wait for a newer release"
+# ahead_by counts every commit an upstream sync merges in; the bound is in
+# merges, first-parent steps from master's head (herdr-app#67). A first-parent
+# count is never larger than ahead_by, so only a larger ahead_by needs the walk,
+# at most max_behind+1 commit reads, as daily-update's first_parent_distance.
+behind="$best_n commits"
+if (( best_n > max_behind )); then
+  head=$(ghs api "repos/$repo/git/ref/heads/master" --jq '.object.sha') ||
+    die 1 "the GitHub API did not answer for master; try again"
+  n=0 fp=''
+  while [[ $head =~ ^[0-9a-f]{40}$ ]]; do
+    if [[ $head == "$best" ]]; then fp=$n; break; fi
+    (( n <= max_behind )) || break
+    parent=$(ghs api "repos/$repo/git/commits/$head" --jq '.parents[0].sha // ""') ||
+      die 1 "the GitHub API did not answer for commit $head; try again"
+    head=$parent
+    n=$((n + 1))
+  done
+  [[ -n $fp ]] ||
+    die 1 "the newest release on master, browser-${best:0:8}, is more than $max_behind merges behind master ($best_n commits); wait for a newer release"
+  (( fp <= max_behind )) ||
+    die 1 "the newest release on master, browser-${best:0:8}, is $fp merges behind master (more than $max_behind); wait for a newer release"
+  merges=merges; (( fp == 1 )) && merges=merge
+  behind="$fp $merges, $best_n commits"
+fi
 sha=$best tag="browser-$best"
 points=$(ghs api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha') ||
   die 1 "could not read the tag $tag"
 [[ $points == "commit $sha" ]] || die 1 "tag $tag points at $points, not commit $sha"
-echo "release $tag ($best_n commits behind master)"
+echo "release $tag ($behind behind master)"
 
 # 3. The script, verified.
 ghs release download "$tag" -R "$repo" -p daily-update -D "$work/dl" || die 1 "$tag has no daily-update"

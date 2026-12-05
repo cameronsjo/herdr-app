@@ -21,6 +21,9 @@ const SETTLED = 30;
 // A rename that never shows on its tab is asked for this many times, each wait
 // twice the last (1, 2, 4, ... looks), then given up until its name changes.
 const TRIES = 6;
+// Looks in a row a tab given up on may be missing before the give-up goes with
+// it: a remote machine's tabs vanishing for a look or two keep it.
+const GONE = 3;
 
 // Terminal address -> the tab whose pane shows it, from the app's own model.
 // Not the terminal's herdr.tab label: an agent can rewrite its labels, and
@@ -218,15 +221,34 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
 
 // Which of `renames` to ask for at look `look`. `tries`: "id\nname" -> {tries,
 // next} from earlier looks; a request no longer made (it showed, or the name
-// changed) is forgotten. `gaveUp`: the renames given up on at this look, to report.
-function due(renames, tries, look) {
+// changed) is forgotten, except one given up on: that stays until its tab is
+// asked for another name or shows the name asked (so asking for it again later
+// sends it again), or its tab has been missing for GONE looks in a row. A tab
+// missing for a look or two (hidden, its pane swapped, its machine's tabs not
+// listed for a moment) doesn't start the tries and the warning over.
+// `present`: tab id -> the name it shows now (null: keep every give-up).
+// `gaveUp`: the renames given up on at this look, to report.
+function due(renames, tries, look, present = null) {
   const now = [], gaveUp = [], kept = new Map();
+  const asked = new Set(renames.map((r) => r.id));
+  for (const [k, prev] of tries) {
+    const cut = k.indexOf("\n");
+    const id = k.slice(0, cut), name = k.slice(cut + 1);
+    if (!prev.gaveUp || asked.has(id)) continue;
+    if (!present) {
+      kept.set(k, prev);
+    } else if (present.has(id)) {
+      if (present.get(id) !== name) kept.set(k, { ...prev, missing: 0 });
+    } else if ((prev.missing ?? 0) + 1 < GONE) {
+      kept.set(k, { ...prev, missing: (prev.missing ?? 0) + 1 });
+    }
+  }
   for (const r of renames) {
     const k = `${r.id}\n${r.name}`;
     if (kept.has(k)) continue;
     const prev = tries.get(k);
     if (prev && (look < prev.next || prev.gaveUp)) {
-      kept.set(k, prev);
+      kept.set(k, prev.gaveUp ? { ...prev, missing: 0 } : prev);
       continue;
     }
     // Still not shown a wait after the last try: given up, and said so once.
@@ -267,7 +289,7 @@ export default class NameSync extends View {
     const all = terminals(), where = tabsByTerminal(panes());
     const { renames, seen } = plan(all, tabs, this.last, where);
     const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
-    const asked = due([...renames, ...tasks.renames], this.tries, this.looks);
+    const asked = due([...renames, ...tasks.renames], this.tries, this.looks, new Map([...tabs].map(([id, tab]) => [id, tab.name])));
     this.tries = asked.tries;
     for (const r of asked.now) run("tab.rename", r);
     for (const r of asked.gaveUp) {
