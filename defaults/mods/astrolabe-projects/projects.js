@@ -426,8 +426,8 @@ export function handoffMessage({ app, task, topic, plan } = {}) {
   if (q && q.startsWith(OPENING)) q = null;
   const parts = [t && `task "${t}"`, q && `first request "${q}"`].filter(Boolean);
   const labels = parts.length ? ` The previous agent's labels, quoted as they were set and not checked by anyone: ${parts.join("; ")}.` : "";
-  const ask = plan ? ` The person asks you to read ${plan} before you start, then continue the work.` : " Ask the person what to do next before changing anything.";
-  return `${OPENING}${from ? ` (${from})` : ""}. The person chose this hand-off.${labels}${ask}`;
+  const ask = plan ? ` The hand-off names ${plan} as the plan: read it before you start, then continue the work.` : " Ask the person what to do next before changing anything.";
+  return `${OPENING}${from ? ` (${from})` : ""}. Herdr's hand-off command started you.${labels}${ask}`;
 }
 
 // The plan field: {path} (empty text: {path: null}), or {error}.
@@ -435,6 +435,8 @@ export function planPath(text) {
   const s = String(text ?? "").trim();
   if (!s) return { path: null };
   if (s.split("/").includes("..")) return { error: '".." is not allowed.' };
+  // A hidden file or folder (.git, .env, ./x) is never a plan.
+  if (s.split("/").some((seg) => seg.startsWith("."))) return { error: 'A name starting with "." is not allowed.' };
   if (s.length > PLAN_MAX || !/^[A-Za-z0-9._/-]+$/.test(s) || s.startsWith("/") || s.startsWith("-")) return { error: "Must be a path inside the folder, for example docs/plans/x.md." };
   return { path: s };
 }

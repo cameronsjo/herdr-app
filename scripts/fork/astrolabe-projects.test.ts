@@ -652,9 +652,9 @@ test("astrolabe-projects: a start into an existing space runs in the project fol
 
 test("projects: handoffMessage starts with fixed words, quotes task and topic as labels, and names the plan", () => {
   const m = P.handoffMessage({ app: "claude-code", task: "fix the sync test", topic: "look at sync", plan: "docs/plans/x.md" });
-  expect(m).toBe('You are picking up work in this folder from another agent (Claude Code). The person chose this hand-off. The previous agent\'s labels, quoted as they were set and not checked by anyone: task "fix the sync test"; first request "look at sync". The person asks you to read docs/plans/x.md before you start, then continue the work.');
+  expect(m).toBe('You are picking up work in this folder from another agent (Claude Code). Herdr\'s hand-off command started you. The previous agent\'s labels, quoted as they were set and not checked by anyone: task "fix the sync test"; first request "look at sync". The hand-off names docs/plans/x.md as the plan: read it before you start, then continue the work.');
   // No labels and no plan: the first two sentences and the ask.
-  expect(P.handoffMessage({})).toBe("You are picking up work in this folder from another agent. The person chose this hand-off. Ask the person what to do next before changing anything.");
+  expect(P.handoffMessage({})).toBe("You are picking up work in this folder from another agent. Herdr's hand-off command started you. Ask the person what to do next before changing anything.");
   // An app the table doesn't know adds no words of its own.
   expect(P.handoffMessage({ app: "--evil" })).toBe(P.handoffMessage({}));
   // Whatever the labels, the message opens with the fixed words: never a flag, subcommand or @file.
@@ -681,6 +681,12 @@ test("projects: planPath refuses .., absolute, leading -, and characters outside
   expect(P.planPath("docs/plans/x.md")).toEqual({ path: "docs/plans/x.md" });
   expect(P.planPath("  ")).toEqual({ path: null });
   expect(P.planPath("docs/../../etc/passwd").error).toBe('".." is not allowed.');
+  // A hidden file or folder is never a plan, at any depth.
+  for (const hidden of [".env", ".git/config", "docs/.secret.md", "./docs/x.md"]) {
+    expect(P.planPath(hidden).error).toBe('A name starting with "." is not allowed.');
+  }
+  // A dot inside a name is fine.
+  expect(P.planPath("docs/plans/v1.2.md")).toEqual({ path: "docs/plans/v1.2.md" });
   for (const bad of ["/etc/passwd", "-rf", "a b.md", "x;rm", "$(id)", "a`b`", "a:b", "é.md", "x".repeat(257), "a\nb"]) {
     expect(P.planPath(bad).error).toBe("Must be a path inside the folder, for example docs/plans/x.md.");
   }
@@ -715,7 +721,12 @@ test("projects: startFolder accepts the project folder and a same-repo worktree,
   expect(P.probeOf("/h\n/h/app\n")).toEqual(probe("/h/app"));
 });
 
-test("projects: the plan probe refuses a symlinked plan file and a symlinked folder that leave the start folder", async () => {
+// The probes are /bin/sh scripts (the hand-off is refused on Windows), and Windows has
+// no /bin/sh and no newline in a file name: these two tests run the real scripts on
+// macOS and Linux only. The pure parsers below them run everywhere.
+const noPosixShell = process.platform === "win32";
+
+test.skipIf(noPosixShell)("projects: the plan probe refuses a symlinked plan file and a symlinked folder that leave the start folder", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { spawnSync } = await import("node:child_process");
@@ -753,7 +764,7 @@ test("projects: the plan probe refuses a symlinked plan file and a symlinked fol
   }
 });
 
-test("projects: a folder name with a newline can't forge probe lines or move the start folder", async () => {
+test.skipIf(noPosixShell)("projects: a folder name with a newline can't forge probe lines or move the start folder", async () => {
   const { mkdtempSync, mkdirSync, realpathSync, rmSync } = await import("node:fs");
   const { tmpdir, homedir } = await import("node:os");
   const { spawnSync } = await import("node:child_process");
@@ -772,12 +783,19 @@ test("projects: a folder name with a newline can't forge probe lines or move the
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-  // The parser takes two or four lines, never three or five.
+});
+
+test("projects: the probe parsers take an exact line count, so no path can supply another's line", () => {
+  // The folder parser takes two or four lines, never three or five.
   expect(P.probeOf("/h\n/h/a\n/h\n")).toBeNull();
   expect(P.probeOf("/h\n/h/a\n/h\n/h/.git\n/x\n")).toBeNull();
   expect(P.probeOf("/h\n/h/a\n/h/a\n/h/a/.git\n")).toEqual({ home: "/h", real: "/h/a", top: "/h/a", common: "/h/a/.git" });
   // planInside takes exactly one line.
   expect(P.planInside("/p/docs\n/q\n", "/p")).toBe(false);
+  // Separator-aware: a sibling that shares the prefix is outside.
+  expect(P.planInside("/p-evil\n", "/p")).toBe(false);
+  expect(P.planInside("/p/docs\n", "/p")).toBe(true);
+  expect(P.planInside("relative\n", "/p")).toBe(false);
 });
 
 test("projects: the start folder is never / or the home folder, and always holds the agent's real folder", () => {
