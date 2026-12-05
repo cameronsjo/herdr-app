@@ -4,15 +4,20 @@
 // A terminal started with a name (`hc run --name fix-login …`) names its tab,
 // when it is the only named terminal there and nobody named the tab. When that
 // terminal's name changes later, a tab still called by the old name follows it.
-// A tab someone renamed to anything else is left alone. Herdr's own pane header
-// already shows the agent's title, so only tabs need this. Runs in the
-// background, with no block of its own (src/window/fork_mods.rs), and looks
-// every two seconds: background copies aren't redrawn when terminals change.
+// A tab someone renamed to anything else is left alone.
+//
+// A tab with no named terminal is named once, from the first task of the first
+// agent in it (Linear CAM-2382). The name is stored on the tab alone, and a
+// sidebar row for the only agent there reads it. Runs in the background, with no
+// block of its own (src/window/fork_mods.rs), and looks every two seconds:
+// background copies aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
-import { terminals, spaces, panes, run, checking } from "herdr";
+import { terminals, spaces, panes, agents, machines, run, checking } from "herdr";
 
 const EVERY = 2000;
+// Looks before a remote machine missing from machines() is taken to be removed.
+const SETTLED = 30;
 
 // Terminal address -> the tab whose pane shows it, from the app's own model.
 // Not the terminal's herdr.tab label: an agent can rewrite its labels, and
@@ -66,6 +71,145 @@ function plan(all, tabs, last, where) {
   return { renames, seen };
 }
 
+// A mod can't import another mod's code: DROP, JOINED, segmenter and clusters
+// are agents/fork.js's, clean and the path test astrolabe-agents', and a test
+// pins them (scripts/fork-mods.test.ts).
+const DROP = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]+/gu;
+// Code points that belong to the one before them: a cut never ends just before one.
+const JOINED = /^[\p{M}\u200d\ufe0e\ufe0f\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]$/u;
+const segmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+// Without Intl.Segmenter (QuickJS): code points, with joiners, marks, variation
+// selectors and skin tones kept on the character before them, and regional
+// indicators (flags) in pairs.
+function clusters(s) {
+  const out = [];
+  let ri = false;
+  for (const c of s) {
+    const isRi = c >= "\u{1f1e6}" && c <= "\u{1f1ff}";
+    const last = out.at(-1);
+    if (last !== undefined && (JOINED.test(c) || last.endsWith("\u200d") || (isRi && ri))) {
+      out[out.length - 1] += c;
+      ri = false;
+    } else {
+      out.push(c);
+      ri = isRi;
+    }
+  }
+  return out;
+}
+const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
+
+const NAME_MAX = 32;
+// Cut back to a space only when this much of the name is left.
+const NAME_WORD = 16;
+// The most UTF-16 code units a name holds: one character can be any number of
+// them, so counting characters alone bounds nothing.
+const NAME_UNITS = 64;
+// A run of combining marks past its fourth.
+const EXTRA_MARKS = /(\p{M}{4})\p{M}+/gu;
+
+// A tab name from a task: its first line that isn't blank (the Astrolabe relay's
+// rule for a session topic), on one line and short. null when nothing can show.
+function taskName(value) {
+  if (typeof value !== "string") return null;
+  const first = value.slice(0, 4096).split("\n").find((l) => l.trim());
+  if (!first) return null;
+  // \p{Cs} is half a character, which the read above can end on: tab.rename can't take it.
+  const line = first.replace(DROP, " ").replace(/\p{Cs}/gu, "").replace(/\s+/g, " ").replace(EXTRA_MARKS, "$1").trim();
+  // Digits alone would read as a tab number.
+  if (!line || /^\d+$/.test(line)) return null;
+  const parts = segmenter ? Array.from(segmenter.segment(line), (g) => g.segment) : clusters(line);
+  if (parts.length <= NAME_MAX && line.length <= NAME_UNITS) return line;
+  // The leading whole characters within both limits, leaving room for the ellipsis.
+  let fit = 0;
+  for (let units = 0; fit < NAME_MAX - 1 && units + parts[fit].length < NAME_UNITS; fit++) units += parts[fit].length;
+  let kept = parts.slice(0, fit);
+  const space = parts[fit] === " " ? -1 : kept.lastIndexOf(" ");
+  if (space >= NAME_WORD) kept = kept.slice(0, space);
+  const cut = kept.join("").replace(/[ .,:;!?\-–—([{"'/|]+$/, "");
+  // A rule of dashes or dots strips away whole: that's no name.
+  return cut ? `${cut}…` : null;
+}
+
+// The title, when it says what the agent is doing: not a program name, the
+// address, a path or user@host.
+function titleTask(agent) {
+  const live = clean(agent.title);
+  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
+  const path = /^[~/]|^[A-Za-z]:\\/.test((agent.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling = live && live !== agent.address && live !== agent.program?.name && !path && !live.includes("@")
+    && live.toLowerCase() !== agent.program?.key && !/^claude(?:$|[\s-])/.test(live);
+  return telling && live !== "Claude Code" ? live : null;
+}
+
+// What the agent in `terminal` offers as its task, best first. `now`: usable at
+// once; a fallback waits a look, so a published task can overtake it.
+function taskOf(agent, terminal, worked) {
+  const topic = taskName(terminal.labels?.topic);
+  if (topic) return { name: topic, now: true };
+  // Only Claude Code's title is a task summary, and only once it has had a task:
+  // a resumed session still shows its last one while it waits.
+  const label = taskName(terminal.labels?.["agent-title"]);
+  const name = label ?? (worked && agent.app === "claude-code" ? taskName(titleTask(agent)) : null);
+  return name ? { name, now: false } : null;
+}
+
+// Names tabs from the first task of the first agent in each. `all`: terminals();
+// `list`: agents(); `tabs`: id -> TabInfo; `where`: terminal address -> tab id,
+// in pane order; `hosts`: machines(); `settled`: long enough running that a
+// machine missing from `hosts` has been removed; `last`: tab id -> {done: true}
+// or {owner, worked?, held?}.
+function taskPlan(all, list, tabs, where, hosts, settled, last) {
+  const ready = new Set(hosts.filter((h) => h.layout === "ready").map((h) => h.name ?? ""));
+  const known = new Set(hosts.map((h) => h.name ?? ""));
+  const terminal = new Map(all.map((t) => [t.address, t]));
+  const listed = new Set(all.map((t) => machineOf(t.address)));
+  const place = new Map([...where.keys()].map((address, i) => [address, i]));
+  const inTab = new Map();
+  for (const a of [...list].sort((x, y) => (place.get(x.address) ?? Infinity) - (place.get(y.address) ?? Infinity))) {
+    if (!terminal.has(a.address)) continue;
+    if (!inTab.has(a.tab)) inTab.set(a.tab, []);
+    inTab.get(a.tab).push(a);
+  }
+  const named = new Set(all.filter((t) => t.state === "live" && typeof t.name === "string" && t.name.trim()).map((t) => where.get(t.address)));
+  const renames = [];
+  const state = {};
+  // A closed tab's record goes once its machine shows its other tabs, or is gone.
+  const showing = new Set([...tabs.keys()].map(machineOf));
+  for (const [id, record] of Object.entries(last)) {
+    const machine = machineOf(id);
+    const closed = (ready.has(machine) && showing.has(machine)) || (settled && machine !== "" && !known.has(machine));
+    if (tabs.has(id) || !closed) state[id] = record;
+  }
+  for (const [id, tab] of tabs) {
+    if (tab.named) {
+      state[id] = { done: true };
+      continue;
+    }
+    const prev = last[id];
+    // agents() keeps old entries for a machine whose terminals aren't listed:
+    // decide nothing there. A named terminal's tab is plan()'s to name.
+    const machine = machineOf(id);
+    if (prev?.done || !ready.has(machine) || !listed.has(machine) || named.has(id)) continue;
+    const here = inTab.get(id) ?? [];
+    const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
+    if (!agent) {
+      delete state[id];
+      continue;
+    }
+    // A new owner starts over.
+    const record = agent.address === prev?.owner ? prev : {};
+    // Latched: a finish the person watched goes straight back to idle.
+    const worked = record.worked || (agent.app === "claude-code" && agent.status !== "idle");
+    const task = taskOf(agent, terminal.get(agent.address), worked);
+    state[id] = { owner: agent.address, ...(worked && { worked }), ...(task && !task.now && { held: true }) };
+    // Recorded done only once the tab shows a name: run() doesn't report a
+    // failed rename, so the next look asks again.
+    if (task && (task.now || record.held)) renames.push({ id, name: task.name });
+  }
+  return { renames, state };
+}
+
 export default class NameSync extends View {
   init(_props, cx) {
     if (checking()) return;
@@ -75,17 +219,29 @@ export default class NameSync extends View {
     this.last = Object.fromEntries(Object.entries(this.last)
       .map(([k, v]) => [k, typeof v === "string" ? { name: v, tab: null } : v])
       .filter(([, v]) => typeof v?.name === "string" && (typeof v?.tab === "string" || v?.tab === null)));
+    this.tasks = {};
+    try {
+      const stored = JSON.parse(localStorage.getItem("tasks") ?? "{}");
+      this.tasks = Object.fromEntries(Object.entries(stored ?? {}).filter(([, v]) => v?.done === true || typeof v?.owner === "string"));
+    } catch {}
+    this.looks = 0;
     cx.timer.every(EVERY, () => this.tick());
     this.tick();
   }
 
   tick() {
     const tabs = new Map(spaces().flatMap((s) => s.tabs ?? []).map((c) => [c.id, c]));
-    const { renames, seen } = plan(terminals(), tabs, this.last, tabsByTerminal(panes()));
-    for (const r of renames) run("tab.rename", r);
-    if (JSON.stringify(seen) === JSON.stringify(this.last)) return;
-    this.last = seen;
-    localStorage.setItem("names", JSON.stringify(seen));
+    const all = terminals(), where = tabsByTerminal(panes());
+    const { renames, seen } = plan(all, tabs, this.last, where);
+    const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
+    for (const r of [...renames, ...tasks.renames]) run("tab.rename", r);
+    if (JSON.stringify(seen) !== JSON.stringify(this.last)) {
+      this.last = seen;
+      localStorage.setItem("names", JSON.stringify(seen));
+    }
+    if (JSON.stringify(tasks.state) === JSON.stringify(this.tasks)) return;
+    this.tasks = tasks.state;
+    localStorage.setItem("tasks", JSON.stringify(tasks.state));
   }
 
   render() {
