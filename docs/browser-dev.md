@@ -443,6 +443,13 @@ browser, two browsers) is the answer. So a terminal started by one build
 keeps working after you switch to another build on another app home
 (cameronsjo/herdr-app#6).
 
+An app takes its terminals back when the app that labeled them quit: the
+labeled socket file is gone, or it is this user's private socket and
+refuses connections. On macOS a live app whose listen backlog is full
+refuses too, so its terminals move to the other app until the live app's
+next listing labels them again. That costs availability only, not access
+(`socket_gone` in `src/browser/agent.rs`; cameronsjo/herdr-app#59).
+
 How it works: Herdr gives its local terminals `AGENT_BROWSER_PROVIDER=herdr`,
 `AGENT_BROWSER_PLUGINS` (Herdr's own provider, `herdr-app
 __agent-browser-provider`, first) and an `AGENT_BROWSER_SESSION` of their
@@ -590,6 +597,12 @@ turn agent access on". Show the prototype on a bundle without it
 The main ones are in [browser-prototype.md](browser-prototype.md#known-gaps).
 Smaller ones:
 
+- **An edited `browser-prototype` is detected from `installed.json`.** The
+  window stops drawing the mod over pages when the mod's files differ from
+  the fingerprints Herdr recorded in `installed.json`, re-read only when the
+  mod folder changes. That guards against a broken edit, not against someone
+  who can also rewrite `installed.json`: they can already run code as you,
+  which is outside the threat model (cameronsjo/herdr-app#59).
 - **Takeover's first call fails.** When a second agent attaches to the same
   page, the first agent's connection ends and the page reopens; the new
   agent's first request gets `herdr: the page isn't there right now (opening
