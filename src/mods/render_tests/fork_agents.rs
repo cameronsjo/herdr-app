@@ -122,13 +122,16 @@ fn pair_scene_in(
     let solo_space = if two_spaces { "s2" } else { "s1" };
     let solo_space_name = if two_spaces { "Other" } else { "Work" };
     let tab = |id: &str, name: &str, named: bool| json!({"id":id,"index":1,"name":name,"named":named,"active":true,"status":"idle","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null});
+    // `labels`' `pair-tab`, if any, names the pair's tab.
+    let named_pair = labels.get("pair-tab").and_then(Value::as_str);
+    let pair = tab("pair", named_pair.unwrap_or("1"), named_pair.is_some());
     let spaces = if two_spaces {
         json!([
-            {"id":"s1","index":1,"name":"Work","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"idle","tabs":[tab("pair","1",false)]},
+            {"id":"s1","index":1,"name":"Work","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"idle","tabs":[pair]},
             {"id":"s2","index":2,"name":"Other","folder":"/fixture/other","machine":null,"branch":"main","active":false,"status":"idle","tabs":[tab("solo","Lone task",true)]}
         ])
     } else {
-        json!([{"id":"s1","index":1,"name":"Work","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"idle","tabs":[tab("pair","1",false), tab("solo","Lone task",true)]}])
+        json!([{"id":"s1","index":1,"name":"Work","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"idle","tabs":[pair, tab("solo","Lone task",true)]}])
     };
     let pane = |p: &str, t: &str, tab: &str, title: &str, status: &str, prog: &Value| json!({"pane":p,"terminal":t,"tab":tab,"title":title,"cwd":"/fixture/project","branch":"main","status":status,"app":prog["key"],"program":prog,"focused":false,"zoomed":false});
     let term = |t: &str, title: &str, status: &str, prog: &Value| json!({"address":t,"name":null,"title":title,"argv":[prog["key"]],"parent":null,"labels":labels.get(t).cloned().unwrap_or(json!({})),"state":"running","status":status,"report":{"app":prog["key"]},"program":prog,"cwd":"/fixture/project"});
@@ -189,6 +192,40 @@ fn the_sheet_sidebar_shows_pairs_one_space_rows_and_the_cache_timer(cx: &mut Tes
     assert!(tree.contains("\u{23f1} 42m") && tree.contains("\"\u{2744}\""), "{tree}");
     let two = sheet_scene(cx, ["done", "idle", "done"], true, &seed);
     assert!(two.contains("\"Other\""), "{two}");
+}
+
+/// A lone agent's row in a named tab reads the tab's name, even where the
+/// terminal carries an `agent-title` label (Linear CAM-2382).
+#[gpui::test]
+fn the_astrolabe_agents_row_shows_a_named_tabs_name(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let labels = json!({"c2":{"agent-title":"Helper label"}});
+    let tree = pair_scene_in(
+        cx,
+        "astrolabe-agents",
+        json!(props()),
+        "priority",
+        ["working", "idle", "idle"],
+        false,
+        "",
+        &labels,
+    );
+    let row = &tree[at(&tree, "ag-c2")..];
+    assert!(row.contains("\"Lone task\""), "{tree}");
+    assert!(!tree.contains("Helper label"), "{tree}");
+    // Two agents in a named tab: each row still names its own pane.
+    let shared = pair_scene_in(
+        cx,
+        "astrolabe-agents",
+        json!(props()),
+        "priority",
+        ["working", "idle", "idle"],
+        false,
+        "setShared('astrolabe.agents.sort', 'grouped');",
+        &json!({"pair-tab":"Shared tab"}),
+    );
+    assert!(shared.contains("\"Settle the bucket layout\""), "{shared}");
+    assert!(!shared.contains("\"Shared tab\""), "{shared}");
 }
 
 /// The index of `needle` in `tree`, or a panic naming it.

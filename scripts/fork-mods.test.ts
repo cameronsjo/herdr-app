@@ -265,6 +265,247 @@ test("name-sync remembers an offline machine's terminals and forgets ended ones"
   expect(seen).toEqual({ "vps/t9": { name: "away", tab: "vps/c2" } });
 });
 
+// Shapes as agents(), terminals() and machines() give them.
+const bot = (address: string, tab: string, over: Record<string, unknown> = {}) =>
+  ({ address, tab, app: "claude-code", status: "working", title: "Claude Code", program: { key: "claude", name: "Claude Code" }, ...over });
+const core = (address: string, labels: Record<string, string> = {}, name: string | null = null, state = "live") => ({ address, name, state, labels });
+const ready = (...names: (string | null)[]) => (names.length ? names : [null]).map((name) => ({ name, layout: "ready" }));
+const unnamed = (...ids: string[]) => tabsOf(...ids.map((id) => ({ id, name: "1", named: false })));
+// One look at `list`; each agent has a pane in its own tab, in list order unless `where` says otherwise.
+async function loadTasks(env: Record<string, unknown> = {}) {
+  const { taskPlan, taskName, segmenter } = await load("name-sync", ["taskPlan", "taskName", "segmenter"], env);
+  type World = { all?: any[]; list?: any[]; tabs?: Map<string, any>; where?: Map<string, string>; hosts?: any[]; settled?: boolean };
+  const look = (w: World, last: object = {}) => {
+    const list = w.list ?? [];
+    const all = w.all ?? list.map((a) => core(a.address));
+    return taskPlan(all, list, w.tabs ?? unnamed("c1"), w.where ?? new Map(list.map((a) => [a.address, a.tab])), w.hosts ?? ready(), w.settled ?? false, last);
+  };
+  // `n` looks at one unchanging world; the renames asked for on each.
+  const looks = (w: World, n = 2, last: object = {}) => {
+    const asked: any[] = [];
+    let state = last;
+    for (let i = 0; i < n; i++) {
+      const got = look(w, state);
+      state = got.state;
+      asked.push(...got.renames);
+    }
+    return { asked, state };
+  };
+  return { taskName, segmenter, look, looks };
+}
+
+test("name-sync: the first line of the first task, cleaned and cut, names the tab", async () => {
+  // The app's engine has no Intl.Segmenter: both cutting paths.
+  for (const env of [{}, { Intl: undefined }]) {
+    const { taskName, segmenter, look } = await loadTasks(env);
+    expect(segmenter === null).toBe("Intl" in env);
+    expect(taskName("\n  \n  Fix the login test  \nand then the docs")).toBe("Fix the login test");
+    expect(taskName("Fix the login test so it stops timing out on slow runners")).toBe("Fix the login test so it stops…");
+    expect(taskName("Rename internationalization_configuration_loader")).toBe("Rename internationalization_con…");
+    expect(taskName("fix\u202E the\u0007  login\t test\u2028now")).toBe("fix the login test now");
+    // The first non-blank line decides, even when nothing in it can show.
+    expect(taskName("\u200B\u2066\nthe second line")).toBeNull();
+    for (const nothing of ["", "   \n\t", "42", undefined, 7]) expect(taskName(nothing)).toBeNull();
+    expect(taskName("a".repeat(32))).toBe("a".repeat(32));
+    expect(taskName("a".repeat(33))).toBe(`${"a".repeat(31)}…`);
+    // Back to the last space only when at least 16 characters come before it.
+    expect(taskName(`${"x".repeat(16)} ${"y".repeat(30)}`)).toBe(`${"x".repeat(16)}…`);
+    expect(taskName(`${"x".repeat(15)} ${"y".repeat(30)}`)).toBe(`${"x".repeat(15)} ${"y".repeat(15)}…`);
+    // The 32nd character is a space: no word was split, so nothing is cut back.
+    expect(taskName(`${"x".repeat(20)} ${"y".repeat(10)} zzz`)).toBe(`${"x".repeat(20)} ${"y".repeat(10)}…`);
+    expect(taskName(`${"x".repeat(20)} - ${"y".repeat(20)}`)).toBe(`${"x".repeat(20)}…`);
+    // A character of several code points at the cut stays whole.
+    for (const one of ["\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "e\u0301", "\u{1F1E8}\u{1F1E6}"]) {
+      expect(taskName(`${"a".repeat(30)}${one}bbbb`)).toBe(`${"a".repeat(30)}${one}…`);
+      expect(taskName(`${"a".repeat(31)}${one}`)).toBe(`${"a".repeat(31)}${one}`);
+    }
+    expect(look({ list: [bot("t1", "c1")], all: [core("t1", { topic: "\nFix the login test\nmore" })] }).renames).toEqual([{ id: "c1", name: "Fix the login test" }]);
+  }
+});
+
+test("name-sync: a Claude Code title names the tab once the agent has worked", async () => {
+  const { look, looks } = await loadTasks();
+  const claude = (over: Record<string, unknown>) => ({ list: [bot("t1", "c1", over)] });
+  // Waiting since before we looked: a resumed session's title names nothing.
+  expect(looks(claude({ status: "idle", title: "Fix the login test" }), 3).asked).toEqual([]);
+  // Worked under its program name, then finished while watched: straight to idle, with a summary.
+  const worked = look(claude({ title: "Claude Code" }));
+  expect(worked).toEqual({ renames: [], state: { c1: { owner: "t1", worked: true } } });
+  const first = look(claude({ status: "idle", title: "Fix the login test" }), worked.state);
+  expect(first.renames).toEqual([]);
+  expect(look(claude({ status: "idle", title: "Fix the login test" }), first.state).renames).toEqual([{ id: "c1", name: "Fix the login test" }]);
+  for (const title of ["Claude Code", "✳ Claude Code", "✳", "claude --resume x", "claude", "me@host:~", "~/src", "✳ /tmp/x", "t1", ""])
+    expect([title, looks(claude({ title })).asked]).toEqual([title, []]);
+  expect(looks(claude({ title: "Claude Code", program: null })).asked).toEqual([]);
+  expect(looks(claude({ title: "⠋ Fix login" })).asked).toEqual([{ id: "c1", name: "Fix login" }]);
+  // Any status but idle shows it has had a task.
+  for (const status of ["blocked", "done", "error"])
+    expect([status, looks(claude({ status, title: "Fix login" })).asked]).toEqual([status, [{ id: "c1", name: "Fix login" }]]);
+  // Another harness's title is no task, even in a terminal where Claude Code worked.
+  for (const app of ["codex", null]) {
+    expect(looks(claude({ app, title: "Fix login" }), 3).asked).toEqual([]);
+    expect(looks(claude({ app, status: "idle", title: "Fix login" }), 3, worked.state).asked).toEqual([]);
+  }
+});
+
+test("name-sync: a published task beats a title that came first", async () => {
+  const { look, looks } = await loadTasks();
+  const titled = (title: string, labels: Record<string, string> = {}, app = "claude-code") => ({ list: [bot("t1", "c1", { title, app })], all: [core("t1", labels)] });
+  // A topic needs no wait, and beats both fallbacks.
+  expect(look(titled("A summary", { topic: "Fix login", "agent-title": "Helper" })).renames).toEqual([{ id: "c1", name: "Fix login" }]);
+  const held = look(titled("A summary"));
+  expect(held).toEqual({ renames: [], state: { c1: { owner: "t1", worked: true, held: true } } });
+  expect(look(titled("A summary", { topic: "Fix login" }), held.state).renames).toEqual([{ id: "c1", name: "Fix login" }]);
+  // The second look's title names it.
+  expect(look(titled("A better summary"), held.state).renames).toEqual([{ id: "c1", name: "A better summary" }]);
+  // A look with nothing to use starts the wait again.
+  const lost = look(titled("Claude Code"), held.state);
+  expect(lost).toEqual({ renames: [], state: { c1: { owner: "t1", worked: true } } });
+  expect(looks(titled("Later"), 2, lost.state).asked).toEqual([{ id: "c1", name: "Later" }]);
+  expect(look(titled("Later"), lost.state).renames).toEqual([]);
+  // agent-title beats the title, waits the same, and needs no particular harness.
+  expect(look(titled("A summary", { "agent-title": "Helper" })).renames).toEqual([]);
+  expect(looks(titled("A summary", { "agent-title": "Helper" })).asked).toEqual([{ id: "c1", name: "Helper" }]);
+  expect(looks(titled("agy", { "agent-title": "Helper" }, "antigravity")).asked).toEqual([{ id: "c1", name: "Helper" }]);
+});
+
+test("name-sync: the first agent in the tab owns its name", async () => {
+  const { look, looks } = await loadTasks();
+  const first = bot("t1", "c1"), second = bot("t2", "c1");
+  const all = [core("t1"), core("t2", { topic: "Second task" })];
+  // agents() order doesn't decide a tie: pane order does.
+  const where = new Map([["t1", "c1"], ["t2", "c1"]]);
+  const both = looks({ list: [second, first], all, where }, 3);
+  expect(both.asked).toEqual([]);
+  expect(both.state).toEqual({ c1: { owner: "t1", worked: true } });
+  // The owner keeps the claim even when the other pane now comes first.
+  expect(look({ list: [second, first], all, where: new Map([["t2", "c1"], ["t1", "c1"]]) }, both.state).renames).toEqual([]);
+  // Gone, or moved to another tab: the next agent takes over.
+  expect(look({ list: [second], all }, both.state).renames).toEqual([{ id: "c1", name: "Second task" }]);
+  const moved = look({ list: [bot("t1", "c2"), second], all, tabs: unnamed("c1", "c2") }, both.state);
+  expect(moved.renames).toEqual([{ id: "c1", name: "Second task" }]);
+  expect(moved.state.c2).toEqual({ owner: "t1", worked: true });
+  // A new owner starts over: it inherits neither the work nor the wait.
+  const waiting = { list: [bot("t2", "c1", { status: "idle", title: "Old summary" })] };
+  expect(looks(waiting, 3, both.state).asked).toEqual([]);
+  const held = look({ list: [bot("t1", "c1", { title: "A summary" })] });
+  expect(look({ list: [bot("t2", "c1", { title: "Another" })] }, held.state).renames).toEqual([]);
+  // Nobody left: nothing kept.
+  expect(look({ list: [], all }, both.state).state).toEqual({});
+});
+
+test("name-sync: a tab once seen named is never named again", async () => {
+  const { look, looks } = await loadTasks();
+  const world = { list: [bot("t1", "c1")], all: [core("t1", { topic: "Fix login" })] };
+  const named = look({ ...world, tabs: tabsOf({ id: "c1", name: "auth work", named: true }) }, { c1: { owner: "t1" } });
+  expect(named).toEqual({ renames: [], state: { c1: { done: true } } });
+  // Cleared by the person: it stays cleared.
+  expect(looks(world, 3, named.state)).toEqual({ asked: [], state: { c1: { done: true } } });
+});
+
+test("name-sync: a rename that hasn't shown is tried again", async () => {
+  const { look } = await loadTasks();
+  const world = { list: [bot("t1", "c1")], all: [core("t1", { topic: "Fix login" })] };
+  const asked = look(world);
+  expect(asked).toEqual({ renames: [{ id: "c1", name: "Fix login" }], state: { c1: { owner: "t1", worked: true } } });
+  expect(look(world, asked.state).renames).toEqual([{ id: "c1", name: "Fix login" }]);
+  expect(look({ ...world, tabs: tabsOf({ id: "c1", name: "Fix login", named: true }) }, asked.state)).toEqual({ renames: [], state: { c1: { done: true } } });
+});
+
+test("name-sync: a tab with a named terminal waits for that name", async () => {
+  const { look } = await loadTasks();
+  const list = [bot("t1", "c1")];
+  const where = new Map([["t1", "c1"], ["t2", "c1"], ["t3", "c1"]]);
+  const task = core("t1", { topic: "Fix login" });
+  // One named terminal, then two (plan() waits on those): the task never names the tab.
+  expect(look({ list, where, all: [task, core("t2", {}, "api")] })).toEqual({ renames: [], state: {} });
+  expect(look({ list, where, all: [task, core("t2", {}, "api"), core("t3", {}, "web")] }).renames).toEqual([]);
+  // An ended one, or a blank name, holds nothing up.
+  expect(look({ list, where, all: [task, core("t2", {}, "api", "finished"), core("t3", {}, "  ")] }).renames).toEqual([{ id: "c1", name: "Fix login" }]);
+});
+
+test("name-sync: nothing is decided for a machine that isn't ready and listed", async () => {
+  const { look } = await loadTasks();
+  const list = [bot("vps/t1", "vps/c1", { title: "Stale summary" })];
+  const tabs = unnamed("vps/c1");
+  const all = [core("vps/t1", { topic: "Fix login" })];
+  const kept = { "vps/c1": { owner: "vps/t9", worked: true } };
+  for (const layout of ["loading", "unavailable"]) {
+    const hosts = [...ready(), { name: "vps", layout }];
+    expect(look({ list, tabs, all, hosts })).toEqual({ renames: [], state: {} });
+    expect(look({ list, tabs, all, hosts }, kept)).toEqual({ renames: [], state: kept });
+  }
+  // agents() keeps old entries for a machine whose terminals aren't listed.
+  const unlisted = { list, tabs, all: [core("t5")], hosts: ready(null, "vps") };
+  expect(look(unlisted)).toEqual({ renames: [], state: {} });
+  expect(look({ ...unlisted, list: [] }, kept)).toEqual({ renames: [], state: kept });
+  expect(look({ list, tabs, all, hosts: ready(null, "vps") }).renames).toEqual([{ id: "vps/c1", name: "Fix login" }]);
+});
+
+test("name-sync: forgets closed tabs and removed machines, keeps a listed one's", async () => {
+  const { look } = await loadTasks();
+  const done = { done: true };
+  const last = { c9: done, "vps/c1": done, "gone/c1": done, "bare/c1": done };
+  const hosts = [...ready(null, "bare"), { name: "vps", layout: "unavailable" }];
+  // c9 closed here; vps is offline; bare is ready but lists no tabs; gone isn't a machine.
+  expect(look({ hosts }, last).state).toEqual({ "vps/c1": done, "gone/c1": done, "bare/c1": done });
+  expect(look({ hosts, settled: true }, last).state).toEqual({ "vps/c1": done, "bare/c1": done });
+  // This computer's records never go by the machine list.
+  expect(look({ hosts: [], tabs: tabsOf(), settled: true }, { c9: done }).state).toEqual({ c9: done });
+});
+
+test("name-sync: a tick renames from a task and stores what it saw", async () => {
+  const stored = new Map<string, string>([["tasks", JSON.stringify({ c7: { done: true }, c8: 3, c9: { owner: 4 }, "vps/c1": { owner: "vps/t1", held: true } })]]);
+  const calls: unknown[] = [];
+  let tab = { id: "c1", name: "1", named: false };
+  const { NameSync } = await load("name-sync", ["NameSync"], {
+    checking: () => false,
+    terminals: () => [core("t1", { topic: "Fix login" })],
+    agents: () => [bot("t1", "c1")],
+    spaces: () => [{ tabs: [tab] }],
+    panes: () => [{ pane: "p1", terminal: "t1", tab: "c1" }],
+    machines: () => [...ready(), { name: "vps", layout: "unavailable" }],
+    run: (name: string, args: unknown) => calls.push([name, args]),
+    localStorage: { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v) },
+  });
+  const mod = new NameSync();
+  mod.init({}, { timer: { every: () => {} } });
+  expect(calls).toEqual([["tab.rename", { id: "c1", name: "Fix login" }]]);
+  // Malformed records are dropped; c7 closed on this computer; vps is only offline.
+  expect(JSON.parse(stored.get("tasks")!)).toEqual({ "vps/c1": { owner: "vps/t1", held: true }, c1: { owner: "t1", worked: true } });
+  tab = { id: "c1", name: "Fix login", named: true };
+  mod.tick();
+  expect(calls.length).toBe(1);
+  expect(JSON.parse(stored.get("tasks")!).c1).toEqual({ done: true });
+});
+
+test("name-sync: both agent notes say how a tab gets its name", async () => {
+  for (const path of ["defaults/AGENTS.md", "src/SKILL.md"]) {
+    const text = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
+    // The fork's block only: both files already say some of these words elsewhere.
+    const block = text.split(/<!-- FORK\(background-mods\)[^\n]*\n/)[1]!.split("<!-- FORK(")[0]!.replace(/\s+/g, " ");
+    for (const words of ["name-sync", "topic=", "tab.rename", "agents()", "first non-blank line"])
+      expect([path, words, block.includes(words)]).toEqual([path, words, true]);
+  }
+});
+
+test("name-sync: its copied cleaning matches the sources", async () => {
+  const read = (name: string) => readFile(new URL(`../defaults/mods/${name}`, import.meta.url), "utf8");
+  const [mine, agentsFork, astrolabe] = await Promise.all(["name-sync/main.js", "agents/fork.js", "astrolabe-agents/main.js"].map(read));
+  const line = (source: string, start: string) => source.split("\n").find((l) => l.startsWith(start));
+  for (const start of ["const DROP = ", "const JOINED = ", "const segmenter = "]) {
+    expect(line(agentsFork, start)).toBeDefined();
+    expect(line(mine, start)).toBe(line(agentsFork, start)!);
+  }
+  const clusters = /^function clusters\(s\) \{\n[\s\S]*?^\}$/m;
+  expect(mine.match(clusters)![0]).toBe(agentsFork.match(clusters)![0]);
+  expect(line(mine, "const clean = ")).toBe(line(astrolabe, "const clean = ")!);
+  for (const literal of ["/^[~/]|^[A-Za-z]:\\\\/", "/^[^\\p{L}\\p{N}~/]+/u"]) {
+    expect(astrolabe).toContain(literal);
+    expect(mine).toContain(literal);
+  }
+});
+
 test("browser-prototype's placeholder never shows a saved address's query or sign-in", async () => {
   const { shownUrl, placeholder } = await load("browser-prototype", ["shownUrl", "placeholder"]);
   expect(shownUrl("https://me:pw@example.test/cb?code=42#top")).toBe("https://example.test/cb");
@@ -976,6 +1217,21 @@ test("astrolabe-agents: a repo sub-header starts each run of clustered rows", as
   const starts = rows.map((_, i) => startsRepoRun(rows, i, (x: { c: boolean }) => x.c, (x: { r: string }) => x.r));
   // A row that can't cluster (paired or pinned) ends the run, so the next clustered row gets a header again.
   expect(starts).toEqual([true, false, false, true, true]);
+});
+
+test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", async () => {
+  const { paneLabel } = await astrolabeAgents(["paneLabel"]);
+  const a = { address: "t1", title: "Settle the layout", program: { key: "claude", name: "Claude Code" }, pane_name: null };
+  const named = { name: "Fix login", named: true };
+  expect(paneLabel(a, named, "", true)).toBe("Fix login");
+  expect(paneLabel(a, named, "Helper", true)).toBe("Fix login");
+  expect(paneLabel({ ...a, pane_name: "api" }, named, "Helper", true)).toBe("api");
+  // Sharing the tab: each row still names its own pane.
+  expect(paneLabel(a, named, "Helper", false)).toBe("Helper");
+  expect(paneLabel(a, named, "", false)).toBe("Settle the layout");
+  // A tab nobody named says less than the agent does.
+  expect(paneLabel(a, { name: "1", named: false }, "", true)).toBe("Settle the layout");
+  expect(paneLabel({ ...a, title: "Claude Code" }, { name: "1", named: false }, "", true)).toBe("1");
 });
 
 test("astrolabe-agents: the sort lives under its own key", async () => {

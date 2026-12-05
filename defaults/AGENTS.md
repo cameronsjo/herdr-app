@@ -1225,9 +1225,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `open-folder` (`open-folder.open:<folder>` goes to this computer's space already in that
   folder, else makes one there; `open-folder.pick` asks for the folder first),
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
-  worktree spaces as one block), and `name-sync` (a terminal started with a name names its
-  tab when it is the tab's only named terminal and nobody named the tab; a tab still called
-  by the old name follows a new one), and `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
+  worktree spaces as one block), `name-sync` (names tabs, see below), and
+  `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
@@ -1238,6 +1237,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   of these in a layout block: that copy gets every command too, so `open-folder` would
   make two spaces for one folder. `astrolabe-needs-you`'s block copy only draws and reads no
   commands, so the astrolabe layout's block is fine.
+- `name-sync` names tabs by itself:
+  - a tab nobody named takes the name of its one named terminal, and a tab still called by that terminal's old name follows a new one;
+  - a tab with no named terminal takes a name once from the first task of the first agent in it: the terminal's `topic` label, else its `agent-title` label, else, for Claude Code that has worked, its terminal title (`agents()` `title`);
+  - `topic` is the first non-blank line, trimmed, of the first user message (the Astrolabe relay's rule); set it before the agent starts work: `hc label <terminal> 'topic=<that line>'`;
+  - a second agent never renames, and a tab that has had a name gets no task name. `tab.rename` replaces any name.
 <!-- FORK(move): moving and parking panes, in one block. -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
