@@ -145,8 +145,8 @@ builds and never re-signs. Of the `browser-<sha>` releases whose commit is an
 ancestor of `master`, it takes the one closest to `master`'s head, not the last
 published, so a re-run of an old commit can neither roll it back nor stall it.
 It installs that release only when the tag points at `<sha>`, `<sha>` is ahead
-of what is installed (a first install takes a release at most 5 commits behind
-`master`), its CI passed, `gh attestation verify` passes with every pin, and the
+of what is installed (a first install takes a release at most 5 merges, first-parent
+commits, behind `master`), its CI passed, `gh attestation verify` passes with every pin, and the
 app is the fork's notarized Developer ID build. On a network that blocks
 Apple's CloudKit, `stapler validate` cannot check the ticket (exit 68 with
 the CloudKit error); the build is then installed on `spctl`'s notarization
@@ -196,7 +196,7 @@ bash "$d/bootstrap-download-only"
 
 It asks for the token (into the Keychain; `--new-token` replaces it), picks
 the release by the agent's rule (and, like a first install, refuses one more
-than 5 commits behind `master`), downloads its `daily-update`, verifies it with
+than 5 merges behind `master`), downloads its `daily-update`, verifies it with
 `gh attestation verify` pinned to this repo,
 `fork-mac-build.yml@refs/heads/master`, GitHub's OIDC issuer,
 `refs/heads/master`, that commit as source and signer digest, SLSA provenance
@@ -458,6 +458,13 @@ browser, two browsers) is the answer. So a terminal started by one build
 keeps working after you switch to another build on another app home
 (cameronsjo/herdr-app#6).
 
+An app takes its terminals back when the app that labeled them quit: the
+labeled socket file is gone, or it is this user's private socket and
+refuses connections. On macOS a live app whose listen backlog is full
+refuses too, so its terminals move to the other app until the live app's
+next listing labels them again. That costs availability only, not access
+(`socket_gone` in `src/browser/agent.rs`; cameronsjo/herdr-app#59).
+
 How it works: Herdr gives its local terminals `AGENT_BROWSER_PROVIDER=herdr`,
 `AGENT_BROWSER_PLUGINS` (Herdr's own provider, `herdr-app
 __agent-browser-provider`, first) and an `AGENT_BROWSER_SESSION` of their
@@ -605,6 +612,13 @@ turn agent access on". Show the prototype on a bundle without it
 The main ones are in [browser-prototype.md](browser-prototype.md#known-gaps).
 Smaller ones:
 
+- **An edited `browser-prototype` is detected from `installed.json`.** The
+  window stops drawing the mod over pages when the mod's files differ from
+  the fingerprints Herdr recorded in `installed.json`, read when the window
+  opens and again only when the mod folder changes. That guards against a
+  broken edit, not against someone who can also rewrite `installed.json`:
+  they can already run code as you, which is outside the threat model
+  (cameronsjo/herdr-app#59).
 - **Takeover's first call fails.** When a second agent attaches to the same
   page, the first agent's connection ends and the page reopens; the new
   agent's first request gets `herdr: the page isn't there right now (opening

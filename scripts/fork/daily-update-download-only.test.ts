@@ -6,11 +6,11 @@
 // codesign, spctl and xcrun stand in for the signature checks (STUB_SIGN), and
 // ditto for zip and copy. Nothing here touches the network or the real agent.
 // On macOS the script runs under /bin/bash (3.2), as launchd runs it.
-import { test, expect, beforeEach, afterEach } from "bun:test";
+import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const SCRIPT = join(import.meta.dir, "daily-update");
@@ -37,11 +37,45 @@ function compare(base: string, head: string, status: string, ahead: number, behi
   writeFileSync(join(fixtures, "compare", `${base}...${head}`), JSON.stringify({ status, ahead_by: ahead, behind_by: behind }));
 }
 
+// master's first-parent history, newest first: master's head is shas[0], and
+// each commit's parents[0] is the next one. Without it master's head is SHA.
+// A commit not named has no answer (404).
+function firstParents(...shas: string[]) {
+  mkdirSync(join(fixtures, "commits"), { recursive: true });
+  writeFileSync(join(fixtures, "master"), shas[0]);
+  shas.forEach((s, i) => writeFileSync(join(fixtures, "commits", s), JSON.stringify({ sha: s, parents: i + 1 < shas.length ? [{ sha: shas[i + 1] }] : [] })));
+}
+const merge = (i: number) => i.toString(16).padStart(40, "c");
+
 // Marks a fixture file as attested by fork-mac-build.yml at commit <sha>. Keyed
 // by digest, as gh looks attestations up; the statement names the subject <name>.
 function attest(name: string, sha = SHA) {
   writeFileSync(join(fixtures, "attested", sha256(join(fixtures, "assets", name))), `${name} ${sha}\n`);
 }
+
+// The app zip is built once per file and copied into each test's fixtures:
+// tests mutate their copy (a flipped byte, a swapped asset), never this one.
+// Rebuilding it in every beforeEach flaked on the macOS CI leg (#90).
+let zipDir = "", builtZip = "";
+
+beforeAll(() => {
+  if (skip) return;
+  zipDir = mkdtempSync(join(tmpdir(), "daily-update-dl-zip-"));
+  const app = join(zipDir, "build/Herdr Dev.app/Contents/MacOS");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
+  builtZip = join(zipDir, "herdr-browser-webkit.zip");
+  const args = ["-qr", builtZip, "Herdr Dev.app"];
+  const r = spawnSync("zip", args, { cwd: join(zipDir, "build"), encoding: "utf8", timeout: 60_000 });
+  if (r.status !== 0) {
+    const why = r.error ? String(r.error) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}`;
+    throw new Error(`zip ${args.join(" ")} failed (${why}): ${(r.stderr ?? "").trim()}`);
+  }
+});
+
+afterAll(() => {
+  if (zipDir) rmSync(zipDir, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   if (skip) return;
@@ -57,10 +91,7 @@ beforeEach(() => {
   writeFileSync(join(state, "mode"), "download-only\n");
 
   // Release assets: an app zip and a newer daily-update, both attested at SHA.
-  const app = join(dir, "build/Herdr Dev.app/Contents/MacOS");
-  mkdirSync(app, { recursive: true });
-  writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
-  execFileSync("zip", ["-qr", join(fixtures, "assets/herdr-browser-webkit.zip"), "Herdr Dev.app"], { cwd: join(dir, "build") });
+  copyFileSync(builtZip, join(fixtures, "assets/herdr-browser-webkit.zip"));
   writeFileSync(join(fixtures, "assets/daily-update"), readFileSync(SCRIPT, "utf8") + "\n# release version\n");
   attest("herdr-browser-webkit.zip");
   attest("daily-update");
@@ -126,6 +157,18 @@ case "$*" in
       case $body in "HTTP "*) fail_http "Server Error" "\${body#HTTP }" ;; esac
       answer "$body"
     else case $pair in *...master) answer '{"status":"identical","ahead_by":0,"behind_by":0}' ;; *) answer '{"status":"ahead","ahead_by":1,"behind_by":0}' ;; esac; fi ;;
+  *"/git/ref/heads/master"*)
+    [ -z "\${STUB_HISTORY_HTTP:-}" ] || fail_http "Server Error" "$STUB_HISTORY_HTTP"
+    head=${SHA}; [ -f "$F/master" ] && head=$(cat "$F/master")
+    answer '{"object":{"type":"commit","sha":"'"$head"'"}}' ;;
+  *"/git/commits/"*)
+    case "\${STUB_COMMITS_HTTP:-}" in
+      401) echo "HTTP 401: Bad credentials (https://api.github.com/repos/x/git/commits/y)" >&2; exit 1 ;;
+      5*) fail_http "Server Error" "$STUB_COMMITS_HTTP" ;;
+    esac
+    path=$2; c=\${path##*/git/commits/}
+    [ -f "$F/commits/$c" ] || fail_http "Not Found" 404
+    answer "$(cat "$F/commits/$c")" ;;
   *"/commits/"*"/pulls"*) echo 57 ;;
   *"actions/runs?head_sha="*) printf '%b\\n' "\${STUB_RUNS:-.github/workflows/ci.yml success\\n.github/workflows/fork-browser.yml success}" ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
@@ -263,10 +306,74 @@ test.skipIf(skip)("a re-run of an old commit does not stall an installed Mac", (
   expect(notified()).not.toContain("was not installed");
 });
 
-test.skipIf(skip)("a first install refuses a release more than 5 commits behind master", () => {
+test.skipIf(skip)("a first install refuses a release more than 5 merges behind master", () => {
   compare(SHA, "master", "ahead", 6, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), merge(6), SHA);
   const r = run(["check"]);
-  expect(r.out).toContain("is 6 commits behind master, more than 5");
+  expect(r.out).toContain("is 6 merges behind master, more than 5");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a first install refuses a release past the walk's bound, without walking further", () => {
+  compare(SHA, "master", "ahead", 80, 0);
+  firstParents(...Array.from({ length: 9 }, (_, i) => merge(i + 1)), SHA);
+  const r = run(["check"]);
+  expect(r.out).toContain("is more than 5 merges behind master (80 commits)");
+  // Six commit reads: merge(1)..merge(6); merge(7) is compared, never read.
+  expect(read(join(home, "gh.log")).match(/git\/commits\//g)?.length).toBe(6);
+  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(7)}`);
+  expect(existsSync(daily)).toBe(false);
+});
+
+// herdr-app#67: one upstream sync merge brings dozens of commits; it is one step.
+test.skipIf(skip)("a first install takes a release one sync merge behind master, however many commits it brought", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"]);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a first install takes a release exactly 5 merges behind master", () => {
+  compare(SHA, "master", "ahead", 40, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), SHA);
+  const r = run(["check"]);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+// The case the walk exists for: an ancestor of master merged in through a
+// second parent is on no first-parent step, however few commits it is behind.
+test.skipIf(skip)("a first install refuses an ancestor of master that is not on its first-parent chain", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), merge(2));
+  const r = run(["check"]);
+  expect(r.out).toContain("is more than 5 merges behind master (39 commits)");
+  expect(read(join(state, "installed"))).toBe("");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a 401 during the first-parent walk is a setup error", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"], { STUB_COMMITS_HTTP: "401" });
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("setup error: GitHub refused the token (HTTP 401: Bad credentials");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a commit read the API does not answer mid-walk is retried, not refused", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"], { STUB_COMMITS_HTTP: "503" });
+  expect(r.out).toContain("the next check tries again");
+  expect(r.out).not.toContain("refused");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a first-parent walk the API does not answer is retried, not refused", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  const r = run(["check"], { STUB_HISTORY_HTTP: "502" });
+  expect(r.out).toContain("the next check tries again");
+  expect(r.out).not.toContain("refused");
   expect(existsSync(daily)).toBe(false);
 });
 
@@ -603,11 +710,47 @@ for (const sh of ["bash", "zsh"]) {
   });
 }
 
-test.skipIf(skip)("bootstrap refuses a release more than 5 commits behind master, like a first install", () => {
+test.skipIf(skip)("bootstrap refuses a release more than 5 merges behind master, like a first install", () => {
   compare(SHA, "master", "ahead", 6, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), merge(6), SHA);
   const r = bootstrap();
   expect(r.code).toBe(1);
-  expect(r.out).toContain("is 6 commits behind master (more than 5)");
+  expect(r.out).toContain("is 6 merges behind master (more than 5)");
+  expect(existsSync(self)).toBe(false);
+});
+
+test.skipIf(skip)("bootstrap takes a release one sync merge behind master, however many commits it brought", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = bootstrap();
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`release ${TAG} (1 merge, 39 commits behind master)`);
+});
+
+test.skipIf(skip)("bootstrap refuses an ancestor of master that is not on its first-parent chain", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), merge(2));
+  const r = bootstrap();
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("is more than 5 merges behind master (39 commits)");
+  expect(existsSync(self)).toBe(false);
+});
+
+test.skipIf(skip)("bootstrap refuses a release past the walk's bound, without walking further", () => {
+  compare(SHA, "master", "ahead", 80, 0);
+  firstParents(...Array.from({ length: 9 }, (_, i) => merge(i + 1)), SHA);
+  const r = bootstrap();
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("is more than 5 merges behind master (80 commits)");
+  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(7)}`);
+  expect(existsSync(self)).toBe(false);
+});
+
+test.skipIf(skip)("bootstrap stops when the first-parent walk gets no answer", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  const r = bootstrap({ STUB_HISTORY_HTTP: "502" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("did not answer for master");
   expect(existsSync(self)).toBe(false);
 });
 

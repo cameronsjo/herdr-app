@@ -4,7 +4,7 @@
 // insteadOf rewrites in a throwaway global git config. Nothing here touches the
 // network. Runs under /bin/bash on macOS (3.2), the oldest bash that runs it.
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -14,11 +14,18 @@ const BASH = existsSync("/bin/bash") ? "/bin/bash" : "bash";
 const skip = process.platform === "win32";
 const UP_URL = "https://github.com/herdrdev/herdr-app.git";
 const FORK_URL = "git@github.com:cameronsjo/herdr-app.git";
+// Mixed-case spellings, rewritten to mixed-case paths so `git remote get-url`
+// still returns a mixed-case URL (GitHub slugs are case-insensitive).
+const UP_URL_MIXED = "https://github.com/HerdrDev/herdr-app.git";
+const FORK_URL_MIXED = "git@github.com:CameronSjo/herdr-app.git";
 
 let dir = "", up = "", fork = "", root = "", wts = "", env: Record<string, string> = {};
 
+// No background maintenance or auto-gc racing the temp-directory cleanup.
+const GIT_QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0"];
+
 function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
+  return execFileSync("git", [...GIT_QUIET, ...args], { cwd, encoding: "utf8", env }).trim();
 }
 
 function commit(cwd: string, file: string, body: string, msg: string) {
@@ -51,8 +58,13 @@ beforeEach(() => {
   writeFileSync(gitconfig, [
     "[user]", "\tname = t", "\temail = t@t",
     "[init]", "\tdefaultBranch = master",
+    // The script's own git calls too.
+    "[maintenance]", "\tauto = false",
+    "[gc]", "\tauto = 0",
     `[url "${up}"]`, `\tinsteadOf = ${UP_URL}`,
     `[url "${fork}"]`, `\tinsteadOf = ${FORK_URL}`,
+    `[url "${join(dir, "mixed/HerdrDev/herdr-app.git")}"]`, `\tinsteadOf = ${UP_URL_MIXED}`,
+    `[url "${join(dir, "mixed/CameronSjo/herdr-app.git")}"]`, `\tinsteadOf = ${FORK_URL_MIXED}`,
   ].join("\n") + "\n");
   env = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
   // Upstream: one commit. The fork: upstream's commit, the script, a fork commit.
@@ -69,6 +81,12 @@ beforeEach(() => {
   commit(seed, "fork.txt", "fork\n", "fork commit");
   git(dir, "init", "-q", "--bare", fork);
   git(seed, "push", "-q", fork, "master");
+  // Under their own parent: on a case-insensitive filesystem, mixed/CameronSjo
+  // beside cameronsjo would be the same directory.
+  for (const [slug, target] of [["HerdrDev", up], ["CameronSjo", fork]]) {
+    mkdirSync(join(dir, "mixed", slug), { recursive: true });
+    symlinkSync(target, join(dir, "mixed", slug, "herdr-app.git"));
+  }
   // The local layout: one remote, origin = the fork.
   git(dir, "clone", "-q", FORK_URL, root);
 });
@@ -103,6 +121,19 @@ test.skipIf(skip)("no remote for the fork: exit 2, names the remotes", () => {
   const r = run();
   expect(r.rc).toBe(2);
   expect(r.out).toContain("no remote points at cameronsjo/herdr-app");
+});
+
+test.skipIf(skip)("mixed-case remote URLs are found and accepted, and upstream's pushes disabled", () => {
+  git(root, "remote", "set-url", "origin", FORK_URL_MIXED);
+  git(root, "remote", "add", "upstream", UP_URL_MIXED);
+  // The checks see the URL as configured, through a mixed-case path.
+  expect(git(root, "remote", "get-url", "origin")).toContain("CameronSjo/herdr-app");
+  const r = run();
+  expect(r.out).toContain("upstream is remote upstream, the fork is remote origin");
+  expect(r.out).not.toContain("error");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
+  expect(git(root, "remote", "get-url", "--push", "upstream")).toBe("DISABLED");
 });
 
 test.skipIf(skip)("sweeps merged sync worktrees and branches, keeps unmerged ones", () => {
@@ -156,7 +187,7 @@ test.skipIf(skip)("a merge in progress from an earlier day is resumed, not swept
   git(root, "remote", "add", "upstream", UP_URL);
   git(root, "fetch", "-q", "upstream");
   git(root, "worktree", "add", "-q", old, "-b", "sync/upstream-20200101", "origin/master");
-  spawnSync("git", ["merge", "--no-commit", "--no-ff", "upstream/master"], { cwd: old, env });
+  spawnSync("git", [...GIT_QUIET, "merge", "--no-commit", "--no-ff", "upstream/master"], { cwd: old, env });
   expect(existsSync(join(root, ".git/worktrees/sync-upstream-20200101/MERGE_HEAD"))).toBe(true);
   const r = run();
   expect(r.out).toContain("resuming the earlier sync on sync/upstream-20200101");
@@ -183,4 +214,32 @@ test.skipIf(skip)("a merge in progress is resumed, not swept or skipped", () => 
   expect(again.rc).toBe(1);
   expect(again.out).toContain("Conflicts remain");
   expect(syncWorktrees()).toEqual(made);
+});
+
+test.skipIf(skip)("a deleted sync worktree is pruned, so its merged branch is swept", () => {
+  const gone = join(wts, "sync-upstream-20200107");
+  git(root, "worktree", "add", "-q", gone, "-b", "sync/upstream-20200107", "origin/master");
+  rmSync(gone, { recursive: true, force: true });
+  const r = run();
+  expect(r.out).not.toContain("error:");
+  expect(r.out).toContain("deleted merged sync branch sync/upstream-20200107");
+  expect(r.rc).toBe(0);
+  expect(git(root, "worktree", "list", "--porcelain")).not.toContain("sync-upstream-20200107");
+  expect(syncBranches()).toEqual([]);
+});
+
+test.skipIf(skip)("a sync worktree whose status fails reads as dirty and is kept, quietly", () => {
+  const broken = join(wts, "sync-upstream-20200108");
+  git(root, "worktree", "add", "-q", broken, "-b", "sync/upstream-20200108", "origin/master");
+  // A corrupt index: rev-parse still finds the git dir, `git status` fails.
+  writeFileSync(join(root, ".git/worktrees/sync-upstream-20200108/index"), "not an index\n");
+  expect(spawnSync("git", [...GIT_QUIET, "status", "--porcelain"], { cwd: broken, env }).status).not.toBe(0);
+  const r = run();
+  // The inherited ERR trap must not fire inside the failed substitution (bash 3.2).
+  expect(r.out).not.toContain("error: line");
+  expect(r.out).not.toContain("removed merged sync worktree");
+  expect(r.out).toContain("already current");
+  expect(r.rc).toBe(0);
+  expect(syncWorktrees()).toEqual(["sync-upstream-20200108"]);
+  expect(syncBranches()).toEqual(["sync/upstream-20200108"]);
 });
