@@ -212,7 +212,7 @@ fn the_astrolabe_agents_row_shows_a_named_tabs_name(cx: &mut TestAppContext) {
         "",
         &labels,
     );
-    let row = &tree[at(&tree, "ag-c2")..];
+    let row = node(&tree, "ag-c2");
     assert!(row.contains("\"Tab name\""), "{tree}");
     assert!(!tree.contains("Helper label"), "{tree}");
     // Two agents in a named tab: each row still names its own pane.
@@ -233,6 +233,24 @@ fn the_astrolabe_agents_row_shows_a_named_tabs_name(cx: &mut TestAppContext) {
 /// The index of `needle` in `tree`, or a panic naming it.
 fn at(tree: &str, needle: &str) -> usize {
     tree.find(needle).unwrap_or_else(|| panic!("missing {needle:?}: {tree}"))
+}
+
+/// The line of `tree` that first holds `needle`, with every line indented under it.
+fn node<'a>(tree: &'a str, needle: &str) -> &'a str {
+    let start = tree[..at(tree, needle)].rfind('\n').map_or(0, |end| end + 1);
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = tree[start..].split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    let under: usize = lines.take_while(|line| indent(line) > indent(first)).map(str::len).sum();
+    &tree[start..start + first.len() + under]
+}
+
+/// A node ends where the next line is indented no further than its first.
+#[test]
+fn a_tree_node_stops_before_its_next_sibling() {
+    let tree = "root\n  row \"a\"\n    \"in\"\n  row \"b\"\n    \"later\"\n";
+    assert_eq!(node(tree, "\"a\""), "  row \"a\"\n    \"in\"\n");
+    assert_eq!(node(tree, "\"b\""), "  row \"b\"\n    \"later\"\n");
 }
 
 #[gpui::test]

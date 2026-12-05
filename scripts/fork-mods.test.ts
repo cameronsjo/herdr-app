@@ -326,6 +326,34 @@ test("name-sync: the first line of the first task, cleaned and cut, names the ta
   }
 });
 
+test("name-sync: no character, however many code points it holds, makes a long name", async () => {
+  const mark = "\u0301";
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}"; // 8 code units
+  for (const env of [{}, { Intl: undefined }]) {
+    const { taskName, look } = await loadTasks(env);
+    // A run of combining marks keeps its first four.
+    expect(taskName(`a${mark.repeat(4)}`)).toBe(`a${mark.repeat(4)}`);
+    expect(taskName(`a${mark.repeat(4000)}`)).toBe(`a${mark.repeat(4)}`);
+    expect(taskName(`Fix a${mark.repeat(4000)} now`)).toBe(`Fix a${mark.repeat(4)} now`);
+    expect(look({ list: [bot("t1", "c1")], all: [core("t1", { topic: `a${mark.repeat(4000)}` })] }).renames).toEqual([{ id: "c1", name: `a${mark.repeat(4)}` }]);
+    // Joiners, skin tones and joined marks also grow one character: 64 code units at most.
+    for (const tail of ["\u200D", "\u{1F3FD}", `${mark}\u200D`]) {
+      expect(taskName(`a${tail.repeat(2000)}`)).toBeNull();
+      expect(taskName(`Fix a${tail.repeat(2000)}`)).toBe("Fix…");
+    }
+    expect(taskName("\u{1F600}".repeat(32))).toBe("\u{1F600}".repeat(32));
+    expect(taskName(family.repeat(8))).toBe(family.repeat(8));
+    expect(taskName(`${family.repeat(8)}a`)).toBe(`${family.repeat(7)}…`);
+    expect(taskName(family.repeat(20))).toBe(`${family.repeat(7)}…`);
+    // The length limit lands on a space: no word was split, so nothing is cut back.
+    const words = `${"x".repeat(16)} ${family.repeat(5)}abcdef`;
+    expect(taskName(`${words} zz`)).toBe(`${words}…`);
+    // The 4096-unit read can end inside a character: half of one never reaches a name.
+    expect(taskName(`a${mark.repeat(4094)}\u{1F600}`)).toBe(`a${mark.repeat(4)}`);
+    expect(taskName(`ab${" ".repeat(4093)}\u{1F600}`)).toBe("ab");
+  }
+});
+
 test("name-sync: a Claude Code title names the tab once the agent has worked", async () => {
   const { look, looks } = await loadTasks();
   const claude = (over: Record<string, unknown>) => ({ list: [bot("t1", "c1", over)] });

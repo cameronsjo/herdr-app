@@ -102,6 +102,11 @@ const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?
 const NAME_MAX = 32;
 // Cut back to a space only when this much of the name is left.
 const NAME_WORD = 16;
+// The most UTF-16 code units a name holds: one character can be any number of
+// them, so counting characters alone bounds nothing.
+const NAME_UNITS = 64;
+// A run of combining marks past its fourth.
+const EXTRA_MARKS = /(\p{M}{4})\p{M}+/gu;
 
 // A tab name from a task: its first line that isn't blank (the Astrolabe relay's
 // rule for a session topic), on one line and short. null when nothing can show.
@@ -109,13 +114,17 @@ function taskName(value) {
   if (typeof value !== "string") return null;
   const first = value.slice(0, 4096).split("\n").find((l) => l.trim());
   if (!first) return null;
-  const line = first.replace(DROP, " ").replace(/\s+/g, " ").trim();
+  // \p{Cs} is half a character, which the read above can end on: tab.rename can't take it.
+  const line = first.replace(DROP, " ").replace(/\p{Cs}/gu, "").replace(/\s+/g, " ").replace(EXTRA_MARKS, "$1").trim();
   // Digits alone would read as a tab number.
   if (!line || /^\d+$/.test(line)) return null;
   const parts = segmenter ? Array.from(segmenter.segment(line), (g) => g.segment) : clusters(line);
-  if (parts.length <= NAME_MAX) return line;
-  let kept = parts.slice(0, NAME_MAX - 1);
-  const space = parts[NAME_MAX - 1] === " " ? -1 : kept.lastIndexOf(" ");
+  if (parts.length <= NAME_MAX && line.length <= NAME_UNITS) return line;
+  // The leading whole characters within both limits, leaving room for the ellipsis.
+  let fit = 0;
+  for (let units = 0; fit < NAME_MAX - 1 && units + parts[fit].length < NAME_UNITS; fit++) units += parts[fit].length;
+  let kept = parts.slice(0, fit);
+  const space = parts[fit] === " " ? -1 : kept.lastIndexOf(" ");
   if (space >= NAME_WORD) kept = kept.slice(0, space);
   const cut = kept.join("").replace(/[ .,:;!?\-–—([{"'/|]+$/, "");
   // A rule of dashes or dots strips away whole: that's no name.
