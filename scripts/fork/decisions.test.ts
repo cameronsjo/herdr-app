@@ -79,12 +79,25 @@ test("a draft comes back, minus what no longer fits the slate", () => {
 const source = (await readFile(new URL("../../defaults/mods/decisions/main.js", import.meta.url), "utf8"))
   .replace(/^import [^;]*;\n/gm, "").replace("export default class Decisions", "class Decisions");
 
+// The style methods that take a color, and the rule the host applies to them
+// (crates/herdr-shell/src/style.rs, Bridged::as_color in value.rs): a #rgb, #rrggbb or
+// #rrggbbaa literal. Every color a render passes is checked, so a CSS keyword such as
+// "transparent" fails here, as it would in the pane, instead of only in Herdr.
+const COLOR_METHODS = new Set(["bg", "text_color", "text_bg", "border_color"]);
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const colorsSeen: string[] = [];
+
 type Node = { id: string; children: any[]; click?: (e: unknown, cx: unknown) => unknown; key?: (e: any, cx: any) => void };
 function element() {
   const node: Node = { id: "", children: [] };
   const el: any = new Proxy(node, { get: (_, method) => {
     if (method === "node") return node;
     return (...args: any[]) => {
+      if (COLOR_METHODS.has(method as string)) {
+        if (typeof args[0] !== "string" || !HEX_COLOR.test(args[0])) throw new Error(`\`${String(args[0])}\` is not a color value (${String(method)})`);
+        colorsSeen.push(args[0]);
+      }
+      if (method === "hover") args[0](element());
       if (method === "id") node.id = args[0];
       if (method === "child") node.children.push(args[0]?.node ?? args[0]);
       if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
@@ -127,7 +140,8 @@ async function harness(dir: unknown, files: Record<string, string | null>, opts:
       files[p] = text; writes.push([p, text, expected]); return null;
     },
     nextCommand: () => new Promise(() => {}),
-    theme: () => new Proxy({}, { get: (_, k) => String(k) }),
+    // Herdr hands the mod resolved colors; any valid literal stands in for each one.
+    theme: () => new Proxy({}, { get: () => "#336699" }),
     settings: () => ({}),
   };
   const gpui = {
@@ -371,4 +385,17 @@ test("a read that fails after the pane closed leaves only the close marker", asy
   await new Promise((r) => setTimeout(r, 0));
   expect(JSON.parse(h.files[`${DIR}/closed.json`] ?? "{}").reason).toBe("pane closed");
   expect(h.view.phase).toBe("loading");
+});
+
+test("every color the pane draws is one the host accepts, with a skipped card and quiet buttons", async () => {
+  const h = await harness(DIR, files());
+  colorsSeen.length = 0;
+  await h.click("skip"); // the first card's footer has the quiet Skip button
+  expect(h.view.slate.isSkipped(h.view.slate.spec.decisions[0])).toBe(true);
+  h.draw(); // the rail now draws a skipped segment; the footer shows "Skipped: undo"
+  expect(textOf(h.draw())).toContain("Skipped: undo");
+  h.view.slate.goTo(3);
+  expect(find(h.draw(), "set-aside")).toBeDefined(); // the review page's quiet button
+  expect(colorsSeen).toContain("#00000000");
+  for (const c of colorsSeen) expect(c).toMatch(HEX_COLOR);
 });
