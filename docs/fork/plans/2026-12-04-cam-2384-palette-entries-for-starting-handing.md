@@ -395,6 +395,11 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary, `vendor/ghostt
   - Security N3: the folder can change between the probe and `tab.new`; only a process that could already act as the person gains it.
   - Performance nit 2: probing the agent's folder before the projects saves work only when that probe fails.
   - Review nits: the Arrange row shows on a tab `tab.arrange` refuses (stacked group), where the refusal says why; every agent's Hand and Move rows show while typing, as planned; `fork_arrange`'s unused `_cx` keeps the sibling commands' signature.
+- **Fix round 1 (2026-12-05).**
+  - `fork-mods (windows-latest)` failed: the two tests that run the real `FOLDER_PROBE` and `PLAN_PROBE` call `/bin/sh` and make newline folder names, and Windows has neither. They now skip on Windows with that reason (the hand-off is refused there); their pure parser checks moved to a test that runs on every system.
+  - The first message said the person chose the hand-off, which the background copy can't know, since any mod or terminal can send the command. It now says "Herdr's hand-off command started you", and the plan sentence names the plan without claiming who asked. This changes the first message shown in § Hand-off above.
+  - `planPath` refuses any path segment starting with `.` (`.env`, `.git/config`, `./x`).
+  - `master` merged twice (#145, #150, then #148, #154, #155), with no conflicts.
 - **The polish package** was built in `.cos-notes/polish/` with plain `git diff`, not the skill's script, which writes under `/tmp` with a heredoc that this brief forbids.
 
 ## Learnings
