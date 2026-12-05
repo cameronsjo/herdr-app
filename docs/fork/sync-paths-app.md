@@ -19,7 +19,7 @@ Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos
 - Repo Actions policy 21211 is the exception that lets the job run. It is a `restrict_action_events` policy with `allowed_events: [pull_request_target]`, scoped by `conditions.workflow_path.include: [.github/workflows/fork-sync-paths.yml]`.
 - The policy list shows `conditions: null`. To see the scope, read the policy itself: `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/cameronsjo/herdr-app/actions/policies/21211`.
 - If you rename the workflow file, update the policy's `workflow_path` in the same change. Otherwise `sync-paths` stops running and every PR is blocked.
-- A `startup_failure` run can't be retried. A new PR event runs it again, for example `gh pr ready <n> -R cameronsjo/herdr-app --undo && gh pr ready <n> -R cameronsjo/herdr-app`.
+- A `startup_failure` run can't be retried. A new PR event runs it again: edit the PR's title (add a character, then take it out), or push. Don't toggle draft to do it: turning a PR back into a draft turns its auto-merge off.
 
 ## Setting it up (Cameron, once)
 
