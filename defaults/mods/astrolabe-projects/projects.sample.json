@@ -1,0 +1,8 @@
+{
+  "$schema": "./projects.schema.json",
+  "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
+  "projects": [
+    {"name": "example", "folder": "~/Projects/example"},
+    {"name": "example notes", "folder": "~/Projects/example-notes", "harness": "codex", "mode": "read-only"}
+  ]
+}
