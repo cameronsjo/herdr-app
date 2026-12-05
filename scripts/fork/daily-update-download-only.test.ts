@@ -6,11 +6,11 @@
 // codesign, spctl and xcrun stand in for the signature checks (STUB_SIGN), and
 // ditto for zip and copy. Nothing here touches the network or the real agent.
 // On macOS the script runs under /bin/bash (3.2), as launchd runs it.
-import { test, expect, beforeEach, afterEach } from "bun:test";
+import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const SCRIPT = join(import.meta.dir, "daily-update");
@@ -43,6 +43,30 @@ function attest(name: string, sha = SHA) {
   writeFileSync(join(fixtures, "attested", sha256(join(fixtures, "assets", name))), `${name} ${sha}\n`);
 }
 
+// The app zip is built once per file and copied into each test's fixtures:
+// tests mutate their copy (a flipped byte, a swapped asset), never this one.
+// Rebuilding it in every beforeEach flaked on the macOS CI leg (#90).
+let zipDir = "", builtZip = "";
+
+beforeAll(() => {
+  if (skip) return;
+  zipDir = mkdtempSync(join(tmpdir(), "daily-update-dl-zip-"));
+  const app = join(zipDir, "build/Herdr Dev.app/Contents/MacOS");
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
+  builtZip = join(zipDir, "herdr-browser-webkit.zip");
+  const args = ["-qr", builtZip, "Herdr Dev.app"];
+  const r = spawnSync("zip", args, { cwd: join(zipDir, "build"), encoding: "utf8", timeout: 60_000 });
+  if (r.status !== 0) {
+    const why = r.error ? String(r.error) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}`;
+    throw new Error(`zip ${args.join(" ")} failed (${why}): ${(r.stderr ?? "").trim()}`);
+  }
+});
+
+afterAll(() => {
+  if (zipDir) rmSync(zipDir, { recursive: true, force: true });
+});
+
 beforeEach(() => {
   if (skip) return;
   dir = mkdtempSync(join(tmpdir(), "daily-update-dl-test-"));
@@ -57,10 +81,7 @@ beforeEach(() => {
   writeFileSync(join(state, "mode"), "download-only\n");
 
   // Release assets: an app zip and a newer daily-update, both attested at SHA.
-  const app = join(dir, "build/Herdr Dev.app/Contents/MacOS");
-  mkdirSync(app, { recursive: true });
-  writeFileSync(join(app, "herdr"), "#!/bin/sh\n");
-  execFileSync("zip", ["-qr", join(fixtures, "assets/herdr-browser-webkit.zip"), "Herdr Dev.app"], { cwd: join(dir, "build") });
+  copyFileSync(builtZip, join(fixtures, "assets/herdr-browser-webkit.zip"));
   writeFileSync(join(fixtures, "assets/daily-update"), readFileSync(SCRIPT, "utf8") + "\n# release version\n");
   attest("herdr-browser-webkit.zip");
   attest("daily-update");
