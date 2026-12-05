@@ -20,7 +20,7 @@ const SHOWN = 10;
 const ROW_H = 32;
 const HEAD_H = 26;
 const LIST_H = SHOWN * ROW_H;
-const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App", "Mods"]; // FORK(palette): Mods
+const GROUPS = ["Recent", "This agent", "Projects", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App", "Mods"]; // FORK(palette): Mods; FORK(astrolabe-palette): This agent, Projects
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -336,7 +336,8 @@ export default class Palette extends View {
         return best && { e, score: best.score, hits: best.hits };
       })
       .filter(Boolean)
-      .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)));
+      .sort((a, b) => b.score - a.score || (rank(a.e) < 0 ? 99 : rank(a.e)) - (rank(b.e) < 0 ? 99 : rank(b.e)))
+      .sort(fork.byTier); // FORK(astrolabe-palette): a session whose name matched ranks first
   }
 
   title(t, text, hits, on) {
