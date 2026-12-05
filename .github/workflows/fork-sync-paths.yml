@@ -8,17 +8,20 @@
 # check runs again when auto-merge is turned on or off), or by name: the head
 # branch is sync/* (scripts/fork/sync-upstream) or claude/* (cloud sessions,
 # the weekly routine included), the title says it syncs upstream, or the head
-# is in another repository. A PR changing 3000 or more files fails outright:
-# the files API lists at most 3000, so the check could not see them all.
+# is in another repository. A PR changing 3000 or more files fails outright
+# (the files API lists at most 3000, so the check could not see them all).
 #
 # pull_request_target, so the job that runs is master's copy of this file, and
-# it checks out nothing and runs no code from the PR. Reported by GitHub Actions
-# alone, it catches accidents, not a hostile change: a workflow in a same-repo
-# PR can report a job of the same name. So once the fork's own GitHub App is set
-# up (docs/fork/sync-paths-app.md), each run first marks that App's `sync-paths`
-# check run in progress and then completes it with the result, and the ruleset
-# requires the App's. Its key lives in
-# the `sync-paths-app` environment, which only master may deploy to, so no PR
+# it checks out nothing and runs no code from the PR. Reported by GitHub
+# Actions alone, it catches accidents, not a hostile change: a workflow in a
+# same-repo PR can report a job of the same name. So once the fork's own GitHub
+# App is set up (docs/fork/sync-paths-app.md), each run first marks that App's
+# `sync-paths` check run in progress and then completes it with the result, and
+# the ruleset requires the App's check alone. From then on only the App's check
+# decides: a failed Actions job blocks nothing, and a run that cannot get the
+# App's token posts nothing, so an earlier App result on that commit stands
+# (docs/fork/CHANGES.md § Known limits). The App's key lives in the
+# `sync-paths-app` environment, which only master may deploy to, so no PR
 # workflow can read it (docs/fork/weekly-sync.md § Trust).
 name: fork-sync-paths
 
@@ -48,7 +51,9 @@ jobs:
     steps:
       # First, as the fork's App, which a PR's workflow can't post as: an
       # in_progress `sync-paths` check at the head, so no earlier App result on
-      # this commit stands while this run decides. A failed post fails the job.
+      # this commit stands while this run decides. A failed post fails the job;
+      # if no token was minted, nothing is posted and an earlier App result
+      # still stands (docs/fork/CHANGES.md § Known limits (3)).
       # Skipped until SYNC_PATHS_APP_ID_V2 is set (a new name: a re-run of a run
       # from before the live-state rules checks the old name, which stays unset,
       # so it never posts). The key is read by this step alone; it leaves a token
@@ -77,7 +82,7 @@ jobs:
           rm -f "$key"
           jwt="$header.$payload.$sig"
           echo "::add-mask::$jwt"
-          api() { curl -fsS -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api() { curl -fsS --retry 3 --retry-all-errors --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
           inst=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/repos/$REPO/installation" | jq -r .id)
           # A token for this repo only, allowed to write check runs and nothing else.
           token=$(api -X POST -H "Authorization: Bearer $jwt" "https://api.github.com/app/installations/$inst/access_tokens" \
@@ -96,6 +101,8 @@ jobs:
       - name: PRs that merge without a person leave the protected paths alone
         id: rules
         continue-on-error: true
+        # Leaves the App step time to post before the job's 5-minute timeout.
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -178,7 +185,7 @@ jobs:
           conclusion=failure
           [[ $OUTCOME == success ]] && conclusion=success
           text=$(tail -c 60000 "$RUNNER_TEMP/sync-paths.txt" 2>/dev/null || true)
-          [[ $OUTCOME == skipped ]] && text+=$'\n'"The rules did not run: the step that marks the check in progress failed."
+          [[ $OUTCOME == skipped ]] && text+=$'\n'"The rules did not run: the step that marks the check in progress did not finish."
           # A check run belongs to a commit, not a PR: a passing PR at this head
           # would pass every other PR at it too. With another open PR there, fail.
           if [[ $conclusion == success ]]; then
@@ -189,7 +196,7 @@ jobs:
               text+=$'\n'"Other open PRs share head $HEAD_SHA ($others). The App's check belongs to the commit, so it fails for all of them; Cameron merges with the admin bypass."
             fi
           fi
-          api() { curl -fsS -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          api() { curl -fsS --max-time 30 -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
           # The text holds a branch name, which can hold backticks: the fence is
           # longer than any backtick run in it, so nothing in it can close it.
           body=$(jq -n --arg c "$conclusion" --arg url "$RUN_URL" --arg text "$text" '

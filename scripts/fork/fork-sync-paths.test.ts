@@ -158,7 +158,7 @@ test.skipIf(skip)("the title is data, never run", () => {
 // JWT must verify against the App's public key. `pulls` is the gh stand-in's
 // answer for the PRs whose head is that commit. `markFails` makes the
 // in_progress post fail; `noMark` skips the first step altogether.
-type Report = { text?: string; pulls?: object[]; markFails?: boolean; noMark?: boolean };
+type Report = { text?: string; pulls?: object[]; markFails?: boolean; noMark?: boolean; patchFails?: boolean; dropId?: boolean };
 function report(outcome: string, o: Report = {}) {
   const text = o.text ?? "rules said this\n";
   const pulls = o.pulls ?? [{ number: 7, state: "open", head: { sha: "a".repeat(40) } }];
@@ -170,7 +170,7 @@ for a in "$@"; do case "$a" in "Authorization: Bearer "*) echo "\${a#Authorizati
 case "$*" in
   *"/repos/cameronsjo/herdr-app/installation"*) echo '{"id": 42}' ;;
   *"/app/installations/42/access_tokens"*) printf '%s' "\${@: -1}" > "${dir}/token-request"; echo '{"token": "ghs_test"}' ;;
-  *"-X PATCH"*"/check-runs/555"*) cat > "${dir}/patched" ;;
+  *"-X PATCH"*"/check-runs/555"*) [ -n "$STUB_PATCH_FAIL" ] && exit 22; cat > "${dir}/patched" ;;
   *"/check-runs"*)
     body=$(cat)
     if [[ $body == *in_progress* ]]; then [ -n "$STUB_MARK_FAIL" ] && exit 22; printf '%s' "$body" > "${dir}/marked"; echo '{"id": 555}'
@@ -181,12 +181,14 @@ esac`);
   const env = {
     PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir,
     REPO: "cameronsjo/herdr-app", PR: "7", HEAD_SHA: "a".repeat(40), RUN_URL: "https://example.invalid/run/1",
-    STUB_FILES: JSON.stringify(pulls), STUB_MARK_FAIL: o.markFails ? "1" : "",
+    STUB_FILES: JSON.stringify(pulls), STUB_MARK_FAIL: o.markFails ? "1" : "", STUB_PATCH_FAIL: o.patchFails ? "1" : "",
   };
   const m = o.noMark ? null : spawnSync("bash", [join(dir, "mark.sh")], {
     encoding: "utf8",
     env: { ...env, APP_ID: "123456", APP_KEY: readFileSync(join(dir, "test-key.pem"), "utf8") },
   });
+  // A run cancelled after the token was written but before the id was.
+  if (o.dropId) rmSync(join(dir, "app-check-id"), { force: true });
   // As in the workflow: a failed first step leaves the rules skipped.
   const r = spawnSync("bash", [join(dir, "report.sh")], { encoding: "utf8", env: { ...env, OUTCOME: m && m.status !== 0 ? "skipped" : outcome } });
   const read = (f: string) => (existsSync(join(dir, f)) ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null);
@@ -234,6 +236,23 @@ test.skipIf(skip)("a failed in_progress post fails the job, and the last step po
   expect(r.posted.conclusion).toBe("failure");
   expect(r.posted.head_sha).toBe("a".repeat(40));
   expect(r.posted.output.text).toContain("The rules did not run");
+});
+
+test.skipIf(skip)("a failed PATCH fails the step and posts no second check run", () => {
+  const r = report("success", { patchFails: true });
+  expect(r.markCode, r.out).toBe(0);
+  expect(r.code).not.toBe(0);
+  expect(r.patched).toBeNull();
+  expect(r.posted).toBeNull();
+});
+
+test.skipIf(skip)("a token with no check-run id (cancelled mid-step) posts a new completed failure", () => {
+  const r = report("cancelled", { dropId: true });
+  expect(r.code, r.out).toBe(0);
+  expect(r.patched).toBeNull();
+  expect(r.posted.status).toBe("completed");
+  expect(r.posted.conclusion).toBe("failure");
+  expect(r.posted.head_sha).toBe("a".repeat(40));
 });
 
 test.skipIf(skip)("without the first step's token the last step fails and posts nothing", () => {
