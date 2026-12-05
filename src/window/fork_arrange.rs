@@ -219,10 +219,6 @@ mod tests {
             };
             let args = json!({ "id": "t1", "how": "side-by-side" });
             let before = this.model.tab("t1").unwrap().root.clone();
-            // A keep for another tab does not stop it.
-            this.pending_terminals.insert("term-k".into(), pending("t2"));
-            // (checked last, so the tree is still unarranged here)
-            this.pending_terminals.clear();
             this.pending_terminals.insert("term-k".into(), pending("t1"));
             let out = this.run_as("tab.arrange", args.clone(), false, window, cx);
             assert!(out.get("error").is_some(), "{out}");

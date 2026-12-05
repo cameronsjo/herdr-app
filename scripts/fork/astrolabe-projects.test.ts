@@ -753,6 +753,49 @@ test("projects: the plan probe refuses a symlinked plan file and a symlinked fol
   }
 });
 
+test("projects: a folder name with a newline can't forge probe lines or move the start folder", async () => {
+  const { mkdtempSync, mkdirSync, realpathSync, rmSync } = await import("node:fs");
+  const { tmpdir, homedir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const root = realpathSync(mkdtempSync(`${tmpdir()}/handoff-nl-`));
+  try {
+    // A real folder named so that `pwd -P` would print extra "top" and "common" lines.
+    const home = realpathSync(homedir());
+    const evil = `${root}/x\n${home}\n${home}/.git`;
+    mkdirSync(evil, { recursive: true });
+    const r = spawnSync("/bin/sh", ["-c", P.FOLDER_PROBE, "sh", evil], { encoding: "utf8" });
+    expect(r.status).toBe(3);
+    expect(r.stdout).toBe("");
+    // A trailing newline in the name is kept, then refused, not stripped into another folder.
+    mkdirSync(`${root}/y\n`);
+    expect(spawnSync("/bin/sh", ["-c", P.FOLDER_PROBE, "sh", `${root}/y\n`]).status).toBe(3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // The parser takes two or four lines, never three or five.
+  expect(P.probeOf("/h\n/h/a\n/h\n")).toBeNull();
+  expect(P.probeOf("/h\n/h/a\n/h\n/h/.git\n/x\n")).toBeNull();
+  expect(P.probeOf("/h\n/h/a\n/h/a\n/h/a/.git\n")).toEqual({ home: "/h", real: "/h/a", top: "/h/a", common: "/h/a/.git" });
+  // planInside takes exactly one line.
+  expect(P.planInside("/p/docs\n/q\n", "/p")).toBe(false);
+});
+
+test("projects: the start folder is never / or the home folder, and always holds the agent's real folder", () => {
+  const proj = { name: "app", startable: true };
+  const at = (real: string, top: string | null, common: string | null = null) => ({ home: "/h", real, top, common });
+  // Even if a probe claimed it, a top level of / or the home folder starts nothing.
+  expect(P.covering([proj], at("/h/app", "/h"), [at("/h", "/h")]).projects).toEqual([]);
+  expect(P.covering([proj], at("/h/app", "/"), [at("/", "/")]).projects).toEqual([]);
+  // A top level that does not hold the real folder starts nothing.
+  expect(P.covering([proj], at("/tmp/x", "/h/app", "/h/app/.git"), [at("/h/app", "/h/app", "/h/app/.git")]).projects).toEqual([]);
+  // The ordinary case still works.
+  expect(P.covering([proj], at("/h/app/src", "/h/app", "/h/app/.git"), [at("/h/app", "/h/app", "/h/app/.git")]).projects).toEqual([proj]);
+});
+
+test("projects: quoteLabel turns quote lookalikes into ' so a label can't close its quotes", () => {
+  expect(P.quoteLabel("a“b”c＂d«e»f\"g")).toBe("a'b'c'd'e'f'g");
+});
+
 test("projects: handoffCommand splits only its own shape", () => {
   expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", plan: null });
   expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", plan: "docs/p.md" });

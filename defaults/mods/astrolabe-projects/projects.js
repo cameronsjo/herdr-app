@@ -335,8 +335,20 @@ export function orderMoves(order, wanted) {
 // the fixed scripts below; labels never reach a shell.
 
 // Prints this user's real home, the folder's real path, then (in a git repo) its top
-// level and git common dir. Exit 3: the folder is gone; 4: the home can't be read.
-export const FOLDER_PROBE = '(cd -- "$HOME" && pwd -P) || exit 4; cd -- "$1" 2>/dev/null || exit 3; pwd -P; git rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null; exit 0';
+// level and git common dir, one per line. Exit 3: the folder is gone or its real path
+// holds a newline; 4: the home can't be read. A git path with a newline prints no git
+// lines, so no path can forge another line. (`$(… && echo .)` then `${v%?.}` keeps a
+// path's own trailing newline, which plain `$(…)` would strip.)
+export const FOLDER_PROBE = [
+  "nl='\n'",
+  'ok() { case $1 in ""|*"$nl"*) return 1;; esac; }',
+  'h=$(cd -- "$HOME" && pwd -P && echo .) || exit 4; h=${h%?.}; ok "$h" || exit 4',
+  'cd -- "$1" 2>/dev/null || exit 3',
+  'r=$(pwd -P && echo .) || exit 3; r=${r%?.}; ok "$r" || exit 3',
+  "printf '%s\\n%s\\n' \"$h\" \"$r\"",
+  't=$(git rev-parse --path-format=absolute --show-toplevel 2>/dev/null && echo .) && c=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null && echo .) || exit 0',
+  't=${t%?.}; c=${c%?.}; ok "$t" && ok "$c" && printf \'%s\\n%s\\n\' "$t" "$c"; exit 0',
+].join("; ");
 // Prints the real folder holding the plan file `$2` (relative to the start folder `$1`)
 // when it is a regular file and not a link; else a non-zero exit.
 export const PLAN_PROBE = 'cd -- "$1" && cd -P -- "$(dirname -- "$2")" && b=$(basename -- "$2") && test -f "$b" && test ! -L "$b" && pwd -P';
@@ -347,9 +359,17 @@ export const PLAN_MAX = 256;
 const absolute = (p) => typeof p === "string" && p.startsWith("/") && !INVISIBLE.test(p);
 const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
-// The folder probe's output: {home, real, top, common}, or null when it is not one.
+// The output's lines, without the last line's newline; null unless exactly `counts`.
+const linesOf = (stdout, ...counts) => {
+  const l = String(stdout ?? "").split("\n");
+  if (l[l.length - 1] === "") l.pop();
+  return counts.includes(l.length) ? l : null;
+};
+
+// The folder probe's output: {home, real, top, common}, or null when it is not one:
+// exactly two lines, or four in a repo, so a path can never supply another's line.
 export function probeOf(stdout) {
-  const [home, real, top, common] = String(stdout ?? "").split("\n");
+  const [home, real, top, common] = linesOf(stdout, 2, 4) ?? [];
   if (!absolute(home) || !absolute(real)) return null;
   const git = absolute(top) && absolute(common);
   return { home: trim(home), real: trim(real), top: git ? trim(top) : null, common: git ? trim(common) : null };
@@ -361,10 +381,13 @@ export function probeOf(stdout) {
 // covers it when its real folder is the start folder, or when the project folder is
 // its repo's top level and the start folder is a worktree of the same repo (same
 // common dir). A project at / or the home folder covers nothing; a subfolder of a
-// project, /tmp or any other folder is covered by none.
+// project, /tmp or any other folder is covered by none. The start folder itself must
+// hold the agent's real folder and be neither / nor the home folder, whatever the probe said.
 export function covering(projects, agent, probes) {
   if (!agent) return { start: null, projects: [] };
   const start = agent.top ?? agent.real;
+  const holds = agent.real === start || agent.real.startsWith(`${start}/`);
+  if (start === "/" || start === agent.home || !holds) return { start, projects: [] };
   const out = [];
   (projects ?? []).forEach((p, i) => {
     const q = probes?.[i];
@@ -383,10 +406,11 @@ const APP_LABEL = { "claude-code": "Claude Code", claude: "Claude Code", codex: 
 export const appLabel = (app) => (typeof app === "string" && Object.hasOwn(APP_LABEL, app) ? APP_LABEL[app] : null);
 
 // A label as it may appear inside the message's quotes: control, format and bidi
-// characters dropped, `"` made `'`, trimmed, cut to LABEL_MAX code points; null when empty.
+// characters dropped, `"` and its lookalikes made `'`, trimmed, cut to LABEL_MAX code
+// points; null when empty.
 export function quoteLabel(v) {
   if (typeof v !== "string") return null;
-  const s = v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/"/g, "'").replace(/\s+/g, " ").trim();
+  const s = v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/["\u00ab\u00bb\u02ba\u02dd\u201c-\u201f\u2033\u2036\u275d\u275e\u301d-\u301f\uff02]/g, "'").replace(/\s+/g, " ").trim();
   return s ? Array.from(s).slice(0, LABEL_MAX).join("").trim() : null;
 }
 
@@ -415,9 +439,9 @@ export function planPath(text) {
   return { path: s };
 }
 
-// Whether the plan probe's printed folder is the start folder or under it.
+// Whether the plan probe's printed folder (exactly one line) is the start folder or under it.
 export function planInside(printed, start) {
-  const f = String(printed ?? "").split("\n")[0];
+  const [f] = linesOf(printed, 1) ?? [];
   if (!absolute(f) || !absolute(start)) return false;
   const d = trim(f);
   return d === start || d.startsWith(start === "/" ? "/" : `${start}/`);

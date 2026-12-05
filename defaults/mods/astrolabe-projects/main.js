@@ -510,13 +510,14 @@ export default class Projects extends View {
         .child(line(`Start ${HARNESSES[p.harness].label} in ${clip(p.name, 40)} · ${modeWords(p)}${model}`, t.foreground))
         .child(line(`in ${clip(start, 200)}`, t.dim, 11.5));
     });
+    // The message comes first, so it is always whole on screen; the project rows scroll.
     return frame(
-      v_flex().gap(2).children(rows),
+      line("The new agent is told:", t.foreground),
+      div().id("handoff-message").text_size(12).text_color(t.muted).child(message),
       line("Plan file", t.foreground),
       Input.new(this.input).h(30).text_size(12),
       line(plan.error ?? `Path inside ${clip(start, 200)}, for example docs/plans/<file>.md (optional)`, plan.error ? t.blocked : t.dim, 11.5),
-      line("The new agent is told:", t.foreground),
-      div().id("handoff-message").text_size(12).text_color(t.muted).child(message),
+      v_flex().id("handoff-rows").flex_1().min_h(0).overflow_y_scroll().gap(2).children(rows),
       line(`${who} keeps running in the same folder, so both agents can change the same files. Close ${who} once the new agent has read its task.`, t.dim, 11.5),
     );
   }

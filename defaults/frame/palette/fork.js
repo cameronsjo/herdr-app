@@ -96,11 +96,12 @@ export function projectStarts(data, layoutName) {
 export const MAX_SESSIONS = 50;
 export function agentRows(s) {
   if (s?.layoutName !== "astrolabe") return [];
-  const list = (Array.isArray(s.agents) ? s.agents : []).slice(0, MAX_SESSIONS);
+  const focusAt = s.focused?.terminal ?? null;
+  // The cap never drops the focused agent: its rows are the untyped list.
+  const list = (Array.isArray(s.agents) ? s.agents : []).filter((a, i) => i < MAX_SESSIONS || a?.address === focusAt);
   const tabs = new Map((Array.isArray(s.spaces) ? s.spaces : []).flatMap((sp) => (sp?.tabs ?? []).map((t) => [t.id, t])));
   const labels = new Map((Array.isArray(s.terminals) ? s.terminals : []).map((t) => [t?.address, t?.labels ?? {}]));
   const canHand = s.platform !== "windows" && projectStarts(s.projects, s.layoutName).length > 0;
-  const focusAt = s.focused?.terminal ?? null;
   const out = [];
   for (const a of list) {
     if (typeof a?.address !== "string" || typeof a.pane !== "string") continue;
@@ -145,7 +146,8 @@ export const byTier = (a, b) => tier(a) - tier(b);
 function liveAgentRows(typed) {
   const layoutName = shared("layout");
   if (layoutName !== "astrolabe") return [];
-  return agentRows({ layoutName, typed, agents: agents(), spaces: spaces(), terminals: terminals(), focused: focused(), projects: shared("astrolabe.projects"), platform: win()?.platform });
+  // Labels feed only the typed Sessions rows, so an untyped palette never reads (or redraws on) terminals.
+  return agentRows({ layoutName, typed, agents: agents(), spaces: spaces(), terminals: typed ? terminals() : [], focused: focused(), projects: shared("astrolabe.projects"), platform: win()?.platform });
 }
 
 // Every mod's listed commands, read on each palette open (`load`). Module state on

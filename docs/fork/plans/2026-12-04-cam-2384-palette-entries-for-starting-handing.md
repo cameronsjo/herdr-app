@@ -384,5 +384,17 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary, `vendor/ghostt
 - **Render test scope.** The render fixture refuses every `exec`, so `handoff_dialog_draws_with_no_props_and_no_match` draws the no-terminal and remote-terminal states, which refuse before any probe. The probe and no-match states are pinned in `astrolabe-projects.test.ts`.
 - **`docs/commands.md`** regenerates with `bun scripts/docs.ts generate` after `cargo build --bin herdr-app`; row 8's check is `bun scripts/docs.ts check`.
 - **`tab.arrange` with no `how`** is refused by the command table (`tab.arrange needs how`) before the plan's message; a wrong `how` gets the plan's message.
+- **Polish (2026-12-04, three fresh reviewers: correctness and docs, security on Opus, performance).** Fixed:
+  - Security I1: a real folder name holding newlines made `pwd -P` print extra lines that `probeOf` read as the git top level and common dir, so the start folder could become `/`, the home folder or any path. `FOLDER_PROBE` now refuses (exit 3) any path holding a newline and keeps a trailing one instead of stripping it; `probeOf` takes exactly two or four lines; `covering` refuses a start folder of `/` or home, or one that does not hold the agent's real folder. Two tests, red with the old parsing restored.
+  - Security I2: the first message could fall below the 480 px dialog's edge behind several project rows. The message now comes first and the rows scroll. Checked by code order, not by a pixel render (the render fixture refuses the probe).
+  - Security N1: `planInside` takes exactly one line. N2: quote lookalikes in a label become `'` (tested; no staged break).
+  - Review nits: the 50-agent cap never drops the focused agent (tested, red with a plain `slice`); a dead test helper and a no-op test step removed.
+  - Performance nit 1: an untyped palette no longer reads `terminals()`, so it does not redraw on label changes.
+- **Polish, declined:**
+  - Security, same class as I1: a `.git` file whose `gitdir:` names the project's git dir makes any folder count as another checkout of the repo. Planting it needs write access to that folder; the dialog shows the start folder, and the check binds it. Checking `git worktree list` would add a probe per project; left for a later pass if the threat model widens.
+  - Security N3: the folder can change between the probe and `tab.new`; only a process that could already act as the person gains it.
+  - Performance nit 2: probing the agent's folder before the projects saves work only when that probe fails.
+  - Review nits: the Arrange row shows on a tab `tab.arrange` refuses (stacked group), where the refusal says why; every agent's Hand and Move rows show while typing, as planned; `fork_arrange`'s unused `_cx` keeps the sibling commands' signature.
+- **The polish package** was built in `.cos-notes/polish/` with plain `git diff`, not the skill's script, which writes under `/tmp` with a heredoc that this brief forbids.
 
 ## Learnings

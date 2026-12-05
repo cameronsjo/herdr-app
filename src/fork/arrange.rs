@@ -56,11 +56,6 @@ mod tests {
     use super::*;
     use crate::model::pane;
 
-    fn weighted(mut n: Node, w: f32) -> Node {
-        n.size = Some(Size::Weight { weight: w });
-        n
-    }
-
     /// Row(a, Column(b, Row(c, d))) with ids r, k, m on the containers.
     fn nested() -> Node {
         let inner = Node::container("m", Axis::Row, vec![pane("c", "tc"), pane("d", "td")]);
@@ -130,7 +125,6 @@ mod tests {
         let mut px = two(None, None);
         px.find_mut("a").unwrap().size = Some(Size::Px { px: 100.0 });
         assert!(side_by_side(&px).unwrap().is_some());
-        let _ = weighted(pane("x", "tx"), 1.0);
     }
 
     #[test]

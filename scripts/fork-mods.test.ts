@@ -1113,6 +1113,10 @@ test("palette: Sessions rows only while typing, one per agent, capped, with task
   expect(typed[0].words).toContain("please look at the sync");
   const many = Array.from({ length: MAX_SESSIONS + 5 }, (_, i) => ({ address: `t${i}`, pane: `p${i}`, tab: "b", tab_name: "", title: `agent ${i}`, pane_name: null, status: "idle" }));
   expect(agentRows({ ...base, typed: true, agents: many }).filter((r: any) => r.group === "Sessions")).toHaveLength(MAX_SESSIONS);
+  // The cap never drops the focused agent: past it, its rows still show.
+  const last = `t${MAX_SESSIONS + 4}`;
+  const tail = agentRows({ ...base, agents: many, focused: { terminal: last, tab: "b" }, spaces: [{ tabs: [{ id: "b", panes: 2 }] }] });
+  expect(tail.some((r: any) => r.terminal === last && r.group === "This agent")).toBe(true);
   // A label's control and bidi characters never reach the row.
   const odd = agentRows({ ...base, typed: true, terminals: [{ address: "t1", labels: { task: "a‮b\nc" } }] })[0];
   expect(odd.words).not.toMatch(/[‮\n]/);
