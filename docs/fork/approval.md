@@ -25,7 +25,8 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   six lines under them. A line indented deeper than the options (a wrapped
   label, a description) joins the option above it. Boxes and selection
   markers (`❯`, `›`) are ignored, and control, bidi and zero-width
-  characters are dropped. The line above the options is the question. All
+  characters are dropped, as are variation selectors (U+FE00 to U+FE0F),
+  so an emoji in `show`'s output may come back in its text form. The line above the options is the question. All
   the lines above that, up to the panel's top edge, are its context: for
   Claude Code's Bash prompt, the whole command. A top edge is a box's top
   (`╭───╮`, `┌───┐`) or a `───` rule that starts in column 0 and spans the
@@ -47,7 +48,9 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   `approve` is the one option whose whole label is a one-time yes: `Yes`,
   `Allow`, `Approve`, `Proceed`, `Allow once`, `Yes, proceed`, `Yes, just
   this once` and a few more (`ONCE` in the code), ignoring case, a trailing
-  key hint such as `(y)` and a full stop. Any other label, a grant this list
+  key hint such as `(y)` and a full stop. Any one character in parentheses
+  counts as a key hint, so a label `Yes (a)` that meant "always" would read
+  as `Yes`. Any other label, a grant this list
   doesn't know or one cut short, needs its number, so `approve` fails
   closed. When several match, only a bare `Yes`, `Allow` or `Approve`
   counts; otherwise give the number. `deny` is the one that starts with no,
@@ -77,6 +80,11 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   command and the options with no rule or box), so its prompts are never
   `complete`: `approve` and `deny` refuse, and a number works. Codex wasn't
   captured live.
+- A box's side comes off a line only when the line has one at each end,
+  drawn with `│`, `┃` or `║`. A menu framed in ASCII `|`, or a box clipped
+  on its right side (a pane narrower than the panel), has no option lines
+  that parse, so `show` finds nothing to answer (exit 3) and the prompt is
+  answered in its pane.
 - Key delivery goes through the core's quiet gate: if a person typed into
   that terminal in the last ~3 s, the key waits until they stop, however
   long they keep typing. `answer` waits with it so it can check the result.
