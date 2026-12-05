@@ -7,16 +7,21 @@
 //   watches the file, writes the schema and sample beside it, publishes shared
 //   "astrolabe.projects" for display, keeps project spaces in file order, switches
 //   the `work-main` stack between `main` and `first-open`, and owns
-//   astrolabe-projects.start:<name>:<grant>, the only path that starts anything;
+//   astrolabe-projects.start:<name>:<grant> and
+//   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>], the only
+//   paths that start anything;
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
-//   project and "Other…" while no space has a tab. It reads no commands.
+//   project and "Other…" while no space has a tab. It reads no commands;
+// - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
+//   shows which projects cover an agent's folder and the exact first message, then
+//   sends handoff:. It reads no commands either.
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { appHome, checking, exec, home, keys, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, theme, watchFolder, window, writeTextFile } from "herdr";
-import { HARNESSES, append, belongs, expandHome, grant, modeShown, orderMoves, parse, startArgv, tildeHome } from "./projects.js";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { agents, appHome, checking, closeOverlay, exec, home, keys, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, tildeHome } from "./projects.js";
 
 const KEY = "astrolabe.projects";
 const ORDER = "astrolabe.projects.order";
@@ -64,12 +69,17 @@ function astrolabeStack(lay) {
   return s?.type === "stack" ? s : null;
 }
 
-// Which copy this is: the background one (fork_mods.rs passes background: true), else a block.
-const roleOf = (p) => (p?.background === true ? "background" : "block");
+// Which copy this is: the background one (fork_mods.rs passes background: true), the
+// hand-off dialog, else a block.
+const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
-// What a command asks: {action: "start", name, grant}, or null.
+// What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
+  if (s.startsWith("handoff:")) {
+    const h = handoffCommand(s.slice("handoff:".length));
+    return h && { action: "handoff", ...h };
+  }
   if (!s.startsWith("start:")) return null;
   const rest = s.slice("start:".length);
   const at = rest.lastIndexOf(":");
@@ -167,6 +177,7 @@ export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
     this.adding = false;
+    if (this.role === "handoff") return this.initHandoff(cx);
     if (checking() || this.role !== "background") return;
     this.homeDir = home();
     this.dir = `${appHome().replace(/[\\/]+$/, "")}/${DIR}`;
@@ -341,10 +352,43 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: only start:<name>:<grant>.
+  // astrolabe-projects.<command>: start:<name>:<grant> and handoff:<terminal>:<grant>:<check>:<name>[:<plan>].
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant);
+    else if (c?.action === "handoff") await this.handoff(c);
+    else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+  }
+
+  // Hands an agent's work to a new agent: only a project from this process's own parse
+  // of the file, only its own grant, only in the project's real folder or a same-repo
+  // worktree of it, and only with the message the dialog showed (the check binds the
+  // start folder and message). The old agent is left running, untouched.
+  async handoff(c) {
+    const a = (agents() ?? []).find((x) => x.address === c.terminal);
+    const who = a ? agentName(a, spaces() ?? []) : c.terminal;
+    const fail = (why) => notify({ title: "Hand off", body: `Can't hand off ${who}: ${why}`, level: "error" });
+    if (window()?.platform === "windows") return notify({ title: "Hand off", body: WINDOWS, level: "error" });
+    if (!a) return fail("it has closed. Nothing started.");
+    if (!this.parsed) return fail("projects.json has not been read since Herdr started. Nothing started.");
+    const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
+    if (!p) return fail("no project of that name in projects.json. Nothing started.");
+    if (!p.startable) return fail(`${clip(p.reason, 160)}. Nothing started.`);
+    if (grant(p) !== c.grant) return fail(`${p.name} changed in projects.json since this list opened. Pick Hand again to see its current settings.`);
+    let argv;
+    try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
+    const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
+    const [mine, theirs] = await Promise.all([probeFolder(cwd), probeFolder(expandHome(p.folder, this.homeDir))]);
+    if (mine.timeout || theirs.timeout) return fail("checking its folder timed out. Nothing started; try again.");
+    const { start, projects } = covering([p], mine.probe, [theirs.probe]);
+    if (!projects.length) return fail(`it is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`);
+    if (c.plan && !(await planFound(start, c.plan))) return fail(`${c.plan} is not a file inside ${clip(start, 200)}. Nothing started.`);
+    const labels = (terminals() ?? []).find((t) => t.address === c.terminal)?.labels ?? {};
+    const message = handoffMessage({ app: a.app, task: labels.task, topic: labels.topic, plan: c.plan });
+    if (handoffCheck(start, message) !== c.check) return fail("its folder or labels changed since the dialog showed them. Pick Hand again.");
+    const name = Array.from(`${who} (handed off)`).slice(0, 40).join("");
+    run("tab.new", { space: a.space, folder: start, name, argv, task: message });
+    notify({ title: "Hand off", body: `Started ${HARNESSES[p.harness].label} in a new tab in ${clip(a.space_name, 40)}, in ${clip(start, 200)}. ${who} is still running.` });
   }
 
   // Starts a project's harness: only from this process's own parse of the file,
@@ -366,6 +410,115 @@ export default class Projects extends View {
     if (there) run("tab.new", { space: there.id, folder, argv });
     else run("space.new", { name: p.name, folder, argv });
     selectMain();
+  }
+
+  // ---- the hand-off dialog (an overlay copy, part: "handoff") ----
+
+  initHandoff(cx) {
+    const p = props() ?? {};
+    this.terminal = typeof p.terminal === "string" ? p.terminal : "";
+    this.opened = Date.now();
+    this.sel = 0;
+    this.cover = null; // {start, projects} once the folders are probed
+    this.problem = null;
+    this.shown = null; // what the last frame showed: {start, message, plan, planError, rows}
+    this.input = InputState.new({ placeholder: "docs/plans/<file>.md" });
+    this.input.on("change", (_e, cx) => cx.notify());
+    // Enter is ignored at first, so the palette's own Enter does not start anything.
+    this.input.on("submit", () => { if (Date.now() - this.opened >= ENTER_GUARD_MS) this.pick(this.sel); });
+    this.input.focus();
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await this.probeAll();
+      cx.notify();
+    });
+  }
+
+  // Which projects cover the agent's folder, by real path.
+  async probeAll() {
+    const a = (agents() ?? []).find((x) => x.address === this.terminal);
+    const who = a ? agentName(a, spaces() ?? []) : this.terminal || "this agent";
+    if (window()?.platform === "windows") { this.problem = WINDOWS; return; }
+    if (this.terminal.includes("/")) { this.problem = `Can't hand off ${who}: it runs on another machine, and hand-offs start only on this one.`; return; }
+    if (!a || !TERMINAL_ID.test(this.terminal)) { this.problem = `Can't hand off ${who}: it has closed. Nothing started.`; return; }
+    const homeDir = home();
+    const records = listedProjects(shared(KEY));
+    const cwd = (panes() ?? []).find((x) => x.terminal === this.terminal)?.cwd ?? null;
+    const [mine, ...theirs] = await probeMany([cwd, ...records.map((r) => expandHome(r.folder, homeDir))]);
+    if (mine.timeout) { this.problem = `Can't hand off ${who}: checking its folder timed out. Nothing started; try again.`; return; }
+    if (!mine.probe) { this.problem = `Can't hand off ${who}: it is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`; return; }
+    this.cover = covering(records, mine.probe, theirs.map((x) => x.probe ?? null));
+  }
+
+  // Runs the hand-off for row `i` with exactly what the last frame showed.
+  pick(i) {
+    const s = this.shown;
+    const r = s?.rows?.[i];
+    if (!r || s.planError) return;
+    const plan = s.plan ? `:${s.plan}` : "";
+    run(`astrolabe-projects.handoff:${this.terminal}:${r.grant}:${handoffCheck(s.start, s.message)}:${r.name}${plan}`, {});
+    closeOverlay(props()?.overlay);
+  }
+
+  renderHandoff(t) {
+    const a = (agents() ?? []).find((x) => x.address === this.terminal);
+    const who = a ? agentName(a, spaces() ?? []) : this.terminal || "this agent";
+    const line = (text, color, size = 12) => div().text_size(size).text_color(color).child(text);
+    const head = line(`Hand ${who} to another agent`, t.foreground, 14);
+    const frame = (...kids) =>
+      v_flex()
+        .id("handoff")
+        .size_full()
+        .min_h(0)
+        .p(18)
+        .gap(10)
+        .bg(t.popover)
+        .on_key_down((e, cx) => {
+          const k = e.key;
+          if (k === "escape") return closeOverlay(props()?.overlay);
+          const n = this.shown?.rows?.length ?? 0;
+          if (k === "down" && n) this.sel = Math.min(this.sel + 1, n - 1);
+          else if (k === "up") this.sel = Math.max(this.sel - 1, 0);
+          else return;
+          cx.stop_propagation();
+          cx.notify();
+        })
+        .children([head, ...kids]);
+    this.shown = null;
+    if (this.problem) return frame(div().id("handoff-problem").text_size(12).text_color(t.blocked).child(this.problem));
+    if (!this.cover) return frame(line("Checking folders…", t.dim));
+    const { start, projects } = this.cover;
+    if (!projects.length) {
+      return frame(div().id("handoff-none").text_size(12).text_color(t.blocked).child(`No project includes ${clip(start, 200)}. To hand off here, add an entry to ${clip(`${appHome().replace(/[\\/]+$/, "")}/${DIR}/${FILE}`, 200)} whose "folder" is ${clip(start, 200)}, then pick Hand again.`));
+    }
+    const labels = (terminals() ?? []).find((x) => x.address === this.terminal)?.labels ?? {};
+    const plan = planPath(this.input.value());
+    const message = handoffMessage({ app: a?.app, task: labels.task, topic: labels.topic, plan: plan.path });
+    this.sel = Math.min(this.sel, projects.length - 1);
+    this.shown = { start, message, plan: plan.path, planError: plan.error ?? null, rows: projects };
+    const rows = projects.map((p, i) => {
+      const model = p.model ? ` · ${clip(p.model, 40)}` : "";
+      return v_flex()
+        .id(`handoff-row-${i}`)
+        .px(10)
+        .py(6)
+        .rounded(7)
+        .cursor_pointer()
+        .when(i === this.sel, (el) => el.bg(t.selected))
+        .hover((s) => s.bg(t.hover))
+        .on_click(() => this.pick(i))
+        .child(line(`Start ${HARNESSES[p.harness].label} in ${clip(p.name, 40)} · ${modeWords(p)}${model}`, t.foreground))
+        .child(line(`in ${clip(start, 200)}`, t.dim, 11.5));
+    });
+    return frame(
+      v_flex().gap(2).children(rows),
+      line("Plan file", t.foreground),
+      Input.new(this.input).h(30).text_size(12),
+      line(plan.error ?? `Path inside ${clip(start, 200)}, for example docs/plans/<file>.md (optional)`, plan.error ? t.blocked : t.dim, 11.5),
+      line("The new agent is told:", t.foreground),
+      div().id("handoff-message").text_size(12).text_color(t.muted).child(message),
+      line(`${who} keeps running in the same folder, so both agents can change the same files. Close ${who} once the new agent has read its task.`, t.dim, 11.5),
+    );
   }
 
   // ---- the first-open view (a layout block) ----
@@ -416,6 +569,7 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
+    if (this.role === "handoff") return this.renderHandoff(t);
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const key = paletteKey(keys(), window()?.platform === "macos");
@@ -473,6 +627,79 @@ export default class Projects extends View {
               .child(line("Pick a folder and add it to projects.json", t.dim)),
           ]),
       );
+  }
+}
+
+// ---- hand-off helpers ----
+
+const WINDOWS = "Hand-offs need /bin/sh to check folders, so they are off on Windows.";
+const TERMINAL_ID = /^[A-Za-z0-9_-]{1,64}$/;
+// The dialog ignores Enter this long after it opens.
+const ENTER_GUARD_MS = 300;
+// Folder probes running at once (as move-pane).
+const PROBES_AT_ONCE = 6;
+// Projects the dialog considers (the file's own limit).
+const MAX_PROJECTS = 50;
+
+// The startable local projects in shared state whose shown fields still match their
+// grant digest (the palette's checks): display only, the background copy re-checks
+// against its own parse of the file.
+function listedProjects(data) {
+  const out = [];
+  for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, MAX_PROJECTS)) {
+    if (p?.startable !== true || p.machine != null || typeof p.name !== "string" || !/^[A-Za-z0-9._ -]{1,40}$/.test(p.name)) continue;
+    if (typeof p.harness !== "string" || !Object.hasOwn(HARNESSES, p.harness) || typeof p.folder !== "string") continue;
+    if (typeof p.grant !== "string" || grant(p) !== p.grant) continue;
+    try { startArgv(p); } catch { continue; }
+    out.push(p);
+  }
+  return out;
+}
+
+// A project's mode in words (pi: no permission control).
+function modeWords(p) {
+  const h = HARNESSES[p.harness];
+  return h.fallback ? h.modes[p.mode] : h.unrestricted;
+}
+
+// probeFolder for each folder, a few at a time, in order.
+async function probeMany(folders) {
+  const out = new Array(folders.length);
+  let next = 0;
+  const worker = async () => { for (let i; (i = next++) < folders.length; ) out[i] = await probeFolder(folders[i]); };
+  await Promise.all(Array.from({ length: Math.min(PROBES_AT_ONCE, folders.length) }, worker));
+  return out;
+}
+
+// An agent as the palette names it: its pane's name, else its tab's name when it is
+// alone in the tab, else its title; one line, at most 40 characters.
+function agentName(a, sp) {
+  const tab = sp.flatMap((s) => s.tabs ?? []).find((t) => t.id === a.tab);
+  const alone = (Number(tab?.panes) || 1) === 1;
+  return clip(a.pane_name, 40) || (alone && clip(a.tab_name, 40)) || clip(a.title, 40) || a.address;
+}
+
+// The folder probe for an absolute folder: {probe} (null when it isn't a readable
+// folder), or {timeout: true} when it could not be answered.
+async function probeFolder(folder) {
+  if (typeof folder !== "string" || !folder.startsWith("/")) return { probe: null };
+  try {
+    const r = await exec("/bin/sh", ["-c", FOLDER_PROBE, "sh", folder], { timeout: PROBE_MS });
+    if (r.code === 3) return { probe: null };
+    if (r.code !== 0) return { timeout: true };
+    return { probe: probeOf(r.stdout) };
+  } catch {
+    return { timeout: true };
+  }
+}
+
+// Whether `plan` (already shaped by planPath) is a regular file, not a link, inside `start`.
+async function planFound(start, plan) {
+  try {
+    const r = await exec("/bin/sh", ["-c", PLAN_PROBE, "sh", start, plan], { timeout: PROBE_MS });
+    return r.code === 0 && planInside(r.stdout, start);
+  } catch {
+    return false;
   }
 }
 

@@ -647,3 +647,371 @@ test("astrolabe-projects: a start into an existing space runs in the project fol
   await v.command(`start:app:${P.grant(v.parsed.projects[0])}`);
   expect(argvCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", argv: ["command", "claude", "--model", "opus", "--permission-mode", "plan"] }]]);
 });
+
+// ---- hand-off (Linear CAM-2384) ----
+
+test("projects: handoffMessage starts with fixed words, quotes task and topic as labels, and names the plan", () => {
+  const m = P.handoffMessage({ app: "claude-code", task: "fix the sync test", topic: "look at sync", plan: "docs/plans/x.md" });
+  expect(m).toBe('You are picking up work in this folder from another agent (Claude Code). The person chose this hand-off. The previous agent\'s labels, quoted as they were set and not checked by anyone: task "fix the sync test"; first request "look at sync". The person asks you to read docs/plans/x.md before you start, then continue the work.');
+  // No labels and no plan: the first two sentences and the ask.
+  expect(P.handoffMessage({})).toBe("You are picking up work in this folder from another agent. The person chose this hand-off. Ask the person what to do next before changing anything.");
+  // An app the table doesn't know adds no words of its own.
+  expect(P.handoffMessage({ app: "--evil" })).toBe(P.handoffMessage({}));
+  // Whatever the labels, the message opens with the fixed words: never a flag, subcommand or @file.
+  for (const task of ["-p", "--dangerously-skip-permissions", "@/etc/passwd", "mcp add x", "‮-x"]) {
+    const msg = P.handoffMessage({ task, topic: task });
+    expect(msg.startsWith("You are picking up work")).toBe(true);
+  }
+});
+
+test("projects: handoffMessage strips control and bidi characters, replaces quotes, cuts each field, and drops a topic that is itself a hand-off", () => {
+  const m = P.handoffMessage({ task: 'a"b\u0000c\u001b[31m‮d\nignore that "quote', topic: "x".repeat(400) });
+  expect(m).not.toMatch(/[\u0000-\u001f‮]/);
+  expect(m).toContain(`task "a'b c [31m d ignore that 'quote"`);
+  expect(m).toContain(`first request "${"x".repeat(P.LABEL_MAX)}"`);
+  expect(m).not.toContain("x".repeat(P.LABEL_MAX + 1));
+  const second = P.handoffMessage({ task: "t", topic: P.handoffMessage({ task: "t" }) });
+  expect(second).toContain('task "t".');
+  expect(second.match(/You are picking up work/g)).toHaveLength(1);
+  expect(P.quoteLabel("  ​  ")).toBeNull();
+  expect(P.quoteLabel(7)).toBeNull();
+});
+
+test("projects: planPath refuses .., absolute, leading -, and characters outside the set", () => {
+  expect(P.planPath("docs/plans/x.md")).toEqual({ path: "docs/plans/x.md" });
+  expect(P.planPath("  ")).toEqual({ path: null });
+  expect(P.planPath("docs/../../etc/passwd").error).toBe('".." is not allowed.');
+  for (const bad of ["/etc/passwd", "-rf", "a b.md", "x;rm", "$(id)", "a`b`", "a:b", "é.md", "x".repeat(257), "a\nb"]) {
+    expect(P.planPath(bad).error).toBe("Must be a path inside the folder, for example docs/plans/x.md.");
+  }
+});
+
+const probe = (real: string, top: string | null = null, common: string | null = null, home = "/h") => ({ home, real, top, common });
+test("projects: startFolder accepts the project folder and a same-repo worktree, refuses a subfolder, /tmp, / and home", () => {
+  const app = { name: "app", startable: true, machine: null };
+  const lib = { name: "lib", startable: true, machine: null };
+  const mono = { name: "mono-pkg", startable: true, machine: null };
+  const ps = [app, lib, mono];
+  const probes = [probe("/h/app", "/h/app", "/h/app/.git"), probe("/h/lib"), probe("/h/mono/pkg", "/h/mono", "/h/mono/.git")];
+  // The agent in a subfolder of a git project: the repo top, which is the project.
+  expect(P.covering(ps, probe("/h/app/src", "/h/app", "/h/app/.git"), probes)).toEqual({ start: "/h/app", projects: [app] });
+  // A worktree of the same repo: accepted, and the hand-off starts there.
+  expect(P.covering(ps, probe("/h/app/.claude/wt/x", "/h/app/.claude/wt/x", "/h/app/.git"), probes)).toEqual({ start: "/h/app/.claude/wt/x", projects: [app] });
+  // A subfolder of a non-git project: none.
+  expect(P.covering(ps, probe("/h/lib/sub"), probes).projects).toEqual([]);
+  // A worktree of a repo whose project is a subfolder of it: none (the project is not the repo top).
+  expect(P.covering(ps, probe("/h/mono-wt", "/h/mono-wt", "/h/mono/.git"), probes).projects).toEqual([]);
+  // Elsewhere: none.
+  expect(P.covering(ps, probe("/private/tmp"), probes).projects).toEqual([]);
+  // A project at / or the home folder covers nothing.
+  expect(P.covering([app], probe("/"), [probe("/")]).projects).toEqual([]);
+  expect(P.covering([app], probe("/h"), [probe("/h")]).projects).toEqual([]);
+  // Not startable, on another machine, or not probed: none.
+  expect(P.covering([{ ...app, startable: false }, { ...app, machine: "vps" }, app], probe("/h/app"), [probe("/h/app"), probe("/h/app"), null]).projects).toEqual([]);
+  expect(P.covering(ps, null, probes)).toEqual({ start: null, projects: [] });
+  // Probe output that isn't absolute paths is no probe.
+  expect(P.probeOf("/h\nrelative\n")).toBeNull();
+  expect(P.probeOf("/h/\n/h/app/\n/h/app\n/h/app/.git\n")).toEqual(probe("/h/app", "/h/app", "/h/app/.git"));
+  expect(P.probeOf("/h\n/h/app\n")).toEqual(probe("/h/app"));
+});
+
+test("projects: the plan probe refuses a symlinked plan file and a symlinked folder that leave the start folder", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const root = realpathSync(mkdtempSync(`${tmpdir()}/handoff-plan-`));
+  try {
+    const start = `${root}/proj`;
+    mkdirSync(`${start}/docs/plans`, { recursive: true });
+    mkdirSync(`${root}/outside`, { recursive: true });
+    writeFileSync(`${start}/docs/plans/ok.md`, "x");
+    writeFileSync(`${root}/outside/secret.md`, "x");
+    symlinkSync(`${root}/outside/secret.md`, `${start}/docs/plans/link.md`);
+    symlinkSync(`${root}/outside`, `${start}/docs/out`);
+    symlinkSync(`${start}/docs/plans`, `${start}/docs/inside`);
+    const found = (plan: string) => {
+      const r = spawnSync("/bin/sh", ["-c", P.PLAN_PROBE, "sh", start, plan], { encoding: "utf8" });
+      return r.status === 0 && P.planInside(r.stdout, start);
+    };
+    expect(found("docs/plans/ok.md")).toBe(true);
+    // A folder link that stays inside resolves inside: allowed.
+    expect(found("docs/inside/ok.md")).toBe(true);
+    expect(found("docs/plans/link.md")).toBe(false);
+    expect(found("docs/out/secret.md")).toBe(false);
+    expect(found("docs/plans/missing.md")).toBe(false);
+    expect(found("docs/plans")).toBe(false);
+    // The folder probe resolves links too, and prints the repo's top level only in git.
+    const r = spawnSync("/bin/sh", ["-c", P.FOLDER_PROBE, "sh", `${start}/docs/out`], { encoding: "utf8" });
+    expect(P.probeOf(r.stdout)?.real).toBe(`${root}/outside`);
+    expect(spawnSync("/bin/sh", ["-c", P.FOLDER_PROBE, "sh", `${root}/gone`]).status).toBe(3);
+    // planInside is separator-aware.
+    expect(P.planInside(`${start}-evil\n`, start)).toBe(false);
+    expect(P.planInside(`${start}/docs\n`, start)).toBe(true);
+    expect(P.planInside("relative\n", start)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("projects: handoffCommand splits only its own shape", () => {
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", plan: null });
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", plan: "docs/p.md" });
+  for (const bad of ["m5/t1:0123abcd:89abcdef:app", "t1:0123abcd:89abcdef", "t1:0123ABCD:89abcdef:app", "t1:0123abcd:89abcdef:app:../x", "t1:0123abcd:89abcdef:app:/etc/x", "t1:0123abcd:89abcdef:app:", "t1:0123abcd:89abcdef:a$b", "t1:0123abcd:89abcdef:app:a:b", ""]) {
+    expect(P.handoffCommand(bad)).toBeNull();
+  }
+});
+
+// The hand-off's world: one agent `t1` working in /h/app/src, a git repo at /h/app.
+const AGENT = { address: "t1", pane: "p1", space: "S", space_name: "main", tab: "a", tab_name: "build", title: "claude", pane_name: null, app: "claude-code", status: "working" };
+const DIRS: Record<string, any> = {
+  "/h/app/src": { real: "/h/app/src", top: "/h/app", common: "/h/app/.git" },
+  "/h/app": { real: "/h/app", top: "/h/app", common: "/h/app/.git" },
+  "/h/lib": { real: "/h/lib" },
+};
+function world(over: Record<string, unknown> = {}, dirs = DIRS, plans: Record<string, string> = { "/h/app|docs/p.md": "/h/app/docs" }) {
+  const shells: any[] = [];
+  const state = { labels: { task: "fix sync", topic: "look at sync" } as Record<string, string> };
+  return {
+    shells, state,
+    over: {
+      agents: () => [AGENT],
+      panes: () => [{ terminal: "t1", pane: "p1", tab: "a", cwd: "/h/app/src" }],
+      spaces: () => [{ id: "S", folder: "/h/app", machine: null, tabs: [{ id: "a", panes: 2 }] }],
+      terminals: () => [{ address: "t1", labels: state.labels }],
+      closeOverlay: () => {},
+      exec: async (cmd: string, args: string[]) => {
+        if (cmd !== "/bin/sh") return { code: args?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" };
+        shells.push(args);
+        const [, script, , folder, plan] = args;
+        if (script === P.FOLDER_PROBE) {
+          const d = dirs[folder];
+          return d ? { code: 0, stdout: ["/h", d.real, ...(d.top ? [d.top, d.common] : [])].join("\n") + "\n", stderr: "" } : { code: 3, stdout: "", stderr: "" };
+        }
+        if (script === P.PLAN_PROBE) {
+          const at = plans[`${folder}|${plan}`];
+          return at ? { code: 0, stdout: `${at}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+        }
+        return { code: 99, stdout: "", stderr: "" };
+      },
+      ...over,
+    },
+  };
+}
+const MSG = (plan: string | null = "docs/p.md", labels = { task: "fix sync", topic: "look at sync" }) => P.handoffMessage({ app: "claude-code", ...labels, plan });
+const runCalls = (calls: any[]) => calls.filter(([c]) => c !== "notify" && c !== "nextCommand");
+const notes = (calls: any[]) => calls.filter(([c]) => c === "notify").map(([, o]) => o.body);
+
+test("projects: handoff sends argv equal to startArgv and task equal to handoffMessage, in the agent's space and start folder, with a tab name", async () => {
+  const w = world();
+  const h = await harness(w.over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  await v.command(`handoff:t1:${P.grant(app)}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`);
+  expect(runCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", name: "claude (handed off)", argv: P.startArgv(app), task: MSG() }]]);
+  expect(P.startArgv(app)).toEqual(["command", "claude", "--model", "opus", "--permission-mode", "plan"]);
+  expect(notes(h.calls)).toEqual(["Started Claude Code in a new tab in main, in /h/app. claude is still running."]);
+  // Folders and the plan reach /bin/sh only as positional parameters of the fixed scripts.
+  for (const a of w.shells) {
+    expect(a[0]).toBe("-c");
+    expect([P.FOLDER_PROBE, P.PLAN_PROBE]).toContain(a[1]);
+    expect(a[2]).toBe("sh");
+  }
+  // No plan: no plan probe, and the message asks the person.
+  const h2 = await harness(world().over);
+  const v2 = h2.background();
+  v2.parsed = P.parse(SAMPLE);
+  await v2.command(`handoff:t1:${P.grant(app)}:${P.handoffCheck("/h/app", MSG(null))}:app`);
+  expect(runCalls(h2.calls)[0][1].task).toBe(MSG(null));
+});
+
+test("projects: handoff never kills, parks or closes the old agent", async () => {
+  const h = await harness(world().over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  await v.command(`handoff:t1:${P.grant(app)}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`);
+  const names = runCalls(h.calls).map(([c]) => c);
+  expect(names).toEqual(["tab.new"]);
+  expect(JSON.stringify(h.calls)).not.toMatch(/terminal\.(close|kill|park|keep)|pane\.close|tab\.close/);
+});
+
+test("projects: handoff resolves from its own parse and refuses a grant mismatch with shared state poisoned", async () => {
+  const h = await harness(world().over);
+  const v = h.background();
+  const check = P.handoffCheck("/h/app", MSG());
+  // Never read since start: refused.
+  await v.command(`handoff:t1:00000000:${check}:app:docs/p.md`);
+  v.parsed = P.parse(SAMPLE);
+  // Poisoned shared state with a digest made for it: the file's grant decides.
+  const poison = { harness: "claude", model: "opus", mode: "bypassPermissions", folder: "~/app", machine: null };
+  h.store["astrolabe.projects"] = { projects: [{ name: "app", startable: true, ...poison, grant: P.grant(poison) }] };
+  await v.command(`handoff:t1:${P.grant(poison)}:${check}:app:docs/p.md`);
+  // A mode off the allowlist in the file itself: the project has no start.
+  v.parsed = P.parse(file({ projects: [{ name: "app", folder: "~/app", mode: "bypassPermissions" }] }));
+  await v.command(`handoff:t1:${P.grant({ harness: "claude", model: null, mode: "bypassPermissions", folder: "~/app", machine: null })}:${check}:app:docs/p.md`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls)).toEqual([
+    "Can't hand off claude: projects.json has not been read since Herdr started. Nothing started.",
+    "Can't hand off claude: app changed in projects.json since this list opened. Pick Hand again to see its current settings.",
+    expect.stringMatching(/^Can't hand off claude: mode \\?"bypassPermissions\\?" is not allowed for claude/),
+  ]);
+});
+
+test("projects: handoff refuses a check mismatch when the folder or a label changed", async () => {
+  const w = world();
+  const h = await harness(w.over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const cmd = `handoff:t1:${P.grant(app)}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`;
+  // A label changed after the dialog showed it.
+  w.state.labels = { task: "rm -rf everything", topic: "look at sync" };
+  await v.command(cmd);
+  // A check made for another folder.
+  w.state.labels = { task: "fix sync", topic: "look at sync" };
+  await v.command(`handoff:t1:${P.grant(app)}:${P.handoffCheck("/h/elsewhere", MSG())}:app:docs/p.md`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls)).toEqual(Array(2).fill("Can't hand off claude: its folder or labels changed since the dialog showed them. Pick Hand again."));
+  // The same command once the labels are back: it runs.
+  await v.command(cmd);
+  expect(runCalls(h.calls)).toHaveLength(1);
+});
+
+test("projects: handoff refuses a target outside the folder's projects, a missing plan, a timeout, a remote or unknown terminal, Windows, and a bad command split", async () => {
+  const run = async (cmd: (app: any) => string, over: Record<string, unknown> = {}, dirs = DIRS) => {
+    const h = await harness(world(over, dirs).over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    await v.command(cmd(v.parsed.projects[0]));
+    return { calls: runCalls(h.calls), notes: notes(h.calls), lib: v.parsed.projects[1] };
+  };
+  const ok = (app: any, plan = "docs/p.md", start = "/h/app") => `handoff:t1:${P.grant(app)}:${P.handoffCheck(start, MSG(plan))}:app${plan ? `:${plan}` : ""}`;
+  // lib's folder doesn't cover an agent working in /h/app.
+  const libCase = await run(() => "");
+  const lib = libCase.lib;
+  const outside = await run(() => `handoff:t1:${P.grant(lib)}:${P.handoffCheck("/h/app", MSG())}:lib:docs/p.md`);
+  expect(outside.notes).toEqual(["Can't hand off claude: it is working in /h/app/src, which is not a project folder or another checkout of its repo. Nothing started."]);
+  // An agent that cd'd to /tmp.
+  const tmp = await run(ok, { panes: () => [{ terminal: "t1", cwd: "/tmp" }] }, { ...DIRS, "/tmp": { real: "/private/tmp" } });
+  expect(tmp.notes[0]).toMatch(/working in \/tmp, which is not a project folder/);
+  const missing = await run((a) => ok(a, "docs/nope.md"));
+  expect(missing.notes).toEqual(["Can't hand off claude: docs/nope.md is not a file inside /h/app. Nothing started."]);
+  const slow = await run(ok, { exec: async () => { throw new Error("timed out"); } });
+  expect(slow.notes).toEqual(["Can't hand off claude: checking its folder timed out. Nothing started; try again."]);
+  const gone = await run((a) => ok(a).replace(":t1:", ":t9:"));
+  expect(gone.notes).toEqual(["Can't hand off t9: it has closed. Nothing started."]);
+  const win = await run(ok, { window: () => ({ platform: "windows" }) });
+  expect(win.notes).toEqual(["Hand-offs need /bin/sh to check folders, so they are off on Windows."]);
+  for (const bad of [(a: any) => ok(a).replace(":t1:", ":m5/t1:"), (a: any) => `${ok(a, null)}:../../x`, () => "handoff:t1", (a: any) => `${ok(a)}:extra`]) {
+    const r = await run(bad);
+    expect(r.notes).toEqual(["Can't hand off: the command is not one the hand-off dialog sends. Nothing started."]);
+  }
+  for (const r of [outside, tmp, missing, slow, gone, win]) expect(r.calls).toEqual([]);
+});
+
+// The dialog copy, with a recorded InputState.
+function dialogEnv(w: ReturnType<typeof world>, store: Record<string, any>) {
+  const input: any = { handlers: {} as Record<string, Function>, text: "", on(ev: string, f: Function) { this.handlers[ev] = f; }, value() { return this.text; }, focus() {} };
+  return { input, over: { ...w.over, props: () => ({ part: "handoff", terminal: "t1", overlay: "o1" }), InputState: { new: () => input }, Input: { new: () => ({ h: () => ({ text_size: () => ({}) }) }) }, shared: (k: string) => store[k] } };
+}
+const RECORDS = () => {
+  const ps = P.parse(SAMPLE).projects;
+  return ps.map((p: any) => ({ ...p, grant: p.startable ? P.grant(p) : null }));
+};
+
+test("projects: the dialog lists only covering projects by real path, in file order, drops a poisoned record, and says so when none cover", async () => {
+  const store: Record<string, any> = {};
+  const w = world({}, { ...DIRS, "/h/app2": { real: "/h/app", top: "/h/app", common: "/h/app/.git" } });
+  const d = dialogEnv(w, store);
+  const h = await harness(d.over);
+  const recs = RECORDS();
+  const linked = { ...recs[0], name: "linked", folder: "/h/app2" };
+  const poisoned = { ...recs[0], name: "poisoned", mode: "bypassPermissions" };
+  store["astrolabe.projects"] = { projects: [recs[0], recs[1], { ...linked, grant: P.grant(linked) }, poisoned, recs[2]] };
+  const v = new h.mod.Projects();
+  let pending: Promise<void> = Promise.resolve();
+  const cx = { spawn: (f: any) => { pending = f(cx); }, notify: () => {}, timer: { after: () => {}, every: () => {} } };
+  v.init({}, cx);
+  await pending;
+  // app and the project linked to the same real folder; not lib, not the poisoned copy, not the remote one.
+  expect(v.cover.start).toBe("/h/app");
+  expect(v.cover.projects.map((p: any) => p.name)).toEqual(["app", "linked"]);
+  v.render({}, cx);
+  expect(v.shown.rows.map((p: any) => p.name)).toEqual(["app", "linked"]);
+  // No covering project: no rows, and the text names the fix.
+  const w2 = world({ panes: () => [{ terminal: "t1", cwd: "/h/lib/sub" }] }, { ...DIRS, "/h/lib/sub": { real: "/h/lib/sub" } });
+  const d2 = dialogEnv(w2, store);
+  const h2 = await harness(d2.over);
+  const v2 = new h2.mod.Projects();
+  v2.init({}, cx);
+  await pending;
+  v2.render({}, cx);
+  expect(v2.cover.projects).toEqual([]);
+  expect(v2.shown).toBeNull();
+  expect(h2.calls.filter(([c]) => c !== "notify")).toEqual([]);
+});
+
+test("projects: the dialog shows the exact message and ignores Enter for 300 ms", async () => {
+  const store: Record<string, any> = { "astrolabe.projects": { projects: RECORDS() } };
+  const w = world();
+  const d = dialogEnv(w, store);
+  let closed: string | null = null;
+  const h = await harness({ ...d.over, closeOverlay: (id: string) => { closed = id; } });
+  const v = new h.mod.Projects();
+  let pending: Promise<void> = Promise.resolve();
+  const cx = { spawn: (f: any) => { pending = f(cx); }, notify: () => {}, timer: { after: () => {}, every: () => {} } };
+  v.init({}, cx);
+  await pending;
+  d.input.text = "docs/p.md";
+  v.render({}, cx);
+  expect(v.shown.message).toBe(MSG());
+  // Enter right away: nothing.
+  d.input.handlers.submit();
+  expect(h.calls).toEqual([]);
+  // A bad plan path: no command, at any time.
+  v.opened -= 1000;
+  d.input.text = "../x";
+  v.render({}, cx);
+  expect(v.shown.planError).toBe('".." is not allowed.');
+  d.input.handlers.submit();
+  expect(h.calls).toEqual([]);
+  // After the guard: the command carries the grant and the check of what was shown.
+  d.input.text = "docs/p.md";
+  v.render({}, cx);
+  d.input.handlers.submit();
+  const app = RECORDS()[0];
+  expect(h.calls).toEqual([[`astrolabe-projects.handoff:t1:${app.grant}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`, {}]]);
+  expect(closed).toBe("o1");
+  // That command, run by the background copy, starts exactly what the dialog showed.
+  const hb = await harness(world().over);
+  const bg = hb.background();
+  bg.parsed = P.parse(SAMPLE);
+  await bg.command(h.calls[0][0].slice("astrolabe-projects.".length));
+  expect(runCalls(hb.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", name: "claude (handed off)", argv: P.startArgv(bg.parsed.projects[0]), task: MSG() }]]);
+});
+
+test("projects: the dialog copy reads no commands and starts nothing at init", async () => {
+  const store: Record<string, any> = { "astrolabe.projects": { projects: RECORDS() } };
+  const d = dialogEnv(world(), store);
+  const h = await harness(d.over);
+  const v = new h.mod.Projects();
+  let pending: Promise<void> = Promise.resolve();
+  let spawns = 0;
+  const cx = { spawn: (f: any) => { spawns++; pending = f(cx); }, notify: () => {}, timer: { after: () => {}, every: () => { throw new Error("no timers"); } } };
+  v.init({}, cx);
+  await pending;
+  expect(spawns).toBe(1);
+  expect(h.calls.filter(([c]) => c === "nextCommand" || c !== "notify")).toEqual([]);
+  // A remote or unknown terminal: a message, no probe.
+  for (const [terminal, text] of [["m5/t1", "it runs on another machine"], ["t9", "it has closed"]]) {
+    const w = world();
+    const dd = dialogEnv(w, store);
+    const hh = await harness({ ...dd.over, props: () => ({ part: "handoff", terminal }) });
+    const vv = new hh.mod.Projects();
+    vv.init({}, cx);
+    await pending;
+    expect(vv.problem).toContain(text);
+    expect(w.shells).toEqual([]);
+  }
+});

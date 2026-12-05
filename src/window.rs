@@ -7,6 +7,7 @@
 use crate::hc::Core;
 mod corners;
 mod floats;
+mod fork_arrange; // FORK(arrange): arranging a tab's panes side by side
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
@@ -3759,6 +3760,7 @@ impl AppWindow {
             }
             n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
+            "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),

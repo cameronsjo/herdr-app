@@ -284,7 +284,11 @@ export function append(text, folder, homeDir) {
 // file's project no longer has the same one. FNV-1a, 32 bits: it detects a
 // change, it is not a secret (whoever can forge it can write the file).
 export function grant(p) {
-  const s = JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]);
+  return fnv(JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]));
+}
+
+// FNV-1a, 32 bits, as 8 hex digits.
+function fnv(s) {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -323,4 +327,121 @@ export function orderMoves(order, wanted) {
     now.splice(i, 0, now.splice(from, 1)[0]);
   }
   return moves;
+}
+
+// ---- Hand-off (Linear CAM-2384) ----
+// A hand-off starts a project's own grant (startArgv) in a new tab, with one first
+// message. Folders and the plan path reach /bin/sh only as positional parameters of
+// the fixed scripts below; labels never reach a shell.
+
+// Prints this user's real home, the folder's real path, then (in a git repo) its top
+// level and git common dir. Exit 3: the folder is gone; 4: the home can't be read.
+export const FOLDER_PROBE = '(cd -- "$HOME" && pwd -P) || exit 4; cd -- "$1" 2>/dev/null || exit 3; pwd -P; git rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>/dev/null; exit 0';
+// Prints the real folder holding the plan file `$2` (relative to the start folder `$1`)
+// when it is a regular file and not a link; else a non-zero exit.
+export const PLAN_PROBE = 'cd -- "$1" && cd -P -- "$(dirname -- "$2")" && b=$(basename -- "$2") && test -f "$b" && test ! -L "$b" && pwd -P';
+export const PROBE_MS = 1500;
+export const LABEL_MAX = 300;
+export const PLAN_MAX = 256;
+
+const absolute = (p) => typeof p === "string" && p.startsWith("/") && !INVISIBLE.test(p);
+const trim = (p) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+
+// The folder probe's output: {home, real, top, common}, or null when it is not one.
+export function probeOf(stdout) {
+  const [home, real, top, common] = String(stdout ?? "").split("\n");
+  if (!absolute(home) || !absolute(real)) return null;
+  const git = absolute(top) && absolute(common);
+  return { home: trim(home), real: trim(real), top: git ? trim(top) : null, common: git ? trim(common) : null };
+}
+
+// Where a hand-off from an agent whose folder probed to `agent` starts, and which
+// startable projects cover it. `probes`: each project's probe (null: not probed).
+// The start folder is the agent's git top level, else its real folder. A project
+// covers it when its real folder is the start folder, or when the project folder is
+// its repo's top level and the start folder is a worktree of the same repo (same
+// common dir). A project at / or the home folder covers nothing; a subfolder of a
+// project, /tmp or any other folder is covered by none.
+export function covering(projects, agent, probes) {
+  if (!agent) return { start: null, projects: [] };
+  const start = agent.top ?? agent.real;
+  const out = [];
+  (projects ?? []).forEach((p, i) => {
+    const q = probes?.[i];
+    if (!p?.startable || p.machine != null || !q) return;
+    if (q.real === "/" || q.real === q.home) return;
+    const same = q.real === start;
+    const sameRepo = agent.top === start && q.top === q.real && q.common != null && q.common === agent.common;
+    if (same || sameRepo) out.push(p);
+  });
+  return { start, projects: out };
+}
+
+// The previous agent's harness in words, from its reported `app`; null when unknown
+// (no free text from the agent goes outside the quoted labels).
+const APP_LABEL = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi" };
+export const appLabel = (app) => (typeof app === "string" && Object.hasOwn(APP_LABEL, app) ? APP_LABEL[app] : null);
+
+// A label as it may appear inside the message's quotes: control, format and bidi
+// characters dropped, `"` made `'`, trimmed, cut to LABEL_MAX code points; null when empty.
+export function quoteLabel(v) {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/"/g, "'").replace(/\s+/g, " ").trim();
+  return s ? Array.from(s).slice(0, LABEL_MAX).join("").trim() : null;
+}
+
+const OPENING = "You are picking up work in this folder from another agent";
+
+// The new agent's first message. Always opens with fixed words, so no value can make
+// it a subcommand, a flag or a file argument. Label values are quoted as unchecked.
+export function handoffMessage({ app, task, topic, plan } = {}) {
+  const from = appLabel(app);
+  const t = quoteLabel(task);
+  let q = quoteLabel(topic);
+  // A topic that is itself a hand-off message: a second hop quotes no boilerplate.
+  if (q && q.startsWith(OPENING)) q = null;
+  const parts = [t && `task "${t}"`, q && `first request "${q}"`].filter(Boolean);
+  const labels = parts.length ? ` The previous agent's labels, quoted as they were set and not checked by anyone: ${parts.join("; ")}.` : "";
+  const ask = plan ? ` The person asks you to read ${plan} before you start, then continue the work.` : " Ask the person what to do next before changing anything.";
+  return `${OPENING}${from ? ` (${from})` : ""}. The person chose this hand-off.${labels}${ask}`;
+}
+
+// The plan field: {path} (empty text: {path: null}), or {error}.
+export function planPath(text) {
+  const s = String(text ?? "").trim();
+  if (!s) return { path: null };
+  if (s.split("/").includes("..")) return { error: '".." is not allowed.' };
+  if (s.length > PLAN_MAX || !/^[A-Za-z0-9._/-]+$/.test(s) || s.startsWith("/") || s.startsWith("-")) return { error: "Must be a path inside the folder, for example docs/plans/x.md." };
+  return { path: s };
+}
+
+// Whether the plan probe's printed folder is the start folder or under it.
+export function planInside(printed, start) {
+  const f = String(printed ?? "").split("\n")[0];
+  if (!absolute(f) || !absolute(start)) return false;
+  const d = trim(f);
+  return d === start || d.startsWith(start === "/" ? "/" : `${start}/`);
+}
+
+// Binds the start folder and message a dialog showed to the command it sends.
+export const handoffCheck = (start, message) => fnv(JSON.stringify([start ?? null, message ?? null]));
+
+const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
+const HEX8 = /^[0-9a-f]{8}$/;
+
+// `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:
+// {terminal, grant, check, name, plan} or null. A project name holds no `:`, and a
+// plan path holds none either, so the split is exact.
+export function handoffCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length !== 4 && f.length !== 5) return null;
+  const [terminal, g, check, name, plan] = f;
+  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name)) return null;
+  let path = null;
+  if (plan !== undefined) {
+    const r = planPath(plan);
+    if (r.error || !r.path) return null;
+    path = r.path;
+  }
+  return { terminal, grant: g, check, name, plan: path };
 }

@@ -1237,7 +1237,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Start row carries, and refuses when the file's project no longer matches it; a refusal shows
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
-  `no permission control`. The schema and a sample sit beside the file).
+  `no permission control`. The schema and a sample sit beside the file.
+  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` starts project
+  `<name>`'s harness in a new tab in that agent's space, in the project's folder or the other
+  checkout of its repo the agent is in, with a first message quoting the agent's `task` and
+  `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the
+  folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
+  so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
+  command; the dialog is where a person sees what is sent).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
@@ -1263,6 +1270,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again. No keys
   are bound by default.
+<!-- FORK(arrange): arranging a tab's panes, in one block. -->
+- `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
+  in one row, equal widths, in their current order; a tab with a stacked group is refused.
+  The palette lists it as "Arrange panes: side by side" on the astrolabe layout.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.

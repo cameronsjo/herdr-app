@@ -4,6 +4,7 @@
 
 pub mod a11y;
 pub mod approval;
+pub mod arrange;
 pub mod astrolabe;
 pub mod astrolabe_card;
 pub mod astrolabe_modal;

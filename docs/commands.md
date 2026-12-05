@@ -120,6 +120,15 @@ Move every tab of a space (default: the shown one) to the end of another space o
 | `into` | yes |
 | `id` | no |
 
+## `tab.arrange`
+
+Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is "side-by-side". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `how` | yes |
+
 ## `pane.split`
 
 Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.

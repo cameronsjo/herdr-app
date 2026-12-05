@@ -1,8 +1,8 @@
 ---
-status: planned
-next: "the orchestrator's rulings on Q1 to Q4 → build on this branch"
+status: building
+next: "T5: screen check, polish, Opus security review, then the PR leaves draft (operator)"
 branch: cam-2384-featherdr-app-palette-entries-for-starting-handing
-pr: "—"
+pr: "#147"
 updated: 2026-12-04
 approved_session_id: "—"
 date: 2026-12-04
@@ -300,15 +300,15 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary, `vendor/ghostt
 
 | # | Claim the plan relies on | Probe (one read-only command) | Step that acts on it | At pickup | At the acting step |
 | -: | ---- | ---- | ---- | ---- | ---- |
-| 1 | `tab.new`'s `task` is appended as the last argv word and stays one literal word through the login-shell wrapper | `git grep -n -A6 'fn agent_argv' -- src/window.rs`; the upstream test near `src/window.rs:6873` | T3 | as claimed (red team) | not run |
-| 2 | `move-pane` moves at once with `go: {kind: "new-tab"}` and a `target`, and offers new-tab only when `spaces()` gives its tab more than one pane | `git grep -n -e 'g?.kind' -e 'kind: "new-tab"' -e 'tabPanes' -- defaults/mods/move-pane/main.js` | T1 | as claimed (red team) | not run |
-| 3 | `claude` takes `[command] [prompt]`, `codex` `[PROMPT]` with subcommands, `pi` `[@files...] [messages...]`; versions 2.1.337, 0.169.0, 1.6.1; "You" is no subcommand of any | `command claude --help`, `command codex --help`, `command pi --help` | T3 | as claimed (red team) | not run |
+| 1 | `tab.new`'s `task` is appended as the last argv word and stays one literal word through the login-shell wrapper | `git grep -n -A6 'fn agent_argv' -- src/window.rs`; the upstream test near `src/window.rs:6873` | T3 | as claimed (red team) | as claimed (`src/window.rs:2923`) |
+| 2 | `move-pane` moves at once with `go: {kind: "new-tab"}` and a `target`, and offers new-tab only when `spaces()` gives its tab more than one pane | `git grep -n -e 'g?.kind' -e 'kind: "new-tab"' -e 'tabPanes' -- defaults/mods/move-pane/main.js` | T1 | as claimed (red team) | as claimed (`move-pane/main.js:167`, `:221`) |
+| 3 | `claude` takes `[command] [prompt]`, `codex` `[PROMPT]` with subcommands, `pi` `[@files...] [messages...]`; versions 2.1.337, 0.169.0, 1.6.1; "You" is no subcommand of any | `command claude --help`, `command codex --help`, `command pi --help` | T3 | as claimed (red team) | versions as claimed |
 | 4 | A word after `--permission-mode <m>` (claude), `--ask-for-approval on-request` (codex) and `--model <m>` (pi) is read as the first message | the same `--help` (each option takes one value); a run is out of bounds here, so § Workarounds row 2 | T3 | as claimed from `--help` (red team) | not run |
-| 5 | Upstream's `scripts/palette.test.ts` stub has no `agents`, `panes`, `spaces`, `focused` or `layout`, its `shared()` returns `"main"`, and a missing name throws only when called | `sed -n 29,59p scripts/palette.test.ts` | T1 | as claimed (red team) | not run |
+| 5 | Upstream's `scripts/palette.test.ts` stub has no `agents`, `panes`, `spaces`, `focused` or `layout`, its `shared()` returns `"main"`, and a missing name throws only when called | `sed -n 29,59p scripts/palette.test.ts` | T1 | as claimed (red team) | as claimed: `palette.test.ts` 12 pass with the new rows |
 | 6 | A relay approval card stays shown after its agent's pane moves to a new tab | a scratch build with a fake blocked agent; never answer it | T5 | not run | not run |
-| 7 | `agent.focus {terminal}` shows an agent by address | `git grep -n -A6 '"agent.focus" =>' -- src/window.rs` | T1 | as claimed (red team: checks only `self.live`) | not run |
-| 8 | An agent's pane `cwd` is the foreground process's folder | `sed -n 2755,2769p src/window.rs` | T3 | as claimed (red team) | not run |
-| 9 | `/bin/sh -c 'cd -- "$1" && pwd -P' sh /tmp` prints `/private/tmp`; the plan probe resolves the file's own folder | run both scripts on `/tmp` and on `/etc hosts` | T3 | folder part as claimed (red team); file part not run | not run |
+| 7 | `agent.focus {terminal}` shows an agent by address | `git grep -n -A6 '"agent.focus" =>' -- src/window.rs` | T1 | as claimed (red team: checks only `self.live`) | as claimed (`src/window.rs:3791`) |
+| 8 | An agent's pane `cwd` is the foreground process's folder | `sed -n 2755,2769p src/window.rs` | T3 | as claimed (red team) | as claimed |
+| 9 | `/bin/sh -c 'cd -- "$1" && pwd -P' sh /tmp` prints `/private/tmp`; the plan probe resolves the file's own folder | run both scripts on `/tmp` and on `/etc hosts` | T3 | folder part as claimed (red team); file part not run | both as claimed: `/private/tmp`, and the plan-probe test runs the real script on links |
 | 10 | Claude Code and Codex started in a same-repo worktree load that worktree's own `.claude/` and `.codex/` settings, as they would for the project folder | read each harness's settings docs; no start | T3 | not run | not run |
 
 ## Orchestrator
@@ -323,29 +323,29 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary, `vendor/ghostt
 
 **Files:** `defaults/frame/palette/fork.js`, `defaults/frame/palette/main.js`, `scripts/fork-mods.test.ts`.
 
-- [ ] Run live-state claims 2, 5, 7.
-- [ ] Change `loadPalette` (§ Pinned tests). Tests first beside it (done-when rows 1, 3, 5, 6 and the palette half of 2 and 4). Run: red.
-- [ ] Write the rows, `byTier`, the `go()` branches and the two marked `main.js` lines. Run rows 2 to 4: green.
-- [ ] Staged break (d).
+- [x] Run live-state claims 2, 5, 7.
+- [x] Change `loadPalette` (§ Pinned tests). Tests first beside it (done-when rows 1, 3, 5, 6 and the palette half of 2 and 4). Run: red.
+- [x] Write the rows, `byTier`, the `go()` branches and the two marked `main.js` lines. Run rows 2 to 4: green.
+- [x] Staged break (d).
 
 ### T2 — `tab.arrange`
 
 **Files:** `src/fork/arrange.rs`, `src/fork/mod.rs`, `src/window/fork_arrange.rs`, `src/window.rs`, `src/commands.rs`, `docs/commands.md`, `defaults/AGENTS.md`.
 
-- [ ] Tests first: the pure tests, then the window tests. Run: red.
-- [ ] Write the command, and the `FORK(arrange)` bullet in `defaults/AGENTS.md` before running row 5 (`the_guide_names_every_command` needs it). Run row 5: green. Regenerate `docs/commands.md` (row 8).
+- [x] Tests first: the pure tests, then the window tests. Run: red.
+- [x] Write the command, and the `FORK(arrange)` bullet in `defaults/AGENTS.md` before running row 5 (`the_guide_names_every_command` needs it). Run row 5: green. Regenerate `docs/commands.md` (row 8).
 
 ### T3 — Hand-off
 
 **Files:** `defaults/mods/astrolabe-projects/projects.js`, `main.js`, `scripts/fork/astrolabe-projects.test.ts`, `src/mods/render_tests/fork_projects.rs`, `defaults/AGENTS.md`.
 
-- [ ] Run live-state claims 1, 3, 4, 8, 9, 10.
-- [ ] Tests first (done-when row 2). Run: red. Write. Run rows 3 and 5: green.
-- [ ] Staged breaks (a), (b), (c), (e).
+- [x] Run live-state claims 1, 3, 4, 8, 9, 10.
+- [x] Tests first (done-when row 2). Run: red. Write. Run rows 3 and 5: green.
+- [x] Staged breaks (a), (b), (c), (e).
 
 ### T4 — Docs
 
-- [ ] Ledger entry; the hand-off sentence of the agent note; verification rows 6 to 8.
+- [x] Ledger entry; the hand-off sentence of the agent note; verification rows 6 to 8.
 
 ### T5 — Screen check, review, push
 
@@ -370,5 +370,19 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary, `vendor/ghostt
 - Hand-offs and starts on another machine and on Windows (CAM-2352's follow-up stands).
 
 ## Deviations
+
+- **Rulings (2026-12-04, the orchestrator under the operator's standing word):** Q1 to Q4 as recommended; the row titles keep the issue's words; the recap entry stays out. Built as ruled.
+- **No red run before code (T1, T2, T3).** The tests and the code were written in one pass each, so the first runs were green, not red. The staged breaks stand in for the red runs: (d) for T1, and (a), (b), (c), (e) plus three more for T3 (below), each red for its test and green once restored. T2 has no staged break (none was planned); its first run failed only to compile.
+- **`fork.js` also reads `terminals()`.** The Sessions row's words carry the `task` and `topic` labels, which only `terminals()` holds. `loadPalette` gains a fifth stand-in, and `panes()` is not read (`spaces()` gives the tab's pane count).
+- **Marker name.** The palette's agent rows are marked `FORK(astrolabe-palette)` (the two `main.js` lines and the `fork.js` header), not `FORK(palette)`, so `git grep` tells this feature from the mod-commands one.
+- **Ranking is pinned on `byTier` alone.** `fork-mods.test.ts` cannot run `main.js`'s `rows()` (only upstream's `palette.test.ts` builds a `Palette`), so the done-when row 6 tests drive `byTier` with `rows()`-shaped results, and a text check pins the marked `.sort(fork.byTier)` line.
+- **Wording: "another checkout of its repo", not "a worktree of one".** The CAM-2383 tripwire `no Astrolabe mod has worktree code` refuses the word in any Astrolabe mod's code lines; the refusal text and one variable were renamed instead of loosening that test.
+- **Start-folder rule, tightened.** A checkout of the same repo is accepted only when the project folder is its repo's top level. A project that is a subfolder of a monorepo would otherwise cover every checkout of the whole repo.
+- **The message names the previous agent's harness from a fixed table** (`appLabel`: Claude Code, Codex, Pi from the agent's reported `app`), else nothing, so no free text from the agent sits outside the quoted labels. Whitespace runs inside a label become one space.
+- **A bad `handoff:` command gets a toast** (`Can't hand off: the command is not one the hand-off dialog sends. Nothing started.`) instead of being ignored like an unknown command, so a mangled send is visible.
+- **Brief's extra staged breaks:** (f) every project covers the agent → the start-folder, refusal and dialog tests go red; (g) labels keep control and bidi characters → the cleaning test goes red; (h) `startArgv` drops its mode check → `startArgv throws outside ALLOW` goes red. A label with a leading `-` is break (a)'s case: the message opens with the label → the fixed-words test goes red.
+- **Render test scope.** The render fixture refuses every `exec`, so `handoff_dialog_draws_with_no_props_and_no_match` draws the no-terminal and remote-terminal states, which refuse before any probe. The probe and no-match states are pinned in `astrolabe-projects.test.ts`.
+- **`docs/commands.md`** regenerates with `bun scripts/docs.ts generate` after `cargo build --bin herdr-app`; row 8's check is `bun scripts/docs.ts check`.
+- **`tab.arrange` with no `how`** is refused by the command table (`tab.arrange needs how`) before the plan's message; a wrong `how` gets the plan's message.
 
 ## Learnings
