@@ -46,7 +46,9 @@ const key = (p, homeDir, win) => {
 // The first of this computer's spaces in `folder` (made there, else its first
 // terminal is there now), or null. `resolved`: the folder with symlinks
 // resolved (/tmp is /private/tmp on macOS), which counts as the same folder.
-function existing(folder, all, ps, homeDir, win = false, resolved = null) {
+// `real`: each space's folder (as spaces() names it, "" for home) -> that
+// folder resolved, so a space made as /tmp/x is found from /private/tmp/x.
+function existing(folder, all, ps, homeDir, win = false, resolved = null, real = new Map()) {
   const want = new Set([folder, resolved].filter((f) => f).map((f) => key(f, homeDir, win)).filter((k) => k));
   if (!want.size) return null;
   const local = all.filter((s) => (s.machine ?? null) === null);
@@ -55,7 +57,8 @@ function existing(folder, all, ps, homeDir, win = false, resolved = null) {
     return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd ?? null;
   };
   // A space with no folder of its own was made at home.
-  return local.find((s) => want.has(key(s.folder || homeDir, homeDir, win)))
+  const made = (s) => [s.folder || homeDir, real.get(s.folder || "")].some((f) => f && want.has(key(f, homeDir, win)));
+  return local.find(made)
     ?? local.find((s) => { const c = first(s); return c !== null && want.has(key(c, homeDir, win)); })
     ?? null;
 }
@@ -112,7 +115,18 @@ export default class OpenFolder extends View {
   async open(folder, win) {
     const homeDir = home();
     const resolved = await physical(normal(folder, homeDir, win), win);
-    const there = existing(folder, spaces(), panes(), homeDir, win, resolved);
+    const all = spaces();
+    // Each local space's own folder is resolved only when no space was made
+    // in the folder as named, once per folder, side by side: a space on a hung
+    // mount then delays only the opens that need it. The first pass passes no
+    // panes, so it finds only a space made there; a space whose terminal is
+    // there must not beat one made there under another spelling.
+    const resolveSpaces = async () => {
+      const folders = win ? [] : [...new Set(all.filter((s) => (s.machine ?? null) === null).map((s) => s.folder || ""))];
+      return new Map(await Promise.all(folders.map(async (f) => [f, await physical(normal(f || homeDir, homeDir, win), win)])));
+    };
+    const there = existing(folder, all, [], homeDir, win, resolved)
+      ?? existing(folder, all, panes(), homeDir, win, resolved, await resolveSpaces());
     if (there) run("space.select", { id: there.id });
     else run("space.new", { folder: normal(folder, homeDir, win), machine: "" });
   }
