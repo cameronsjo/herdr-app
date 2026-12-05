@@ -262,6 +262,17 @@ mod tests {
             short("tab.move_to_space", "p2"),
             serde_json::json!({ "space": "p2" })
         );
+        // A number fills `index`, never `space` (cameronsjo/herdr-app#58): a
+        // space id the app makes is `sp` plus hex, so this only bites a
+        // hand-edited all-digit id, and the move is refused, not misrouted.
+        assert_eq!(
+            short("tab.move_to_space", "2"),
+            serde_json::json!({ "index": 2 })
+        );
+        assert_eq!(
+            short("space.merge", "2"),
+            serde_json::json!({ "into": "2" })
+        );
         assert_eq!(
             short("space.merge", "p2"),
             serde_json::json!({ "into": "p2" })

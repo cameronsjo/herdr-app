@@ -449,6 +449,9 @@ mod tests {
                 ("tab.move_to_space", json!({ "space": "nope" })),
                 ("space.merge", json!({ "into": "s3" })),
                 ("tab.move_to_space", json!({})),
+                // What the key shorthand `tab.move_to_space:2` sends: a number
+                // fills `index`, so it names no space and is refused (cameronsjo/herdr-app#58).
+                ("tab.move_to_space", json!({ "index": 2 })),
             ] {
                 let out = this.run_as(name, args.clone(), false, window, cx);
                 assert!(out.get("error").is_some(), "{name} {args}: {out}");
