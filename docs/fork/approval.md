@@ -17,23 +17,24 @@ herdr-app approval answer t3 approve --token 9f2c4e…
 
 - `show` works only while the terminal's program reports `blocked`, and,
   when the program says what it is blocked on (OSC 7501 `kind`), only for
-  `permission` or `question`: a sign-in (`auth`) or a kind this doesn't
-  know is answered in its pane (exit 3). A program that says no kind is
-  read from its screen alone. It reads
-  the screen (`terminal.read`) and finds the numbered menu nearest the
-  bottom: options `1.` to `N.` (or `1)`), two to nine of them, with at most
-  six lines under them. A line indented deeper than the options (a wrapped
-  label, a description) joins the option above it. Boxes and selection
-  markers (`❯`, `›`) are ignored, and control, bidi and zero-width
-  characters are dropped. The line above the options is the question. All
-  the lines above that, up to the panel's top edge, are its context: for
-  Claude Code's Bash prompt, the whole command. A top edge is a box's top
-  (`╭───╮`, `┌───┐`) or a `───` rule that starts in column 0 and spans the
-  pane (its width from `terminal.get`; without one, a rule at least as wide
-  as everything under it). Claude Code draws its prompt's rule that way and
-  indents what it shows, so a `---` line, a box's bottom, or a rule or box
-  inside the command is never the edge. `complete` is false when no top
-  edge was found on screen, so part of what is asked may be scrolled off.
+  `permission` or `question`: a sign-in (`auth`) or a kind this doesn't know
+  is answered in its pane (exit 3). A program that says no kind is read from
+  its screen alone. It reads the screen (`terminal.read`) and finds the
+  numbered menu nearest the bottom: options `1.` to `N.` (or `1)`), two to
+  nine of them, with at most six lines under them. A line indented deeper
+  than the options (a wrapped label, a description) joins the option above
+  it. Boxes and selection markers (`❯`, `›`) are ignored, and control, bidi
+  and zero-width characters are dropped, as are variation selectors (U+FE00
+  to U+FE0F), so an emoji in `show`'s output may come back in its text form.
+  The line above the options is the question. All the lines above that, up
+  to the panel's top edge, are its context: for Claude Code's Bash prompt,
+  the whole command. A top edge is a box's top (`╭───╮`, `┌───┐`) or a `───`
+  rule that starts in column 0 and spans the pane (its width from
+  `terminal.get`; without one, a rule at least as wide as everything under
+  it). Claude Code draws its prompt's rule that way and indents what it
+  shows, so a `---` line, a box's bottom, or a rule or box inside the
+  command is never the edge. `complete` is false when no top edge was found
+  on screen, so part of what is asked may be scrolled off.
 - The token is a hash of the terminal, its turn (the core counts one each
   time the agent stops working, so the next prompt after an answer is a
   new turn), the context, the question and the options. A token names one
@@ -47,7 +48,9 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   `approve` is the one option whose whole label is a one-time yes: `Yes`,
   `Allow`, `Approve`, `Proceed`, `Allow once`, `Yes, proceed`, `Yes, just
   this once` and a few more (`ONCE` in the code), ignoring case, a trailing
-  key hint such as `(y)` and a full stop. Any other label, a grant this list
+  key hint such as `(y)` and a full stop. Any one character in parentheses
+  counts as a key hint, so a label `Yes (a)` that meant "always" would read
+  as `Yes`. Any other label, a grant this list
   doesn't know or one cut short, needs its number, so `approve` fails
   closed. When several match, only a bare `Yes`, `Allow` or `Approve`
   counts; otherwise give the number. `deny` is the one that starts with no,
@@ -77,6 +80,12 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   command and the options with no rule or box), so its prompts are never
   `complete`: `approve` and `deny` refuse, and a number works. Codex wasn't
   captured live.
+- A box's side comes off a line only when the line has one at each end,
+  drawn with `│`, `┃` or `║`. A menu framed in ASCII `|`, or a box clipped
+  on its right side (a pane narrower than the panel), has no option lines
+  that parse, so `show` doesn't find that menu: it finds nothing to answer
+  (exit 3), or, when another numbered list on screen has at most six lines
+  under it, reads that list instead. Answer such a prompt in its pane.
 - Key delivery goes through the core's quiet gate: if a person typed into
   that terminal in the last ~3 s, the key waits until they stop, however
   long they keep typing. `answer` waits with it so it can check the result.
