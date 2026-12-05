@@ -45,6 +45,36 @@ test("open-folder keeps a folder's spaces, takes a home of /, and counts a home 
   expect(existing("/tmp/y", [space("w3", "/elsewhere", ["t2"])], ps, "/home/me")).toBeNull();
 });
 
+test("open-folder resolves each space's own folder, so /private/tmp/x finds a space made as /tmp/x", async () => {
+  const { existing } = await load("open-folder", ["existing"]);
+  const all = [space("w1", "/tmp/x", ["t1"]), space("w2", "", ["t2"])];
+  const real = new Map([["/tmp/x", "/private/tmp/x"], ["", "/private/home/me"]]);
+  // No terminal there, and the asked folder is already the resolved one.
+  expect(existing("/private/tmp/x", all, [], "/home/me", false, "/private/tmp/x", real)?.id).toBe("w1");
+  expect(existing("/private/tmp/x", all, [], "/home/me", false, "/private/tmp/x")).toBeNull();
+  // A home space resolves too.
+  expect(existing("/private/home/me", all, [], "/home/me", false, null, real)?.id).toBe("w2");
+});
+
+test("open-folder resolves every local space's folder once before choosing", async () => {
+  const calls: string[] = [];
+  const ran: unknown[] = [];
+  const env = {
+    exec: async (_cmd: string, _args: string[], opts: { cwd: string }) => {
+      calls.push(opts.cwd);
+      return { code: 0, stdout: `/private${opts.cwd}\n`, stderr: "" };
+    },
+    spaces: () => [space("w1", "/tmp/x"), space("w2", "/tmp/x"), space("r1", "/tmp/x", [], "vps"), space("w3", "")],
+    panes: () => [],
+    home: () => "/home/me",
+    run: (name: string, args: unknown) => ran.push([name, args]),
+  };
+  const { OpenFolder } = await load("open-folder", ["OpenFolder"], env);
+  await OpenFolder.prototype.open.call({}, "/private/tmp/x", false);
+  expect(ran).toEqual([["space.select", { id: "w1" }]]);
+  expect(calls.sort()).toEqual(["/home/me", "/private/tmp/x", "/tmp/x"]);
+});
+
 test("open-folder reads open:<folder> and pick", async () => {
   const { parse, absolute, normal, existing } = await load("open-folder", ["parse", "absolute", "normal", "existing"]);
   expect(absolute(normal("~/x", "/home/me"))).toBe(true);
@@ -247,6 +277,62 @@ test("name-sync retries a rename that hasn't shown on the tab", async () => {
   // A new terminal on an unnamed tab: nothing recorded until the name lands.
   const fresh = plan(all, tabsOf({ id: "c1", name: "1", named: false }), {});
   expect(fresh).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: {} });
+});
+
+test("name-sync keeps the record of a live terminal shown in no pane right now", async () => {
+  const { raw } = await loadPlan();
+  const tabs = tabsOf({ id: "c1", name: "fix-login", named: true });
+  const last = { t1: { name: "fix-login", tab: "c1" } };
+  // Swapped out of its pane: no tab, but still live, so its record stays.
+  const away = raw([term("t1", "fix-login-2", "c1")], tabs, last, new Map());
+  expect(away).toEqual({ renames: [], seen: last });
+  // Shown again: the tab still carries the old name, so it follows the rename.
+  expect(raw([term("t1", "fix-login-2", "c1")], tabs, away.seen, new Map([["t1", "c1"]])).renames).toEqual([{ id: "c1", name: "fix-login-2" }]);
+  // An ended terminal in no pane is forgotten.
+  expect(raw([term("t1", "fix-login-2", "c1", "finished")], tabs, last, new Map()).seen).toEqual({});
+});
+
+test("name-sync backs off a rename that never shows, then gives up and says so", async () => {
+  const { due } = await load("name-sync", ["due"]);
+  const r = { id: "c1", name: "x" };
+  let tries = new Map();
+  const asked: number[] = [];
+  const gaveUp: number[] = [];
+  for (let look = 1; look <= 200; look++) {
+    const got = due([r], tries, look);
+    tries = got.tries;
+    if (got.now.length) asked.push(look);
+    if (got.gaveUp.length) gaveUp.push(look);
+  }
+  // Six tries, each wait twice the last, then one report a wait after the last.
+  expect(asked).toEqual([1, 2, 4, 8, 16, 32]);
+  expect(gaveUp).toEqual([64]);
+  // A new name is a new request; one no longer made is forgotten.
+  expect(due([{ id: "c1", name: "y" }], tries, 201).now).toEqual([{ id: "c1", name: "y" }]);
+  expect(due([], tries, 201).tries.size).toBe(0);
+  // The same request twice in one look is asked once.
+  expect(due([r, r], new Map(), 1).now).toEqual([r]);
+});
+
+test("name-sync: a tick asks for a rename that never shows with a backoff", async () => {
+  const calls: unknown[] = [];
+  const notes: unknown[] = [];
+  const { NameSync } = await load("name-sync", ["NameSync"], {
+    checking: () => false,
+    terminals: () => [core("t1", { topic: "Fix login" })],
+    agents: () => [bot("t1", "c1")],
+    spaces: () => [{ tabs: [{ id: "c1", name: "1", named: false }] }],
+    panes: () => [{ pane: "p1", terminal: "t1", tab: "c1" }],
+    machines: () => ready(),
+    run: (name: string, args: unknown) => calls.push([name, args]),
+    notify: (n: unknown) => notes.push(n),
+    localStorage: { getItem: () => null, setItem: () => {} },
+  });
+  const mod = new NameSync();
+  mod.init({}, { timer: { every: () => {} } });
+  for (let i = 0; i < 99; i++) mod.tick();
+  expect(calls.length).toBe(6);
+  expect(notes).toEqual([expect.objectContaining({ title: "name-sync", level: "warning" })]);
 });
 
 test("name-sync still follows a rename recorded by the first build (a bare name)", async () => {
@@ -815,6 +901,41 @@ test("outside-agents reads only the plain files right in its folder", async () =
   expect(changedNames([`${dir}/x.json`, dir])).toBeNull();
   expect(changedNames([`${dir}/`])).toBeNull();
   expect([...changedNames([`${dir}/outside-agents`])]).toEqual(["outside-agents"]);
+});
+
+test("outside-agents compares event paths with its own folder", async () => {
+  const { changedNames } = await load("outside-agents", ["changedNames"]);
+  // The app home is itself in a folder named outside-agents: an overflow is still one.
+  const home = "/h/outside-agents/.config/herdr-app/outside-agents";
+  expect(changedNames([`${home}/a.json`, home], [home])).toBeNull();
+  expect(changedNames([`${home}/`], [home])).toBeNull();
+  // A file in a sub-folder named like it is no top-level agent's heartbeat.
+  expect([...changedNames([`${home}/sub/outside-agents/a.json`, `${home}/b.json`], [home])]).toEqual(["b.json"]);
+  expect([...changedNames([`${home}/outside-agents`], [home])]).toEqual(["outside-agents"]);
+  // The app reports paths under the resolved folder (/var is /private/var on macOS).
+  const dirs = ["/var/h/outside-agents", "/private/var/h/outside-agents"];
+  expect([...changedNames(["/private/var/h/outside-agents/x.json"], dirs)]).toEqual(["x.json"]);
+  expect(changedNames(["/private/var/h/outside-agents"], dirs)).toBeNull();
+  // Windows: a \\?\ prefix, either separator and any case; the name keeps its own case.
+  const win = ["C:/Users/Me/.config/herdr-app/outside-agents"];
+  expect([...changedNames(["\\\\?\\C:\\Users\\me\\.config\\herdr-app\\outside-agents\\A.json"], win, true)]).toEqual(["A.json"]);
+  expect(changedNames(["\\\\?\\c:\\users\\me\\.config\\herdr-app\\outside-agents"], win, true)).toBeNull();
+  // A path under no known spelling of the folder is read by name, as before.
+  expect([...changedNames(["/elsewhere/outside-agents/y.json"], dirs)]).toEqual(["y.json"]);
+});
+
+test("outside-agents learns its resolved folder, and an overflow there rereads every file", async () => {
+  const { mod, reads } = await outsideMod({ "a.json": '{"status":"working"}', "b.json": '{"status":"idle"}' }, {
+    exec: async (cmd: string, args: string[], opts: { cwd?: string } = {}) => {
+      if (cmd === "/bin/pwd") return { code: 0, stdout: `/real${opts.cwd}\n`, stderr: "" };
+      if (cmd !== "find") throw new Error(cmd);
+      return { code: 0, stdout: ["a.json", "b.json"].map((n) => `${args[0]}/${n}\0`).join(""), stderr: "" };
+    },
+  });
+  mod.real = await mod.resolved();
+  expect(mod.real).toBe("/real/h/.config/herdr-app/outside-agents");
+  await mod.changed([mod.real]);
+  expect(reads.sort()).toEqual(["a.json", "b.json"]);
 });
 
 test("outside-agents never takes part of a strange name for an agent file", async () => {

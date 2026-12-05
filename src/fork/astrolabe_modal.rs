@@ -236,7 +236,7 @@ pub struct Modal {
 impl Modal {
     pub fn new(card: Card, window: Option<WindowId>, focus: Option<FocusHandle>) -> Self {
         let n = card.options.len();
-        let blocked = (0..n).map(|i| card::approve_blocked(&card, i)).collect();
+        let blocked = (0..n).map(|i| approve_blocked(&card, i)).collect();
         Self {
             window,
             print: card::fingerprint(&card),
@@ -366,7 +366,7 @@ impl Modal {
         if !card::approves(&self.card, index) {
             return Err("that option is not an approve choice".into());
         }
-        if let Some(reason) = card::approve_blocked(&self.card, index) {
+        if let Some(reason) = approve_blocked(&self.card, index) {
             // Read fresh at the click, not from the per-frame cache: the gate
             // stays exactly what it was.
             return Err(reason.into());
@@ -642,11 +642,24 @@ pub fn detail_text(detail: &str) -> (String, Option<String>) {
     if detail.is_empty() {
         return ("The agent sent no detail.".to_owned(), None);
     }
-    if detail.len() <= DETAIL_SHOWN_MAX {
+    let Some(cut) = detail_cut(detail) else {
         return (card::visible(detail, true), None);
-    }
-    let cut = (0..=DETAIL_SHOWN_MAX).rev().find(|i| detail.is_char_boundary(*i)).unwrap_or(0);
+    };
     (card::visible(&detail[..cut], true), Some(format!("Cut: showing the first {cut} of {} bytes. Approve is unavailable for this item.", detail.len())))
+}
+
+/// Where [`detail_text`] cuts `detail`, or `None` when it lays all of it out.
+fn detail_cut(detail: &str) -> Option<usize> {
+    (detail.len() > DETAIL_SHOWN_MAX).then(|| (0..=DETAIL_SHOWN_MAX).rev().find(|i| detail.is_char_boundary(*i)).unwrap_or(0))
+}
+
+/// Why the option at `index` can't be approved: [`card::approve_blocked`], or
+/// a detail [`detail_text`] cuts. The second holds today only because
+/// [`DETAIL_SHOWN_MAX`] is `DETAIL_MAX`; it is checked here too so that
+/// lowering the display limit can never make cut text approvable (cameronsjo/herdr-app#105).
+fn approve_blocked(card: &Card, index: usize) -> Option<String> {
+    card::approve_blocked(card, index)
+        .or_else(|| detail_cut(&card.detail).map(|_| format!("Approve is unavailable: the detail is cut for display at {DETAIL_SHOWN_MAX} bytes")))
 }
 
 fn detail_box(shown: &Rc<Card>) -> impl IntoElement {
@@ -811,7 +824,11 @@ mod tests {
 
     /// A modal where everything but the click itself holds: read, armed, pressed on hardware.
     fn ready(t0: Instant) -> Modal {
-        let mut m = Modal::new(card(), None, None);
+        ready_with(card(), t0)
+    }
+
+    fn ready_with(card: Card, t0: Instant) -> Modal {
+        let mut m = Modal::new(card, None, None);
         m.paints = SETTLE_PAINTS + 1;
         assert!(m.observe_detail(40.0, 0.0, 40.0));
         let enabled = m.approve_enabled(0);
@@ -1199,6 +1216,33 @@ mod tests {
         assert_eq!(detail_text("short"), ("short".to_owned(), None));
         let big = found(&state(serde_json::json!([item(&huge)])), "apr_1");
         assert!(card::approve_blocked(&big, 0).is_some());
+        assert!(approve_blocked(&big, 0).is_some());
+    }
+
+    /// cameronsjo/herdr-app#105: a detail of exactly `DETAIL_MAX` bytes is laid out whole, so
+    /// once scrolled to the end it approves. Fails if the display limit drops
+    /// below the approve limit.
+    #[test]
+    fn a_detail_of_exactly_detail_max_is_not_cut_and_approves_once_scrolled() {
+        let detail = "x".repeat(DETAIL_MAX);
+        assert_eq!(detail_text(&detail).1, None, "not cut");
+        let card = found(&state(serde_json::json!([item(&detail)])), "apr_1");
+        assert_eq!(approve_blocked(&card, 0), None);
+        let mut m = ready_with(card, Instant::now());
+        assert!(m.approve_enabled(0));
+        assert_eq!(m.may_approve(0, &mouse()), Ok(()));
+    }
+
+    /// cameronsjo/herdr-app#105: a detail the modal cuts never approves, with every other condition met.
+    #[test]
+    fn a_cut_detail_is_never_approvable() {
+        let detail = "x".repeat(DETAIL_SHOWN_MAX + 1);
+        assert!(detail_text(&detail).1.is_some(), "cut");
+        let card = found(&state(serde_json::json!([item(&detail)])), "apr_1");
+        assert!(approve_blocked(&card, 0).is_some());
+        let mut m = ready_with(card, Instant::now());
+        assert!(!m.approve_enabled(0));
+        assert!(m.may_approve(0, &mouse()).is_err());
     }
 
     /// Linear CAM-2032: Pi's Cancel is not an approve choice. Even with every
