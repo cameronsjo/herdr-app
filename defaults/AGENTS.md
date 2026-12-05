@@ -1230,13 +1230,20 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
-  welcome screen's panel list or added to `workspace.panels`).
+  welcome screen's panel list or added to `workspace.panels`), `outside-agents` (see below),
+  and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
+  astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>` starts that
+  project's harness in its space, or makes one, where `<grant>` is the digest the palette's
+  Start row carries, and refuses when the file's project no longer matches it; a refusal shows
+  in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
+  `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
+  `no permission control`. The schema and a sample sit beside the file).
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
   of these in a layout block: that copy gets every command too, so `open-folder` would
-  make two spaces for one folder. `astrolabe-needs-you`'s block copy only draws and reads no
-  commands, so the astrolabe layout's block is fine.
+  make two spaces for one folder. `astrolabe-needs-you`'s and `astrolabe-projects`' block
+  copies only draw and read no commands, so the astrolabe layout's blocks are fine.
 - `name-sync` names tabs by itself:
   - a tab nobody named takes the name of its one named terminal, and a tab still called by that terminal's old name follows a new one;
   - a tab with no named terminal takes a name once from the first task of the first agent in it: the terminal's `topic` label, else its `agent-title` label, else, for Claude Code that has worked, its terminal title (`agents()` `title`);

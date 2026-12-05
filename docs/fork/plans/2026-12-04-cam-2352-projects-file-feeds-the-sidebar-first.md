@@ -261,10 +261,10 @@ Run from the worktree. Rust needs `ZIG` set to a Zig 0.16 binary and `vendor/gho
 | # | Command | Before | Expected after |
 | -: | ---- | ---- | ---- |
 | 1 | `bun install --frozen-lockfile` | installs | installs |
-| 2 | `bun test scripts/fork-mods.test.ts` | 95 pass, 0 fail | the merged base's count plus the added tests, 0 fail |
-| 3 | `bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts` (the fork CI job) | 347 pass, 0 fail | the merged base's count plus the added tests, 0 fail |
-| 4 | `bun run test:scripts` (does not include `fork-mods.test.ts`) | 248 pass, 0 fail | 248 pass, 0 fail |
-| 5 | `GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --no-fail-fast --features browser-webkit -p herdr-app` | unit target 1007 passed, 0 failed, 2 ignored; six other targets 8 passed, 0 failed; 13 lines starting `warning` | unit target 2 more passed, 0 failed; others unchanged; no more warnings |
+| 2 | `bun test scripts/fork-mods.test.ts` | 95 pass, 0 fail | the merged base's count plus the added tests, 0 fail; after: 96 pass, 0 fail (+1 palette test; the rest are in row 3's `scripts/fork/`) |
+| 3 | `bun test --timeout 20000 scripts/fork-mods.test.ts scripts/fork/ scripts/agents.test.ts scripts/mod-storage.test.ts scripts/changes.test.ts scripts/files.test.ts scripts/palette.test.ts scripts/settings.test.ts scripts/default-layout-storage.test.ts` (the fork CI job) | 347 pass, 0 fail | the merged base's count plus the added tests, 0 fail; after: 380 pass, 0 fail (+33) |
+| 4 | `bun run test:scripts` (does not include `fork-mods.test.ts`) | 248 pass, 0 fail | 248 pass, 0 fail; after: 248 pass, 0 fail |
+| 5 | `GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --no-fail-fast --features browser-webkit -p herdr-app` | unit target 1007 passed, 0 failed, 2 ignored; six other targets 8 passed, 0 failed; 13 lines starting `warning` | unit target 2 more passed, 0 failed; others unchanged; no more warnings; after: unit 1011 passed, 0 failed, 2 ignored (+4: the `command` pin, three render tests); others 8 passed; 13 `warning` lines |
 | 6 | `scripts/fork/seams upstream/master` | 1341 added, 128 removed, 45 files, 242 markers | 45 files; added lines up by 2 in `src/mods/render_tests.rs` plus the `defaults/AGENTS.md` lines; markers up by 1 (render tests), plus any new marker in `defaults/AGENTS.md` |
 | 7 | `git diff --exit-code origin/master...HEAD -- defaults/mods/pane defaults/mods/sheet-pane defaults/mods/sheet-side defaults/mods/space-groups defaults/mods/new-menu defaults/mods/open-folder defaults/mods/astrolabe-needs-you src/fork` | exit 0 | exit 0 |
 
@@ -306,34 +306,34 @@ Tests that load `main.js` use `load()` from `scripts/fork-mods.test.ts`, which s
 
 **Files:** Create `mod.json`, `main.js`. Modify `src/window/fork_mods.rs`, `scripts/fork-mods.test.ts`.
 
-- [ ] Tests: the schema and sample are written when missing, updated with `expected` when the shipped text changed, and never when the folder or the file is a symlink; a bad, oversized or missing file keeps the last good list and messages once (the toast only after 2 s and only on the astrolabe layout); a half-written file, the mod's own create included, is read again after 300 ms; nothing passes an argv; the block copy reads no commands. Run: red.
-- [ ] Write the background copy on the `outside-agents` shape and publish § Shared state. Add `astrolabe-projects` to `BACKGROUND`. Run: green.
+- [x] Tests: the schema and sample are written when missing, updated with `expected` when the shipped text changed, and never when the folder or the file is a symlink; a bad, oversized or missing file keeps the last good list and messages once (the toast only after 2 s and only on the astrolabe layout); a half-written file, the mod's own create included, is read again after 300 ms; nothing passes an argv; the block copy reads no commands. Run: red.
+- [x] Write the background copy on the `outside-agents` shape and publish § Shared state. Add `astrolabe-projects` to `BACKGROUND`. Run: green.
 
 ### T3 — Sidebar order
 
 **Files:** Modify `main.js`, `projects.js`, `scripts/fork-mods.test.ts`.
 
-- [ ] Tests: `orderMoves` returns 1-based `{id, index}` moves that put project spaces in file order and move no other space; a new project space lands after the previous project's; nothing moves after a restart (stored order), a person's drag, or a `cd` in a project space's first terminal; nothing moves off the astrolabe layout; a move that did not take is retried after 1 s once its machine is `ready`. Run: red, write, green.
+- [x] Tests: `orderMoves` returns 1-based `{id, index}` moves that put project spaces in file order and move no other space; a new project space lands after the previous project's; nothing moves after a restart (stored order), a person's drag, or a `cd` in a project space's first terminal; nothing moves off the astrolabe layout; a move that did not take is retried after 1 s once its machine is `ready`. Run: red, write, green.
 
 ### T4 — First open
 
 **Files:** Modify `defaults/layouts/astrolabe.json`, `main.js`, `scripts/fork-mods.test.ts`. Create `src/mods/render_tests/fork_projects.rs`; modify `src/mods/render_tests.rs`.
 
-- [ ] Change the one-row frame test (§ Pinned tests); add `astrolabe layout puts main and first-open in one stack`, the stack predicate test (two ticks, the 2 s start, `work-main` present, a select only when `active` differs, `main` at once after the mod's own start) and the two render tests (setup sets shared `astrolabe.projects`; the view reads it in `render`). Run: red.
-- [ ] Edit the layout; write the switch and the view. Run: green.
+- [x] Change the one-row frame test (§ Pinned tests); add `astrolabe layout puts main and first-open in one stack`, the stack predicate test (two ticks, the 2 s start, `work-main` present, a select only when `active` differs, `main` at once after the mod's own start) and the two render tests (setup sets shared `astrolabe.projects`; the view reads it in `render`). Run: red.
+- [x] Edit the layout; write the switch and the view. Run: green.
 
 ### T5 — "Other…" and palette starts
 
 **Files:** Modify `main.js`, `projects.js`, `defaults/frame/palette/fork.js`, `scripts/fork-mods.test.ts`.
 
-- [ ] Tests: every step of § "Other…", including a refused entry, an unknown key and `$schema` surviving an add as values, a 50-project file refused, an all-non-ASCII folder named `project`, a missing file seeded from the last list, one retry; `start:<name>:<mode>` resolves from the mod's own parse with shared state poisoned (`mode: "bypassPermissions"`, `harness: "opencode"`), refuses a mode mismatch and an unknown name, refuses a project with a machine, and sends `tab.new {space, argv}` or `space.new {name, folder, machine, argv}`; palette entries: one per startable project in group `Projects`, mode before model, the whole mode kept with a 40-character name and an 80-character model, the folder added when its last part differs from the name, raw mode, harness and folder in `words`, none off the astrolabe layout. Run: red, write, green.
-- [ ] Staged breaks, each restored from a copy: (a) `fork.js` drops the layout check → the palette test red; (b) `start` reads the project from shared state → the poisoned-state test red; (c) the block copy reads commands → its test red.
+- [x] Tests: every step of § "Other…", including a refused entry, an unknown key and `$schema` surviving an add as values, a 50-project file refused, an all-non-ASCII folder named `project`, a missing file seeded from the last list, one retry; `start:<name>:<mode>` resolves from the mod's own parse with shared state poisoned (`mode: "bypassPermissions"`, `harness: "opencode"`), refuses a mode mismatch and an unknown name, refuses a project with a machine, and sends `tab.new {space, argv}` or `space.new {name, folder, machine, argv}`; palette entries: one per startable project in group `Projects`, mode before model, the whole mode kept with a 40-character name and an 80-character model, the folder added when its last part differs from the name, raw mode, harness and folder in `words`, none off the astrolabe layout. Run: red, write, green.
+- [x] Staged breaks, each restored from a copy: (a) `fork.js` drops the layout check → the palette test red; (b) `start` reads the project from shared state → the poisoned-state test red; (c) the block copy reads commands → its test red.
 
 ### T6 — Checks, screen check, docs, review, push
 
-- [ ] Verification rows 1 to 5; fill the live-state cells.
+- [x] Verification rows 1 to 5; fill the live-state cells.
 - [ ] Screen check in a scratch home (`FRESH=1 scripts/browser-dev-run --background --webkit`, after clearing `HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SESSION`), with a test `projects.json` written into that home: `do layout.switch --name astrolabe`; close the scratch space (`do space.close --id <id> --confirmed true`), then `shot` shows the panes and "Other…"; write a bad file, `shot` shows the message and the same panes; make two project spaces in reverse order with `do space.new --folder <folder> --focus false`, `shot` shows them in file order. The scratch home does not isolate the relay, so the window may show real pending approvals: click nothing, keep the images out of the repo and the PR, delete them after reading, quit with `do app.quit`.
-- [ ] Ledger entry; § Agent note, after checking its exit-status sentence.
+- [x] Ledger entry; § Agent note, after checking its exit-status sentence.
 - [ ] Commit with explicit paths; verification rows 6 and 7.
 - [ ] Pre-PR polish pass; fold findings.
 - [ ] After polish, with no code change after it: a security review of the control's whole file set at head: `projects.js`, `main.js`, `projects.schema.json`, `defaults/frame/palette/fork.js`, `defaults/layouts/astrolabe.json`, `src/window/fork_mods.rs`, and the paths the control relies on (`src/window.rs` `agent_argv`, `unix_agent_argv` and the `<mod>.<cmd>` routing in `run_as`; `src/remote_shell.rs` `launch`; `src/hc.rs` `run`; `src/mods.rs` `app_dir`, `write_workspace` and shared persistence; `src/control.rs`, `src/browser/socket.rs`). A dedicated security-review agent at Opus when one is available, else an Opus reviewer handed these files. A fix after it means another review.
@@ -358,6 +358,11 @@ Settled by the panel and not reopened: projects with no space stay out of the si
 - After merge, for the operator: switch the daily app with `scripts/browser-daily`, use one palette start per harness, and confirm the argv in `herdr-app ls`.
 
 ## Deviations
+
+- **T5: the palette's Start rows go by the layout's name (`shared("layout") === "astrolabe"`), not by `terminal_menu` and a `work-main` stack in `layout()`.** Upstream's `scripts/palette.test.ts` runs `fork.js` against its own herdr stub, which has no `layout`; importing it failed seven upstream tests. The name is what `layout.clone` already reads there. A copy of the astrolabe layout under another name gets no Start rows; a start itself never depended on the stack.
+- **T4: `window::fork_mods::tests::background_copy` advances 1.5 s in all instead of 2 s.** The test loads each shipped background mod before swapping in its probe, and its comment requires staying under the mods' two-second start; at exactly 2 s this mod's first `readTextFile` ran on a real thread, which the test scheduler refuses (a 3 s start passed, a 2 s start failed).
+- **T4: the render tests reuse `fork_needs_you.rs`'s `draw_with` and `astrolabe_layout`, made `pub(super)`,** instead of a copy in `fork_projects.rs`.
+- **T6: `defaults/AGENTS.md`'s background-mods sentence now also names `outside-agents`,** which runs in the background but was missing from that list (it is documented further down).
 
 - **T1, 2026-12-04: a second Opus security-posture look at the rewritten mode grant (brief step 2) found no Critical; its four MEDIUMs are folded in.** (1) "Other…" on a missing file writes only the new project, never anything from shared state. (2) A start resolves only from a list this process parsed; with none, it is refused. (3) The start command carries a digest of the whole grant (harness, model, mode, folder, machine), not only the mode: `start:<name>:<grant>`. (4) Codex's own config can widen `workspace-write`, so it is shown as `writes as Codex config allows` and the schema says so. Its LOWs: the never-sent flag list grew (Codex `-c`/`-p`/`--enable`, Pi `--approve`/`-e`), the `command`-redefinition and fish notes are in § The mode grant, and the stale Q-ruling text is fixed. Not done: its suggested live probe of a Codex project config's precedence, since this phase starts no harness; the label change covers it.
 - **T1: tests live in `scripts/fork/astrolabe-projects.test.ts`, not `scripts/fork-mods.test.ts`.** The fork CI job already runs `scripts/fork/`; the 1800-line file keeps only the changed layout pin. Verification row 2 therefore does not grow; row 3 does.

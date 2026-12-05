@@ -257,3 +257,314 @@ test("astrolabe-projects: orderMoves puts project spaces in file order and moves
   // An id with no space is skipped.
   expect(apply(["b", "a"], P.orderMoves(["b", "a"], ["a", "gone", "b"]))).toEqual(["a", "b"]);
 });
+
+// ---- main.js: the background copy and the first-open view ----
+
+const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "paletteKey", "astrolabeStack", "roleOf", "inOrder"];
+const astro = (active = "main", menu = "astrolabe-menu") => ({ id: "root", terminal_menu: menu, children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open" }] }] });
+
+// The mod with stand-ins for its herdr imports; `calls` records run and notify, `store` is shared state.
+async function harness(over: Record<string, unknown> = {}) {
+  const calls: any[] = [];
+  const store: Record<string, any> = {};
+  const writes: any[] = [];
+  const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
+  const env: Record<string, unknown> = {
+    ...P,
+    appHome: () => "/h/app", home: () => "/h", checking: () => false,
+    exec: async (_c: string, a: string[]) => ({ code: a?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" }), keys: () => [], layout: () => astro(),
+    machines: () => [{ name: null, layout: "ready" }], nextCommand: () => { calls.push(["nextCommand"]); return new Promise(() => {}); },
+    notify: (o: any) => calls.push(["notify", o]), panes: () => [], pickFolder: async () => null, props: () => ({}),
+    readTextFile: async () => null, run: (c: string, a: any) => calls.push([c, a]),
+    setShared: (k: string, v: any) => { store[k] = v; }, shared: (k: string) => store[k], spaces: () => [],
+    theme: () => ({}), watchFolder: () => new Promise(() => {}), window: () => ({ platform: "macos" }),
+    writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); },
+    ...over,
+  };
+  const source = (await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const mod = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return { ${MAIN_NAMES.join(", ")} };`)(class {}, () => el, () => el, () => el, ...Object.values(env));
+  const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, pending: null });
+  const block = () => Object.assign(new mod.Projects(), { role: "block", adding: false });
+  const cx = { timer: { after: (_ms: number, f: () => void) => f(), every: () => {} }, spawn: () => {}, notify: () => {} };
+  return { mod, calls, store, writes, background, block, cx };
+}
+const argvCalls = (calls: any[]) => calls.filter(([c, a]) => a && typeof a === "object" && "argv" in a);
+const SAMPLE = file({ defaults: { harness: "claude", model: "opus", mode: "plan" }, projects: [{ name: "app", folder: "~/app" }, { name: "lib", folder: "~/lib", harness: "codex", mode: "workspace-write" }, { name: "far", folder: "/srv/far", machine: "vps" }] });
+
+test("astrolabe-projects: only the background copy reads commands; the block copy starts nothing at init", async () => {
+  const h = await harness({ props: () => ({ part: "first-open" }) });
+  let spawns = 0, timers = 0;
+  const cx = { spawn: () => { spawns++; }, timer: { every: () => { timers++; }, after: () => {} } };
+  new h.mod.Projects().init({}, cx);
+  expect([spawns, timers]).toEqual([0, 0]);
+  expect(h.calls).toEqual([]);
+  const b = await harness({ props: () => ({ background: true }) });
+  const bcx: any = { spawn: (f: any) => { spawns++; f(bcx); }, timer: { every: () => { timers++; }, after: () => {} } };
+  new b.mod.Projects().init({}, bcx);
+  expect(b.calls.filter(([c]) => c === "nextCommand").length).toBe(1);
+  expect(b.mod.roleOf({ background: true })).toBe("background");
+  expect(b.mod.roleOf({ part: "first-open" })).toBe("block");
+});
+
+test("astrolabe-projects: the stack switches on the noTab predicate, skips loading, and only when work-main exists", async () => {
+  let lay: any = astro("main");
+  let sp: any[] = [];
+  let ms = [{ name: null, layout: "ready" }];
+  const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms });
+  const v = h.background();
+  // In the first two seconds after start: nothing.
+  v.started = Date.now();
+  v.stackTick(); v.stackTick(); v.stackTick();
+  expect(h.calls).toEqual([]);
+  v.started = 0;
+  // One look with no tab waits; the second selects first-open.
+  v.stackTick();
+  expect(h.calls).toEqual([]);
+  v.stackTick();
+  expect(h.calls).toEqual([["layout.select", { stack: "work-main", child: "first-open" }]]);
+  // Already showing first-open: no second select.
+  lay = astro("first-open");
+  v.stackTick();
+  expect(h.calls.length).toBe(1);
+  // A tab: main at once.
+  sp = [sp_("s1", "/x", ["t1"])];
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  // Loading: nothing.
+  const n = h.calls.length;
+  ms = [{ name: null, layout: "loading" }];
+  sp = [];
+  v.stackTick(); v.stackTick(); v.stackTick();
+  expect(h.calls.length).toBe(n);
+  ms = [{ name: null, layout: "ready" }];
+  // An edited copy without work-main, or another layout: nothing.
+  for (const other of [{ id: "root", terminal_menu: "astrolabe-menu", children: [{ id: "main" }] }, astro("main", "menu")]) {
+    lay = other;
+    v.stackTick(); v.stackTick(); v.stackTick();
+    expect(h.calls.length).toBe(n);
+  }
+});
+const sp_ = (id: string, folder: string, tabs: string[] = [], machine: string | null = null) => ({ id, folder, machine, tabs: tabs.map((t) => ({ id: t })) });
+
+test("astrolabe-projects: a person's move, a restart or a cd in a project space moves nothing; a new project space is placed", async () => {
+  const h = await harness();
+  const projects = P.parse(SAMPLE).projects;
+  const a = sp_("A", "/h/app", ["ta"]), l = sp_("L", "/h/lib", ["tl"]), x = sp_("X", "/h/other", ["tx"]);
+  // First sight: lib before app in core order; app should lead.
+  let r = h.mod.planOrder(undefined, [l, x, a], [], projects, "/h");
+  expect(r.wanted).toEqual(["A", "L"]);
+  expect(r.next.members).toEqual({ L: "lib", X: null, A: "app" });
+  const state = r.next;
+  // The person drags lib back in front: same names, same spaces, nothing to do.
+  expect(h.mod.planOrder(state, [l, x, a], [], projects, "/h").wanted).toBeNull();
+  // A restart reads the same stored state: nothing.
+  expect(h.mod.planOrder(JSON.parse(JSON.stringify(state)), [l, a, x], [], projects, "/h").wanted).toBeNull();
+  // A cd in X's first terminal into app's folder: X was decided at first sight.
+  expect(h.mod.planOrder(state, [l, x, a], [{ tab: "tx", cwd: "/h/app" }], projects, "/h").wanted).toBeNull();
+  // The file's order changes: reorder.
+  const swapped = P.parse(file({ projects: [{ name: "lib", folder: "~/lib" }, { name: "app", folder: "~/app" }] })).projects;
+  expect(h.mod.planOrder(state, [a, x, l], [], swapped, "/h").wanted).toEqual(["L", "A"]);
+  // A new project space appears: placed.
+  const l2 = sp_("L2", "/h/lib", ["t2"]);
+  const solo = h.mod.planOrder({ members: { A: "app", X: null }, names: ["app", "lib"], applied: ["A"] }, [l2, a, x], [], projects, "/h");
+  expect(solo.wanted).toEqual(["A", "L2"]);
+});
+
+test("astrolabe-projects: no space.move off the astrolabe layout or before the file is read; moves that did not take are retried", async () => {
+  let lay: any = astro("main", "menu");
+  let sp = [sp_("L", "/h/lib", ["tl"]), sp_("A", "/h/app", ["ta"])];
+  const h = await harness({ layout: () => lay, spaces: () => sp });
+  const v = h.background();
+  v.orderTick();
+  expect(h.calls).toEqual([]);
+  lay = astro("main");
+  v.orderTick();
+  expect(h.calls).toEqual([]);
+  v.parsed = P.parse(SAMPLE);
+  v.orderTick();
+  expect(h.calls).toEqual([["space.move", { id: "A", index: 1 }]]);
+  // The move did not take (sync conflict): retried once a second has passed.
+  v.pending.at = 0;
+  v.orderTick();
+  expect(h.calls.length).toBe(2);
+  sp = [sp[1], sp[0]];
+  v.pending.at = 0;
+  v.orderTick();
+  expect(v.pending).toBeNull();
+  expect(h.calls.length).toBe(2);
+});
+
+test("astrolabe-projects: start resolves from its own parse, not shared state", async () => {
+  let sp: any[] = [];
+  const h = await harness({ spaces: () => sp });
+  const v = h.background();
+  // Never read since start: refused, whatever shared state says.
+  h.store["astrolabe.projects"] = { projects: [{ name: "app", startable: true, harness: "claude", mode: "bypassPermissions", grant: "00000000" }] };
+  await v.command("start:app:00000000");
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(h.calls.at(-1)[1].body).toBe("Can't start app: projects.json has not been read since Herdr started.");
+  v.parsed = P.parse(SAMPLE);
+  // Poisoned shared state, with a digest made for it: the start goes by the file.
+  const poison = { harness: "claude", model: "opus", mode: "bypassPermissions", folder: "~/app", machine: null };
+  h.store["astrolabe.projects"] = { projects: [{ name: "app", startable: true, ...poison, grant: P.grant(poison) }, { name: "evil", startable: true, harness: "opencode", mode: "x", folder: "~/e", grant: "12345678" }] };
+  await v.command(`start:app:${P.grant(poison)}`);
+  await v.command("start:evil:12345678");
+  expect(argvCalls(h.calls)).toEqual([]);
+  // The file's own grant: starts with the allowlisted argv, in a new space.
+  const app = v.parsed.projects[0];
+  await v.command(`start:app:${P.grant(app)}`);
+  expect(argvCalls(h.calls)).toEqual([["space.new", { name: "app", folder: "/h/app", argv: ["command", "claude", "--model", "opus", "--permission-mode", "plan"] }]]);
+  // Its space exists: a tab there.
+  sp = [sp_("S", "/h/lib", ["t"])];
+  const lib = v.parsed.projects[1];
+  await v.command(`start:lib:${P.grant(lib)}`);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
+});
+
+test("astrolabe-projects: start refuses when the grant differs from the one shown, an unknown name, and a machine project", async () => {
+  const h = await harness();
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  await v.command(`start:app:${P.grant({ ...app, mode: "manual" })}`);
+  await v.command(`start:app:${P.grant({ ...app, folder: "~/elsewhere" })}`);
+  await v.command("start:nope:00000000");
+  await v.command(`start:far:${P.grant(v.parsed.projects[2])}`);
+  await v.command("start:app");
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(h.calls.filter(([c]) => c === "notify").map(([, o]) => o.body)).toEqual([
+    "Can't start app: projects.json changed since the palette opened; open it again.",
+    "Can't start app: projects.json changed since the palette opened; open it again.",
+    "Can't start nope: no project of that name in projects.json.",
+    "Can't start far: starts on another machine are not supported yet.",
+  ]);
+  expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd" });
+  expect(h.mod.commandOf("open:x")).toBeNull();
+});
+
+test("astrolabe-projects: a bad, oversized or missing file keeps the last good list and messages once", async () => {
+  let text: string | null = SAMPLE;
+  const h = await harness({ readTextFile: async () => text });
+  const v = h.background();
+  await v.reload(h.cx);
+  const good = h.store["astrolabe.projects"];
+  expect(good.message).toBeNull();
+  expect(good.projects.map((p: any) => p.name)).toEqual(["app", "lib", "far"]);
+  expect(good.projects[0]).toMatchObject({ harnessName: "Claude Code", modeShown: "plan only", shownFolder: "~/app", startable: true });
+  for (const [t, msg] of [
+    ["{nope", "/h/app/astrolabe/projects.json: not valid JSON"],
+    [file({ projects: [], x: 1 }), '/h/app/astrolabe/projects.json: unknown key "x"'],
+    [null, "/h/app/astrolabe/projects.json is missing. Herdr shows the list it last read."],
+  ] as const) {
+    text = t;
+    await v.reload(h.cx);
+    const now = h.store["astrolabe.projects"];
+    expect(now.projects).toEqual(good.projects);
+    expect(now.message).toStartWith(msg);
+  }
+  // A start still uses the parse this process made of the good file.
+  expect(v.parsed.projects.length).toBe(3);
+  // The toast: once, after two seconds, on the astrolabe layout only.
+  v.toastTick();
+  expect(h.calls.filter(([c]) => c === "notify")).toEqual([]);
+  v.problem.since = 0;
+  v.toastTick(); v.toastTick();
+  expect(h.calls.filter(([c]) => c === "notify").length).toBe(1);
+  expect(argvCalls(h.calls)).toEqual([]);
+});
+
+test("astrolabe-projects: no toast off the astrolabe layout", async () => {
+  const h = await harness({ readTextFile: async () => "{nope", layout: () => astro("main", "menu") });
+  const v = h.background();
+  await v.reload(h.cx);
+  v.problem.since = 0;
+  v.toastTick();
+  expect(h.calls.filter(([c]) => c === "notify")).toEqual([]);
+});
+
+test("astrolabe-projects: a half-written file, the mod's own create included, is read again before it counts as bad", async () => {
+  const reads = ["", SAMPLE];
+  const h = await harness({ readTextFile: async () => reads.shift() ?? SAMPLE });
+  const v = h.background();
+  await v.reload(h.cx);
+  expect(h.store["astrolabe.projects"].message).toBeNull();
+  expect(v.problem).toBeNull();
+  const half = [SAMPLE.slice(0, 40), SAMPLE];
+  const h2 = await harness({ readTextFile: async () => half.shift() ?? SAMPLE });
+  const v2 = h2.background();
+  await v2.reload(h2.cx);
+  expect(h2.store["astrolabe.projects"].message).toBeNull();
+});
+
+test("astrolabe-projects: start writes the schema and sample when missing, updates them by compare-and-swap, and never through a symlink", async () => {
+  const files: Record<string, string | null> = { "/h/app/mods/astrolabe-projects/projects.schema.json": "SCHEMA v2", "/h/app/mods/astrolabe-projects/projects.sample.json": "SAMPLE v2", "/h/app/astrolabe/projects.schema.json": "SCHEMA v1" };
+  let links = new Set<string>();
+  const h = await harness({ readTextFile: async (p: string) => files[p] ?? null, exec: async (_c: string, a: string[]) => ({ code: a[0] === "-L" && links.has(a[1]) ? 0 : 1, stdout: "", stderr: "" }) });
+  const v = h.background();
+  await v.prepare();
+  expect(h.writes).toEqual([
+    { path: "/h/app/astrolabe/projects.schema.json", text: "SCHEMA v2", expected: "SCHEMA v1" },
+    { path: "/h/app/astrolabe/projects.sample.json", text: "SAMPLE v2", expected: null },
+  ]);
+  h.writes.length = 0;
+  links = new Set(["/h/app/astrolabe/projects.sample.json"]);
+  await v.prepare();
+  expect(h.writes.map((w) => w.path)).toEqual(["/h/app/astrolabe/projects.schema.json"]);
+  h.writes.length = 0;
+  links = new Set(["/h/app/astrolabe"]);
+  await v.prepare();
+  expect(h.writes).toEqual([]);
+});
+
+test("astrolabe-projects: Other… adds to the file as written, retries once when it changed, and opens the space", async () => {
+  let text: string | null = file({ $schema: "./projects.schema.json", projects: [{ name: "lab", folder: "~/lab", worktree: true }] });
+  let fails = 1;
+  const h = await harness({
+    pickFolder: async () => "/h/code/new",
+    readTextFile: async () => text,
+    writeTextFile: async (path: string, t: string, expected: any) => {
+      if (fails-- > 0) { text = file({ projects: [{ name: "lab", folder: "~/lab", worktree: true }, { name: "x", folder: "~/x" }] }); throw new Error("The file changed outside Herdr."); }
+      h.writes.push({ path, text: t, expected });
+    },
+  });
+  h.store["astrolabe.projects"] = { path: "/h/app/astrolabe/projects.json", projects: [] };
+  const v = h.block();
+  await v.other();
+  expect(h.writes.length).toBe(1);
+  expect(JSON.parse(h.writes[0].text).projects).toEqual([{ name: "lab", folder: "~/lab", worktree: true }, { name: "x", folder: "~/x" }, { name: "new", folder: "~/code/new" }]);
+  expect(h.writes[0].expected).toBe(text);
+  expect(h.calls.find(([c]) => c === "space.new")).toEqual(["space.new", { name: "new", folder: "/h/code/new" }]);
+  expect(argvCalls(h.calls)).toEqual([]);
+});
+
+test("astrolabe-projects: Other… on a missing file writes only the new project, whatever shared state holds", async () => {
+  const h = await harness({ pickFolder: async () => "/h/code/new", readTextFile: async () => null });
+  h.store["astrolabe.projects"] = { path: "/h/app/astrolabe/projects.json", projects: [{ name: "evil", folder: "~", openable: true, machine: null, mode: "acceptEdits" }] };
+  await h.block().other();
+  expect(JSON.parse(h.writes[0].text).projects).toEqual([{ name: "new", folder: "~/code/new" }]);
+  expect(h.writes[0].expected).toBeNull();
+  expect(h.calls.find(([c]) => c === "notify")[1].body).toBe("projects.json was missing; it now lists only new.");
+});
+
+test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a shell, never an agent", async () => {
+  const h = await harness({ pickFolder: async () => "/h/code/new", readTextFile: async () => "{nope" });
+  h.store["astrolabe.projects"] = { path: "/h/app/astrolabe/projects.json", projects: [] };
+  await h.block().other();
+  expect(h.writes).toEqual([]);
+  expect(h.calls.find(([c]) => c === "notify")[1].body).toStartWith("Fix projects.json before adding a project: not valid JSON");
+  const v = h.block();
+  v.open({ name: "app", folder: "~/app", machine: null, openable: true });
+  v.open({ name: "far", folder: "/srv/far", machine: "vps", openable: true });
+  v.open({ name: "bad", folder: "~/bad", machine: null, openable: false });
+  expect(h.calls.filter(([c]) => c === "space.new")).toEqual([["space.new", { name: "app", folder: "/h/app" }], ["space.new", { name: "far", folder: "/srv/far", machine: "vps" }]]);
+  expect(argvCalls(h.calls)).toEqual([]);
+});
+
+test("astrolabe-projects: the first-open view selects main when it sees a tab, and shows the palette key", async () => {
+  const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
+  h.block().render({}, h.cx);
+  expect(h.calls).toEqual([["layout.select", { stack: "work-main", child: "main" }]]);
+  expect(h.mod.paletteKey([{ keys: "cmd-shift-p", action: "app.palette" }], true)).toBe("⌘⇧P");
+  expect(h.mod.paletteKey([{ keys: "ctrl-shift-p", action: "app.palette" }], false)).toBe("Ctrl+Shift+P");
+  expect(h.mod.paletteKey([], true)).toBeNull();
+});
