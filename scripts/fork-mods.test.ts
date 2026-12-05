@@ -1450,6 +1450,80 @@ test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", 
   expect(paneLabel(a, { name: "2382", named: true }, "", true)).toBe("Settle the layout");
 });
 
+// A stubbed element chain for render-level checks: keeps ids, children, text and the sizes the
+// height check reads; runs `when` branches but no input callbacks.
+function element() {
+  const node: any = { id: "", children: [] as any[], css: {} as Record<string, number> };
+  const el: any = new Proxy(node, { get: (_, method) => {
+    if (method === "node") return node;
+    return (...args: any[]) => {
+      if (method === "id") node.id = args[0];
+      else if (method === "child") node.children.push(args[0]?.node ?? args[0]);
+      else if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
+      else if (method === "when" && args[0]) args[1](el);
+      else if (typeof args[0] === "number") node.css[String(method)] = args[0];
+      return el;
+    };
+  } });
+  return el;
+}
+const textOf = (node: any): string => (typeof node === "string" ? node : (node?.children ?? []).map(textOf).join(" "));
+const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node, ...node.children.flatMap(nodesOf)] : []);
+
+// FORK(astrolabe): "Priority, by repo" as drawn: rows, repo sub-headers and repo tags.
+test("astrolabe-agents: priority-by-repo draws one sub-header per repo run, a pair after the run", async () => {
+  const { inlineForkImports } = await import("./fork/inline-fork-imports");
+  const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
+  const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
+    .replace(/^import .*;[^\n]*\n/gm, "").replace("export default class Agents", "class Agents");
+  const program = { name: "Claude Code", key: "claude", agent: true };
+  const agent = (address: string, tab: string, space: string, seq: number, repo: string | null, extra = {}) => ({
+    address, pane: `p-${address}`, tab, space, space_name: space === "s1" ? "Work" : "Home", program,
+    title: `Task ${address}`, status: "idle", seq, repo, ...extra,
+  });
+  // Two cadence rows with a cadence pair sorting between them by recency, a lone row in its own
+  // repo (alone in a tab someone named, with a terminal name), and one with no repo.
+  const list = [
+    agent("r1", "t1", "s1", 9, "cadence-ecosystem"),
+    agent("p1", "tp", "s1", 8, "cadence-ecosystem"),
+    agent("p2", "tp", "s1", 7, "forgectl"),
+    agent("r2", "t2", "s2", 6, "cadence-ecosystem"),
+    agent("s1", "t3", "s2", 5, "solo", { name: "worker-3" }),
+    agent("u1", "t4", "s2", 4, null),
+  ];
+  const tabs = [
+    { id: "t1", name: "1", named: false }, { id: "tp", name: "Pair work", named: true },
+    { id: "t2", name: "2", named: false }, { id: "t3", name: "Fix login", named: true }, { id: "t4", name: "4", named: false },
+  ];
+  const store = new Map<string, string>();
+  const globals: Record<string, unknown> = {
+    View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
+    props: () => ({}), run: () => null, agents: () => list,
+    terminals: () => list.map(({ repo, ...a }) => ({ ...a, state: "live", labels: repo ? { repo } : {} })),
+    focused: () => null, spaces: () => [{ tabs }], theme: () => ({}),
+    shared: (k: string) => (k === "astrolabe.agents.sort" ? "priority-repo" : undefined), setShared() {}, setAgentOrder() {},
+    openOverlay() {}, closeOverlay() {}, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: 268 } }),
+    approvalCard: element, div: element, image: element, svg: element, h_flex: element, v_flex: element,
+  };
+  const Agents = new Function(...Object.keys(globals), `${source}; return Agents;`)(...Object.values(globals));
+  const view = new Agents();
+  view.init({}, { timer: { every() {} } });
+  const nodes = nodesOf(view.render({}).node);
+  const ids = nodes.map((n) => n.id).filter((id: string) => /^(ag|sub)-/.test(id) && id !== "ag-list" && id !== "ag-sort");
+  // The pair follows the cadence run, so cadence has one sub-header; solo (one row) and the unknown repo get none.
+  expect(ids).toEqual(["sub-sec-1-cadence", "ag-r1", "ag-r2", "ag-p1", "ag-p2", "ag-s1", "ag-u1"]);
+  expect(new Set(nodes.map((n) => n.id).filter(Boolean)).size).toBe(nodes.filter((n) => n.id).length);
+  const row = (address: string) => textOf(nodes.find((n) => n.id === `ag-${address}`));
+  // Under the sub-header a row drops its repo tag; a row alone in its repo keeps it.
+  expect(row("r1")).not.toContain("cadence");
+  expect(row("s1")).toContain("solo");
+  // Alone in a tab someone named, the row reads the tab's name, not the terminal's.
+  expect(row("s1")).toContain("Fix login");
+  expect(row("s1")).not.toContain("worker-3");
+  // A pair's members read their harness under the pair's header.
+  expect(textOf(nodes.find((n) => n.id === "pair-tp"))).toContain("Pair work");
+});
+
 test("astrolabe-agents: the sort lives under its own key", async () => {
   const source = await readFile(new URL("../defaults/mods/astrolabe-agents/main.js", import.meta.url), "utf8");
   expect(source).toContain('setShared("astrolabe.agents.sort"');
@@ -1467,6 +1541,48 @@ test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pa
   // Upstream's menu stays without it.
   const upstream = await load("menu", ["items"], { terminals: () => [{ address: "t1", labels: {} }], panes: () => [{ pane: "p1" }] });
   expect(upstream.items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null).map((i: unknown[]) => i[1])).not.toContain("move-pane");
+});
+
+// FORK(astrolabe): the popup's fixed height fits the longest menu, measured from what render() draws
+// (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
+test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
+  const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
+  // A kept sub-agent in a tab: every pane item shows.
+  const env = {
+    terminals: () => [{ address: "t1", labels: {}, parent: "t0" }, { address: "t0", labels: {}, name: "lead" }],
+    panes: () => [{ pane: "p1" }],
+    props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
+    closeOverlay() {}, openOverlay() {}, run() {},
+    svg: element, h_flex: element, v_flex: element,
+  };
+  let current: unknown = null;
+  // load() passes a bare `div` stand-in; render needs the element chain.
+  const source = (await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n")
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const Menu = new Function("View", "div", ...Object.keys(env), `${source}; return Menu;`)(class {}, element, ...Object.values(env));
+  // Rows stack: a node with a height is that tall; else its children, plus its own padding and margins.
+  const tall = (n: any): number => {
+    if (!n || typeof n !== "object") return 0;
+    const own = n.css.h ?? n.children.reduce((sum: number, c: any) => sum + tall(c), 0) + 2 * (n.css.p ?? n.css.py ?? 0);
+    return own + 2 * (n.css.my ?? 0);
+  };
+  const cases = [
+    { tab: "pane", target: { pane: "p1", terminal: "t1" } },
+    { tab: "tab", target: { id: "tab1" } },
+    { tab: "space", target: { id: "w1" } },
+    { tab: "global", target: {} },
+  ];
+  const drawn = cases.map((c) => {
+    current = c;
+    const menu = new Menu();
+    menu.init({}, { focus_handle: () => ({ focus() {} }) });
+    const root = menu.render({}).node;
+    return { tab: c.tab, items: root.children.length, px: tall(root) };
+  });
+  // The pane menu is the longest: Rename, two splits, Zoom, right-click, Move to, Send back, Close.
+  expect(drawn[0].items).toBe(8);
+  expect(drawn[0].px).toBe(8 * 31 + 9 + 10);
+  for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height }).toEqual({ tab: d.tab, fits: true });
 });
 
 // FORK(astrolabe): the clone leaves out upstream's checkout entries (CAM-2383).
