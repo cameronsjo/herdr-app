@@ -560,11 +560,81 @@ test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a
   expect(argvCalls(h.calls)).toEqual([]);
 });
 
-test("astrolabe-projects: the first-open view selects main when it sees a tab, and shows the palette key", async () => {
+test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack), and shows the palette key", async () => {
   const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
   h.block().render({}, h.cx);
-  expect(h.calls).toEqual([["layout.select", { stack: "work-main", child: "main" }]]);
+  expect(h.calls).toEqual([]);
   expect(h.mod.paletteKey([{ keys: "cmd-shift-p", action: "app.palette" }], true)).toBe("⌘⇧P");
   expect(h.mod.paletteKey([{ keys: "ctrl-shift-p", action: "app.palette" }], false)).toBe("Ctrl+Shift+P");
   expect(h.mod.paletteKey([], true)).toBeNull();
+});
+
+test("astrolabe-projects: Other… writes the app home's projects.json, never a path from shared state", async () => {
+  const h = await harness({ pickFolder: async () => "/h/code/new", readTextFile: async () => null });
+  h.store["astrolabe.projects"] = { path: "/h/.ssh/config", projects: [] };
+  await h.block().other();
+  expect(h.writes.map((w) => w.path)).toEqual(["/h/app/astrolabe/projects.json"]);
+});
+
+test("astrolabe-projects: a command that throws leaves later commands working", async () => {
+  const queue = ["start:app:x", "start:app:y"];
+  let boom = true;
+  const h = await harness({
+    nextCommand: () => (queue.length ? Promise.resolve(queue.shift()) : new Promise(() => {})),
+    notify: (o: any) => { if (boom) { boom = false; throw new Error("host down"); } h.calls.push(["notify", o]); },
+    props: () => ({ background: true }),
+  });
+  const v = new h.mod.Projects();
+  let loop: any;
+  v.init({}, { spawn: (f: any) => { loop ??= f; }, timer: { every: () => {}, after: () => {} } });
+  loop();
+  await new Promise((r) => setTimeout(r, 5));
+  expect(h.calls.filter(([c]) => c === "notify").map(([, o]) => o.body)).toEqual([
+    "Can't run that command: host down",
+    "Can't start app: projects.json has not been read since Herdr started.",
+  ]);
+});
+
+test("astrolabe-projects: a start with no space yet refuses a folder that is gone", async () => {
+  const h = await harness({ exec: async () => ({ code: 1, stdout: "", stderr: "" }) });
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  await v.command(`start:app:${P.grant(v.parsed.projects[0])}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(h.calls.at(-1)[1].body).toBe("Can't start app: Folder not found.");
+});
+
+test("astrolabe-projects: the stack switch asks once per state, and again after a round trip", async () => {
+  let lay: any = astro("main");
+  let sp: any[] = [];
+  const h = await harness({ layout: () => lay, spaces: () => sp });
+  const v = h.background();
+  const selects = () => h.calls.filter(([c]) => c === "layout.select").map(([, a]) => a.child);
+  v.stackTick(); v.stackTick(); v.stackTick(); v.stackTick();
+  // The select did not take (still main): asked once, not every tick.
+  expect(selects()).toEqual(["first-open"]);
+  // It takes; then something else (a pane click's selectMain) shows main with still no tab.
+  lay = astro("first-open");
+  v.stackTick();
+  lay = astro("main");
+  v.stackTick(); v.stackTick();
+  expect(selects()).toEqual(["first-open", "first-open"]);
+});
+
+test("astrolabe-projects: panes are read only when a space is new, and an unchanged file is not read again", async () => {
+  let execs = 0;
+  const h = await harness({ readTextFile: async () => SAMPLE, exec: async () => { execs++; return { code: 0, stdout: "", stderr: "" }; } });
+  const projects = P.parse(SAMPLE).projects;
+  let reads = 0;
+  const panesFn = () => { reads++; return []; };
+  const first = h.mod.planOrder(undefined, [sp_("A", "/h/app")], panesFn, projects, "/h");
+  expect(reads).toBe(1);
+  h.mod.planOrder(first.next, [sp_("A", "/h/app")], panesFn, projects, "/h");
+  expect(reads).toBe(1);
+  const v = h.background();
+  await v.reload(h.cx);
+  const after = execs;
+  expect(after).toBeGreaterThan(0);
+  await v.reload(h.cx);
+  expect(execs).toBe(after);
 });

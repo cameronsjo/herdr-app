@@ -124,14 +124,17 @@ function fileMessage(path, bad, hasList) {
 // names: [file order], applied: [space ids last put in order]}. Returns the next
 // state and the ids to order (null: nothing to do). A space's project is decided
 // once, when it first appears; after that a cd, a drag or a restart moves nothing.
+// `ps`: the panes, or a function returning them (read only when a space is new).
 function planOrder(state, sp, ps, projects, homeDir) {
+  let panesNow = typeof ps === "function" ? null : ps;
+  const panesOf = () => (panesNow ??= ps());
   const members = {};
   const live = new Set(sp.map((s) => s.id));
   for (const [id, m] of Object.entries(state?.members ?? {})) if (live.has(id)) members[id] = m;
   const open = projects.filter((p) => p.openable);
   for (const s of sp) {
     if (Object.prototype.hasOwnProperty.call(members, s.id)) continue;
-    members[s.id] = open.find((p) => belongs(s, p, ps, homeDir))?.name ?? null;
+    members[s.id] = open.find((p) => belongs(s, p, panesOf(), homeDir))?.name ?? null;
   }
   const names = open.map((p) => p.name);
   const first = new Map();
@@ -176,7 +179,15 @@ export default class Projects extends View {
     this.noTabTicks = 0;
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
-      for (;;) await this.command(await nextCommand());
+      for (;;) {
+        const text = await nextCommand();
+        // One failed command must not end the loop: every later start would be lost.
+        try {
+          await this.command(text);
+        } catch (e) {
+          notify({ title: "Projects", body: `Can't run that command: ${clip(String(e?.message ?? e), 200)}`, level: "error" });
+        }
+      }
     });
     cx.spawn(async (cx) => {
       await new Promise((done) => cx.timer.after(START_MS, done));
@@ -229,6 +240,8 @@ export default class Projects extends View {
   // Reads the file; a text that does not parse is read once more after REREAD_MS.
   async reload(cx) {
     let text = await readTextFile(this.path).catch(() => undefined);
+    // An event that left the file as it was (an editor's temp file, the schema's own write).
+    if (text !== undefined && text === this.lastText) return;
     let r = parse(text ?? null);
     if (r.bad && typeof text === "string") {
       await new Promise((done) => cx.timer.after(REREAD_MS, done));
@@ -236,6 +249,7 @@ export default class Projects extends View {
       r = parse(text ?? null);
     }
     if (text === undefined) r = { bad: { reason: "the file can't be read" } };
+    this.lastText = text;
     if (r.bad) return this.trouble(r.bad);
     this.parsed = r;
     this.problem = null;
@@ -290,7 +304,13 @@ export default class Projects extends View {
     const tab = anyTab(spaces() ?? []);
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
     const want = wantedChild(tab, this.noTabTicks);
-    if (want && stack.active !== want) run("layout.select", { stack: STACK, child: want });
+    // Asked once per change of `active`: a layout whose stack lacks the child never takes it.
+    const ask = `${stack.active}>${want}`;
+    if (!want || stack.active === want) this.asked = null;
+    if (want && stack.active !== want && this.asked !== ask) {
+      this.asked = ask;
+      run("layout.select", { stack: STACK, child: want });
+    }
   }
 
   // Project spaces in file order, on the astrolabe layout, when that order or a project space is new.
@@ -299,9 +319,10 @@ export default class Projects extends View {
     if ((machines() ?? []).some((m) => m.layout !== "ready")) return;
     const sp = spaces() ?? [];
     const order = sp.map((s) => s.id);
-    const { next, wanted } = planOrder(shared(ORDER), sp, panes() ?? [], this.parsed.projects, this.homeDir);
-    if (JSON.stringify(next) !== JSON.stringify(shared(ORDER))) setShared(ORDER, next);
-    if (wanted) {
+    const stored = shared(ORDER);
+    const { next, wanted } = planOrder(stored, sp, () => panes() ?? [], this.parsed.projects, this.homeDir);
+    if (JSON.stringify(next) !== JSON.stringify(stored)) setShared(ORDER, next);
+    if (wanted?.length) {
       this.pending = { wanted, at: Date.now(), tries: 0 };
       this.move(order, wanted);
       return;
@@ -315,7 +336,7 @@ export default class Projects extends View {
   }
 
   move(order, wanted) {
-    for (const m of orderMovesFor(order, wanted)) run("space.move", m);
+    for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
   // astrolabe-projects.<command>: only start:<name>:<grant>.
@@ -336,8 +357,13 @@ export default class Projects extends View {
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}.`); }
     const there = (spaces() ?? []).find((s) => belongs(s, p, panes() ?? [], this.homeDir));
-    if (there) run("tab.new", { space: there.id, argv });
-    else run("space.new", { name: p.name, folder: expandHome(p.folder, this.homeDir), argv });
+    if (there) {
+      run("tab.new", { space: there.id, argv });
+    } else {
+      const folder = expandHome(p.folder, this.homeDir);
+      if (window()?.platform !== "windows" && (await exec("test", ["-d", folder])).code !== 0) return fail("Folder not found.");
+      run("space.new", { name: p.name, folder, argv });
+    }
     selectMain();
   }
 
@@ -362,7 +388,8 @@ export default class Projects extends View {
       if (!folder) return;
       const homeDir = home();
       const data = shared(KEY);
-      const path = data?.path ?? `${appHome().replace(/[\\/]+$/, "")}/${DIR}/${FILE}`;
+      // The file's path is the app home's, never shared state's: any mod can write that.
+      const path = `${appHome().replace(/[\\/]+$/, "")}/${DIR}/${FILE}`;
       const listed = (data?.projects ?? []).find((p) => p.openable && p.machine === null && expandHome(p.folder, homeDir) === expandHome(folder, homeDir));
       if (listed) return this.open(listed);
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -388,8 +415,6 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
-    // A tab appeared while this view shows: back to the panes at once.
-    if (anyTab(spaces() ?? [])) selectMain();
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const key = paletteKey(keys(), window()?.platform === "macos");
@@ -448,11 +473,6 @@ export default class Projects extends View {
           ]),
       );
   }
-}
-
-// The space.move calls for `wanted` (projects.js orderMoves), as its own name so tests can swap it.
-function orderMovesFor(order, wanted) {
-  return orderMoves(order, wanted);
 }
 
 // Shows `main` in the work-main stack, when the astrolabe layout shows first-open.
