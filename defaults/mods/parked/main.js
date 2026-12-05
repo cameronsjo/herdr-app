@@ -4,23 +4,37 @@
 // click keeps it again as a tab in the shown space and focuses it; Esc leaves.
 // There is deliberately no "end" here: bring it back and exit it, so ending a
 // session stays a thing you do inside it.
+// Only this computer's terminals are listed (a remote address is "<machine>/<id>",
+// as the changes and files mods read it). terminal.keep refuses a space on another
+// machine, so with a remote space shown, Enter shows a space on this computer first.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, panes, terminals, home, checking } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking } from "herdr";
 
 const ICONS = "mods/workspace-chrome";
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
+const local = (id) => !String(id).includes("/");
 
 function tilde(p) {
   const h = home();
   return p && h && (p === h || p.startsWith(`${h}/`)) ? `~${p.slice(h.length)}` : p;
 }
 
+// Shows a space on this computer, unless one already is. false: there is none.
+function showLocalSpace() {
+  const all = spaces();
+  if (!all.find((s) => s.id === focused()?.space)?.machine) return all.length > 0;
+  const sp = all.find((s) => !s.machine);
+  if (!sp) return false;
+  run("space.select", { id: sp.id });
+  return true;
+}
+
 function parked() {
   const shown = new Set(panes().map((p) => p.terminal).filter(Boolean));
   return terminals()
-    .filter((t) => idOf(t) && !t.machine && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
+    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
     .map((t) => ({
       id: idOf(t),
       program: t.program ?? null,
@@ -59,7 +73,9 @@ export default class Parked extends View {
 
   keep(row) {
     if (!row) return;
-    run("terminal.keep", { terminal: row.id, place: "tab" });
+    // A refused keep is reported by the app ("terminal.keep failed").
+    if (showLocalSpace()) run("terminal.keep", { terminal: row.id, place: "tab" });
+    else notify({ title: "Parked", body: `No space on this computer to keep ${row.id} in: open one, then try again.`, level: "warning" });
     this.dismiss();
   }
 

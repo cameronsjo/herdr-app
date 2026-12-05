@@ -3,6 +3,9 @@
 // pane is parked (terminal.park: the pane goes, the process keeps running in
 // herdr-core); the toast's Undo, or the parked mod (Cmd+Shift+T), keeps it again as a
 // tab in the space shown then (terminal.keep places it in the active space).
+// The toast comes once the park applies. Undo is one command, so it can't show a
+// space on this computer first: with a remote space shown, the app reports
+// terminal.keep's refusal, and the parked mod (which does switch) brings it back.
 // A mod or browser pane has no process to save, so it is closed (pane.close).
 //
 // Why: Cmd+W was tab.close, which ends every terminal in the tab. herdr-core keeps
@@ -31,24 +34,43 @@ function act() {
     return;
   }
   const t = pane.terminal;
-  const label = pane.name || pane.title || t;
   run("terminal.park", { terminal: t });
+  return { terminal: t, label: pane.name || pane.title || t };
+}
+
+const STEP_MS = 3000;
+const POLL_MS = 80;
+
+// The park finishes in the background, and core refuses one while another pane
+// change for the terminal is in progress: say "Parked" only once the pane is gone.
+async function settle(cx, { terminal: t, label }) {
+  const gone = () => !panes().some((p) => p.terminal === t);
+  for (let left = STEP_MS; left > 0 && !gone(); left -= POLL_MS) await cx.sleep(POLL_MS);
+  if (!gone()) {
+    notify({ title: "Park pane", body: `${label} (${t}) didn't park; it still has its pane.`, level: "warning" });
+    return false;
+  }
   notify({
     title: "Parked",
-    body: `${label} (${t}) is still running. Undo brings it back as a tab in the space you're in; the parked mod lists parked terminals.`,
+    body: `${label} (${t}) is still running. Undo brings it back as a tab in the space you're in (one on this computer); the parked mod lists parked terminals.`,
     level: "info",
     timeout: 8000,
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },
   });
+  return true;
 }
 
 export default class ParkPane extends View {
   init(_props, cx) {
     const id = props()?.overlay;
+    const close = () => { if (id) closeOverlay(id); };
+    let parking = null;
     try {
-      if (!checking()) act();
+      if (!checking()) parking = act();
     } finally {
-      if (id) cx.timer.after(0, () => closeOverlay(id));
+      // Closing the popup cancels its tasks: it stays (1x1) until the park settles.
+      if (parking) cx.spawn(async (cx) => { try { await settle(cx, parking); } finally { close(); } });
+      else cx.timer.after(0, close);
     }
   }
 
