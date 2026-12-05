@@ -1,6 +1,6 @@
 ---
 status: in-progress
-next: "second panel pass over the revised tasks -> build T1 to T4 on this branch -> review at head and the ready flip by the orchestrator -> merge by the operator"
+next: "review at head and the ready flip by the orchestrator -> merge by the operator"
 branch: cam-2382-featherdr-app-a-tab-is-named-from-its-first-task
 pr: "#137"
 updated: 2026-12-04
@@ -340,8 +340,8 @@ Row 6's six local failures, all in `herdr-shell`, which this work does not touch
 - [x] Verification rows 1 to 6; commit with explicit paths; rows 7 and 8. Fill the live-state cells.
 - [x] Scratch-app check with no agent. `df -h /` over 40 GB free; `FRESH=1 scripts/browser-dev-run --background --webkit`; take the scratch root from its `home:` line and drive it only through `<scratch root>/herdr-app`. Run `do layout.switch --name astrolabe`: a new home starts on `main`, whose sidebar this work does not change. A stand-in is a shell script that waits a few seconds, sets a terminal title longer than 32 characters and reports `claude-code` working (OSC 7501, as `scripts/notes-clips/` does). Open it with `tab.new` and `argv` only, no `name`, and confirm the tab shows its number first. Expect: the tab takes the title cut with `…`, and the Astrolabe agents row reads the cut name, not the full title; after `tab.rename` and a second stand-in in a `pane.split`, the name stays; a cleared name stays cleared. Screenshot with `<scratch root>/herdr-app shot <scratch root>/t4-<n>.png`. No Claude Code runs in the dev build, so the operator's tab-naming hook, a Claude Code stop hook, has nothing to start it there. The scratch home does not isolate the relay, so click no approval. Quit with `<scratch root>/herdr-app do app.quit`, then under the scratch session (`HC_SESSION=hbd-<suffix>`, `XDG_STATE_HOME=<scratch root>/state`) `hc server status` must report no running core, and no process may still run from the scratch root.
 - Not run (needs a live agent): a typed `claude` naming its tab, and live-state claims 10 and 11.
-- [ ] Run the pre-PR polish pass over the build; fold findings.
-- [ ] Tick tasks, add Deviations, commit, push, assert the remote head equals the local one, refresh the PR body with the results.
+- [x] Run the pre-PR polish pass over the build; fold findings.
+- [x] Tick tasks, add Deviations, commit, push, assert the remote head equals the local one, refresh the PR body with the results.
 
 ## Plan gate rulings
 
@@ -371,6 +371,7 @@ Given at the gate on `55987e9` by the orchestrating session under the operator's
 - **Review fold, the `topic` command:** both notes give `hc label <terminal> "topic=$line"` and say the line is never pasted into command text. The planned single-quoted form breaks on an apostrophe, and the shell can then run part of the line.
 - **Review fold, the ledger:** the entry shipped in `docs/fork/CHANGES.md` differs from § Ledger entry. A cleared tab gets no task name, but a terminal named or renamed in it afterwards still names it, as before this work; and only the copied cleaning and path test are pinned.
 - **Review fold, two names:** a first line that cuts to nothing but the ellipsis names nothing, and a tab name made only of digits does not lead a lone agent's row. Each has a test case. The render test's lone tab now has a name unlike its agent's title.
+- **Polish, docs:** both agent notes also say that a tab from the + agent menu is named this way, and the Astrolabe list's and `name-sync`'s file headers now name which row reads the tab's name. The README's tab-naming line says a first task names a tab too, which the plan did not list.
 - **T4, launch:** the scratch app was started with the `HC_*` variables of the building terminal removed. `scripts/browser-dev-run` keeps them, and its exit step runs `hc server stop`.
 - **T4, cleanup check:** `hc server status` is not a read here: on macOS it started the stopped scratch core again, which brought the four kept stand-in terminals back as shells. Those were killed and removed, the core stopped, and the process list used as the check.
 - **T4, added case:** a tab renamed before its stand-in reported kept that name, and its lone agent's row read it in place of the longer title. That row, not the first tab's, shows the sidebar change on screen: the sidebar's width truncates the cut name and the full title alike.
@@ -379,3 +380,4 @@ Given at the gate on `55987e9` by the orchestrating session under the operator's
 
 - A test helper with a defaulted parameter cannot be passed `undefined` to mean "no `Intl`": the default applies, and the cut path the app runs went untested until a staged break stayed green.
 - Restoring a staged break with a copy that keeps the old modification time leaves `cargo` with the broken mod embedded. Restore with a plain copy.
+- A render assertion on a name proves nothing while the tab, the terminal and the agent all carry the same text. Give the one under test its own.

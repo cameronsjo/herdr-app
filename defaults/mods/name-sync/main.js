@@ -7,10 +7,10 @@
 // A tab someone renamed to anything else is left alone.
 //
 // A tab with no named terminal is named once, from the first task of the first
-// agent in it (Linear CAM-2382). The sidebar rows read the tab's name, so the
-// tab and its row can't disagree. Runs in the background, with no block of its
-// own (src/window/fork_mods.rs), and looks every two seconds: background copies
-// aren't redrawn when terminals change.
+// agent in it (Linear CAM-2382). The name is stored on the tab alone, and a
+// sidebar row for the only agent there reads it. Runs in the background, with no
+// block of its own (src/window/fork_mods.rs), and looks every two seconds:
+// background copies aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
 import { terminals, spaces, panes, agents, machines, run, checking } from "herdr";

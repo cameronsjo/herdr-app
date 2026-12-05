@@ -1,6 +1,7 @@
 // Astrolabe's agents list: cloned from agents at 1397d95; re-port upstream agents changes on merge
 // (scripts/fork-mods.test.ts records the hashes it came from and fails when they move).
-// Adds title-first rows with a dim repo tag, a "Priority, by repo" sort, rows named by their own pane,
+// Adds title-first rows with a dim repo tag, a "Priority, by repo" sort, rows named by their own pane
+// (an agent alone in a named tab reads the tab's name),
 // and its own sort key (astrolabe.agents.sort), so a sort picked in another layout's list can't override it.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 

@@ -1242,7 +1242,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - a tab with no named terminal takes a name once from the first task of the first agent in it: the terminal's `topic` label, else its `agent-title` label, else, for Claude Code that has worked, its terminal title (`agents()` `title`);
   - `topic` is the first non-blank line, trimmed, of the first user message (the Astrolabe relay's rule);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
-  - a second agent never renames, and a tab that has had a name gets no task name. `tab.rename` replaces any name.
+  - a second agent never renames, and a tab that has had a name gets no task name. `tab.rename` replaces any name;
+  - so a tab from the + agent menu, once named this way, keeps the name when the agent's title changes or it exits.
 <!-- FORK(move): moving and parking panes, in one block. -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
