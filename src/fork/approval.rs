@@ -718,7 +718,8 @@ some earlier output
     }
 
     /// A core that answers `terminal.get`, `terminal.read` and
-    /// `terminal.keys` from fixed replies and records the keys pressed.
+    /// `terminal.keys` from fixed replies and records the keys pressed and
+    /// how long each press was given.
     struct Fake {
         get: Value,
         screen: String,
@@ -726,6 +727,7 @@ some earlier output
         /// A method whose call fails, as a lost core's does.
         broken: Option<&'static str>,
         pressed: std::cell::RefCell<Vec<Value>>,
+        waits: std::cell::RefCell<Vec<Duration>>,
     }
 
     impl Fake {
@@ -734,20 +736,22 @@ some earlier output
             if let Some(t) = turn {
                 get["turn"] = json!(t);
             }
-            Fake { get, screen: screen.to_owned(), keys: Some(json!({ "turn": turn, "status": "blocked" })), broken: None, pressed: Default::default() }
+            Fake { get, screen: screen.to_owned(), keys: Some(json!({ "turn": turn, "status": "blocked" })), broken: None, pressed: Default::default(), waits: Default::default() }
         }
     }
 
     impl Rpc for Fake {
         fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> anyhow::Result<Value> {
             if self.broken == Some(method) {
-                anyhow::bail!("{method}: connection reset by core");
+                // Names no method, so a test can't pass on this text alone.
+                anyhow::bail!("connection reset by core");
             }
             match method {
                 "terminal.get" => Ok(self.get.clone()),
                 "terminal.read" => Ok(json!({ "text": self.screen })),
                 "terminal.keys" => {
                     self.pressed.borrow_mut().push(params["keys"].clone());
+                    self.waits.borrow_mut().push(timeout);
                     match &self.keys {
                         Some(v) => Ok(v.clone()),
                         None => {
@@ -831,6 +835,7 @@ some earlier output
         let (code, e) = answer(&core, &a).unwrap_err();
         assert_eq!(code, 4);
         assert!(e.contains("may still be queued"), "{e}");
+        assert_eq!(core.waits.borrow().last(), Some(&Duration::from_millis(20)));
     }
 
     #[test]
@@ -842,11 +847,13 @@ some earlier output
             core.broken = Some(method);
             let (code, e) = answer(&core, &ask("1", &t)).unwrap_err();
             assert_eq!(code, 1, "{method}: {e}");
-            assert!(e.contains(method), "{e}");
+            // The core's own error reaches the message.
+            assert!(e.contains("connection reset by core"), "{e}");
             if method == "terminal.keys" {
                 // The key may have gone in before the core went away.
                 assert!(e.contains("may still be queued"), "{e}");
             } else {
+                assert!(core.pressed.borrow().is_empty(), "{method}");
                 assert_eq!(current(&core, "t3").unwrap_err().0, 1, "{method}");
             }
         }
@@ -867,5 +874,9 @@ some earlier output
         a.wait = Some(Duration::from_secs(60));
         assert_eq!(answer(&core, &a), Ok(json!({ "terminal": "t3", "answered": 1, "label": "Yes" })));
         assert_eq!(*core.pressed.borrow(), [json!(["1"])]);
+        // `--wait` is the time the key is given, and without it the default.
+        a.wait = None;
+        assert!(answer(&core, &a).is_ok());
+        assert_eq!(*core.waits.borrow(), [Duration::from_secs(60), KEYS_WAIT]);
     }
 }
