@@ -141,6 +141,10 @@ case "$*" in
     head=${SHA}; [ -f "$F/master" ] && head=$(cat "$F/master")
     answer '{"object":{"type":"commit","sha":"'"$head"'"}}' ;;
   *"/git/commits/"*)
+    case "\${STUB_COMMITS_HTTP:-}" in
+      401) echo "HTTP 401: Bad credentials (https://api.github.com/repos/x/git/commits/y)" >&2; exit 1 ;;
+      5*) fail_http "Server Error" "$STUB_COMMITS_HTTP" ;;
+    esac
     path=$2; c=\${path##*/git/commits/}
     [ -f "$F/commits/$c" ] || fail_http "Not Found" 404
     answer "$(cat "$F/commits/$c")" ;;
@@ -294,7 +298,9 @@ test.skipIf(skip)("a first install refuses a release past the walk's bound, with
   firstParents(...Array.from({ length: 9 }, (_, i) => merge(i + 1)), SHA);
   const r = run(["check"]);
   expect(r.out).toContain("is more than 5 merges behind master (80 commits)");
-  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(8)}`);
+  // Six commit reads: merge(1)..merge(6); merge(7) is compared, never read.
+  expect(read(join(home, "gh.log")).match(/git\/commits\//g)?.length).toBe(6);
+  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(7)}`);
   expect(existsSync(daily)).toBe(false);
 });
 
@@ -304,6 +310,42 @@ test.skipIf(skip)("a first install takes a release one sync merge behind master,
   firstParents(merge(1), SHA);
   const r = run(["check"]);
   expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a first install takes a release exactly 5 merges behind master", () => {
+  compare(SHA, "master", "ahead", 40, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), SHA);
+  const r = run(["check"]);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+// The case the walk exists for: an ancestor of master merged in through a
+// second parent is on no first-parent step, however few commits it is behind.
+test.skipIf(skip)("a first install refuses an ancestor of master that is not on its first-parent chain", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), merge(2));
+  const r = run(["check"]);
+  expect(r.out).toContain("is more than 5 merges behind master (39 commits)");
+  expect(read(join(state, "installed"))).toBe("");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a 401 during the first-parent walk is a setup error", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"], { STUB_COMMITS_HTTP: "401" });
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("setup error: GitHub refused the token (HTTP 401: Bad credentials");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a commit read the API does not answer mid-walk is retried, not refused", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"], { STUB_COMMITS_HTTP: "503" });
+  expect(r.out).toContain("the next check tries again");
+  expect(r.out).not.toContain("refused");
+  expect(existsSync(daily)).toBe(false);
 });
 
 test.skipIf(skip)("a first-parent walk the API does not answer is retried, not refused", () => {
@@ -661,7 +703,26 @@ test.skipIf(skip)("bootstrap takes a release one sync merge behind master, howev
   firstParents(merge(1), SHA);
   const r = bootstrap();
   expect(r.code).toBe(0);
-  expect(r.out).toContain(`release ${TAG} (1 merges, 39 commits behind master)`);
+  expect(r.out).toContain(`release ${TAG} (1 merge, 39 commits behind master)`);
+});
+
+test.skipIf(skip)("bootstrap refuses an ancestor of master that is not on its first-parent chain", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), merge(2));
+  const r = bootstrap();
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("is more than 5 merges behind master (39 commits)");
+  expect(existsSync(self)).toBe(false);
+});
+
+test.skipIf(skip)("bootstrap refuses a release past the walk's bound, without walking further", () => {
+  compare(SHA, "master", "ahead", 80, 0);
+  firstParents(...Array.from({ length: 9 }, (_, i) => merge(i + 1)), SHA);
+  const r = bootstrap();
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("is more than 5 merges behind master (80 commits)");
+  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(7)}`);
+  expect(existsSync(self)).toBe(false);
 });
 
 test.skipIf(skip)("bootstrap stops when the first-parent walk gets no answer", () => {

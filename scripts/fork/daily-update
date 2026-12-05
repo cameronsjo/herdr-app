@@ -533,9 +533,10 @@ tag_points_at() {
 }
 
 # How many first-parent steps (merges into master) <sha> is behind master's
-# head, into fp_distance: walks parents[0] from master, at most
-# first_install_max_behind+1 steps, and leaves fp_distance empty when <sha> is
-# further back (or on no first-parent step). The compare API's ahead_by counts
+# head, into fp_distance: walks parents[0] from master, comparing at most
+# first_install_max_behind+2 commits (master's head and bound+1 parents, so
+# bound+1 commit reads), and leaves fp_distance empty when <sha> is further back
+# or on no first-parent step (an ancestor merged in through a second parent). The compare API's ahead_by counts
 # every commit an upstream sync merges in, so one sync read as dozens of steps
 # (herdr-app#67). Returns as api_get.
 fp_distance=''
@@ -545,8 +546,9 @@ first_parent_distance() {
   api_get "repos/$repo_url_fork/git/ref/heads/master" '.object.sha' || rc=$?
   [[ $rc -eq 0 ]] || return $rc
   head=$api_out
-  while [[ $head =~ ^[0-9a-f]{40}$ ]] && (( n <= first_install_max_behind + 1 )); do
+  while [[ $head =~ ^[0-9a-f]{40}$ ]]; do
     if [[ $head == "$want" ]]; then fp_distance=$n; return 0; fi
+    (( n <= first_install_max_behind )) || return 0
     rc=0; api_get "repos/$repo_url_fork/git/commits/$head" '.parents[0].sha // ""' || rc=$?
     [[ $rc -eq 0 ]] || return $rc
     head=$api_out n=$((n + 1))

@@ -86,14 +86,15 @@ done <<<"$tags"
 # ahead_by counts every commit an upstream sync merges in; the bound is in
 # merges, first-parent steps from master's head (herdr-app#67). A first-parent
 # count is never larger than ahead_by, so only a larger ahead_by needs the walk,
-# at most max_behind+1 steps, as daily-update's first_parent_distance.
+# at most max_behind+1 commit reads, as daily-update's first_parent_distance.
 behind="$best_n commits"
 if (( best_n > max_behind )); then
   head=$(ghs api "repos/$repo/git/ref/heads/master" --jq '.object.sha') ||
     die 1 "the GitHub API did not answer for master; try again"
   n=0 fp=''
-  while [[ $head =~ ^[0-9a-f]{40}$ ]] && (( n <= max_behind + 1 )); do
+  while [[ $head =~ ^[0-9a-f]{40}$ ]]; do
     if [[ $head == "$best" ]]; then fp=$n; break; fi
+    (( n <= max_behind )) || break
     parent=$(ghs api "repos/$repo/git/commits/$head" --jq '.parents[0].sha // ""') ||
       die 1 "the GitHub API did not answer for commit $head; try again"
     head=$parent
@@ -103,7 +104,8 @@ if (( best_n > max_behind )); then
     die 1 "the newest release on master, browser-${best:0:8}, is more than $max_behind merges behind master ($best_n commits); wait for a newer release"
   (( fp <= max_behind )) ||
     die 1 "the newest release on master, browser-${best:0:8}, is $fp merges behind master (more than $max_behind); wait for a newer release"
-  behind="$fp merges, $best_n commits"
+  merges=merges; (( fp == 1 )) && merges=merge
+  behind="$fp $merges, $best_n commits"
 fi
 sha=$best tag="browser-$best"
 points=$(ghs api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha') ||
