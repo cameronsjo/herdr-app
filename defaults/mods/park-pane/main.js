@@ -6,9 +6,10 @@
 // The toast comes once the park applies: the popup stays open (up to 3 s) until
 // then. mod.open toggles a mod's popup, so a second Cmd+W in that time closes it
 // instead of parking the next pane: close() then toasts "Parking…" with the same
-// Undo, and that Cmd+W needs pressing again. Undo is one command, so it can't show
-// a space on this computer first: with a remote space shown, the app reports
-// terminal.keep's refusal, and the parked mod (which does switch) brings it back.
+// Undo (which does nothing until the pane goes, as that toast says), and that
+// Cmd+W needs pressing again. Undo is one command, so it can't show a space on
+// this computer first: with a remote space shown, the app reports terminal.keep's
+// refusal, and the parked mod (which does switch) brings it back.
 //
 // Known limits: a park that lands after the 3 s wait is reported as not parked
 // yet; once its pane goes, the parked mod (Cmd+Shift+T) lists it.
@@ -64,10 +65,13 @@ async function settle(cx, parking) {
   return true;
 }
 
-function parked({ terminal: t, label }, title) {
+// early: the park may not have applied yet. Undo then does nothing (the pane is
+// still there), so the toast says so.
+function parked({ terminal: t, label }, title, early = false) {
+  const undo = early ? "Once its pane goes, Undo brings it back" : "Undo brings it back";
   notify({
     title,
-    body: `${label} (${t}) is still running. Undo brings it back as a tab in the space you're in (one on this computer); the parked mod lists parked terminals.`,
+    body: `${label} (${t}) is still running. ${undo} as a tab in the space you're in (one on this computer); the parked mod lists parked terminals.`,
     level: "info",
     timeout: 8000,
     action: { name: "terminal.keep", args: { terminal: t, place: "tab" } },
@@ -94,7 +98,7 @@ export default class ParkPane extends View {
     const p = this.parking;
     if (!p || p.reported) return;
     p.reported = true;
-    parked(p, "Parking…");
+    parked(p, "Parking…", true);
   }
 
   render() {
