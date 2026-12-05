@@ -97,8 +97,15 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
         match exited() {
             Some(true) => break,
             Some(false) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
+            Some(false) => {
                 give_up(&mut child);
+                return None;
+            }
+            // waitid failed (ECHILD: something else reaped the child): its pid
+            // may no longer be reserved, so no signal is sent unless std can
+            // still see the child as running and unreaped.
+            None => {
+                stop_unasked(&mut child, kill_group);
                 return None;
             }
         }
@@ -120,6 +127,22 @@ fn output_within_grace(command: &mut std::process::Command, deadline: Duration, 
     // It has exited already, so this reaps it without waiting.
     let status = child.wait().ok()?;
     Some(std::process::Output { status, stdout: stdout?, stderr: stderr? })
+}
+
+/// Gives up on `child` after waitid couldn't say whether it exited. When
+/// something else reaped it (ECHILD), its pid and group id may already name
+/// another process, so signalling either could kill a stranger. `try_wait`
+/// asks again by pid: only while it reports the child still running is the
+/// pid known to be ours (an unreaped child keeps it), and only then are the
+/// group and the child killed and reaped. An error or an exit status means
+/// there is nothing left to signal.
+#[cfg(target_os = "linux")]
+fn stop_unasked(child: &mut std::process::Child, kill_group: impl Fn()) {
+    if let Ok(None) = child.try_wait() {
+        kill_group();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// True when `path` is the app's `outside-agents/` folder or anything in it.
@@ -215,6 +238,33 @@ mod tests {
         assert!(!pid.is_empty(), "the script wrote no pid");
         assert!(gone(&pid), "the grandchild holding the pipe outlived the give-up");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_reaped_elsewhere_gets_no_signal() {
+        use std::os::unix::process::CommandExt;
+        // Something else reaps the child (what makes waitid fail with ECHILD):
+        // its pid may name another process now, so nothing is signalled.
+        let mut child = std::process::Command::new("true").process_group(0).spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: waitpid with a null status pointer writes nothing.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        let signalled = std::cell::Cell::new(false);
+        super::stop_unasked(&mut child, || signalled.set(true));
+        assert!(!signalled.get(), "signalled a group whose leader was reaped elsewhere");
+        // A child still running is ours to stop: the group is killed and the
+        // child reaped.
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let group = libc::pid_t::try_from(child.id()).unwrap();
+        let signalled = std::cell::Cell::new(false);
+        super::stop_unasked(&mut child, || {
+            signalled.set(true);
+            // SAFETY: killpg takes plain integers and touches no memory.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        });
+        assert!(signalled.get());
+        assert!(child.try_wait().unwrap().is_some(), "the running child was left unreaped");
     }
 
     #[cfg(target_os = "linux")]
