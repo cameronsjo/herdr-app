@@ -294,8 +294,10 @@ Never stop a server or session you didn't start.
   first task names the tab, once: its `topic` label, which is the first non-blank line of the first
   user message, trimmed (the rule the Astrolabe relay uses); else its `agent-title` label; else,
   for Claude Code that has worked, its terminal title (`agents()` `title`). A launcher or prompt
-  hook sets `topic` before the agent starts work: `hc label <terminal> 'topic=<that line>'`, quoted
-  so the shell expands nothing. `topic` names the tab; `task` is the line under a row and names nothing.
+  hook sets `topic` before the agent starts work: `hc label <terminal> "topic=$line"`. The line is
+  the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
+  item, and never paste it into command text, where a quote in it lets the shell run the rest.
+  `topic` names the tab; `task` is the line under a row and names nothing.
 - Rename a tab with `herdr-app do tab.rename --id <tab> --name <name>`. Your own tab is the one in
   `herdr-app ls` that lists your `$HC_TERMINAL_ID`; without `--id` it renames the tab the person is
   looking at. It replaces any name, so rename when the person asks, or to give agents sharing a tab

@@ -68,12 +68,14 @@ function liveTitle(l) {
 
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
+// A name of digits doesn't count: a row reads it as a tab number.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
 // named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
 function paneLabel(a, tab, named, alone) {
-  return clean(a.pane_name) || (alone && tab?.named ? tab.name : "") || named || liveTitle(a) || tab?.name || a.program?.name || "";
+  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) ? tab.name : "";
+  return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
@@ -393,8 +395,8 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // The row leads with what the agent says it is doing: the terminal's own name (fork.detailOf),
-      // else paneLabel's pane name, a lone agent's tab name, agent-title label, live title, tab name.
+      // The row leads with what the agent says it is doing: for an agent alone in a named tab,
+      // paneLabel's answer (fork.detailOf keeps it); else the terminal's own name; else paneLabel's.
       const full = (byPriority || isPinned || fork.namesSpace(sort.id, all, a.address)) && !fork.soleSpace(list) && !sec.paired(a); // FORK(agents)
       const title = fork.pairName(a, sec) ?? more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a)); // FORK(agents): a pair's member reads its harness
       // The title leads; the repo is a short dim tag, dropped under a repo sub-header or when the title or space already says it.

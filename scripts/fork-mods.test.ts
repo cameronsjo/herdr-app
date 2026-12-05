@@ -305,7 +305,10 @@ test("name-sync: the first line of the first task, cleaned and cut, names the ta
     expect(taskName("fix\u202E the\u0007  login\t test\u2028now")).toBe("fix the login test now");
     // The first non-blank line decides, even when nothing in it can show.
     expect(taskName("\u200B\u2066\nthe second line")).toBeNull();
-    for (const nothing of ["", "   \n\t", "42", undefined, 7]) expect(taskName(nothing)).toBeNull();
+    // A long rule of dashes or dots would cut to nothing but the ellipsis.
+    for (const nothing of ["", "   \n\t", "42", "-".repeat(40), ".".repeat(40), undefined, 7]) {
+      expect(taskName(nothing)).toBeNull();
+    }
     expect(taskName("a".repeat(32))).toBe("a".repeat(32));
     expect(taskName("a".repeat(33))).toBe(`${"a".repeat(31)}…`);
     // Back to the last space only when at least 16 characters come before it.
@@ -484,8 +487,10 @@ test("name-sync: both agent notes say how a tab gets its name", async () => {
     const text = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
     // The fork's block only: both files already say some of these words elsewhere.
     const block = text.split(/<!-- FORK\(background-mods\)[^\n]*\n/)[1]!.split("<!-- FORK(")[0]!.replace(/\s+/g, " ");
-    for (const words of ["name-sync", "topic=", "tab.rename", "agents()", "first non-blank line"])
+    for (const words of ["name-sync", "topic=", "tab.rename", "agents()", "first non-blank line", 'hc label <terminal> "topic=$line"'])
       expect([path, words, block.includes(words)]).toEqual([path, words, true]);
+    // The line is a person's text: an apostrophe in it ends a single-quoted argument.
+    expect([path, block.includes("'topic=")]).toEqual([path, false]);
   }
 });
 
@@ -1232,6 +1237,8 @@ test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", 
   // A tab nobody named says less than the agent does.
   expect(paneLabel(a, { name: "1", named: false }, "", true)).toBe("Settle the layout");
   expect(paneLabel({ ...a, title: "Claude Code" }, { name: "1", named: false }, "", true)).toBe("1");
+  // A name of digits reads as a tab number, which a row replaces with the program's name.
+  expect(paneLabel(a, { name: "2382", named: true }, "", true)).toBe("Settle the layout");
 });
 
 test("astrolabe-agents: the sort lives under its own key", async () => {

@@ -117,7 +117,9 @@ function taskName(value) {
   let kept = parts.slice(0, NAME_MAX - 1);
   const space = parts[NAME_MAX - 1] === " " ? -1 : kept.lastIndexOf(" ");
   if (space >= NAME_WORD) kept = kept.slice(0, space);
-  return `${kept.join("").replace(/[ .,:;!?\-–—([{"'/|]+$/, "")}…`;
+  const cut = kept.join("").replace(/[ .,:;!?\-–—([{"'/|]+$/, "");
+  // A rule of dashes or dots strips away whole: that's no name.
+  return cut ? `${cut}…` : null;
 }
 
 // The title, when it says what the agent is doing: not a program name, the
