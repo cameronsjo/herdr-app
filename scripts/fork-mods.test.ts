@@ -1738,7 +1738,10 @@ test("move-pane ranks the same repo, then a parent folder, then a sibling repo",
 // pane (place "tab": a new tab in the focused space) and, like core, refuses a space
 // on another machine. space.new opens a focused space with a shell tab. Every step
 // lands at once; `keep` stands in for a different outcome of terminal.keep.
-function moveWorld({ selectTab = true, park = true, keep = null as null | ((a: any, st: any) => void) } = {}) {
+// `late`: the first keep stays pending (where focus was when it was sent) instead of
+// landing. Like core, a keep sent while one is pending is refused, and the pending
+// one then lands at the next sleep. `pend` makes any landing pending the same way.
+function moveWorld({ selectTab = true, park = true, late = false, keep = null as null | ((a: any, st: any) => void) } = {}) {
   const st = {
     spaces: [
       { id: "s1", name: "app", machine: null, folder: "/a", tabs: [{ id: "tb1", name: "one", panes: 2 }, { id: "tb2", name: "two", panes: 1 }] },
@@ -1751,6 +1754,8 @@ function moveWorld({ selectTab = true, park = true, keep = null as null | ((a: a
   const notes: any[] = [];
   let n = 0;
   let target = "p1";
+  let pending: null | (() => void) = null;
+  let landing = false;
   const run = (name: string, a: any) => {
     calls.push(name);
     if (name === "terminal.park" && park) st.panes = st.panes.filter((p) => p.terminal !== a.terminal);
@@ -1767,24 +1772,27 @@ function moveWorld({ selectTab = true, park = true, keep = null as null | ((a: a
       for (const s of st.spaces) s.tabs = s.tabs.filter((t) => t.id !== a.id);
       st.panes = st.panes.filter((p) => p.tab !== a.id);
     }
-    if (name === "terminal.keep" && keep) keep(a, st);
-    else if (name === "terminal.keep") {
+    if (name !== "terminal.keep") return;
+    if (pending) { landing = true; return; } // refused: a change is in progress
+    const focus = { ...st.focus };
+    const land = keep ? () => keep(a, st) : () => {
       const machine = a.terminal.includes("/") ? a.terminal.split("/")[0] : null;
-      if ((st.spaces.find((s) => s.id === st.focus.space)!.machine ?? null) !== machine) return; // refused
-      let tab = st.focus.tab;
+      if ((st.spaces.find((s) => s.id === focus.space)!.machine ?? null) !== machine) return; // refused
+      let tab = focus.tab;
       if (a.place === "tab") {
         tab = `kt${++n}`;
-        st.spaces.find((s) => s.id === st.focus.space)!.tabs.push({ id: tab, name: "kept", panes: 1 });
+        st.spaces.find((s) => s.id === focus.space)!.tabs.push({ id: tab, name: "kept", panes: 1 });
       }
       st.panes.push({ pane: `kp${n}`, tab, terminal: a.terminal });
-    }
+    };
+    if (late) { late = false; pending = land; } else land();
   };
   const env = {
     run, notify: (x: any) => notes.push(x), props: () => ({ target: { pane: target } }), closeOverlay: () => {},
     panes: () => st.panes, spaces: () => st.spaces, focused: () => st.focus,
   };
-  const cx = { sleep: async () => {} };
-  return { st, calls, notes, env, cx, aim: (p: string) => { target = p; } };
+  const cx = { sleep: async () => { if (landing && pending) { const f = pending; pending = null; landing = false; f(); } } };
+  return { st, calls, notes, env, cx, aim: (p: string) => { target = p; }, pend: (f: () => void) => { pending = f; } };
 }
 
 async function mover(w: ReturnType<typeof moveWorld>) {
@@ -1865,12 +1873,16 @@ test("move-pane's new-tab and new-space keep it there; new-space closes its shel
 });
 
 test("move-pane's rollback says where the terminal is when the move's own keep landed after all", async () => {
-  // Rollback's keep is refused (a change in progress); the slow first keep lands in api.
-  const w = moveWorld({ selectTab: false, keep: (a, st) => st.panes.push({ pane: "late", tab: "tb3", terminal: a.terminal }) });
+  // The move's keep into api / three is slow; rollback's keep (from app) is refused
+  // as a change is in progress, and then the first keep lands.
+  const w = moveWorld({ late: true });
   const m = await mover(w);
-  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb5"), "right");
-  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach api / five, but t1 landed in api after all."]);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb3"), "right");
+  expect(w.calls.filter((c) => c === "terminal.keep").length).toBe(2);
+  expect(w.st.panes.find((p) => p.terminal === "t1")?.tab).toBe("tb3");
+  expect(w.notes.map((x) => x.body)).toEqual(["t1 didn't get a pane at api / three, but t1 landed in api / three after all."]);
   expect(m.parked).toBe(false);
+  expect(m.keeping).toBe(false);
 });
 
 test("move-pane's close() shows the terminal's own machine before keeping a remote one", async () => {
@@ -1937,6 +1949,41 @@ test("park-pane says Parked only once the park applies, and reports one that doe
   }
 });
 
+test("park-pane's init parks the focused terminal, toasts once it applies, then closes its popup", async () => {
+  let ps = [{ pane: "p1", tab: "tb1", terminal: "t1", name: "build" }];
+  const calls: string[] = [];
+  const closed: string[] = [];
+  const notes: any[] = [];
+  const env = {
+    run: (n: string) => calls.push(n), notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
+    spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }], props: () => ({ overlay: "o1" }),
+    closeOverlay: (id: string) => closed.push(id), checking: () => false,
+  };
+  const { ParkPane } = await load("park-pane", ["ParkPane"], env);
+  const tasks: Promise<unknown>[] = [];
+  let sleeps = 0;
+  const cx = {
+    spawn: (f: (cx: any) => Promise<unknown>) => tasks.push(f(cx)),
+    timer: { after: (_ms: number, f: () => void) => f() },
+    // The park lands a few polls in: the popup stays until then.
+    sleep: async () => { if (++sleeps === 3) ps = []; },
+  };
+  const pp = new ParkPane();
+  pp.init({}, cx);
+  expect(calls).toEqual(["terminal.park"]);
+  await Promise.all(tasks);
+  expect(notes.map((x) => x.title)).toEqual(["Parked"]);
+  expect(closed).toEqual(["o1"]);
+
+  // Under herdr-app check, init parks nothing and closes at once.
+  calls.length = 0;
+  closed.length = 0;
+  const { ParkPane: Checked } = await load("park-pane", ["ParkPane"], { ...env, checking: () => true });
+  new Checked().init({}, cx);
+  expect(calls).toEqual([]);
+  expect(closed).toEqual(["o1"]);
+});
+
 test("park-pane's popup closed before the park settles still toasts its Undo, once", async () => {
   let ps = [{ pane: "p1", tab: "tb1", terminal: "t1", name: "build" }];
   const notes: any[] = [];
@@ -1949,6 +1996,8 @@ test("park-pane's popup closed before the park settles still toasts its Undo, on
   // A second Cmd+W toggles the popup closed mid-wait.
   await pp.close();
   expect(notes.map((x) => x.title)).toEqual(["Parking…"]);
+  // Undo pressed before the park lands does nothing; the toast says so.
+  expect(notes[0].body).toContain("Once its pane goes, Undo brings it back");
   expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
   ps = [];
   await settle({ sleep: async () => {} }, pp.parking);
@@ -1971,24 +2020,85 @@ test("move-pane's close() gives the recovery command when the terminal's machine
 });
 
 test("move-pane's rollback: a late keep into the target tab in the source space is reported as landed", async () => {
-  const w = moveWorld({ selectTab: false, keep: (a, st) => st.panes.push({ pane: "late", tab: "tb2", terminal: a.terminal }) });
+  // Rollback reaches the same space (app), so only the tab says the move's keep won.
+  const w = moveWorld({ late: true });
   const m = await mover(w);
   await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
-  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach app / two, but t1 landed in app / two after all."]);
+  expect(w.st.panes.find((p) => p.terminal === "t1")?.tab).toBe("tb2");
+  expect(w.notes.map((x) => x.body)).toEqual(["t1 didn't get a pane at app / two, but t1 landed in app / two after all."]);
 });
 
-test("move-pane's rollback closes its own new space when the terminal landed elsewhere", async () => {
-  const w = moveWorld({ keep: (a, st) => {
-    st.spaces.push({ id: "s7", name: "far", machine: null, folder: "/f", tabs: [{ id: "tb7", name: "seven", panes: 1 }] });
-    st.panes.push({ pane: "late", tab: "tb7", terminal: a.terminal });
-  } });
+// The move's own keep is pending into tab tb7 (in space s7, or in no listed space);
+// rollback finds every space gone and makes one, and its own keep is refused.
+async function rollbackIntoNewSpace(listed: boolean) {
+  const w = moveWorld();
   const m = await mover(w);
   w.env.run("terminal.park", { terminal: "t1" });
   w.st.spaces = []; // every space on its machine is gone: rollback makes one
+  w.pend(() => {
+    if (listed) w.st.spaces.push({ id: "s7", name: "far", machine: null, folder: "/f", tabs: [{ id: "tb7", name: "seven", panes: 1 }] });
+    w.st.panes.push({ pane: "late", tab: "tb7", terminal: "t1" });
+  });
   await m.rollback(w.cx, "x");
+  return w;
+}
+
+test("move-pane's rollback closes its own new space when the terminal landed elsewhere", async () => {
+  const w = await rollbackIntoNewSpace(true);
+  expect(w.calls.filter((c) => c === "terminal.keep").length).toBe(1); // rollback's, refused
   expect(w.calls).toContain("space.close");
   expect(w.st.spaces.map((s) => s.id)).toEqual(["s7"]);
   expect(w.notes.map((x) => x.body)).toEqual(["x, but t1 landed in far after all."]);
+});
+
+test("move-pane's rollback keeps its new space when it can't tell where the terminal landed, or the space is in use", async () => {
+  // Landed in a tab no listed space holds: the new space might be where it is.
+  const w = await rollbackIntoNewSpace(false);
+  expect(w.calls).not.toContain("space.close");
+  expect(w.calls).not.toContain("tab.close");
+  expect(w.st.spaces.map((s) => s.id)).toEqual(["sn1"]);
+
+  // Landed elsewhere, but something else opened a tab in the new space: only its shell tab goes.
+  const v = moveWorld();
+  const m = await mover(v);
+  v.env.run("terminal.park", { terminal: "t1" });
+  v.st.spaces = [];
+  v.pend(() => {
+    v.st.spaces.find((s) => s.id === "sn1")!.tabs.push({ id: "mine", name: "mine", panes: 1 });
+    v.st.spaces.push({ id: "s7", name: "far", machine: null, folder: "/f", tabs: [{ id: "tb7", name: "seven", panes: 1 }] });
+    v.st.panes.push({ pane: "late", tab: "tb7", terminal: "t1" });
+  });
+  await m.rollback(v.cx, "x");
+  expect(v.calls).not.toContain("space.close");
+  expect(v.st.spaces.find((s) => s.id === "sn1")!.tabs.map((t) => t.id)).toEqual(["mine"]);
+});
+
+test("move-pane's close() doesn't switch space while the move's own keep is pending", async () => {
+  const w = moveWorld({ late: true });
+  w.st.spaces.push(
+    { id: "vps/s9", name: "far", machine: "vps", folder: "/r", tabs: [{ id: "vps/tb9", name: "nine", panes: 1 }] },
+    { id: "vps/s10", name: "farther", machine: "vps", folder: "/r2", tabs: [{ id: "vps/tb10", name: "ten", panes: 1 }] },
+  );
+  w.st.panes.push({ pane: "vps/p9", tab: "vps/tb9", terminal: "vps/t9" });
+  w.aim("vps/p9");
+  const m = await mover(w);
+  // Once the keep is sent, focus goes to a local space and the app closes the dialog.
+  let closed = false;
+  const cx = {
+    sleep: async () => {
+      if (closed || !w.calls.includes("terminal.keep")) return;
+      closed = true;
+      w.st.focus = { space: "s1", tab: "tb1", pane: "p1" };
+      await m.close(cx);
+      throw new Error("cancelled");
+    },
+  };
+  await expect(m.move(cx, m.rows().find((r: any) => r.tab === "vps/tb10"), "right")).rejects.toThrow("cancelled");
+  const after = w.calls.slice(w.calls.indexOf("terminal.keep") + 1);
+  expect(after).toEqual(["terminal.keep"]); // a backup keep, refused while the first is pending
+  await w.cx.sleep();
+  expect(w.st.panes.find((p) => p.terminal === "vps/t9")?.tab).toBe("vps/tb10");
+  expect(w.st.focus.space).toBe("s1");
 });
 
 // FORK(astrolabe): needs-you's copies (CAM-2019). Only the background copy badges and takes commands.
