@@ -145,8 +145,8 @@ builds and never re-signs. Of the `browser-<sha>` releases whose commit is an
 ancestor of `master`, it takes the one closest to `master`'s head, not the last
 published, so a re-run of an old commit can neither roll it back nor stall it.
 It installs that release only when the tag points at `<sha>`, `<sha>` is ahead
-of what is installed (a first install takes a release at most 5 commits behind
-`master`), its CI passed, `gh attestation verify` passes with every pin, and the
+of what is installed (a first install takes a release at most 5 merges, first-parent
+commits, behind `master`), its CI passed, `gh attestation verify` passes with every pin, and the
 app is the fork's notarized Developer ID build. On a network that blocks
 Apple's CloudKit, `stapler validate` cannot check the ticket (exit 68 with
 the CloudKit error); the build is then installed on `spctl`'s notarization
@@ -196,7 +196,7 @@ bash "$d/bootstrap-download-only"
 
 It asks for the token (into the Keychain; `--new-token` replaces it), picks
 the release by the agent's rule (and, like a first install, refuses one more
-than 5 commits behind `master`), downloads its `daily-update`, verifies it with
+than 5 merges behind `master`), downloads its `daily-update`, verifies it with
 `gh attestation verify` pinned to this repo,
 `fork-mac-build.yml@refs/heads/master`, GitHub's OIDC issuer,
 `refs/heads/master`, that commit as source and signer digest, SLSA provenance

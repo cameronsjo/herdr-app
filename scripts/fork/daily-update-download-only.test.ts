@@ -37,6 +37,16 @@ function compare(base: string, head: string, status: string, ahead: number, behi
   writeFileSync(join(fixtures, "compare", `${base}...${head}`), JSON.stringify({ status, ahead_by: ahead, behind_by: behind }));
 }
 
+// master's first-parent history, newest first: master's head is shas[0], and
+// each commit's parents[0] is the next one. Without it master's head is SHA.
+// A commit not named has no answer (404).
+function firstParents(...shas: string[]) {
+  mkdirSync(join(fixtures, "commits"), { recursive: true });
+  writeFileSync(join(fixtures, "master"), shas[0]);
+  shas.forEach((s, i) => writeFileSync(join(fixtures, "commits", s), JSON.stringify({ sha: s, parents: i + 1 < shas.length ? [{ sha: shas[i + 1] }] : [] })));
+}
+const merge = (i: number) => i.toString(16).padStart(40, "c");
+
 // Marks a fixture file as attested by fork-mac-build.yml at commit <sha>. Keyed
 // by digest, as gh looks attestations up; the statement names the subject <name>.
 function attest(name: string, sha = SHA) {
@@ -126,6 +136,14 @@ case "$*" in
       case $body in "HTTP "*) fail_http "Server Error" "\${body#HTTP }" ;; esac
       answer "$body"
     else case $pair in *...master) answer '{"status":"identical","ahead_by":0,"behind_by":0}' ;; *) answer '{"status":"ahead","ahead_by":1,"behind_by":0}' ;; esac; fi ;;
+  *"/git/ref/heads/master"*)
+    [ -z "\${STUB_HISTORY_HTTP:-}" ] || fail_http "Server Error" "$STUB_HISTORY_HTTP"
+    head=${SHA}; [ -f "$F/master" ] && head=$(cat "$F/master")
+    answer '{"object":{"type":"commit","sha":"'"$head"'"}}' ;;
+  *"/git/commits/"*)
+    path=$2; c=\${path##*/git/commits/}
+    [ -f "$F/commits/$c" ] || fail_http "Not Found" 404
+    answer "$(cat "$F/commits/$c")" ;;
   *"/commits/"*"/pulls"*) echo 57 ;;
   *"actions/runs?head_sha="*) printf '%b\\n' "\${STUB_RUNS:-.github/workflows/ci.yml success\\n.github/workflows/fork-browser.yml success}" ;;
   *) echo "gh stub: unexpected: $*" >&2; exit 3 ;;
@@ -263,10 +281,36 @@ test.skipIf(skip)("a re-run of an old commit does not stall an installed Mac", (
   expect(notified()).not.toContain("was not installed");
 });
 
-test.skipIf(skip)("a first install refuses a release more than 5 commits behind master", () => {
+test.skipIf(skip)("a first install refuses a release more than 5 merges behind master", () => {
   compare(SHA, "master", "ahead", 6, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), merge(6), SHA);
   const r = run(["check"]);
-  expect(r.out).toContain("is 6 commits behind master, more than 5");
+  expect(r.out).toContain("is 6 merges behind master, more than 5");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("a first install refuses a release past the walk's bound, without walking further", () => {
+  compare(SHA, "master", "ahead", 80, 0);
+  firstParents(...Array.from({ length: 9 }, (_, i) => merge(i + 1)), SHA);
+  const r = run(["check"]);
+  expect(r.out).toContain("is more than 5 merges behind master (80 commits)");
+  expect(read(join(home, "gh.log"))).not.toContain(`git/commits/${merge(8)}`);
+  expect(existsSync(daily)).toBe(false);
+});
+
+// herdr-app#67: one upstream sync merge brings dozens of commits; it is one step.
+test.skipIf(skip)("a first install takes a release one sync merge behind master, however many commits it brought", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = run(["check"]);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a first-parent walk the API does not answer is retried, not refused", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  const r = run(["check"], { STUB_HISTORY_HTTP: "502" });
+  expect(r.out).toContain("the next check tries again");
+  expect(r.out).not.toContain("refused");
   expect(existsSync(daily)).toBe(false);
 });
 
@@ -603,11 +647,28 @@ for (const sh of ["bash", "zsh"]) {
   });
 }
 
-test.skipIf(skip)("bootstrap refuses a release more than 5 commits behind master, like a first install", () => {
+test.skipIf(skip)("bootstrap refuses a release more than 5 merges behind master, like a first install", () => {
   compare(SHA, "master", "ahead", 6, 0);
+  firstParents(merge(1), merge(2), merge(3), merge(4), merge(5), merge(6), SHA);
   const r = bootstrap();
   expect(r.code).toBe(1);
-  expect(r.out).toContain("is 6 commits behind master (more than 5)");
+  expect(r.out).toContain("is 6 merges behind master (more than 5)");
+  expect(existsSync(self)).toBe(false);
+});
+
+test.skipIf(skip)("bootstrap takes a release one sync merge behind master, however many commits it brought", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  firstParents(merge(1), SHA);
+  const r = bootstrap();
+  expect(r.code).toBe(0);
+  expect(r.out).toContain(`release ${TAG} (1 merges, 39 commits behind master)`);
+});
+
+test.skipIf(skip)("bootstrap stops when the first-parent walk gets no answer", () => {
+  compare(SHA, "master", "ahead", 39, 0);
+  const r = bootstrap({ STUB_HISTORY_HTTP: "502" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("did not answer for master");
   expect(existsSync(self)).toBe(false);
 });
 
