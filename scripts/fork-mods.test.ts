@@ -2054,6 +2054,7 @@ test("move-pane's rollback closes its own new space when the terminal landed els
 test("move-pane's rollback keeps its new space when it can't tell where the terminal landed, or the space is in use", async () => {
   // Landed in a tab no listed space holds: the new space might be where it is.
   const w = await rollbackIntoNewSpace(false);
+  expect(w.notes.map((x) => x.body)).toEqual(["x. t1 has a pane again."]);
   expect(w.calls).not.toContain("space.close");
   expect(w.calls).not.toContain("tab.close");
   expect(w.st.spaces.map((s) => s.id)).toEqual(["sn1"]);
@@ -2071,6 +2072,22 @@ test("move-pane's rollback keeps its new space when it can't tell where the term
   await m.rollback(v.cx, "x");
   expect(v.calls).not.toContain("space.close");
   expect(v.st.spaces.find((s) => s.id === "sn1")!.tabs.map((t) => t.id)).toEqual(["mine"]);
+});
+
+test("move-pane's close() gives the recovery command when the move's keep was refused and focus is on another machine", async () => {
+  // Every keep is refused (its tab closed under it), and nothing is pending.
+  const w = moveWorld({ keep: () => {} });
+  w.st.spaces.push({ id: "vps/s9", name: "far", machine: "vps", folder: "/r", tabs: [{ id: "vps/tb9", name: "nine", panes: 1 }] });
+  w.st.panes.push({ pane: "vps/p9", tab: "vps/tb9", terminal: "vps/t9" });
+  w.aim("vps/p9");
+  const m = await mover(w);
+  w.env.run("terminal.park", { terminal: "vps/t9" });
+  w.env.run("terminal.keep", { terminal: "vps/t9", place: "right" }); // the move's keep, refused
+  m.parked = m.keeping = true;
+  w.st.focus = { space: "s1", tab: "tb1", pane: "p1" }; // focus is on this computer
+  await m.close(w.cx);
+  expect(w.calls).not.toContain("space.select");
+  expect(w.notes.map((x) => x.body)).toEqual(["Stopped mid-move. If vps/t9 stays paneless (running), recover: herdr-app do terminal.keep --terminal vps/t9 --place tab"]);
 });
 
 test("move-pane's close() doesn't switch space while the move's own keep is pending", async () => {

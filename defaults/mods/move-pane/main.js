@@ -257,14 +257,21 @@ export default class MovePane extends View {
     // wait for the pane to go, inside close()'s 250 ms budget.
     for (let i = 0; i < 4 && paneOf(t); i++) await cx.sleep(50);
     if (paneOf(t)) return;
-    // The move's own keep (or rollback's) is already on its way and lands where it
-    // was sent; core refuses this one while it is pending. Send it only as a backup,
-    // without moving focus to another space.
-    if (this.keeping) return run("terminal.keep", { terminal: t, place: "tab" });
+    const shown = spaces().find((x) => x.id === focused()?.space);
+    const elsewhere = (shown?.machine ?? null) !== (this.src.machine ?? null);
+    // The move's own keep (or rollback's) is already sent and lands where it was
+    // sent; core refuses this one while it is pending. Send it only as a backup,
+    // without moving focus to another space. That keep may have been refused (its
+    // tab or space closed), and the backup can't land on another machine's space:
+    // then say how to get the terminal back.
+    if (this.keeping) {
+      run("terminal.keep", { terminal: t, place: "tab" });
+      if (elsewhere) notify({ title: "Move pane", body: `Stopped mid-move. If ${t} stays paneless (running), recover: herdr-app do terminal.keep --terminal ${t} --place tab`, level: "warning", timeout: 30000 });
+      return;
+    }
     // keep lands in the shown space and refuses one on another machine. space.select
     // applies before the keep (commands run in order), so no wait is needed.
-    const shown = spaces().find((x) => x.id === focused()?.space);
-    if ((shown?.machine ?? null) !== (this.src.machine ?? null)) {
+    if (elsewhere) {
       const sp = this.home();
       // No space on its machine: a keep here would be refused, and parked lists
       // only this computer's terminals, so say how to get it back.
@@ -367,7 +374,10 @@ export default class MovePane extends View {
   async rollback(cx, why) {
     const s = this.src;
     const t = s.terminal;
-    if (paneOf(t)) return notify({ title: "Move pane", body: `Stopped: ${why}. ${t} still has a pane.`, level: "warning" });
+    if (paneOf(t)) {
+      this.parked = this.keeping = false;
+      return notify({ title: "Move pane", body: `Stopped: ${why}. ${t} still has a pane.`, level: "warning" });
+    }
     let sp = this.home();
     let autoTab = null;
     if (sp) {
@@ -403,11 +413,13 @@ export default class MovePane extends View {
         else if (mine?.tabs.some((c) => c.id === autoTab)) run("tab.close", { id: autoTab, confirmed: true });
       }
       const where = landed && landed === this.want ? `${at?.name ?? "?"} / ${at?.tabs.find((c) => c.id === landed)?.name ?? landed}`
-        : sp && at?.id !== sp.id ? at?.name ?? "another space" : null;
+        : sp && at && at.id !== sp.id ? at.name : null;
       if (where) {
         notify({ title: "Move pane", body: `${why}, but ${t} landed in ${where} after all.`, level: "warning" });
         return;
       }
+      // Its tab is in no listed space: don't guess where it is.
+      if (!at) return notify({ title: "Move pane", body: `${why}. ${t} has a pane again.`, level: "warning" });
       notify({ title: "Move pane failed", body: `${why}. Put ${t} back as a tab${sp ? ` in ${sp.name}` : ""}.`, level: "error" });
     } else {
       notify({ title: "Move pane failed", body: `${why}, and ${t} is still paneless (running). Recover: herdr-app do terminal.keep --terminal ${t} --place tab`, level: "error", timeout: 30000 });
