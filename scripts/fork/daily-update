@@ -18,7 +18,10 @@
 #   daily-update install   add the launchd agent (a check every 15 minutes, or
 #                          every HERDR_DAILY_INTERVAL seconds, 60 to 9999999; a
 #                          local build only on AC power, HERDR_DAILY_ANY_POWER=1
-#                          on battery too)
+#                          on battery too). It copies HTTPS_PROXY, HTTP_PROXY,
+#                          NO_PROXY and their lowercase forms, when set, from
+#                          this shell into the agent (launchd gives it none);
+#                          re-run install after changing them
 #   daily-update install --download-only
 #                          the same agent on a Mac with no checkout: it only
 #                          downloads, and installs only a notarized Developer ID
@@ -743,6 +746,7 @@ cmd_status() {
   if running "$daily"; then echo "Herdr Browser:  running"; else echo "Herdr Browser:  not running"; fi
   if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then echo "agent:          loaded ($plist)"; else echo "agent:          not loaded"; fi
   echo "interval:       $(plist_interval)"
+  echo "proxy:          $(plist_proxies)"
   if [[ -f "$self" ]]; then
     echo "agent script:   sha256 $(shasum -a 256 "$self" | cut -d' ' -f1) ($self)"
     echo "  came from:    $(cat "$script_from" 2>/dev/null || echo "unknown (installed before this was recorded)")"
@@ -766,6 +770,48 @@ describe_interval() {
   else echo "$1 s"; fi
 }
 
+# The proxy variables install copies from its shell into the agent's plist
+# (herdr-app#87): launchd starts the agent with none of the shell's environment,
+# and `gh attestation verify` needs the proxy where sigstore's TUF repo is
+# reachable only through one. Only these, and only when set and non-empty.
+proxy_vars=(HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy)
+# sed, not ${v//...}: bash 3.2 and 5.2 disagree on quotes and & in a replacement.
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\\&apos;/g"
+}
+xml_unescape() {
+  printf '%s' "$1" | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g'
+}
+# A proxy URL can carry user:password@; status shows it as ***@.
+mask_userinfo() {
+  printf '%s\n' "$1" | sed -E 's#(^|,)([A-Za-z][A-Za-z0-9+.-]*://)?[^,/]*@#\1\2***@#g'
+}
+# The plist's EnvironmentVariables entry for the proxy variables this shell has
+# set; nothing when none is.
+plist_proxy_env() {
+  local name value entries=''
+  for name in "${proxy_vars[@]}"; do
+    value=${!name:-}
+    [[ -n $value ]] || continue
+    entries+="    <key>$name</key><string>$(xml_escape "$value")</string>"$'\n'
+  done
+  [[ -n $entries ]] || return 0
+  printf '  <key>EnvironmentVariables</key>\n  <dict>\n%s  </dict>\n' "$entries"
+}
+# The proxy variables the installed agent's plist carries, credentials masked.
+plist_proxies() {
+  local line name value shown=''
+  [[ -f $plist ]] || { echo "none (no agent plist)"; return; }
+  while IFS= read -r line; do
+    case $line in *"<key>"*"</key><string>"*"</string>"*) ;; *) continue ;; esac
+    name=${line#*<key>}; name=${name%%</key>*}
+    case " ${proxy_vars[*]} " in *" $name "*) ;; *) continue ;; esac
+    value=${line#*</key><string>}; value=${value%</string>*}
+    shown+="${shown:+; }$name=$(mask_userinfo "$(xml_unescape "$value")")"
+  done < "$plist"
+  echo "${shown:-none (the agent runs with no proxy; re-run install from a shell that has it set)}"
+}
+
 cmd_install() {
   local interval=${HERDR_DAILY_INTERVAL:-$default_interval}
   # A check makes a few API calls and launchd won't start a job more often
@@ -774,6 +820,14 @@ cmd_install() {
     echo "daily-update: HERDR_DAILY_INTERVAL must be whole seconds, 60 to 9999999 (got '$interval')" >&2; exit 2
   fi
   interval=$(( 10#$interval ))
+  local name proxy_env carried=''
+  for name in "${proxy_vars[@]}"; do
+    case ${!name:-} in
+      *[[:cntrl:]]*) echo "daily-update: $name holds a control character; a plist cannot carry it" >&2; exit 2 ;;
+      ?*) carried+="${carried:+, }$name" ;;
+    esac
+  done
+  proxy_env=$(plist_proxy_env)
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
   if [[ -n $download_only ]]; then
     # install --download-only [<sha>]: with <sha>, the agent's copy must verify
@@ -815,9 +869,12 @@ cmd_install() {
   <key>StandardErrorPath</key><string>$log</string>
   <key>LowPriorityIO</key><true/>
   <key>Nice</key><integer>10</integer>
-</dict>
+${proxy_env:+$proxy_env
+}</dict>
 </plist>
 PLIST
+  # It can hold a proxy's user:password, so only its owner reads it.
+  chmod 600 "$plist"
   plutil -lint "$plist" >/dev/null
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   # bootout returns before the service is gone; bootstrap fails (EIO) until it is.
@@ -827,6 +884,8 @@ PLIST
     [[ $tries -eq 10 ]] && { echo "daily-update: launchctl bootstrap kept failing; see: launchctl print gui/$(id -u)/$label" >&2; exit 1; }
     sleep 1
   done
+  if [[ -n $carried ]]; then echo "proxy:          the agent carries $carried from this shell; re-run install after changing them"
+  else echo "proxy:          none set in this shell, so the agent gets none"; fi
   if [[ -n $download_only ]]; then
     echo "installed: $plist (download-only, a check every $(describe_interval "$interval")); log $log"
     echo "first check now: bash $self check"
@@ -850,5 +909,5 @@ case "${1:-}" in
   adopt) cmd_adopt "${2:-}" ;;
   verify) cmd_verify "${2:-}" "${3:-}" ;;
   uninstall) cmd_uninstall ;;
-  *) sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,34p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
