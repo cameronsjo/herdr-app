@@ -370,9 +370,38 @@ test("name-sync remembers a give-up while its tab flaps in and out", async () =>
   const other = due([{ id: "c2", name: "z" }], tries, 301);
   expect(other.now).toEqual([{ id: "c2", name: "z" }]);
   expect(due([r], other.tries, 302)).toMatchObject({ now: [], gaveUp: [] });
-  // A closed tab's give-up goes with it; one still there stays.
-  expect([...due([], tries, 301, new Set(["c1"])).tries.keys()]).toEqual(["c1\nx"]);
-  expect(due([], tries, 301, new Set(["c2"])).tries.size).toBe(0);
+  // A give-up stays while its tab is there without the name.
+  expect([...due([], tries, 301, new Map([["c1", "1"]])).tries.keys()]).toEqual(["c1\nx"]);
+});
+
+test("name-sync drops a give-up only after its tab is missing for three looks in a row", async () => {
+  const { due } = await load("name-sync", ["due"]);
+  const r = { id: "c1", name: "x" };
+  let tries = new Map();
+  for (let look = 1; look <= 64; look++) tries = due([r], tries, look, new Map([["c1", "1"]])).tries;
+  const there = new Map([["c1", "1"]]), gone = new Map([["c2", "2"]]);
+  // Missing for two looks (a remote machine's tabs not listed for a moment),
+  // then back: still given up, so no fresh tries and no second warning.
+  for (const look of [65, 66]) tries = due([], tries, look, gone).tries;
+  expect(due([r], tries, 67, there)).toMatchObject({ now: [], gaveUp: [] });
+  // Being there again resets the count: two more missing looks keep it too.
+  tries = due([r], tries, 67, there).tries;
+  for (const look of [68, 69]) tries = due([], tries, look, gone).tries;
+  expect([...tries.keys()]).toEqual(["c1\nx"]);
+  // The third missing look in a row drops it.
+  expect(due([], tries, 70, gone).tries.size).toBe(0);
+});
+
+test("name-sync drops a give-up once its tab shows the name, so asking again sends it", async () => {
+  const { due } = await load("name-sync", ["due"]);
+  const r = { id: "c1", name: "x" };
+  let tries = new Map();
+  for (let look = 1; look <= 64; look++) tries = due([r], tries, look, new Map([["c1", "1"]])).tries;
+  // The name lands (set by hand, or the tab caught up): the give-up goes.
+  tries = due([], tries, 65, new Map([["c1", "x"]])).tries;
+  expect(tries.size).toBe(0);
+  // Renamed away, then asked for the same name again: it is sent.
+  expect(due([r], tries, 80, new Map([["c1", "other"]])).now).toEqual([r]);
 });
 
 test("name-sync: a tick asks for a rename that never shows with a backoff", async () => {
