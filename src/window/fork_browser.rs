@@ -1263,6 +1263,7 @@ mod window_tests {
         let body = &rest[..rest.find("\n    }\n").expect("fn fork_render_browser has an end")];
         once(body, &format!("!{}", upstream.replace("l.find(slot)", "l.find(&n.id)")), "render_slot's overlay test, copied in fn fork_render_browser");
         once(body, ".when(self.model.tab_of(&n.id).is_none() && !", "render_slot's pane test, copied in fn fork_render_browser");
+        once(body, "d.capture_any_mouse_down(cx.listener(", "render_slot's refocus listener, copied in fn fork_render_browser");
         once(body, "this.refocus_pane(window, cx)", "render_slot's refocus, copied in fn fork_render_browser");
     }
 }
