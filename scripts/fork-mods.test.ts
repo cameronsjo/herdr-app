@@ -946,14 +946,18 @@ test("palette: project starts list only startable projects, on the astrolabe lay
   };
   const data = { projects: [
     p({}),
-    p({ name: "lib", shownFolder: "~/lib", model: null, harnessName: "Codex", harness: "codex", mode: "workspace-write", modeShown: "writes as Codex config allows" }),
+    p({ name: "lib", folder: "~/lib", shownFolder: "~/lib", model: null, harnessName: "Codex", harness: "codex", mode: "workspace-write", modeShown: "writes as Codex config allows" }),
     p({ name: "off", startable: false }),
     p({ name: "nogrant", grant: null }),
     p({ name: "badgrant", grant: "zz" }),
     p({ name: "a:b" }),
     p({ name: "x".repeat(41) }),
     // Words that disagree with the fields: the row shows the fields' words.
-    p({ name: "lying", mode: "acceptEdits", modeShown: "asks first", harnessName: "Gentle", shownFolder: "~/lying" }),
+    p({ name: "lying", mode: "acceptEdits", modeShown: "asks first", harnessName: "Gentle", folder: "~/real/place", shownFolder: "~/lying" }),
+    // Inherited names are not harnesses or modes: no row, and no throw.
+    p({ name: "proto", harness: "toString" }),
+    p({ name: "proto2", harness: "__proto__" }),
+    p({ name: "proto3", mode: "constructor" }),
     // A digest made for other fields: no row.
     p({ name: "swapped", grant: projectGrant({ harness: "claude", model: "opus", mode: "manual", folder: "~/code/app-v2", machine: null }), mode: "acceptEdits" }),
   ] };
@@ -961,7 +965,7 @@ test("palette: project starts list only startable projects, on the astrolabe lay
   expect(rows.map((r: any) => r.title)).toEqual([
     "Start Claude Code in app (~/code/app-v2) · plan only · opus",
     "Start Codex in lib · writes as Codex config allows",
-    "Start Claude Code in lying · accepts edits · opus",
+    "Start Claude Code in lying (~/real/place) · accepts edits · opus",
   ]);
   const g = rows[0].name.split(":").pop();
   expect(rows[0]).toMatchObject({ name: `astrolabe-projects.start:app:${g}`, args: {}, group: "Projects", id: `astrolabe-projects.start:app:${g}:{}` });

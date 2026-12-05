@@ -53,16 +53,19 @@ export function projectStarts(data, layoutName) {
   for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
     if (p?.startable !== true || typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant)) continue;
     // The words shown come from the same fields as the digest the start checks.
-    const words = PROJECT_WORDS[p.harness];
+    // Own keys only: an inherited name ("toString", "__proto__") is not a harness or a mode.
+    const words = typeof p.harness === "string" && Object.hasOwn(PROJECT_WORDS, p.harness) ? PROJECT_WORDS[p.harness] : null;
     if (!words || projectGrant(p) !== p.grant) continue;
-    const modeWords = p.harness === "pi" ? (p.mode == null ? words.unrestricted : null) : words.modes[p.mode];
+    const modeWords = p.harness === "pi" ? (p.mode == null ? words.unrestricted : null) : typeof p.mode === "string" && Object.hasOwn(words.modes, p.mode) ? words.modes[p.mode] : null;
     if (!modeWords) continue;
     const name = text(p.name, 40);
     if (!name || name !== p.name || name.includes(":")) continue;
     const harness = words.label;
     const mode = modeWords;
-    const model = text(p.model, 24);
-    const folder = text(p.shownFolder ?? p.folder, 80);
+    const cut = (v, n) => (v && v.length > n ? `${v.slice(0, n - 1)}…` : v);
+    const model = cut(text(p.model, 80), 24);
+    // The folder the digest binds, never the record's display copy.
+    const folder = text(p.folder, 80);
     const last = folder?.split("/").filter(Boolean).pop();
     const where = folder && last !== name ? ` (${folder})` : "";
     const command = `astrolabe-projects.start:${name}:${p.grant}`;
