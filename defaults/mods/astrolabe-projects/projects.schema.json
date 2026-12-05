@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Herdr projects",
+  "description": "Your projects, in the order Herdr shows them on the astrolabe layout: the sidebar keeps their spaces in this order, the main area shows one pane per project while nothing is open, and the palette offers a start per project. Herdr writes this schema and projects.sample.json beside the file; edit projects.json itself. Other… rewrites this file with two-space indent; content and order are kept. `mode` is a grant: it reaches the harness's command line, so only the values listed here are accepted, and any other is refused with a message. Whoever can write this file (or, if it is a link, the file it points to) decides what a palette start runs; never grant a sandboxed agent this folder or the folder above it (the app home).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projects"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "defaults": {
+      "description": "Used by every project that leaves the field out. A mode the project's harness does not take falls back to that harness's own default.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "harness": { "$ref": "#/$defs/harness" },
+        "model": { "$ref": "#/$defs/model" },
+        "mode": { "$ref": "#/$defs/mode" }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "folder"],
+        "properties": {
+          "name": {
+            "description": "1 to 40 letters, digits, spaces, . _ and -; unique ignoring case.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]([A-Za-z0-9._ -]{0,38}[A-Za-z0-9._-])?$"
+          },
+          "folder": {
+            "description": "Where its space opens and where an agent starts. Starts with / or ~/ (only / with a machine). The folder's own settings (agent instructions, hooks, MCP servers, .codex/config.toml, Pi extensions) load with it and can let an agent do more without asking than its mode says.",
+            "type": "string",
+            "pattern": "^(/|~/)",
+            "maxLength": 1024
+          },
+          "machine": {
+            "description": "Another machine (hc machine ls). Its spaces open there; starts there are not supported yet.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "harness": { "$ref": "#/$defs/harness" },
+          "model": { "$ref": "#/$defs/model" },
+          "mode": { "$ref": "#/$defs/mode" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "harness": {
+      "description": "claude: Claude Code. codex: Codex. pi: Pi, which has no permission control (it runs at its own config and extensions) and takes no mode.",
+      "enum": ["claude", "codex", "pi"]
+    },
+    "model": {
+      "description": "Passed as --model. Letters, digits and . _ : / [ ] -, never starting with -.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,79}$"
+    },
+    "mode": {
+      "description": "claude: manual (asks first; also written default), plan (plan only), acceptEdits (accepts edits). codex: read-only, workspace-write (writes in the folder, as your Codex config allows), always with --ask-for-approval on-request. pi: none. Every other value (auto, dontAsk, bypassPermissions, danger-full-access, never…) is refused.",
+      "enum": ["manual", "plan", "acceptEdits", "default", "read-only", "workspace-write"]
+    }
+  }
+}

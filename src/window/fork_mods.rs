@@ -17,7 +17,7 @@
 use super::*;
 
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
-pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "outside-agents", "astrolabe-needs-you"];
+pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "outside-agents", "astrolabe-needs-you", "astrolabe-projects"];
 
 /// Where a background copy lives in `AppWindow::copies`. No layout node has
 /// this id: layout ids are the layout file's, and they never hold a colon here.
@@ -144,12 +144,27 @@ pub(super) mod tests {
         // Another layout: the background copies keep running, not restarted.
         std::fs::write(crate::window::layout_path("other"), layout.to_string()).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| this.run("layout.switch", serde_json::json!({ "name": "other" }), window, cx)));
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        // Both advances together stay under the two-second start too: astrolabe-projects
+        // reads a file at that mark, which the test scheduler refuses.
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         for name in BACKGROUND {
             assert_eq!(crate::mods::shared(&format!("fork.init.{name}")), Some(serde_json::json!(1)), "{name}: a layout switch doesn't restart it");
             assert_eq!(crate::mods::shared(&format!("fork.render.{name}")), None, "{name}: render() is never called");
         }
+    }
+
+    /// FORK(astrolabe-projects): a project start's argv begins with `command`, so a
+    /// shell function named like the harness (one that adds a bypass flag) never runs
+    /// instead. That holds only while the login-shell wrappers pass each word through
+    /// as its own argument: an upstream rewrite that joins or drops them must fail here.
+    #[test]
+    fn a_project_start_keeps_command_as_its_own_word() {
+        let cmd: Vec<String> = ["command", "claude", "--permission-mode", "manual"].map(String::from).to_vec();
+        let local = crate::window::unix_agent_argv("/bin/zsh".into(), cmd.clone(), true);
+        assert_eq!(local, ["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "command", "claude", "--permission-mode", "manual"]);
+        let remote = crate::remote_shell::launch(cmd.clone());
+        assert_eq!(remote[remote.len() - cmd.len()..], cmd[..], "the far side gets the words as they are: {remote:?}");
     }
 
     #[test]
