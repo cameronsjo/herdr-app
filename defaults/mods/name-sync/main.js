@@ -218,9 +218,14 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
 
 // Which of `renames` to ask for at look `look`. `tries`: "id\nname" -> {tries,
 // next} from earlier looks; a request no longer made (it showed, or the name
-// changed) is forgotten. `gaveUp`: the renames given up on at this look, to report.
+// changed) is forgotten, except one given up on: that stays until its tab is
+// asked for another name, so a tab missing for a look (hidden, its pane
+// swapped) doesn't start the tries and the warning over. `gaveUp`: the renames
+// given up on at this look, to report.
 function due(renames, tries, look) {
   const now = [], gaveUp = [], kept = new Map();
+  const asked = new Set(renames.map((r) => r.id));
+  for (const [k, prev] of tries) if (prev.gaveUp && !asked.has(k.slice(0, k.indexOf("\n")))) kept.set(k, prev);
   for (const r of renames) {
     const k = `${r.id}\n${r.name}`;
     if (kept.has(k)) continue;

@@ -14,17 +14,42 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "linux")]
 pub const GIT_DEADLINE: Duration = Duration::from_secs(5);
 
+/// How long the output is still waited for once the child exits, even at the
+/// deadline: git exiting at 4.99 s leaves its readers a few ms to send.
+#[cfg(target_os = "linux")]
+const EXIT_GRACE: Duration = Duration::from_millis(100);
+
 /// `command`'s output, or None when it can't start or runs past `deadline`
 /// (then it is killed). A git call reads ignore files in every untracked
 /// folder it walks, so one inside a watched repo (`outside-agents/`, when the
 /// app home sits in a repo) can plant a pipe that would hang it for good.
-/// The output is waited for only as long as the deadline leaves too: a child
-/// that leaves something running with its pipes open gives None, not a wait.
+/// The output is waited for only as long as the deadline leaves, or
+/// `EXIT_GRACE` after the child exits when that is later: a child that leaves
+/// something running with its pipes open gives None, not a wait. The command
+/// runs in its own process group, and the whole group is killed when it is
+/// given up on, so nothing it left running keeps the reader threads blocked.
 #[cfg(target_os = "linux")]
 pub fn output_within(command: &mut std::process::Command, deadline: Duration) -> Option<std::process::Output> {
+    output_within_grace(command, deadline, EXIT_GRACE)
+}
+
+#[cfg(target_os = "linux")]
+fn output_within_grace(command: &mut std::process::Command, deadline: Duration, grace: Duration) -> Option<std::process::Output> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().ok()?;
+    // The child leads its own group: its pid is the group id. Killing the
+    // group reaches whatever it left running with the pipes open. The group
+    // id stays reserved while any member lives, so after the child is reaped
+    // this reaches only its leftovers (or nothing).
+    let group = libc::pid_t::try_from(child.id()).ok();
+    let kill_group = || {
+        if let Some(group) = group {
+            // SAFETY: killpg takes plain integers and touches no memory.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+    };
     // Read both pipes on threads, so a full pipe never stalls the child. Each
     // sends what it read (true: stdout) once its pipe closes.
     let (tx, rx) = std::sync::mpsc::channel::<(bool, Vec<u8>)>();
@@ -47,16 +72,21 @@ pub fn output_within(command: &mut std::process::Command, deadline: Duration) ->
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
+                kill_group();
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
             }
         }
     };
+    let until = (start + deadline).max(Instant::now() + grace);
     let (mut stdout, mut stderr) = (None, None);
     while stdout.is_none() || stderr.is_none() {
-        let left = deadline.checked_sub(start.elapsed())?;
-        let (is_stdout, bytes) = rx.recv_timeout(left).ok()?;
+        let received = until.checked_duration_since(Instant::now()).and_then(|left| rx.recv_timeout(left).ok());
+        let Some((is_stdout, bytes)) = received else {
+            kill_group();
+            return None;
+        };
         if is_stdout {
             stdout = Some(bytes);
         } else {
@@ -107,6 +137,60 @@ mod tests {
         // A child whose pipes close with it gives its output, stderr too.
         let out = super::output_within(std::process::Command::new("sh").args(["-c", "echo out; echo err >&2"]), super::GIT_DEADLINE).unwrap();
         assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (&b"out\n"[..], &b"err\n"[..]));
+    }
+
+    /// Waits up to 5 s for `pid` to be gone (or a zombie nobody reaped yet).
+    #[cfg(target_os = "linux")]
+    fn gone(pid: &str) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(5) {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return true,
+                Ok(stat) if stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')) => return true,
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_the_command_left_running_is_killed_with_it() {
+        let root = crate::test_tmp().join(format!("herdr-fork-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pid_file = root.join("pid");
+        // Stopped at the deadline: the grandchild goes with the child.
+        let script = r#"sleep 30 & echo $! > "$0"; wait"#;
+        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_millis(300));
+        assert!(out.is_none());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(gone(pid.trim()), "the grandchild outlived the deadline kill");
+        // The child exits, but the grandchild holds its stdout past the
+        // deadline: given up on, and killed so the readers are freed.
+        let _ = std::fs::remove_file(&pid_file);
+        let script = r#"sleep 30 & echo $! > "$0"; echo started"#;
+        let out = super::output_within(std::process::Command::new("sh").args(["-c", script]).arg(&pid_file), std::time::Duration::from_millis(300));
+        assert!(out.is_none());
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(gone(pid.trim()), "the grandchild holding the pipe outlived the give-up");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn output_closing_just_after_exit_is_kept_for_the_grace() {
+        // The child exits at once; what it left running closes stdout at
+        // ~600 ms, past the 300 ms deadline. With no grace that is None; with
+        // a grace longer than that, the output is kept.
+        let script = "{ sleep 0.6; echo late; } & echo early";
+        let deadline = std::time::Duration::from_millis(300);
+        let none = super::output_within_grace(std::process::Command::new("sh").args(["-c", script]), deadline, std::time::Duration::ZERO);
+        assert!(none.is_none());
+        let start = std::time::Instant::now();
+        let out = super::output_within_grace(std::process::Command::new("sh").args(["-c", script]), deadline, std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(out.stdout, b"early\nlate\n");
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 
     #[cfg(unix)]

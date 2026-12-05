@@ -56,7 +56,7 @@ test("open-folder resolves each space's own folder, so /private/tmp/x finds a sp
   expect(existing("/private/home/me", all, [], "/home/me", false, null, real)?.id).toBe("w2");
 });
 
-test("open-folder resolves every local space's folder once before choosing", async () => {
+test("open-folder resolves every local space's folder once, when nothing matches as named", async () => {
   const calls: string[] = [];
   const ran: unknown[] = [];
   const env = {
@@ -73,6 +73,12 @@ test("open-folder resolves every local space's folder once before choosing", asy
   await OpenFolder.prototype.open.call({}, "/private/tmp/x", false);
   expect(ran).toEqual([["space.select", { id: "w1" }]]);
   expect(calls.sort()).toEqual(["/home/me", "/private/tmp/x", "/tmp/x"]);
+  // A space found as named: no space folder is resolved, only the asked one.
+  calls.length = 0;
+  ran.length = 0;
+  await OpenFolder.prototype.open.call({}, "/tmp/x", false);
+  expect(ran).toEqual([["space.select", { id: "w1" }]]);
+  expect(calls).toEqual(["/tmp/x"]);
 });
 
 test("open-folder reads open:<folder> and pick", async () => {
@@ -309,9 +315,41 @@ test("name-sync backs off a rename that never shows, then gives up and says so",
   expect(gaveUp).toEqual([64]);
   // A new name is a new request; one no longer made is forgotten.
   expect(due([{ id: "c1", name: "y" }], tries, 201).now).toEqual([{ id: "c1", name: "y" }]);
-  expect(due([], tries, 201).tries.size).toBe(0);
+  // One given up on is kept while its tab asks for nothing; one still being
+  // tried is forgotten.
+  expect([...due([], tries, 201).tries.keys()]).toEqual(["c1\nx"]);
+  expect(due([], due([r], new Map(), 1).tries, 2).tries.size).toBe(0);
+  // Once its tab asks for another name, the give-up goes.
+  const other = due([{ id: "c1", name: "y" }], tries, 201).tries;
+  expect([...due([], other, 202).tries.keys()]).toEqual([]);
   // The same request twice in one look is asked once.
   expect(due([r, r], new Map(), 1).now).toEqual([r]);
+});
+
+test("name-sync remembers a give-up while its tab flaps in and out", async () => {
+  const { due } = await load("name-sync", ["due"]);
+  const r = { id: "c1", name: "x" };
+  let tries = new Map();
+  const asked: number[] = [];
+  const gaveUp: number[] = [];
+  for (let look = 1; look <= 300; look++) {
+    // After it is given up on, the tab is gone every third look (hidden, its
+    // pane swapped), and the request with it.
+    const flapping = look > 64 && look % 3 === 0;
+    const got = due(flapping ? [] : [r], tries, look);
+    tries = got.tries;
+    if (got.now.length) asked.push(look);
+    if (got.gaveUp.length) gaveUp.push(look);
+  }
+  // No fresh tries and no second warning.
+  expect(asked).toEqual([1, 2, 4, 8, 16, 32]);
+  expect(gaveUp).toEqual([64]);
+  // Another name for the same tab is asked for at once.
+  expect(due([{ id: "c1", name: "y" }], tries, 301).now).toEqual([{ id: "c1", name: "y" }]);
+  // Another tab's request leaves the give-up alone.
+  const other = due([{ id: "c2", name: "z" }], tries, 301);
+  expect(other.now).toEqual([{ id: "c2", name: "z" }]);
+  expect(due([r], other.tries, 302)).toMatchObject({ now: [], gaveUp: [] });
 });
 
 test("name-sync: a tick asks for a rename that never shows with a backoff", async () => {
@@ -922,6 +960,11 @@ test("outside-agents compares event paths with its own folder", async () => {
   expect(changedNames(["\\\\?\\c:\\users\\me\\.config\\herdr-app\\outside-agents"], win, true)).toBeNull();
   // A path under no known spelling of the folder is read by name, as before.
   expect([...changedNames(["/elsewhere/outside-agents/y.json"], dirs)]).toEqual(["y.json"]);
+  // A mixed batch: the paths under no spelling still go by name, alongside the matched ones.
+  expect([...changedNames(["/private/var/h/outside-agents/x.json", "/Var/H/outside-agents/y.json", "/Var/H/outside-agents/sub/z.json"], dirs)].sort()).toEqual(["x.json", "y.json"]);
+  expect([...changedNames(["\\\\?\\C:\\Users\\me\\.config\\herdr-app\\outside-agents\\A.json", "\\\\?\\UNC\\srv\\share\\outside-agents\\B.json"], win, true)].sort()).toEqual(["A.json", "B.json"]);
+  // An overflow spelled either way still rereads everything.
+  expect(changedNames(["/private/var/h/outside-agents/x.json", "/Var/H/outside-agents"], dirs)).toBeNull();
 });
 
 test("outside-agents learns its resolved folder, and an overflow there rereads every file", async () => {

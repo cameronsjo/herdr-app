@@ -116,10 +116,15 @@ export default class OpenFolder extends View {
     const homeDir = home();
     const resolved = await physical(normal(folder, homeDir, win), win);
     const all = spaces();
-    // Each local space's own folder resolved too, once per folder, side by side.
-    const folders = win ? [] : [...new Set(all.filter((s) => (s.machine ?? null) === null).map((s) => s.folder || ""))];
-    const real = new Map(await Promise.all(folders.map(async (f) => [f, await physical(normal(f || homeDir, homeDir, win), win)])));
-    const there = existing(folder, all, panes(), homeDir, win, resolved, real);
+    // Each local space's own folder is resolved only when nothing matches as
+    // named, once per folder, side by side: a space on a hung mount then
+    // delays only the opens that need it.
+    const resolveSpaces = async () => {
+      const folders = win ? [] : [...new Set(all.filter((s) => (s.machine ?? null) === null).map((s) => s.folder || ""))];
+      return new Map(await Promise.all(folders.map(async (f) => [f, await physical(normal(f || homeDir, homeDir, win), win)])));
+    };
+    const there = existing(folder, all, panes(), homeDir, win, resolved)
+      ?? existing(folder, all, panes(), homeDir, win, resolved, await resolveSpaces());
     if (there) run("space.select", { id: there.id });
     else run("space.new", { folder: normal(folder, homeDir, win), machine: "" });
   }
