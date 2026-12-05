@@ -1,7 +1,7 @@
 // Astrolabe's agents list: cloned from agents at 1397d95; re-port upstream agents changes on merge
 // (scripts/fork-mods.test.ts records the hashes it came from and fails when they move).
 // Adds title-first rows with a dim repo tag, a "Priority, by repo" sort, rows named by their own pane
-// (an agent alone in a named tab reads the tab's name),
+// (an agent alone in a named tab reads the tab's name unless its pane has a name),
 // and its own sort key (astrolabe.agents.sort), so a sort picked in another layout's list can't override it.
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
@@ -101,9 +101,11 @@ const normRepo = (r) => (typeof r === "string" ? r.replace(/^\./, "").replace(/-
 const repoOrder = (x, y) => (x === "~") - (y === "~") || x.localeCompare(y);
 // A pair sorts under one repo (its first unpinned tab-mate's), so sorting by repo never splits it.
 const sortRepo = (a, sec, repoKey) => repoKey(sec.paired(a) ? sec.tabmates(a).find((b) => !b.pinned) ?? a : a);
-// Status first, then repo, then upstream's priority order (which keeps a pair together).
+// Status first, then repo, then a repo's lone rows before its pairs (a pair between them would
+// split the run under a second sub-header), then upstream's priority order (which keeps a pair together).
 const byRepoThenPriority = (sec, repoKey) => (x, y) =>
-  sec.rank(y) - sec.rank(x) || repoOrder(sortRepo(x, sec, repoKey), sortRepo(y, sec, repoKey)) || sec.compare(x, y);
+  sec.rank(y) - sec.rank(x) || repoOrder(sortRepo(x, sec, repoKey), sortRepo(y, sec, repoKey))
+  || sec.paired(x) - sec.paired(y) || sec.compare(x, y);
 // Whether row i of a section starts a repo run, and so gets the repo sub-header above it.
 const startsRepoRun = (members, i, clustered, repoKey) =>
   clustered(members[i]) && (i === 0 || !clustered(members[i - 1]) || repoKey(members[i - 1]) !== repoKey(members[i]));
@@ -396,8 +398,11 @@ export default class Agents extends View {
         })
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
-      // The row leads with what the agent says it is doing: for an agent alone in a named tab,
-      // paneLabel's answer (fork.detailOf keeps it); else the terminal's own name; else paneLabel's.
+      // A pair's member reads its harness. An agent alone in a tab someone named reads paneLabel's
+      // answer (the pane's name, the tab's name unless all digits, the agent-title label, the live
+      // title), and the terminal's own name only when that answer is all digits; any other row
+      // leads with the terminal's own name, then paneLabel's. An all-digits answer reads as the
+      // harness's name.
       const full = (byPriority || isPinned || fork.namesSpace(sort.id, all, a.address)) && !fork.soleSpace(list) && !sec.paired(a); // FORK(agents)
       const title = fork.pairName(a, sec) ?? more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a)); // FORK(agents): a pair's member reads its harness
       // The title leads; the repo is a short dim tag, dropped under a repo sub-header or when the title or space already says it.
