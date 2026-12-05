@@ -18,6 +18,9 @@ import { terminals, spaces, panes, agents, machines, run, checking } from "herdr
 const EVERY = 2000;
 // Looks before a remote machine missing from machines() is taken to be removed.
 const SETTLED = 30;
+// Asks for one rename (a tab, a name) before giving it up; each wait is twice
+// the last, so about a minute in all. run() doesn't report a rejected one.
+const TRIES = 6;
 
 // Terminal address -> the tab whose pane shows it, from the app's own model.
 // Not the terminal's herdr.tab label: an agent can rewrite its labels, and
@@ -46,7 +49,9 @@ function plan(all, tabs, last, where) {
   // still follows. A machine that lists terminals has forgotten the rest.
   const listed = new Set(all.map((t) => t.address));
   const machines = new Set(all.map((t) => machineOf(t.address)));
-  const seen = Object.fromEntries(Object.entries(last).filter(([address]) => !listed.has(address) && !machines.has(machineOf(address))));
+  // A live terminal with no pane right now (swapped out, not yet adopted) keeps its record too.
+  const paneless = new Set(all.filter((t) => t.state === "live" && !tabOf(t)).map((t) => t.address));
+  const seen = Object.fromEntries(Object.entries(last).filter(([address]) => paneless.has(address) || (!listed.has(address) && !machines.has(machineOf(address)))));
   for (const t of named) {
     const id = tabOf(t), tab = tabs.get(id), name = t.name.trim(), prev = last[t.address];
     // Nothing to decide yet (its tab isn't shown yet, or another named terminal
@@ -69,6 +74,30 @@ function plan(all, tabs, last, where) {
     seen[t.address] = { name, tab: id };
   }
   return { renames, seen };
+}
+
+// Which of `renames` to ask for at look `look`. `tries`: "id\nname" -> {count,
+// next} from the last look; a rename asked for no longer is forgotten, so a
+// later one starts afresh. The first retry comes on the next look, then each
+// waits twice as long; after TRIES the rename is given up (and logged once)
+// until it stops being wanted.
+function due(renames, tries, look) {
+  const send = [];
+  const next = new Map();
+  for (const r of renames) {
+    const key = `${r.id}\n${r.name}`;
+    if (next.has(key)) continue;
+    const prev = tries.get(key);
+    if (prev && (prev.count >= TRIES || look < prev.next)) {
+      next.set(key, prev);
+      continue;
+    }
+    const count = (prev?.count ?? 0) + 1;
+    next.set(key, { count, next: look + 2 ** (count - 1) });
+    send.push(r);
+    if (count === TRIES) console.log(`name-sync: tab ${r.id} hasn't taken its name; asked ${TRIES} times, not asking again`);
+  }
+  return { send, tries: next };
 }
 
 // A mod can't import another mod's code: DROP, JOINED, segmenter and clusters
@@ -225,6 +254,7 @@ export default class NameSync extends View {
       this.tasks = Object.fromEntries(Object.entries(stored ?? {}).filter(([, v]) => v?.done === true || typeof v?.owner === "string"));
     } catch {}
     this.looks = 0;
+    this.tries = new Map();
     cx.timer.every(EVERY, () => this.tick());
     this.tick();
   }
@@ -234,7 +264,9 @@ export default class NameSync extends View {
     const all = terminals(), where = tabsByTerminal(panes());
     const { renames, seen } = plan(all, tabs, this.last, where);
     const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
-    for (const r of [...renames, ...tasks.renames]) run("tab.rename", r);
+    const asked = due([...renames, ...tasks.renames], this.tries, this.looks);
+    this.tries = asked.tries;
+    for (const r of asked.send) run("tab.rename", r);
     if (JSON.stringify(seen) !== JSON.stringify(this.last)) {
       this.last = seen;
       localStorage.setItem("names", JSON.stringify(seen));

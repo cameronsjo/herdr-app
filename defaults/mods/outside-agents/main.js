@@ -100,7 +100,26 @@ function live(agents, now) {
 // The names a folder event is about: `paths` (absolute) whose parent is the
 // watched folder itself, not a folder inside it. Null when the batch names the
 // folder itself: the watch overflowed, so every file may have changed.
-const changedNames = (paths) => {
+// `roots`: the folder's paths, as asked for and with links resolved (events
+// name it resolved). Compared whole, so an app home itself named
+// outside-agents still reads as the folder, and `sub/outside-agents/a.json`
+// isn't `a.json`. When no path in the batch is under any of them (a resolve
+// that failed, a Windows path form), the folder's name decides, as before.
+const changedNames = (paths, roots = []) => {
+  // Windows: either slash, a \\?\ prefix from resolving, and any case.
+  const windows = roots.some((r) => /\\|^[A-Za-z]:/.test(r));
+  const norm = (p) => {
+    const n = (windows ? p.replace(/\\/g, "/").replace(/^\/\/\?\//, "") : p).replace(/\/+$/, "");
+    return windows ? n.toLowerCase() : n;
+  };
+  const known = roots.map(norm).filter(Boolean);
+  const at = paths.map(norm);
+  if (known.length && at.some((p) => known.some((r) => p === r || p.startsWith(`${r}/`)))) {
+    if (at.some((p) => known.includes(p))) return null;
+    // The name as the event spelled it: the listing's names are compared as they are.
+    const name = (p) => p.replace(windows ? /[\\/]+$/ : /\/+$/, "").split(windows ? /[\\/]/ : "/").pop();
+    return new Set(paths.filter((_, i) => known.includes(at[i].slice(0, at[i].lastIndexOf("/")))).map(name));
+  }
   // (A folder named like it inside it is just a folder in it.)
   const parts = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/);
   if (paths.some((p) => parts(p).at(-1) === DIR && parts(p).at(-2) !== DIR)) return null;
@@ -162,11 +181,24 @@ export default class OutsideAgents extends View {
   // Makes the folder with its README, unless the folder is a link: the README
   // would then land wherever it points.
   async start() {
+    await this.resolve();
     if (window()?.platform !== "windows" && (await exec("test", ["-L", this.dir])).code === 0) return;
     const readme = `${this.dir}/README.md`;
     if ((await readTextFile(readme)) == null) {
       try { await writeTextFile(readme, README, null); } catch {}
     }
+  }
+
+  // The folder with links resolved, as watchFolder's events name it. Not on
+  // Windows (no realpath); changedNames falls back to the folder's name there.
+  async resolve() {
+    this.real = null;
+    if (window()?.platform === "windows") return;
+    try {
+      const out = await exec("realpath", [this.dir]);
+      const line = out.stdout.replace(/\n$/, "");
+      if (out.code === 0 && line.startsWith("/") && !line.includes("\n")) this.real = line;
+    } catch {}
   }
 
   // A folder event: the files it names are heartbeats (a change event is one
@@ -175,7 +207,7 @@ export default class OutsideAgents extends View {
     const names = await this.names();
     const keep = new Set(names.map(fileId));
     for (const id of this.agents.keys()) if (!keep.has(id)) this.agents.delete(id);
-    const hit = changedNames(paths) ?? new Set(names);
+    const hit = changedNames(paths, [this.dir, this.real].filter(Boolean)) ?? new Set(names);
     await this.load(names.filter((n) => hit.has(n)).map((n) => `${this.dir}/${n}`));
     const fresh = names.filter((n) => !hit.has(n) && !this.agents.has(fileId(n)) && !this.dropped.has(fileId(n)));
     await this.load(fresh.slice(0, MAX * 2).map((n) => `${this.dir}/${n}`), true);

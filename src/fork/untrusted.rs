@@ -3,16 +3,23 @@
 //! folder's say-so (git reading a planted `.git/config`, `.gitignore` or a pipe
 //! named like one) checks here first and leaves that folder alone.
 
+//! Only Linux's folder watch runs git (`src/files.rs`'s `linux` module), so
+//! these are Linux-only: other builds would warn they are never used.
+
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 /// How long `watchFolder`'s git calls may take before they are stopped.
+#[cfg(target_os = "linux")]
 pub const GIT_DEADLINE: Duration = Duration::from_secs(5);
 
 /// `command`'s output, or None when it can't start or runs past `deadline`
 /// (then it is killed). A git call reads ignore files in every untracked
 /// folder it walks, so one inside a watched repo (`outside-agents/`, when the
 /// app home sits in a repo) can plant a pipe that would hang it for good.
+#[cfg(target_os = "linux")]
 pub fn output_within(command: &mut std::process::Command, deadline: Duration) -> Option<std::process::Output> {
     use std::io::Read;
     use std::process::Stdio;
@@ -45,11 +52,13 @@ pub fn output_within(command: &mut std::process::Command, deadline: Duration) ->
 }
 
 /// True when `path` is the app's `outside-agents/` folder or anything in it.
+#[cfg(target_os = "linux")]
 pub fn untrusted_folder(path: &Path) -> bool {
     within(path, &crate::mods::app_dir().join("outside-agents"))
 }
 
 /// True when `path` is `dir` or inside it, links resolved where they exist.
+#[cfg(target_os = "linux")]
 pub fn within(path: &Path, dir: &Path) -> bool {
     let real = |p: &Path| -> PathBuf { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) };
     path.starts_with(dir) || real(path).starts_with(real(dir))
@@ -57,9 +66,7 @@ pub fn within(path: &Path, dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::within;
-
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_command_past_its_deadline_is_stopped() {
         let start = std::time::Instant::now();
@@ -91,22 +98,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_folder_and_what_is_in_it_are_untrusted() {
         let root = crate::test_tmp().join(format!("herdr-fork-untrusted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let within = super::within;
         let dir = root.join("home/outside-agents");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         assert!(within(&dir, &dir));
         assert!(within(&dir.join("sub"), &dir));
         assert!(!within(&root.join("home"), &dir));
         assert!(!within(&root.join("home/outside-agents-2"), &dir));
-        #[cfg(unix)]
-        {
-            // The same folder reached through a link.
-            std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
-            assert!(within(&root.join("link"), &dir));
-        }
+        // The same folder reached through a link.
+        std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
+        assert!(within(&root.join("link"), &dir));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

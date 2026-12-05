@@ -249,6 +249,34 @@ test("name-sync retries a rename that hasn't shown on the tab", async () => {
   expect(fresh).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: {} });
 });
 
+test("name-sync keeps the record of a live terminal with no pane right now", async () => {
+  const { raw } = await loadPlan();
+  const last = { t1: { name: "x", tab: "c1" }, t2: { name: "y", tab: "c1" } };
+  // t1 is swapped out (live, in no pane); t2 ended.
+  const { seen } = raw([term("t1", "x", "c1"), term("t2", "y", "c1", "finished")], tabsOf({ id: "c1", name: "x", named: true }), last, new Map());
+  expect(seen).toEqual({ t1: { name: "x", tab: "c1" } });
+});
+
+test("name-sync asks again for a rename that doesn't land less and less often, then stops", async () => {
+  const logged: string[] = [];
+  const { due } = await load("name-sync", ["due"], { console: { log: (m: string) => logged.push(m) } });
+  const r = { id: "c1", name: "fix" };
+  let tries = new Map();
+  const asked: number[] = [];
+  for (let look = 1; look <= 80; look++) {
+    const got = due([r], tries, look);
+    tries = got.tries;
+    if (got.send.length) asked.push(look);
+  }
+  expect(asked).toEqual([1, 2, 4, 8, 16, 32]);
+  expect(logged).toHaveLength(1);
+  // Not wanted for a look (it landed, or the target changed): the next ask starts afresh.
+  tries = due([], tries, 81).tries;
+  expect(due([r], tries, 82).send).toEqual([r]);
+  // Another name for the same tab is its own rename; one asked for twice in a look goes once.
+  expect(due([r, { id: "c1", name: "other" }, r], new Map(), 1).send).toEqual([r, { id: "c1", name: "other" }]);
+});
+
 test("name-sync still follows a rename recorded by the first build (a bare name)", async () => {
   const { plan } = await loadPlan();
   const all = [term("t1", "fix-login-2", "c1")];
@@ -817,6 +845,45 @@ test("outside-agents reads only the plain files right in its folder", async () =
   expect([...changedNames([`${dir}/outside-agents`])]).toEqual(["outside-agents"]);
 });
 
+test("outside-agents compares event paths with its folder, whatever the app home is called", async () => {
+  const { changedNames } = await load("outside-agents", ["changedNames"]);
+  // The app home itself named outside-agents: the folder in a batch is still an overflow.
+  const dir = "/h/outside-agents/outside-agents";
+  expect(changedNames([`${dir}/a.json`, dir], [dir])).toBeNull();
+  expect(changedNames([`${dir}/`], [dir])).toBeNull();
+  expect([...changedNames([`${dir}/outside-agents`, `${dir}/a.json`], [dir])]).toEqual(["outside-agents", "a.json"]);
+  // A folder named like it inside it is no agent file's parent.
+  expect([...changedNames([`${dir}/sub/outside-agents/a.json`, `${dir}/b.json`], [dir])]).toEqual(["b.json"]);
+  // Events name the folder with links resolved: either path is the folder.
+  expect(changedNames(["/real/outside-agents"], [dir, "/real/outside-agents"])).toBeNull();
+  expect([...changedNames(["/real/outside-agents/c.json"], [dir, "/real/outside-agents"])]).toEqual(["c.json"]);
+  // Windows: a resolved \\?\ path in another case is the same folder; names keep their case.
+  const win = "C:\\Users\\me\\herdr-app/outside-agents";
+  expect([...changedNames(["\\\\?\\C:\\users\\me\\herdr-app\\outside-agents\\Ab.json"], [win])]).toEqual(["Ab.json"]);
+  expect(changedNames(["\\\\?\\C:\\Users\\me\\herdr-app\\outside-agents"], [win])).toBeNull();
+  // A batch under none of its paths (a resolve that failed): the folder's name decides.
+  expect([...changedNames(["/elsewhere/outside-agents/d.json"], [dir])]).toEqual(["d.json"]);
+});
+
+test("outside-agents resolves its folder for events, and does without on Windows or a failure", async () => {
+  const calls: string[][] = [];
+  const exec = async (cmd: string, args: string[]) => {
+    calls.push([cmd, ...args]);
+    if (cmd === "realpath") return { code: 0, stdout: "/real/outside-agents\n", stderr: "" };
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const { mod } = await outsideMod({}, { exec });
+  await mod.start();
+  expect(mod.real).toBe("/real/outside-agents");
+  expect(calls[0]).toEqual(["realpath", mod.dir]);
+  const failing = await outsideMod({}, { exec: async () => { throw new Error("no realpath"); } });
+  await failing.mod.resolve();
+  expect(failing.mod.real).toBeNull();
+  const windows = await outsideMod({}, { exec, window: () => ({ platform: "windows" }) });
+  await windows.mod.resolve();
+  expect(windows.mod.real).toBeNull();
+});
+
 test("outside-agents never takes part of a strange name for an agent file", async () => {
   // A plain file named "a<newline>b.json" beside a pipe named b.json: only the
   // plain file is listed, and its name is no valid id, so nothing is read.
@@ -1038,6 +1105,19 @@ test("palette: a direction run from the chooser joins Recent once, in place of i
   expect(withPicked(["x"])).toEqual(["x"]);
 });
 
+test("palette: a pick whose Recent write fails is tried again", async () => {
+  const store: Record<string, string> = {};
+  let full = true;
+  const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { if (full && k === "recent") throw new Error("full"); store[k] = v; } };
+  const picked = { id: 'pane.go:{"direction":"left"}', family: "pane.go:family", at: 9 };
+  const { withPicked } = await loadPalette([], { localStorage, shared: () => picked });
+  withPicked(["app.quit:{}"]);
+  expect(store["fork.picked"]).toBeUndefined();
+  full = false;
+  expect(withPicked(["app.quit:{}"])).toEqual(['pane.go:{"direction":"left"}', "app.quit:{}"]);
+  expect(store["fork.picked"]).toBe("9");
+});
+
 test("palette: a folder named like the app's commands lists none", async () => {
   const { listable } = await loadPalette();
   const taken = new Set(["project", "context", "app", "pane"]);
@@ -1059,7 +1139,10 @@ test("palette: direction families are one row until you type", async () => {
   const withRecent = entries(list, "", [picked]).map((e: any) => e.id);
   expect(withRecent).toContain(picked);
   expect(withRecent).toContain("pane.split:family");
-  expect(entries(list, "", ["a", "b", "c", "d", "e", picked]).map((e: any) => e.id)).not.toContain(picked);
+  // Recent shows the first five ids it can find: listed ones push the pick out, missing ones don't.
+  const five = ["tab.new:{}", "pane.close:{}", "pane.go:family", "open-folder.pick:{}", "pane.split:family"];
+  expect(entries(list, "", [...five, picked]).map((e: any) => e.id)).not.toContain(picked);
+  expect(entries(list, "", ["a", "b", "c", "d", "e", picked]).map((e: any) => e.id)).toContain(picked);
   expect(go(list[0])).toBe(false);
   expect(go(empty[1])).toBe(true);
   expect(opened.at(-1)).toMatchObject({ mod: "pick-direction", props: { command: "pane.split", title: "Split pane", dirs: ["right", "down"] } });
