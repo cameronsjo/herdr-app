@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const WORKFLOW = join(import.meta.dir, "../../.github/workflows/fork-sync-paths.yml");
-const yml = readFileSync(WORKFLOW, "utf8");
+const yml = readFileSync(WORKFLOW, "utf8").replace(/\r\n/g, "\n");
 const skip = process.platform === "win32";
 let dir = "";
 
@@ -23,8 +23,9 @@ function runBlock(n: number) {
 beforeAll(() => {
   if (skip) return;
   dir = mkdtempSync(join(tmpdir(), "fork-sync-paths-test-"));
-  writeFileSync(join(dir, "step.sh"), runBlock(1));
-  writeFileSync(join(dir, "report.sh"), runBlock(2));
+  writeFileSync(join(dir, "mark.sh"), runBlock(1));
+  writeFileSync(join(dir, "step.sh"), runBlock(2));
+  writeFileSync(join(dir, "report.sh"), runBlock(3));
   mkdirSync(join(dir, "bin"));
   // `pulls/7` is the PR's live state (what the rules read); anything else lists files or PRs.
   writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\necho "$*" >> "${dir}/gh.log"\ncase "$*" in\n  "api repos/cameronsjo/herdr-app/pulls/7") [ -n "$STUB_PR_FAIL" ] && exit 1; printf '%s\\n' "$STUB_PR" ;;\n  *) printf '%b\\n' "$STUB_FILES" ;;\nesac\n`);
@@ -69,6 +70,8 @@ test("it runs again when auto-merge is turned on or off, and on every push", () 
   const types = yml.match(/types: \[([^\]]*)\]/)![1].split(",").map((s) => s.trim());
   for (const t of ["opened", "synchronize", "reopened", "edited", "auto_merge_enabled", "auto_merge_disabled"]) expect(types).toContain(t);
   expect(yml).toContain("pull_request_target:");
+  // PRs to master alone: the ruleset requires the check there, and the environment deploys there alone.
+  expect(yml).toContain("    branches: [master]\n");
   // What it judges comes from the PR's live state, not the event (a re-run replays an old event).
   expect(yml).toContain("EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}");
   expect(yml).not.toContain("github.event.pull_request.auto_merge");
@@ -150,46 +153,62 @@ test.skipIf(skip)("the title is data, never run", () => {
   expect(r.out).not.toContain("PWNED");
 });
 
-// The App step: a curl stand-in answers the installation and token calls and
-// keeps what is posted; the JWT must verify against the App's public key.
-// `pulls` is the gh stand-in's answer for the PRs whose head is that commit.
-function report(outcome: string, text = "rules said this\n", pulls: object[] = [{ number: 7, state: "open", head: { sha: "a".repeat(40) } }]) {
+// The App steps: a curl stand-in answers the installation and token calls,
+// gives the in_progress check run id 555, and keeps what each call sends; the
+// JWT must verify against the App's public key. `pulls` is the gh stand-in's
+// answer for the PRs whose head is that commit. `markFails` makes the
+// in_progress post fail; `noMark` skips the first step altogether.
+type Report = { text?: string; pulls?: object[]; markFails?: boolean; noMark?: boolean };
+function report(outcome: string, o: Report = {}) {
+  const text = o.text ?? "rules said this\n";
+  const pulls = o.pulls ?? [{ number: 7, state: "open", head: { sha: "a".repeat(40) } }];
   writeFileSync(join(dir, "sync-paths.txt"), text);
-  rmSync(join(dir, "gh.log"), { force: true });
+  for (const f of ["gh.log", "curl.log", "marked", "posted", "patched", "app-token", "app-check-id"]) rmSync(join(dir, f), { force: true });
   writeFileSync(join(dir, "bin/curl"), `#!/bin/bash
 echo "$*" >> "${dir}/curl.log"
 for a in "$@"; do case "$a" in "Authorization: Bearer "*) echo "\${a#Authorization: Bearer }" > "${dir}/last-bearer" ;; esac; done
 case "$*" in
   *"/repos/cameronsjo/herdr-app/installation"*) echo '{"id": 42}' ;;
   *"/app/installations/42/access_tokens"*) printf '%s' "\${@: -1}" > "${dir}/token-request"; echo '{"token": "ghs_test"}' ;;
-  *"/check-runs"*) cat > "${dir}/posted" ;;
+  *"-X PATCH"*"/check-runs/555"*) cat > "${dir}/patched" ;;
+  *"/check-runs"*)
+    body=$(cat)
+    if [[ $body == *in_progress* ]]; then [ -n "$STUB_MARK_FAIL" ] && exit 22; printf '%s' "$body" > "${dir}/marked"; echo '{"id": 555}'
+    else printf '%s' "$body" > "${dir}/posted"; fi ;;
   *) echo "curl stub: unexpected: $*" >&2; exit 3 ;;
 esac`);
   chmodSync(join(dir, "bin/curl"), 0o755);
-  const r = spawnSync("bash", [join(dir, "report.sh")], {
+  const env = {
+    PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir,
+    REPO: "cameronsjo/herdr-app", PR: "7", HEAD_SHA: "a".repeat(40), RUN_URL: "https://example.invalid/run/1",
+    STUB_FILES: JSON.stringify(pulls), STUB_MARK_FAIL: o.markFails ? "1" : "",
+  };
+  const m = o.noMark ? null : spawnSync("bash", [join(dir, "mark.sh")], {
     encoding: "utf8",
-    env: {
-      PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: dir,
-      APP_ID: "123456", APP_KEY: readFileSync(join(dir, "test-key.pem"), "utf8"),
-      REPO: "cameronsjo/herdr-app", PR: "7", HEAD_SHA: "a".repeat(40), OUTCOME: outcome, RUN_URL: "https://example.invalid/run/1",
-      STUB_FILES: JSON.stringify(pulls),
-    },
+    env: { ...env, APP_ID: "123456", APP_KEY: readFileSync(join(dir, "test-key.pem"), "utf8") },
   });
-  return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? "") };
+  // As in the workflow: a failed first step leaves the rules skipped.
+  const r = spawnSync("bash", [join(dir, "report.sh")], { encoding: "utf8", env: { ...env, OUTCOME: m && m.status !== 0 ? "skipped" : outcome } });
+  const read = (f: string) => (existsSync(join(dir, f)) ? JSON.parse(readFileSync(join(dir, f), "utf8")) : null);
+  return { markCode: m?.status, code: r.status, out: (m ? (m.stdout ?? "") + (m.stderr ?? "") : "") + (r.stdout ?? "") + (r.stderr ?? ""), marked: read("marked"), posted: read("posted"), patched: read("patched") };
 }
 
-test.skipIf(skip)("the App step posts the rules' outcome as sync-paths on the PR head, with a token for checks alone", () => {
+test.skipIf(skip)("the App marks sync-paths in progress on the PR head first, then completes that check run with the rules' outcome", () => {
   const g = spawnSync("openssl", ["genrsa", "-out", join(dir, "test-key.pem"), "2048"], { encoding: "utf8" });
   expect(g.status, g.stderr).toBe(0);
   spawnSync("openssl", ["rsa", "-in", join(dir, "test-key.pem"), "-pubout", "-out", join(dir, "test-key.pub")]);
   for (const [outcome, want] of [["success", "success"], ["failure", "failure"], ["cancelled", "failure"]]) {
     const r = report(outcome);
-    expect(r.code).toBe(0);
-    const posted = JSON.parse(readFileSync(join(dir, "posted"), "utf8"));
-    expect(posted.name).toBe("sync-paths");
-    expect(posted.head_sha).toBe("a".repeat(40));
-    expect(posted.conclusion).toBe(want);
-    expect(posted.output.text).toContain("rules said this");
+    expect(r.markCode, r.out).toBe(0);
+    expect(r.code, r.out).toBe(0);
+    expect(r.marked.name).toBe("sync-paths");
+    expect(r.marked.head_sha).toBe("a".repeat(40));
+    expect(r.marked.status).toBe("in_progress");
+    // The same check run is completed (PATCH by id); no second one is created.
+    expect(r.posted).toBeNull();
+    expect(r.patched.status).toBe("completed");
+    expect(r.patched.conclusion).toBe(want);
+    expect(r.patched.output.text).toContain("rules said this");
   }
   expect(JSON.parse(readFileSync(join(dir, "token-request"), "utf8"))).toEqual({ repositories: ["herdr-app"], permissions: { checks: "write" } });
   expect(readFileSync(join(dir, "last-bearer"), "utf8").trim()).toBe("ghs_test");
@@ -202,31 +221,67 @@ test.skipIf(skip)("the App step posts the rules' outcome as sync-paths on the PR
   writeFileSync(join(dir, "jwt.sig"), unb64(sig));
   const v = spawnSync("openssl", ["dgst", "-sha256", "-verify", join(dir, "test-key.pub"), "-signature", join(dir, "jwt.sig"), join(dir, "jwt.in")], { encoding: "utf8" });
   expect(v.stdout).toContain("Verified OK");
-  // The step removes the key file it wrote.
+  // The key file and the token file are gone once the steps end.
   expect(existsSync(join(dir, "app.pem"))).toBe(false);
+  expect(existsSync(join(dir, "app-token"))).toBe(false);
+});
+
+test.skipIf(skip)("a failed in_progress post fails the job, and the last step posts a completed failure in its place", () => {
+  const r = report("success", { markFails: true });
+  expect(r.markCode).not.toBe(0);
+  expect(r.marked).toBeNull();
+  expect(r.patched).toBeNull();
+  expect(r.posted.conclusion).toBe("failure");
+  expect(r.posted.head_sha).toBe("a".repeat(40));
+  expect(r.posted.output.text).toContain("The rules did not run");
+});
+
+test.skipIf(skip)("without the first step's token the last step fails and posts nothing", () => {
+  const r = report("success", { noMark: true });
+  expect(r.code).not.toBe(0);
+  expect(r.posted).toBeNull();
+  expect(r.patched).toBeNull();
+  expect(r.out).toContain("No App token");
+});
+
+test.skipIf(skip)("the summary's fence is longer than any backtick run in the text, so a branch name can't close it", () => {
+  const text = "head branch claude/a```b``````c\n";
+  const t = report("failure", { text }).patched.output.text as string;
+  const fence = "`".repeat(7);
+  expect(t.startsWith(fence + "\n")).toBe(true);
+  expect(t.endsWith("\n" + fence)).toBe(true);
+  expect(t.slice(fence.length + 1, -(fence.length + 1))).toBe(text.trimEnd());
+  expect(report("success", { text: "no backticks\n" }).patched.output.text).toBe("```\nno backticks\n```");
 });
 
 test.skipIf(skip)("another open PR at the same head turns a pass into a failure, since a check run belongs to the commit", () => {
   const sha = "a".repeat(40);
-  const r = report("success", "rules said this\n", [
+  const r = report("success", { pulls: [
     { number: 7, state: "open", head: { sha } },
     { number: 9, state: "open", head: { sha } },
     { number: 3, state: "closed", head: { sha } },
     { number: 4, state: "open", head: { sha: "b".repeat(40) } },
-  ]);
+  ] });
   expect(r.code, r.out).toBe(0);
   expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain(`repos/cameronsjo/herdr-app/commits/${sha}/pulls`);
-  const posted = JSON.parse(readFileSync(join(dir, "posted"), "utf8"));
-  expect(posted.conclusion).toBe("failure");
-  expect(posted.output.text).toContain("(#9)");
+  expect(r.patched.conclusion).toBe("failure");
+  expect(r.patched.output.text).toContain("(#9)");
   // Alone at its head (closed PRs and other heads don't count), it passes.
-  report("success", "rules said this\n", [{ number: 7, state: "open", head: { sha } }, { number: 3, state: "closed", head: { sha } }]);
-  expect(JSON.parse(readFileSync(join(dir, "posted"), "utf8")).conclusion).toBe("success");
+  expect(report("success", { pulls: [{ number: 7, state: "open", head: { sha } }, { number: 3, state: "closed", head: { sha } }] }).patched.conclusion).toBe("success");
 });
 
-test("the App's key is read only in the step that posts, and only from the master-only environment", () => {
+test("the App's key is read only in the first step, and only from the master-only environment", () => {
   expect(yml).toContain("environment: sync-paths-app");
   expect(yml.match(/secrets\.SYNC_PATHS_APP_KEY/g)?.length).toBe(1);
+  const mark = yml.indexOf("- name: Mark sync-paths in progress as the App");
+  expect(mark).toBeGreaterThan(-1);
+  expect(yml.indexOf("secrets.SYNC_PATHS_APP_KEY")).toBeGreaterThan(mark);
+  expect(yml.indexOf("secrets.SYNC_PATHS_APP_KEY")).toBeLessThan(yml.indexOf("- name: PRs that merge without a person"));
+  // The first step runs before the rules, and fails the job when its post fails (no continue-on-error).
+  expect(mark).toBeLessThan(yml.indexOf("- name: PRs that merge without a person"));
+  expect(yml).toContain("if: ${{ vars.SYNC_PATHS_APP_ID_V2 != '' }}");
+  // The job checks out nothing and runs nothing from the PR.
+  expect(yml).not.toContain("actions/checkout");
   // A cancelled run posts too (as a failure): posting nothing would leave an earlier pass standing.
   // A new variable name: a re-run of a run from before the live-state rules checks the old
   // name, which stays unset, so it can never post.

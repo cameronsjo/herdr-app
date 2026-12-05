@@ -15,14 +15,21 @@
 # it checks out nothing and runs no code from the PR. Reported by GitHub Actions
 # alone, it catches accidents, not a hostile change: a workflow in a same-repo
 # PR can report a job of the same name. So once the fork's own GitHub App is set
-# up (docs/fork/sync-paths-app.md), the result is also posted as that App's
-# `sync-paths` check run, and the ruleset requires the App's. Its key lives in
+# up (docs/fork/sync-paths-app.md), each run first marks that App's `sync-paths`
+# check run in progress and then completes it with the result, and the ruleset
+# requires the App's. Its key lives in
 # the `sync-paths-app` environment, which only master may deploy to, so no PR
 # workflow can read it (docs/fork/weekly-sync.md § Trust).
 name: fork-sync-paths
 
 on:
   pull_request_target:
+    # The ruleset requires this check on master alone, and the environment
+    # deploys to master alone, so a PR based on another branch (a stacked PR)
+    # would only be refused the environment and fail with no reason given.
+    # Every PR to master still runs it; retargeting a PR to master is an
+    # `edited` event, so it runs then.
+    branches: [master]
     types: [opened, synchronize, reopened, edited, ready_for_review, auto_merge_enabled, auto_merge_disabled]
 
 permissions:
@@ -39,6 +46,53 @@ jobs:
     timeout-minutes: 5
     environment: sync-paths-app
     steps:
+      # First, as the fork's App, which a PR's workflow can't post as: an
+      # in_progress `sync-paths` check at the head, so no earlier App result on
+      # this commit stands while this run decides. A failed post fails the job.
+      # Skipped until SYNC_PATHS_APP_ID_V2 is set (a new name: a re-run of a run
+      # from before the live-state rules checks the old name, which stays unset,
+      # so it never posts). The key is read by this step alone; it leaves a token
+      # for this repo's check runs alone, and the check run's id, for the last
+      # step, which completes that same check run. Nothing from the PR runs in
+      # between: the job checks out nothing.
+      - name: Mark sync-paths in progress as the App
+        if: ${{ vars.SYNC_PATHS_APP_ID_V2 != '' }}
+        env:
+          APP_ID: ${{ vars.SYNC_PATHS_APP_ID_V2 }}
+          APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ -n $APP_KEY ]] || { echo "::error::SYNC_PATHS_APP_KEY is not in the sync-paths-app environment"; exit 1; }
+          key=$RUNNER_TEMP/app.pem
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$APP_KEY" > "$key")
+          b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
+          payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64)
+          sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64)
+          rm -f "$key"
+          jwt="$header.$payload.$sig"
+          echo "::add-mask::$jwt"
+          api() { curl -fsS -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
+          inst=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/repos/$REPO/installation" | jq -r .id)
+          # A token for this repo only, allowed to write check runs and nothing else.
+          token=$(api -X POST -H "Authorization: Bearer $jwt" "https://api.github.com/app/installations/$inst/access_tokens" \
+            -d "$(jq -nc --arg r "${REPO#*/}" '{repositories: [$r], permissions: {checks: "write"}}')" | jq -r .token)
+          [[ -n $token && $token != null ]] || { echo "::error::The App got no installation token"; exit 1; }
+          echo "::add-mask::$token"
+          (umask 077; printf '%s' "$token" > "$RUNNER_TEMP/app-token")
+          id=$(jq -n --arg sha "$HEAD_SHA" --arg url "$RUN_URL" \
+            '{name: "sync-paths", head_sha: $sha, status: "in_progress", details_url: $url,
+              output: {title: "sync-paths: running", summary: "This run is deciding; an earlier result on this commit no longer counts."}}' |
+            api -X POST -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs" -d @- | jq -r .id)
+          [[ $id =~ ^[0-9]+$ ]] || { echo "::error::Posting the in_progress sync-paths check returned no id"; exit 1; }
+          printf '%s' "$id" > "$RUNNER_TEMP/app-check-id"
+          echo "marked sync-paths in progress as app $APP_ID (check run $id)"
+
       - name: PRs that merge without a person leave the protected paths alone
         id: rules
         continue-on-error: true
@@ -99,17 +153,15 @@ jobs:
           exit 1
           } 2>&1 | tee -a "$RUNNER_TEMP/sync-paths.txt"
 
-      # As the fork's App, which a PR's workflow can't post as. Skipped until
-      # SYNC_PATHS_APP_ID_V2 is set (a new name: a re-run of a run from before the
-      # live-state rules checks the old name, which stays unset, so it never posts); the key is read by this step alone. A cancelled
-      # run posts too, as a failure: posting nothing would leave an earlier pass
-      # in place. A superseded run's failure can land after the newer run's pass;
-      # that blocks a good PR until the next event, the safe way to be wrong.
+      # Completes the App's check run from the first step with the rules'
+      # outcome. A cancelled run completes it too, as a failure. It completes
+      # this run's own check run (PATCH by id), so a superseded run's late
+      # failure lands on its own, older check run, not on the newer run's.
+      # When the first step failed before posting, it posts a new completed
+      # failure if it has a token, and otherwise fails without posting.
       - name: Post the result as the sync-paths App
         if: ${{ always() && vars.SYNC_PATHS_APP_ID_V2 != '' }}
         env:
-          APP_ID: ${{ vars.SYNC_PATHS_APP_ID_V2 }}
-          APP_KEY: ${{ secrets.SYNC_PATHS_APP_KEY }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -118,10 +170,15 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          [[ -n $APP_KEY ]] || { echo "::error::SYNC_PATHS_APP_KEY is not in the sync-paths-app environment"; exit 1; }
+          token=$(cat "$RUNNER_TEMP/app-token" 2>/dev/null || true)
+          rm -f "$RUNNER_TEMP/app-token"
+          [[ -n $token ]] || { echo "::error::No App token (the in-progress step failed), so no App check is posted"; exit 1; }
+          echo "::add-mask::$token"
+          id=$(cat "$RUNNER_TEMP/app-check-id" 2>/dev/null || true)
           conclusion=failure
           [[ $OUTCOME == success ]] && conclusion=success
           text=$(tail -c 60000 "$RUNNER_TEMP/sync-paths.txt" 2>/dev/null || true)
+          [[ $OUTCOME == skipped ]] && text+=$'\n'"The rules did not run: the step that marks the check in progress failed."
           # A check run belongs to a commit, not a PR: a passing PR at this head
           # would pass every other PR at it too. With another open PR there, fail.
           if [[ $conclusion == success ]]; then
@@ -132,28 +189,21 @@ jobs:
               text+=$'\n'"Other open PRs share head $HEAD_SHA ($others). The App's check belongs to the commit, so it fails for all of them; Cameron merges with the admin bypass."
             fi
           fi
-          key=$RUNNER_TEMP/app.pem
-          trap 'rm -f "$key"' EXIT
-          (umask 077; printf '%s\n' "$APP_KEY" > "$key")
-          b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-          now=$(date +%s)
-          header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
-          payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64)
-          sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64)
-          rm -f "$key"
-          jwt="$header.$payload.$sig"
-          echo "::add-mask::$jwt"
           api() { curl -fsS -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"; }
-          inst=$(api -H "Authorization: Bearer $jwt" "https://api.github.com/repos/$REPO/installation" | jq -r .id)
-          # A token for this repo only, allowed to write check runs and nothing else.
-          token=$(api -X POST -H "Authorization: Bearer $jwt" "https://api.github.com/app/installations/$inst/access_tokens" \
-            -d "$(jq -nc --arg r "${REPO#*/}" '{repositories: [$r], permissions: {checks: "write"}}')" | jq -r .token)
-          echo "::add-mask::$token"
-          jq -n --arg sha "$HEAD_SHA" --arg c "$conclusion" --arg url "$RUN_URL" --arg text "$text" \
-            '{name: "sync-paths", head_sha: $sha, status: "completed", conclusion: $c, details_url: $url,
-              output: {title: ("sync-paths: " + $c), summary: "Protected paths on PRs that merge without a person (.github/workflows/fork-sync-paths.yml).", text: ("```\n" + $text + "\n```")}}' |
-            api -X POST -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs" -d @- >/dev/null
-          echo "posted sync-paths: $conclusion as app $APP_ID"
+          # The text holds a branch name, which can hold backticks: the fence is
+          # longer than any backtick run in it, so nothing in it can close it.
+          body=$(jq -n --arg c "$conclusion" --arg url "$RUN_URL" --arg text "$text" '
+            ("`" * ([([$text | scan("`+") | length] | max // 0) + 1, 3] | max)) as $fence |
+            {name: "sync-paths", status: "completed", conclusion: $c, details_url: $url,
+             output: {title: ("sync-paths: " + $c), summary: "Protected paths on PRs that merge without a person (.github/workflows/fork-sync-paths.yml).",
+                      text: ($fence + "\n" + $text + "\n" + $fence)}}')
+          if [[ $id =~ ^[0-9]+$ ]]; then
+            api -X PATCH -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs/$id" -d @- <<<"$body" >/dev/null
+          else
+            jq --arg sha "$HEAD_SHA" '. + {head_sha: $sha}' <<<"$body" |
+              api -X POST -H "Authorization: Bearer $token" "https://api.github.com/repos/$REPO/check-runs" -d @- >/dev/null
+          fi
+          echo "posted sync-paths: $conclusion"
 
       - name: Fail when the rules failed
         if: ${{ always() && steps.rules.outcome != 'success' }}
