@@ -8,7 +8,7 @@ The fix is a GitHub App that only this repo installs. The workflow posts the rul
 
 - The `sync-paths` job runs from `pull_request_target`, so it is always master's copy of the workflow, and it checks out nothing from the PR.
 - The job uses the environment `sync-paths-app`. Its deployment branches are `master` only, so a `pull_request` workflow from a PR branch is refused the environment and never sees its secret.
-- After the rules run, the step "Post the result as the sync-paths App" signs a JWT with the App's key, asks for an installation token scoped to this repo with `checks: write` alone, and posts a completed `sync-paths` check run on the PR's head commit. It runs only when the repo variable `SYNC_PATHS_APP_ID` is set. A cancelled run posts a failure, because posting nothing would leave an earlier pass in place; a run superseded by `cancel-in-progress` can therefore post its failure after the newer run's pass, which blocks a good PR until its next event (edit the title, or push).
+- After the rules run, the step "Post the result as the sync-paths App" signs a JWT with the App's key, asks for an installation token scoped to this repo with `checks: write` alone, and posts a completed `sync-paths` check run on the PR's head commit. It runs only when the repo variable `SYNC_PATHS_APP_ID_V2` is set. A cancelled run posts a failure, because posting nothing would leave an earlier pass in place; a run superseded by `cancel-in-progress` can therefore post its failure after the newer run's pass, which blocks a good PR until its next event (edit the description once, or push).
 - A check run belongs to a commit, not a PR, so a passing PR would also pass every other PR whose head is the same commit. Before posting a pass, the step lists the open PRs at that head; if there is any other, it posts a failure for all of them, and Cameron merges with the admin bypass. This narrows the shared-head case without closing it: see `docs/fork/CHANGES.md` § Known limits.
 - The Actions job keeps failing on its own when the rules fail, so the check means the same thing before the App is set up as after.
 
@@ -19,7 +19,7 @@ Since 2026-12-02, GitHub blocks `pull_request_target` by default in public repos
 - Repo Actions policy 21211 is the exception that lets the job run. It is a `restrict_action_events` policy with `allowed_events: [pull_request_target]`, scoped by `conditions.workflow_path.include: [.github/workflows/fork-sync-paths.yml]`.
 - The policy list shows `conditions: null`. To see the scope, read the policy itself: `gh api -H 'X-GitHub-Api-Version: 2026-03-10' repos/cameronsjo/herdr-app/actions/policies/21211`.
 - If you rename the workflow file, update the policy's `workflow_path` in the same change. Otherwise `sync-paths` stops running and every PR is blocked.
-- A `startup_failure` run can't be retried. A new PR event runs it again: edit the PR's title (add a character, then take it out), or push. Don't toggle draft to do it: turning a PR back into a draft turns its auto-merge off.
+- A `startup_failure` run can't be retried. A new PR event runs it again: edit the PR's description once, or push. Make one change, not an edit and its undo: two quick events cancel the first run, and a cancelled run posts a failing check that can land after the newer pass. Don't toggle draft to do it: turning a PR back into a draft turns its auto-merge off.
 
 ## Setting it up (Cameron, once)
 
