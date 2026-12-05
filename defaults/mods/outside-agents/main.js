@@ -103,21 +103,24 @@ function live(agents, now) {
 // the folder as the mod names it and with links resolved (the app reports
 // paths from the resolved one); `win`: Windows, where case doesn't matter and
 // the app's paths may carry a \\?\ prefix. A path under none of them is read
-// by name alone, as before the folder was compared.
+// by name alone, as before the folder was compared, even in a batch where
+// others matched (one spelled another way, an APFS case or a \\?\UNC\ path).
 const changedNames = (paths, dirs = [], win = false) => {
   const plain = (p) => p.replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
   const same = (p) => (win ? p.toLowerCase() : p);
   const roots = new Set(dirs.filter((d) => typeof d === "string" && d).map((d) => same(plain(d))));
-  const under = paths.map(plain).filter((p) => [...roots].some((r) => same(p) === r || same(p).startsWith(`${r}/`)));
-  if (under.length) {
-    if (under.some((p) => roots.has(same(p)))) return null;
-    const parent = (p) => same(p.slice(0, p.lastIndexOf("/")));
-    return new Set(under.filter((p) => roots.has(parent(p))).map((p) => p.slice(p.lastIndexOf("/") + 1)));
-  }
+  const matches = (p) => [...roots].some((r) => same(p) === r || same(p).startsWith(`${r}/`));
+  const under = [], rest = [];
+  for (const p of paths) (matches(plain(p)) ? under : rest).push(p);
+  if (under.some((p) => roots.has(same(plain(p))))) return null;
   // (A folder named like it inside it is just a folder in it.)
   const parts = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/);
-  if (paths.some((p) => parts(p).at(-1) === DIR && parts(p).at(-2) !== DIR)) return null;
-  return new Set(paths.filter((p) => p.split(/[\\/]/).at(-2) === DIR).map((p) => p.split(/[\\/]/).pop()));
+  if (rest.some((p) => parts(p).at(-1) === DIR && parts(p).at(-2) !== DIR)) return null;
+  const parent = (p) => same(p.slice(0, p.lastIndexOf("/")));
+  return new Set([
+    ...under.map(plain).filter((p) => roots.has(parent(p))).map((p) => p.slice(p.lastIndexOf("/") + 1)),
+    ...rest.filter((p) => p.split(/[\\/]/).at(-2) === DIR).map((p) => p.split(/[\\/]/).pop()),
+  ]);
 };
 
 // Bare file names that are agent files, sorted, at most LISTED. A name with a
