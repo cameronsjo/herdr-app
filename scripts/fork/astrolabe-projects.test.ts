@@ -418,7 +418,7 @@ test("astrolabe-projects: start resolves from its own parse, not shared state", 
   sp = [sp_("S", "/h/lib", ["t"])];
   const lib = v.parsed.projects[1];
   await v.command(`start:lib:${P.grant(lib)}`);
-  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
 });
 
 test("astrolabe-projects: start refuses when the grant differs from the one shown, an unknown name, and a machine project", async () => {
@@ -637,4 +637,13 @@ test("astrolabe-projects: panes are read only when a space is new, and an unchan
   expect(after).toBeGreaterThan(0);
   await v.reload(h.cx);
   expect(execs).toBe(after);
+});
+
+test("astrolabe-projects: a start into an existing space runs in the project folder, wherever that space's panes have gone", async () => {
+  // The space was made elsewhere; its first terminal is in the project folder, so it belongs.
+  const h = await harness({ spaces: () => [sp_("S", "/h/somewhere", ["t"])], panes: () => [{ tab: "t", cwd: "/h/app" }] });
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  await v.command(`start:app:${P.grant(v.parsed.projects[0])}`);
+  expect(argvCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", argv: ["command", "claude", "--model", "opus", "--permission-mode", "plan"] }]]);
 });

@@ -28,15 +28,39 @@ const FAMILIES = [
 // re-checks the project against the mod's own parse of the file and refuses when
 // the grant digest this row carries (harness, model, mode, folder, machine) differs.
 // The mode comes before the model and is never cut.
+// The mods' own words for each harness and mode (`astrolabe-projects/projects.js`
+// HARNESSES; a frame can't import a mod's file, and a test pins the two equal).
+export const PROJECT_WORDS = {
+  claude: { label: "Claude Code", modes: { manual: "asks first", plan: "plan only", acceptEdits: "accepts edits" } },
+  codex: { label: "Codex", modes: { "read-only": "read-only", "workspace-write": "writes as Codex config allows" } },
+  pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
+};
+
+// `astrolabe-projects/projects.js` grant(): FNV-1a of the grant's fields (a test pins the two equal).
+export function projectGrant(p) {
+  const s = JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
+
 export function projectStarts(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
   const out = [];
   for (const p of (Array.isArray(data?.projects) ? data.projects : []).slice(0, 50)) {
     if (p?.startable !== true || typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant)) continue;
+    // The words shown come from the same fields as the digest the start checks.
+    const words = PROJECT_WORDS[p.harness];
+    if (!words || projectGrant(p) !== p.grant) continue;
+    const modeWords = p.harness === "pi" ? (p.mode == null ? words.unrestricted : null) : words.modes[p.mode];
+    if (!modeWords) continue;
     const name = text(p.name, 40);
     if (!name || name !== p.name || name.includes(":")) continue;
-    const harness = text(p.harnessName, 20) ?? text(p.harness, 20) ?? "agent";
-    const mode = text(p.modeShown, 40) ?? text(p.mode, 40) ?? "";
+    const harness = words.label;
+    const mode = modeWords;
     const model = text(p.model, 24);
     const folder = text(p.shownFolder ?? p.folder, 80);
     const last = folder?.split("/").filter(Boolean).pop();

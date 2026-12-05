@@ -219,7 +219,9 @@ export default class Projects extends View {
   }
 
   // The folder, and the shipped schema and sample in it: written when missing,
-  // replaced (compare-and-swap) when the shipped text changed, never through a link.
+  // replaced (compare-and-swap) when the shipped text changed. A link found by `test -L`
+  // is skipped; one swapped in between that check and the write is followed (only a
+  // process of this user can do that, and the bytes are the shipped ones).
   async prepare() {
     const unix = window()?.platform !== "windows";
     const link = async (p) => unix && (await exec("test", ["-L", p])).code === 0;
@@ -357,13 +359,12 @@ export default class Projects extends View {
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}.`); }
     const there = (spaces() ?? []).find((s) => belongs(s, p, panes() ?? [], this.homeDir));
-    if (there) {
-      run("tab.new", { space: there.id, argv });
-    } else {
-      const folder = expandHome(p.folder, this.homeDir);
-      if (window()?.platform !== "windows" && (await exec("test", ["-d", folder])).code !== 0) return fail("Folder not found.");
-      run("space.new", { name: p.name, folder, argv });
-    }
+    // The folder is part of the grant: a tab in an existing space gets it too, or it
+    // would start wherever that space's focused pane has cd'd to.
+    const folder = expandHome(p.folder, this.homeDir);
+    if (window()?.platform !== "windows" && (await exec("test", ["-d", folder])).code !== 0) return fail("Folder not found.");
+    if (there) run("tab.new", { space: there.id, folder, argv });
+    else run("space.new", { name: p.name, folder, argv });
     selectMain();
   }
 
