@@ -437,9 +437,9 @@ impl Default for Budgets {
     fn default() -> Self {
         Self {
             // FORK(render-test-budget): test builds (`render-test-support` is a dev-dependency feature)
-            // get a 1 s hang guard; the budget is wall-clock and preemption on shared CI runners blows 50 ms.
+            // get 400 ms, still under `event`; the budget is wall-clock and preemption on shared CI runners blows 50 ms.
             render: Duration::from_millis(if cfg!(feature = "render-test-support") {
-                1000
+                400
             } else {
                 50
             }),

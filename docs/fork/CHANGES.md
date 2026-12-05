@@ -260,9 +260,9 @@ Added 2026-11-16 (Linear CAM-877). A native pane for cadence:ask-questions slate
 
 ## Render budget in test builds
 
-Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render or layout call after 50 ms of wall-clock time (`Budgets::default` in `crates/herdr-shell/src/engine/quickjs/sandbox.rs`). The help mod's render (every keybind row, 68 in `defaults/keys.json`) is the heaviest shipped render, about 1-2 ms on a Linux sandbox, yet `mods::render_tests::shipped_initial_descriptions` hit the 50 ms cut-off three times in one day on the `windows-2022` runner. A thread preempted mid-render on a shared runner loses wall-clock time it never spent running script, so the budget is a scheduling lottery there. Test builds now get a 1 s render budget, still a hang guard; production keeps 50 ms.
+Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render or layout call after 50 ms of wall-clock time (`Budgets::default` in `crates/herdr-shell/src/engine/quickjs/sandbox.rs`). The help mod's render (every keybind row, 68 in `defaults/keys.json`) is the heaviest shipped render, about 1-2 ms on a Linux sandbox, yet `mods::render_tests::shipped_initial_descriptions` hit the 50 ms cut-off three times in one day on the `windows-2022` runner. A thread preempted mid-render on a shared runner loses wall-clock time it never spent running script, so the budget is a scheduling lottery there. Test builds now get a 400 ms render budget, 8x production and still under the 500 ms event budget that `the_render_budget_is_tighter_than_the_event_budget` holds it to; production keeps 50 ms.
 
-- Seam: the `render` field of `Budgets::default` picks 1000 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so a normal build (resolver 2) never sees it.
+- Seam: the `render` field of `Budgets::default` picks 400 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so release and install builds (resolver 2) never see it; a dev binary from `cargo build --all-targets` does.
 - If upstream changes its budgets or measures CPU time instead of wall-clock time, take upstream's and drop the seam.
 
 ## Pane close refuses a tab id
