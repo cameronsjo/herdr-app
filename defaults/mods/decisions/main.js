@@ -17,6 +17,8 @@ import { props, readTextFile, writeTextFile, nextCommand, theme, settings } from
 import { Slate, parseSlate, parseDir, clean, OTHER_ID, OTHER_LABEL } from "./slate.js";
 
 const LETTERS = "abcdefgh";
+// The color API takes only theme colors and #rgb/#rrggbb/#rrggbbaa literals, not CSS keywords.
+const CLEAR = "#00000000";
 const RUN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export default class Decisions extends View {
@@ -258,7 +260,7 @@ export default class Decisions extends View {
   rail(t, s) {
     const segs = s.spec.decisions.map((d, i) => {
       const here = i === s.at;
-      const fill = s.isDecided(d) ? t.accent : s.isSkipped(d) ? "transparent" : t.raised;
+      const fill = s.isDecided(d) ? t.accent : s.isSkipped(d) ? CLEAR : t.raised;
       return div().id(`rail-${i}`).flex_1().h(6).rounded(3).cursor_pointer()
         .bg(fill).border_1().border_color(here ? t.foreground : s.isSkipped(d) ? t.dim : fill)
         .hover((st) => st.opacity(0.8)).on_click((_e, cx) => this.move((s) => s.goTo(i), cx));
@@ -343,7 +345,7 @@ export default class Decisions extends View {
   button(t, id, text, kind, action) {
     const primary = kind === "primary", quiet = kind === "quiet";
     return h_flex().id(id).h(30).px(12).items_center().rounded(8).border_1()
-      .border_color(primary ? t.solid : quiet ? "transparent" : t.input).bg(primary ? t.solid : quiet ? "transparent" : t.raised)
+      .border_color(primary ? t.solid : quiet ? CLEAR : t.input).bg(primary ? t.solid : quiet ? CLEAR : t.raised)
       .text_color(primary ? t.solid_foreground : quiet ? t.muted : t.foreground).text_size(12.5).font_medium()
       .when(this.saving, (el) => el.opacity(0.5))
       .cursor_pointer().hover((st) => st.opacity(0.88)).on_click(action).child(text);
