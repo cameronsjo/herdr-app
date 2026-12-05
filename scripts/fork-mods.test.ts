@@ -1641,6 +1641,7 @@ function moveWorld({ selectTab = true, park = true, keep = null as null | ((a: a
       st.panes.push({ pane: `shp${n}`, tab: `sh${n}`, terminal: `shell${n}` });
       st.focus = { space: id, tab: `sh${n}`, pane: `shp${n}` };
     }
+    if (name === "space.close") st.spaces = st.spaces.filter((s) => s.id !== a.id);
     if (name === "tab.close") {
       for (const s of st.spaces) s.tabs = s.tabs.filter((t) => t.id !== a.id);
       st.panes = st.panes.filter((p) => p.tab !== a.id);
@@ -1769,9 +1770,10 @@ test("parked lists this computer's terminals by address, and shows a local space
   const calls: [string, any][] = [];
   const notes: any[] = [];
   let all = [{ id: "s1", machine: null }, { id: "vps/s2", machine: "vps" }];
+  let focus = "vps/s2";
   const { parked, Parked } = await load("parked", ["parked", "Parked"], {
     run: (n: string, a: any) => calls.push([n, a]), notify: (x: any) => notes.push(x), props: () => ({}), closeOverlay: () => {},
-    home: () => "/home/me", focused: () => ({ space: "vps/s2" }), spaces: () => all,
+    home: () => "/home/me", focused: () => ({ space: focus }), spaces: () => all,
     panes: () => [{ terminal: "t1" }],
     // Core records may carry no machine: the address says where a terminal runs.
     terminals: () => [{ address: "t1" }, { address: "t2", cwd: "/home/me/x" }, { address: "vps/t3" }, { address: "t4", state: "exited" }],
@@ -1787,6 +1789,13 @@ test("parked lists this computer's terminals by address, and shows a local space
   p.keep({ id: "t2" });
   expect(calls).toEqual([]);
   expect(notes[0].level).toBe("warning");
+  // The focused space gone counts as not local: still no keep into a remote space.
+  focus = "gone";
+  p.keep({ id: "t2" });
+  expect(calls).toEqual([]);
+  all = [{ id: "vps/s2", machine: "vps" }, { id: "s3", machine: null }];
+  p.keep({ id: "t2" });
+  expect(calls).toEqual([["space.select", { id: "s3" }], ["terminal.keep", { terminal: "t2", place: "tab" }]]);
 });
 
 test("park-pane says Parked only once the park applies, and reports one that doesn't", async () => {
@@ -1803,7 +1812,62 @@ test("park-pane says Parked only once the park applies, and reports one that doe
     expect(await settle({ sleep: async () => {} }, parking)).toBe(lands);
     expect(notes.map((x) => x.title)).toEqual([lands ? "Parked" : "Park pane"]);
     if (lands) expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
+    else expect(notes[0].body).toContain("hasn't parked yet");
   }
+});
+
+test("park-pane's popup closed before the park settles still toasts its Undo, once", async () => {
+  let ps = [{ pane: "p1", tab: "tb1", terminal: "t1", name: "build" }];
+  const notes: any[] = [];
+  const { act, settle, ParkPane } = await load("park-pane", ["act", "settle", "ParkPane"], {
+    run: () => {}, notify: (x: any) => notes.push(x), focused: () => ({ pane: "p1" }), panes: () => ps,
+    spaces: () => [{ id: "s1", machine: null, tabs: [{ id: "tb1" }] }],
+  });
+  const pp = new ParkPane();
+  pp.parking = act();
+  // A second Cmd+W toggles the popup closed mid-wait.
+  await pp.close();
+  expect(notes.map((x) => x.title)).toEqual(["Parking…"]);
+  expect(notes[0].action).toEqual({ name: "terminal.keep", args: { terminal: "t1", place: "tab" } });
+  ps = [];
+  await settle({ sleep: async () => {} }, pp.parking);
+  await pp.close();
+  expect(notes.length).toBe(1);
+});
+
+test("move-pane's close() gives the recovery command when the terminal's machine has no space", async () => {
+  const w = moveWorld();
+  w.st.spaces.push({ id: "vps/s9", name: "far", machine: "vps", folder: "/r", tabs: [{ id: "vps/tb9", name: "nine", panes: 1 }] });
+  w.st.panes.push({ pane: "vps/p9", tab: "vps/tb9", terminal: "vps/t9" });
+  w.aim("vps/p9");
+  const m = await mover(w);
+  w.env.run("terminal.park", { terminal: "vps/t9" });
+  w.st.spaces = w.st.spaces.filter((s) => s.machine !== "vps");
+  m.parked = true;
+  await m.close(w.cx);
+  expect(w.calls).toEqual(["terminal.park"]);
+  expect(w.notes[0].body).toContain("herdr-app do terminal.keep --terminal vps/t9 --place tab");
+});
+
+test("move-pane's rollback: a late keep into the target tab in the source space is reported as landed", async () => {
+  const w = moveWorld({ selectTab: false, keep: (a, st) => st.panes.push({ pane: "late", tab: "tb2", terminal: a.terminal }) });
+  const m = await mover(w);
+  await m.move(w.cx, m.rows().find((r: any) => r.tab === "tb2"), "right");
+  expect(w.notes.map((x) => x.body)).toEqual(["couldn't reach app / two, but t1 landed in app / two after all."]);
+});
+
+test("move-pane's rollback closes its own new space when the terminal landed elsewhere", async () => {
+  const w = moveWorld({ keep: (a, st) => {
+    st.spaces.push({ id: "s7", name: "far", machine: null, folder: "/f", tabs: [{ id: "tb7", name: "seven", panes: 1 }] });
+    st.panes.push({ pane: "late", tab: "tb7", terminal: a.terminal });
+  } });
+  const m = await mover(w);
+  w.env.run("terminal.park", { terminal: "t1" });
+  w.st.spaces = []; // every space on its machine is gone: rollback makes one
+  await m.rollback(w.cx, "x");
+  expect(w.calls).toContain("space.close");
+  expect(w.st.spaces.map((s) => s.id)).toEqual(["s7"]);
+  expect(w.notes.map((x) => x.body)).toEqual(["x, but t1 landed in far after all."]);
 });
 
 // FORK(astrolabe): needs-you's copies (CAM-2019). Only the background copy badges and takes commands.

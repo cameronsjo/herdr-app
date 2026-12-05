@@ -24,7 +24,8 @@ function tilde(p) {
 // Shows a space on this computer, unless one already is. false: there is none.
 function showLocalSpace() {
   const all = spaces();
-  if (!all.find((s) => s.id === focused()?.space)?.machine) return all.length > 0;
+  const shown = all.find((s) => s.id === focused()?.space);
+  if (shown && !shown.machine) return true;
   const sp = all.find((s) => !s.machine);
   if (!sp) return false;
   run("space.select", { id: sp.id });
