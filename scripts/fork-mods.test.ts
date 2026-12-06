@@ -1766,9 +1766,9 @@ async function barHarness() {
     set_selected_range() {}
   }
   const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers",
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView",
     `${source}; return BrowserBar;`)(
-    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page]);
+    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
