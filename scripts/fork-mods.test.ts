@@ -2229,7 +2229,11 @@ const busyScene = (width?: number) => treeScene({
 // agent can wait for hours, so nothing in this list moves: not the Needs you chip, not a helper's
 // or an Elsewhere row's status, not the working dot.
 test("astrolabe-agents: nothing in the tree moves, blocked rows included", async () => {
-  for (const scene of [await busyScene(), await busyScene(60)]) {
+  const wide = await busyScene();
+  // The blocked agent, the blocked helper and the blocked Elsewhere row each drew a Needs you chip.
+  const chipUnder = (id: string) => nodesOf(wide.nodes.find((n) => n.id === id)).some((n) => n.id?.startsWith("needs-"));
+  expect(["ag-o1", "sub-h3", "outside-row-cm1"].map((id) => `${id}: ${chipUnder(id)}`)).toEqual(["ag-o1: true", "sub-h3: true", "outside-row-cm1: true"]);
+  for (const scene of [wide, await busyScene(60)]) {
     expect(scene.nodes.some((n) => n.id?.startsWith("needs-") || textOf(n) === "!")).toBe(true);
     expect(scene.nodes.filter((n) => n.motion?.length).map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
   }
