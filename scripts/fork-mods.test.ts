@@ -1959,7 +1959,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 
 // FORK(astrolabe): the sidebar tree (CAM-2380), drawn by the real main.js with tree.js and fork.js
 // inlined, against a stubbed element chain. `opts.width` sets the sidebar's width (under 160: the rail).
-async function treeScene(opts: { width?: number; outside?: unknown[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -1992,6 +1992,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[] } = {}) {
     { address: "h1", parent: "d1", state: "live", status: "error", name: "helper-a", program: claude },
     { address: "h2", parent: "d1", state: "live", status: "working", name: "helper-b", program: claude },
     { address: "z1", state: "live", status: null, program: null },
+    ...(opts.helpers ?? []),
   ];
   const orders: string[][] = [];
   const written: Record<string, unknown> = {};
@@ -2060,6 +2061,15 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(ids).not.toContain("outside-agents");
 });
 
+test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and its own in a folded project", async () => {
+  const { claude } = { claude: { name: "Claude Code", key: "claude", agent: true } };
+  const scene = await treeScene({ helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: claude }] });
+  // o2 is idle but its helper waits on you: the folded Other keeps o2's row, h3's row under it, and counts both asks.
+  expect(scene.ids.indexOf("ag-o2")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
+  expect(scene.ids.indexOf("sub-h3")).toBe(scene.ids.indexOf("ag-o2") + 1);
+  expect(scene.row("proj-s2")).toContain("2");
+});
+
 test("astrolabe-agents: Elsewhere follows the projects only when an outside agent exists; the rail numbers rows in tree order", async () => {
   const outside = await treeScene({ outside: [{ id: "cm1", name: "cmux-agent", status: "working" }] });
   const all = outside.nodes.map((n) => n.id).filter(Boolean);
@@ -2095,6 +2105,16 @@ test("astrolabe-agents tree.js: buildTree orders pinned first within a tab and k
   expect(projectRows(tree[1]).map((r: any) => r.agent.address)).toEqual(["6", "4"]);
   expect(treeOrder(tree)).toEqual(["2", "1", "3", "6", "4", "5", "7"]);
   expect(buildTree(null, null)).toEqual([]);
+
+  // An agent with a blocked helper counts as blocked: kept in its folded project, counted, ranked.
+  const helped = buildTree(spaces, [ag("8", "b", "t3", { status: "working" })], new Set(["8"]));
+  expect([helped[1].top, helped[1].needs, helped[1].kept.map((a: any) => a.address)]).toEqual(["blocked", 1, ["8"]]);
+  expect(buildTree(spaces, [ag("8", "b", "t3", { status: "working" })])[1].kept).toEqual([]);
+  // Two agents in one unlisted tab share its group; an unlisted space gets a folded project last.
+  const early = buildTree(spaces, [ag("9", "b", "t8"), ag("10", "b", "t8"), ag("11", "z", "t7", { status: "blocked" })]);
+  expect(early[1].groups.map((g: any) => [g.tab.id, g.members.map((a: any) => a.address)])).toEqual([["t3", []], ["t8", ["9", "10"]]]);
+  expect(early.map((p: any) => [p.space.id, p.open, p.needs])).toEqual([["a", true, 0], ["b", false, 0], ["z", false, 1]]);
+  expect(treeOrder(early)).toEqual(["9", "10", "11"]);
 });
 
 test("astrolabe-agents tree.js: clickFor runs only show, select, focus and the parked list", async () => {

@@ -247,12 +247,18 @@ export default class Agents extends View {
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
-    const nested = new Set(list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+    // Each agent's live sub-agents, walked once per render.
+    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
+    // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
+    const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     list = list.filter((a) => a.pinned || !nested.has(a.address));
+    const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
+    // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
+    const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
 
     const sp = spaces();
     const colors = this.keepColors(sp);
-    const tree = buildTree(sp, list);
+    const tree = buildTree(sp, list, urgent);
     setAgentOrder(treeOrder(tree));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
@@ -264,10 +270,8 @@ export default class Agents extends View {
     const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
 
     // Helpers fold into a count; a blocked one always keeps its own row.
-    const helpers = (a) => {
-      const subs = collapsed ? [] : this.tree(all, a.address);
-      return this.opened.has(a.address) ? subs : subs.filter((s) => kidStatus(s.t, this.listed) === "blocked");
-    };
+    const subsOf = (a) => (collapsed ? [] : kids.get(a.address) ?? []);
+    const helpers = (a) => (collapsed ? [] : this.opened.has(a.address) ? subsOf(a) : blockedKids(a));
     const count = (a, subs) => {
       const hidden = subs.length - helpers(a).length;
       if (!hidden && !this.opened.has(a.address)) return null;
@@ -304,7 +308,8 @@ export default class Agents extends View {
       const name = fork.pairName(a, sec) ?? more ?? (/^\d+$/.test(own) ? a.program?.name || own : own); // FORK(agents): a pair's member reads its harness
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-      const subs = collapsed ? [] : this.tree(all, a.address);
+      const subs = subsOf(a);
+      const fold = subs.length > 0 ? count(a, subs) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -347,7 +352,7 @@ export default class Agents extends View {
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-        .when(subs.length > 0, (el) => el.when(Boolean(count(a, subs)), (el) => el.child(count(a, subs))))
+        .when(Boolean(fold), (el) => el.child(fold))
         .when(this.hovered === a.address, (el) => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
         .child(this.status(t, a));
@@ -433,11 +438,12 @@ export default class Agents extends View {
     }
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
 
-    // Scroll to the shown project when the shown space changes.
+    // Scroll to the shown project when the shown space changes; the rail has no project rows, so
+    // a change made there scrolls once the sidebar is wide again.
     const shownId = tree.find((p) => p.open)?.space.id ?? null;
-    if (shownId !== this.shownSpace) {
+    if (shownAt >= 0 && shownId !== this.shownSpace) {
       this.shownSpace = shownId;
-      if (shownAt >= 0) this.scroll.scroll_to_item(shownAt);
+      this.scroll.scroll_to_item(shownAt);
     }
 
     const parked = collapsed ? 0 : parkedCount(all, panes());

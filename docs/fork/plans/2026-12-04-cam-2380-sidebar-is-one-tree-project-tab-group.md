@@ -413,6 +413,16 @@ Build:
 - T4 cannot record the `setAgentOrder` call: the Rust harness returns the description, not the call log. `scripts/fork-mods.test.ts` gained a render test (`treeScene`) that runs the real `main.js` with `tree.js` and `fork.js` inlined against a stubbed element chain and records `setAgentOrder`; staged break (i) is run against it. That file's "Priority, by repo" render test is replaced by it.
 - One more staged break than planned, (l): `fork.approvalRow(...)` added to `main.js` (gate correction 2).
 
+Polish (the review, an Opus security pass and a performance pass, at `516c8cb`):
+
+- Fixed: a blocked helper with no pane, under an agent that is not blocked, in a folded project, had no row and no count anywhere (the security pass and the review both found it; the old priority sort ranked a parent by its most urgent helper). `buildTree` takes a third argument, the agents with a blocked helper: each counts as blocked for its project's count and mark and stays as a kept row, and the helper's row hangs under it. Pinned by a render test and staged break (m).
+- Fixed: an agent whose space `spaces()` does not list yet (a machine still loading) had no row and dropped out of the `agent.next` order; it now gets a folded project after the listed ones (staged break (n)). Agents in a tab the space does not list share one group per tab, not one each.
+- Fixed: on the rail, a kept sub-agent (one with a pane) lost its numbered row, because helpers were folded into parents there too; the rail draws no helper rows, so it keeps them as rows. The scroll to the shown project now waits until the sidebar is wide when the shown space changed on the rail.
+- Fixed (performance nit): each agent's helpers are walked once per render, and the fold count is built once per row.
+- Declined: "colors are pruned while a paired machine is offline". `machines()` lists every machine slot (`src/window.rs` `documents`), and a disconnected slot reads `unavailable` (`src/mirror_sync.rs` `Slot::layout`), so pruning waits.
+- Left as is (nits, recorded): white letters on a light custom color and a first-code-point letter (no emoji mark), as in the build deviations above; two same-harness agents with no live title in one tab both read the tab name; a lone blocked helper's connector lines are drawn for the full helper tree, as they were before.
+- Open, for the operator (performance, Important): the Needs you chip's opacity loop wakes the whole sidebar view at about 30 Hz while any agent is blocked (`crates/herdr-shell/src/materialize.rs` `apply_loops`), where the old working spinner used the 10 Hz thin layer. The motion is the gate's ruling (Q2, one loop); the cost has not been measured. The pass's suggestions: measure CPU idle with one blocked agent on base and head, then either paint opacity loops on the thin layer like spinners, lower the wake rate for long periods (both upstream-owned Rust), or loop only one chip.
+
 ## Learnings
 
 None yet.

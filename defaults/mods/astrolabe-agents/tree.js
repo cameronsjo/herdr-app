@@ -17,35 +17,49 @@ export const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", an
 
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
-// A folded project still shows the agents that must not hide in a count.
-const keptWhenFolded = (a) => a.status === "blocked" || a.pinned === true;
+// A folded project still shows the agents that must not hide in a count: a blocked one, one
+// with a blocked helper (the helper's row hangs under it), and a pinned one.
+const needsYou = (a, urgent) => a.status === "blocked" || urgent.has(a.address);
+const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 
 // The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
 // order), each space's tabs in tab order, each tab's agents pinned first, then in `agents` order.
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
+// `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
 // → [{ space, open, top, needs, kept, groups: [{ tab, shown, members }] }]
 //   open: the shown space; kept: a folded project's blocked and pinned agents;
 //   top: its most urgent status; needs: how many of its agents are blocked.
-export function buildTree(spaces, agents) {
+export function buildTree(spaces, agents, urgent = new Set()) {
   const list = Array.isArray(agents) ? agents : [];
-  return (Array.isArray(spaces) ? spaces : []).map((space) => {
+  const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  const listed = Array.isArray(spaces) ? spaces : [];
+  // An agent whose space isn't listed yet (a machine still loading) still gets a place: a
+  // folded project of its own, after the listed ones.
+  const known = new Set(listed.map((s) => s.id));
+  const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [] }));
+  return [...listed, ...unknown].map((space) => {
     const mine = list.filter((a) => a.space === space.id);
     const groups = (space.tabs ?? []).map((tab) => {
       const here = mine.filter((a) => a.tab === tab.id);
       const members = [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)];
       return { tab, shown: space.active === true && tab.active === true, members };
     });
-    // An agent whose tab the space doesn't list yet still gets a place: a group of its own.
-    const placed = new Set(groups.flatMap((g) => g.members.map((a) => a.address)));
-    for (const a of mine) if (!placed.has(a.address)) groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
+    // Agents whose tab the space doesn't list yet still get a place: one group per such tab.
+    const tabbed = new Set(groups.map((g) => g.tab.id));
+    for (const a of mine) {
+      if (tabbed.has(a.tab)) continue;
+      const group = groups.find((g) => g.tab.id === a.tab);
+      if (group) group.members.push(a);
+      else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
+    }
     const members = groups.flatMap((g) => g.members);
-    const top = members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+    const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
     return {
       space,
       open: space.active === true,
       top,
-      needs: members.filter((a) => a.status === "blocked").length,
-      kept: members.filter(keptWhenFolded),
+      needs: members.filter((a) => needsYou(a, urgent)).length,
+      kept: members.filter((a) => keptWhenFolded(a, urgent)),
       groups,
     };
   });
