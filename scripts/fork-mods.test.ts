@@ -2393,6 +2393,30 @@ test("astrolabe-agents: a worker with its own pane draws under its parent with n
   expect(scene.redraw().ids).toEqual(["proj-s1", "grp-tA", "ag-c1", "ag-x1", "ag-d1", "sub-w1", "sub-w2", "sub-h1", "sub-h2", "grp-tE", "ag-w3", "proj-s2", "ag-o1", "ag-p1", "ag-w4"]);
 });
 
+test("astrolabe-agents: in a folded project a blocked worker with its own pane keeps its parent's row and its own", async () => {
+  // o2 (idle) is not kept on its own; its blocked worker wB keeps it, under it, in the folded Other.
+  // wC, working, draws nowhere there: a folded project keeps only blocked and pinned rows.
+  const scene = await treeScene({ workers: [
+    { address: "wB", space: "s2", tab: "tWB", parent: "o2", status: "blocked" },
+    { address: "wC", space: "s2", tab: "tWC", parent: "o2" },
+  ] });
+  expect(scene.ids.slice(scene.ids.indexOf("proj-s2"))).toEqual(["proj-s2", "ag-o1", "ag-o2", "sub-wB", "ag-p1"]);
+  // Both asks count: o1's own and o2's, through its worker.
+  expect(scene.row("proj-s2")).toContain("2");
+  expect(nodesOf(scene.nodes.find((n) => n.id === "sub-wB")).some((n) => n.id === "needs-p-wB")).toBe(true);
+});
+
+test("astrolabe-agents: a parent loop draws each looped agent as its own row and the sidebar still draws", async () => {
+  // w8 is its own parent; w9 and wA are each other's. Each keeps a top-level row in its tab.
+  const scene = await treeScene({ workers: [
+    { address: "w8", space: "s1", tab: "tW8", parent: "w8" },
+    { address: "w9", space: "s1", tab: "tW9", parent: "wA" },
+    { address: "wA", space: "s1", tab: "tWA", parent: "w9" },
+  ] });
+  for (const id of ["ag-w8", "ag-w9", "ag-wA"]) expect(scene.ids).toContain(id);
+  expect(scene.ids.filter((id: string) => /^sub-w[89A]$/.test(id))).toEqual([]);
+});
+
 test("astrolabe-agents: an agent left in a worker's tab names its own pane, not the worker's tab", async () => {
   // w1 moved under d1; s9 (no parent) shares its tab and is drawn alone there.
   const scene = await treeScene({ workers: [{ address: "w1", space: "s1", tab: "tW1", parent: "d1" }, { address: "s9", space: "s1", tab: "tW1", parent: "" }] });
@@ -2523,6 +2547,16 @@ test("astrolabe-agents tree.js: buildTree orders pinned first within a tab and k
   const nestedOut = buildTree(three, [ag("1", "a", "t1"), ag("4", "a", "t4")], new Set(), new Set(["t2", "t4"]));
   expect(nestedOut[0].groups.map((g: any) => [g.tab.id, g.away])).toEqual([["t1", false], ["t2", true], ["t3", false], ["t4", true]]);
   expect(projectRows(nestedOut[0]).map((r: any) => (r.kind === "group" ? `g:${r.group.tab.id}` : `a:${r.agent.address}`))).toEqual(["a:1", "g:t3", "a:4"]);
+});
+
+test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {
+  const { looped } = await treeJs();
+  const t = (address: string, parent: string | null) => ({ address, parent });
+  // a is its own parent; b and c are each other's; d leads into the b-c loop; e and f are a plain chain.
+  const found = looped([t("a", "a"), t("b", "c"), t("c", "b"), t("d", "b"), t("e", null), t("f", "e"), t("g", "gone")]);
+  expect([...found].sort()).toEqual(["a", "b", "c"]);
+  expect(looped([]).size).toBe(0);
+  expect(looped(null).size).toBe(0);
 });
 
 test("astrolabe-agents tree.js: clickFor runs only show, select, focus and the parked list", async () => {

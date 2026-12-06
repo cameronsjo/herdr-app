@@ -79,6 +79,24 @@ export function projectRows(project) {
   });
 }
 
+// The terminals whose `parent` chain comes back to themselves (one listed as its own parent, or
+// a loop of two or more). None of them is anyone's sub-agent, so each draws as a top-level row and
+// the sub-agent walk ends. One that only leads into a loop is not in it, and nests as usual.
+export function looped(terminals) {
+  const parent = new Map((Array.isArray(terminals) ? terminals : []).map((t) => [t?.address, t?.parent]));
+  const out = new Set();
+  for (const start of parent.keys()) {
+    const seen = new Set();
+    let at = start;
+    while (at && !seen.has(at)) {
+      seen.add(at);
+      at = parent.get(at);
+    }
+    if (at === start) out.add(start);
+  }
+  return out;
+}
+
 // agent.next / agent.prev walk the tree: every agent, folded projects' included, in tree order.
 export function treeOrder(tree) {
   return tree.flatMap((p) => p.groups.flatMap((g) => g.members.map((a) => a.address)));

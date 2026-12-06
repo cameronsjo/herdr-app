@@ -68,7 +68,7 @@ This change moves nothing that shows an approval. A blocked paned worker's Needs
 
 ## Questions handed up
 
-- **Q1. The keyboard walk.** Since #177, `agent.next`/`agent.prev` skip nested sub-agents on the wide sidebar (they visit them on the rail). Recommendation: leave it in this fix; if wanted, a follow-up puts each nested worker after its parent.
+- **Q1. The keyboard walk.** The tree's order leaves nested sub-agents out on the wide sidebar, so the host appends them at the end (`src/mods.rs` `agent_order`): `agent.next` reaches them last, not right after their parent. Recommendation: leave it in this fix; a follow-up can put each nested worker after its parent.
 - **Q2. Screen check.** It needs two agent terminals with a `parent` in a scratch home; the build brief forbids starting agents through `hc`/herdr. Recommendation: skip, rely on the scene test that drives the real `main.js`; the operator's next build is the live check.
 
 ## Panel
@@ -89,4 +89,6 @@ Staged breaks, each restored with `cp` and the suite green after: (1) paneled he
 
 - **Two label fixes added after the operator's live look.** In the live sidebar a second session left in a worker's tab read the worker's tab name (it looked like a duplicate), and a session titled `chief-of-staff` read "Claude Code" (its tab's name, which is the program's). `paneLabel` now ignores a tab name equal to the program's, and "alone in its tab" counts nested workers too. Tests and breaks (5), (6).
 - **Screen check not run** (Q2). The operator looked at the live app instead: the fixed files were copied into `~/.config/herdr-app/mods/astrolabe-agents/` at the operator's ask; the app reloads a mod without a restart. Its frame: `.claude/runs/astrolabe-design/reports/shots/cam-2577/live-now.png` in the cadence-ecosystem checkout.
+- **Fix round 1 (reviews at `d4fec23`: pr 0/1/4, security 0/1/0).** Added the missing test (a blocked worker with a pane under an unblocked parent in a folded project) with staged break (7) `blockedKids` skipping paned workers → 1 red; a parent-loop guard (`tree.js` `looped`, a looped terminal draws as a top-level row) with break (8) guard removed → stack overflow, 1 red; a folded project's kept parent draws only its blocked workers, break (9) → 1 red. `bun test scripts/fork-mods.test.ts`: 168 pass. Q1 corrected: the keyboard walk does not skip nested workers; the host appends them last (`src/mods.rs` `agent_order`).
+- **Left as is (review nits):** a tab a person named exactly like the program (say "Claude Code") reads as unnamed and the row shows the session's title; the host does not mark a person-set name, and the session title says more. In a chain A(project 1) → B(project 2) → C(project 1), C nests under A with its tree lines through B, which draws in project 2; `under()` compares each descendant with the root agent only. No case seen live; a test can fix the intended shape if one appears.
 - **Out of scope, handed up:** the Needs you card at the sidebar's foot (the operator dislikes it) and two spaces both named "Projects" (space data: one on `/Users/cameron`, one on `~/Projects`).

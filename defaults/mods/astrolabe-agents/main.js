@@ -9,7 +9,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark } from "./tree.js";
+import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped } from "./tree.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -170,7 +170,8 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
   tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+    // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
@@ -243,6 +244,7 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.panes = new Map(list.map((a) => [a.address, a.pane]));
     const all = terminals();
+    this.looped = looped(all);
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -285,9 +287,10 @@ export default class Agents extends View {
     // the rest (no pane) fold into a count the chevron unfolds.
     const subsOf = (a) => (collapsed ? [] : kids.get(a.address) ?? []);
     const shownKid = (s) => this.listed.has(s.t.address) || kidStatus(s.t, this.listed) === "blocked";
-    const helpers = (a) => (collapsed ? [] : this.opened.has(a.address) ? subsOf(a) : subsOf(a).filter(shownKid));
-    const count = (a, subs) => {
-      const hidden = subs.length - helpers(a).length;
+    // folded: in a folded project only the blocked ones draw, as that project keeps only those rows.
+    const helpers = (a, folded = false) => (collapsed ? [] : folded ? blockedKids(a) : this.opened.has(a.address) ? subsOf(a) : subsOf(a).filter(shownKid));
+    const count = (a, subs, folded) => {
+      const hidden = subs.length - helpers(a, folded).length;
       if (!hidden && !this.opened.has(a.address)) return null;
       const open = this.opened.has(a.address);
       return div()
@@ -314,7 +317,7 @@ export default class Agents extends View {
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and gold edge; indent: it sits under its tab's group row.
-    const agentRow = (a, { edge = false, indent = false } = {}) => {
+    const agentRow = (a, { edge = false, indent = false, folded = false } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
@@ -323,7 +326,7 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
-      const fold = subs.length > 0 ? count(a, subs) : null;
+      const fold = subs.length > 0 ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -370,7 +373,7 @@ export default class Agents extends View {
         .when(this.hovered === a.address, (el) => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
         .child(this.status(t, a));
-      return [fork.withTask(row, a, all, t, false), ...helpers(a).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
+      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
@@ -445,7 +448,7 @@ export default class Agents extends View {
           if (r.kind === "group") rows.push(groupRow(r.group));
           else {
             const lone = r.group?.members.length === 1;
-            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone }));
+            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone, folded: !p.open }));
           }
         }
       }
