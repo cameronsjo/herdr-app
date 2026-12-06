@@ -81,6 +81,13 @@ pub fn load_error_line(id: &str, url: &str, code: &str) -> String {
     format!("browser: {} load error {} {}", super::log_safe(id), loggable(url), super::log_safe(code))
 }
 
+/// WebKit's line for a failed load: the browser id and the error's domain
+/// and code. Never `localizedDescription`: it can quote the failing url.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-webkit")), allow(dead_code))] // WebKit only
+pub fn webkit_load_error_line(id: &str, domain: &str, code: isize) -> String {
+    format!("browser: {} load error {} {code}", super::log_safe(id), super::log_safe(domain))
+}
+
 /// Chromium switches that would open a DevTools port or let pages reach one.
 /// Herdr refuses to start CEF when its command line carries any of them.
 #[cfg_attr(not(feature = "browser"), allow(dead_code))] // CEF only
@@ -1417,6 +1424,25 @@ mod tests {
         assert!(!moves("data:text/html,x", main));
         assert!(!moves("https://b.test#@a.test", main));
         assert!(!moves("https://evil.test/@a.test", main));
+        // A blob inside a blob is opaque (no authority): two of them never match,
+        // whatever their inner host, and never match the inner page.
+        assert!(!moves("blob:blob://a.test/1", "blob:blob://a.test/2"));
+        assert!(!moves("blob:BLOB:https://a.test/1", "blob:BLOB:https://a.test/2"));
+        assert!(!moves("blob:blob://a.test/1", "blob://a.test/"));
+        // The table's no-authority rows, unchanged: such a url is its own origin
+        // (the whole url, lowercased), so two different ones never match and
+        // none matches an https page.
+        assert!(!moves("data:text/html,x", "data:text/html,y"));
+        assert!(!moves("data:text/html,x://y", main));
+        assert!(!moves("mailto:x@a.test", main));
+        assert!(!moves("mailto:x@a.test", "mailto:y@a.test"));
+        assert!(!moves("javascript:alert(1)//x://y", main));
+        // An invalid scheme has no authority either: no longer `1nvalid://a.test`.
+        assert!(!moves("1nvalid://a.test/x", "1nvalid://a.test/y"));
+        assert!(!moves("1nvalid://a.test/x", main));
+        // Pinned as it is: the same no-authority url on both sides compares
+        // equal (Chromium would call two opaque origins different).
+        assert!(moves("data:text/html,x", "data:text/html,x"));
     }
 
     /// The engine's error text can quote the failing url, path and query
@@ -1427,6 +1453,9 @@ mod tests {
         assert_eq!(line, "browser: b1\\nforged load error https://a.test ERR_NAME_NOT_RESOLVED");
         assert!(!line.contains("MADEUP"), "{line}");
         assert!(load_error_line("b1", "https://a.test/", "X\u{202e}").ends_with("X\\u{202e}"));
+        // WebKit's line: the id, the error's domain and code, escaped; no description.
+        assert_eq!(webkit_load_error_line("b1\nforged", "NSURLErrorDomain", -1003), "browser: b1\\nforged load error NSURLErrorDomain -1003");
+        assert_eq!(webkit_load_error_line("b1", "Web\u{202e}Kit", 102), "browser: b1 load error Web\\u{202e}Kit 102");
     }
 
     #[test]
