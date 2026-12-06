@@ -25,6 +25,7 @@ name=${HERDR_APP_SANDBOX:-sandbox}
 root=/var/tmp/herdr-app-$name
 bin=${HERDR_APP_BIN:-$here/../target/debug/herdr-app}
 export HC_SESSION=herdr-app-$name HERDR_APP_HOME=$root/home
+unset HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE # FORK(dev-scratch): hc picks the core to stop from these; a terminal inside Herdr names the real one (CAM-2421)
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.
 export XDG_STATE_HOME=$root/state

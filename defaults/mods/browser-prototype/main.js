@@ -42,7 +42,7 @@ export default class BrowserPage extends View {
     const t = theme();
     // The props name the browser only: the page's url isn't in them (it
     // follows every navigation). A page not open yet shows its pane's saved
-    // address, which panes() gives without its query.
+    // address, which panes() gives as scheme and host.
     const { browser, float } = props() ?? {};
     const saved = panes().find((p) => p.browser === browser)?.url;
     const { title, note } = placeholder(browsers().find((b) => b.browser === browser), saved, Boolean(float));

@@ -445,13 +445,27 @@ mod tests {
                 this.model.active_tab().map(|c| c.id.clone()),
                 Some("t1".into())
             );
-            for (name, args) in [
-                ("tab.move_to_space", json!({ "space": "nope" })),
-                ("space.merge", json!({ "into": "s3" })),
-                ("tab.move_to_space", json!({})),
+            for (name, args, refusal) in [
+                ("tab.move_to_space", json!({ "space": "nope" }), None),
+                ("space.merge", json!({ "into": "s3" }), None),
+                ("tab.move_to_space", json!({}), Some("needs space")),
+                // What the key shorthand `tab.move_to_space:2` sends: a number
+                // fills `index`, so it names no space and is refused (cameronsjo/herdr-app#58).
+                (
+                    "tab.move_to_space",
+                    json!({ "index": 2 }),
+                    Some("needs space"),
+                ),
             ] {
                 let out = this.run_as(name, args.clone(), false, window, cx);
-                assert!(out.get("error").is_some(), "{name} {args}: {out}");
+                let error = out.get("error").and_then(|e| e.as_str());
+                assert!(error.is_some(), "{name} {args}: {out}");
+                if let Some(refusal) = refusal {
+                    assert!(
+                        error.is_some_and(|e| e.contains(refusal)),
+                        "{name} {args}: {out}"
+                    );
+                }
             }
             assert_eq!(this.model.spaces.len(), 1);
         });

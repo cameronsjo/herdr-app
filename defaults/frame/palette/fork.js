@@ -10,8 +10,13 @@
 //   an arrow key (or a click) picks the way. Typing still finds "Split right".
 // - Project starts (FORK(astrolabe-projects)): on the astrolabe layout, one
 //   "Start <harness> in <project>" row per startable project in a "Projects" group.
+// - Agents (FORK(astrolabe-palette), Linear CAM-2384): on the astrolabe layout, a
+//   "Sessions" row per agent while typing, ranked above actions when its name
+//   matched (`byTier`); "Hand <agent> to another agent…" (the astrolabe-projects
+//   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
+//   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
 
-import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win } from "herdr";
+import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals } from "herdr";
 import * as fs from "fs/promises";
 
 // Commands the palette names once per direction, gathered into one row.
@@ -77,6 +82,72 @@ export function projectStarts(data, layoutName) {
     });
   }
   return out;
+}
+
+// FORK(astrolabe-palette): rows for the agents, on the astrolabe layout only (Linear
+// CAM-2384). Pure: `s` holds the live reads (agents(), spaces(), terminals(),
+// focused(), shared "astrolabe.projects", the platform) and whether anything is typed.
+// While typing: a "Sessions" row per agent (agent.focus) and its Hand and Move rows
+// in "Agent"; with nothing typed, only the focused agent's Hand and Move rows, in
+// "This agent". Hand is offered for a local agent, off Windows, when a project can
+// start (the dialog decides which projects cover its folder). Move only when its tab
+// has more than one pane (move-pane's own rule for a new tab). Arrange when the
+// focused tab has two or more panes.
+export const MAX_SESSIONS = 50;
+export function agentRows(s) {
+  if (s?.layoutName !== "astrolabe") return [];
+  const focusAt = s.focused?.terminal ?? null;
+  // The cap never drops the focused agent: its rows are the untyped list.
+  const list = (Array.isArray(s.agents) ? s.agents : []).filter((a, i) => i < MAX_SESSIONS || a?.address === focusAt);
+  const tabs = new Map((Array.isArray(s.spaces) ? s.spaces : []).flatMap((sp) => (sp?.tabs ?? []).map((t) => [t.id, t])));
+  const labels = new Map((Array.isArray(s.terminals) ? s.terminals : []).map((t) => [t?.address, t?.labels ?? {}]));
+  const canHand = s.platform !== "windows" && projectStarts(s.projects, s.layoutName).length > 0;
+  const out = [];
+  for (const a of list) {
+    if (typeof a?.address !== "string" || typeof a.pane !== "string") continue;
+    const tab = tabs.get(a.tab);
+    const panes = Number(tab?.panes) || 1;
+    const name = text(a.pane_name, 40) ?? (panes === 1 ? text(a.tab_name, 40) : null) ?? text(a.title, 40) ?? a.address;
+    const mine = a.address === focusAt;
+    if (!s.typed && !mine) continue;
+    const l = labels.get(a.address) ?? {};
+    if (s.typed) {
+      const args = { terminal: a.address };
+      out.push({
+        name: "agent.focus", args, group: "Sessions", title: name,
+        words: `${text(a.title, 120) ?? ""} ${text(l.task, 200) ?? ""} ${text(l.topic, 200) ?? ""} ${text(a.tab_name, 40) ?? ""} ${a.status ?? ""}`,
+        id: `agent.focus:${JSON.stringify(args)}`,
+      });
+    }
+    const group = s.typed ? "Agent" : "This agent";
+    // A local agent: an address on another machine is `<machine>/<id>`.
+    if (canHand && !a.address.includes("/")) {
+      out.push({ name: "fork.handoff", args: {}, group, title: `Hand ${name} to another agent…`, words: "handoff hand off another agent new session", fork: "handoff", terminal: a.address, id: `fork.handoff:${a.address}` });
+    }
+    if (panes > 1) {
+      out.push({ name: "fork.move", args: {}, group, title: `Move ${name} to its own tab`, words: "move own tab new tab", fork: "move", pane: a.pane, terminal: a.address, id: `fork.move:${a.address}` });
+    }
+  }
+  const here = tabs.get(s.focused?.tab);
+  if ((Number(here?.panes) || 0) >= 2) {
+    const args = { how: "side-by-side" };
+    out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes: side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
+  }
+  return out;
+}
+
+// Typed results, ranked: a "Sessions" row whose title matched comes first (tier 0);
+// everything else keeps upstream's order (the sort is stable).
+const tier = (r) => (r?.e?.group === "Sessions" && r.hits?.length ? 0 : 1);
+export const byTier = (a, b) => tier(a) - tier(b);
+
+// The live reads agentRows needs, made only on the astrolabe layout: upstream's
+// palette test runs this file with none of these functions.
+function liveAgentRows(typed) {
+  const layoutName = shared("layout");
+  if (layoutName !== "astrolabe") return [];
+  // Labels feed only the typed Sessions rows, so an untyped palette never reads (or redraws on) terminals.
+  return agentRows({ layoutName, typed, agents: agents(), spaces: spaces(), terminals: typed ? terminals() : [], focused: focused(), projects: shared("astrolabe.projects"), platform: win()?.platform });
 }
 
 // Every mod's listed commands, read on each palette open (`load`). Module state on
@@ -174,21 +245,25 @@ export function withPicked(recent) {
   try { seen = Number(localStorage.getItem("fork.picked")) || 0; } catch {}
   if (p.at <= seen) return recent;
   const out = [p.id, ...recent.filter((r) => r !== p.id && r !== p.family)].slice(0, 20);
+  // Recent first: if its write fails, the pick isn't marked seen and the next open retries it.
   try {
-    localStorage.setItem("fork.picked", String(p.at));
     localStorage.setItem("recent", JSON.stringify(out));
+    localStorage.setItem("fork.picked", String(p.at));
   } catch {}
   return out;
 }
 
 // The palette's entries with the mods' commands added and, with nothing typed,
 // each direction family as one row in place of its first member. A direction
-// row among the first five `recent` ids stays too, so Recent can show it; Recent
-// shows those five, so it never also lands in its group.
+// row among the first five available `recent` ids stays too, so Recent can show
+// it; Recent shows those five (main.js rows() skips ids with no entry), so it
+// never also lands in its group.
 export function entries(list, query, recent = []) {
-  const all = [...list, ...listed.filter((m) => !list.some((e) => e.name === m.name)), ...projectStarts(shared("astrolabe.projects"), shared("layout"))];
+  const all = [...list, ...listed.filter((m) => !list.some((e) => e.name === m.name)), ...projectStarts(shared("astrolabe.projects"), shared("layout")), ...liveAgentRows(Boolean(query.trim()))];
   if (query.trim()) return all;
-  const shown = recent.slice(0, 5);
+  // An id is available when an entry has it, or it is a family row with a member listed.
+  const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));
+  const shown = recent.filter(available).slice(0, 5);
   const out = [];
   for (const e of all) {
     const f = FAMILIES.find((f) => f.name === e.name && e.args?.direction);
@@ -200,8 +275,17 @@ export function entries(list, query, recent = []) {
   return out;
 }
 
-// Runs what the palette chose when it's the fork's: a family opens the chooser.
+// Runs what the palette chose when it's the fork's: a family opens the chooser, a
+// hand-off opens the astrolabe-projects dialog, a move opens move-pane moving at once.
 export function go(e) {
+  if (e?.fork === "handoff") {
+    openOverlay({ mod: "astrolabe-projects", kind: "dialog", width: 560, height: 480, props: { part: "handoff", terminal: e.terminal } });
+    return true;
+  }
+  if (e?.fork === "move") {
+    openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { target: { pane: e.pane, terminal: e.terminal }, go: { kind: "new-tab" } } });
+    return true;
+  }
   if (!e?.family) return false;
   openOverlay({ mod: "pick-direction", kind: "dialog", width: 320, height: 200, props: { command: e.name, title: e.title.replace(/…$/, ""), dirs: e.dirs } });
   return true;

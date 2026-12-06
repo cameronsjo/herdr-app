@@ -42,3 +42,19 @@ fn only_the_background_copy_waits_to_read_and_publishes_nothing_at_load(cx: &mut
     assert!(effects.is_empty(), "{effects:?}");
     assert!(!shared.contains_key("astrolabe.projects"), "{shared:?}");
 }
+
+// FORK(astrolabe-palette): the hand-off dialog copy (`part: "handoff"`, Linear CAM-2384).
+// With no terminal, or a terminal on another machine, it draws its title and says why
+// it can't hand off, before any folder probe; it starts nothing and reads no commands.
+// (The fixture refuses every exec, so a live local agent's probe is covered by the bun tests.)
+#[gpui::test]
+fn handoff_dialog_draws_with_no_props_and_no_match(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    for (props, why) in [(json!({ "part": "handoff" }), "it has closed"), (json!({ "part": "handoff", "terminal": "m5/t1" }), "it runs on another machine")] {
+        let (tree, effects, _) = draw_with(cx, "mods/astrolabe-projects", props.clone(), 268, LIST, astrolabe_layout);
+        assert!(tree.contains("to another agent"), "{props}: the dialog shows its title: {tree}");
+        assert!(tree.contains(why), "{props}: {why}: {tree}");
+        assert!(!effects.iter().any(|(name, args)| name == "run" && args.iter().any(|a| a.get("argv").is_some() || a.get("task").is_some())), "{props}: {effects:?}");
+        assert!(!effects.iter().any(|(name, _)| name == "nextCommand"), "{props}: {effects:?}");
+    }
+}

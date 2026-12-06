@@ -107,7 +107,7 @@ impl Browsers {
             .p_4()
             .bg(look.surface)
             .text_color(look.dim)
-            .child(div().text_color(look.text).child(format!("Browser {browser}: {url}")))
+            .child(div().text_color(look.text).child(placeholder(browser, url)))
             .child(UNAVAILABLE)
             .into_any_element()
     }
@@ -117,7 +117,22 @@ impl Browsers {
     }
 }
 
+/// The placeholder's line: the saved url as scheme and host, as native's
+/// placeholder shows it, since `herdr-app shot` gives it to any control
+/// client (CAM-2398).
+fn placeholder(browser: &str, url: &str) -> String {
+    format!("Browser {browser}: {}", super::public_url(url))
+}
+
 /// No pages to show.
 pub fn page(_browser: &str, _whole: bool, _surface: gpui::Hsla) -> Option<AnyElement> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_placeholder_shows_only_the_host() {
+        assert_eq!(super::placeholder("b1", "https://a.test/dl/MADEUPPATHTOKEN0001?code=MADEUPQUERYVALUE01"), "Browser b1: https://a.test");
+    }
 }

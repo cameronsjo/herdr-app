@@ -11,6 +11,7 @@ const name = "default-upgrade-" + process.pid;
 const home = "/var/tmp/herdr-app-" + name + "/home";
 const offlineSession = name + "-offline";
 const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
+for (const key of ["HC_SOCKET", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE"]) delete env[key]; // FORK(dev-scratch): hc picks the core to stop from these; a terminal inside Herdr names the real one (CAM-2421)
 let binary = released;
 
 function sandbox(...args: string[]) {

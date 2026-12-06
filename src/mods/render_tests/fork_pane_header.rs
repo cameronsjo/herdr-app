@@ -15,7 +15,7 @@ fn with_p1(edit: impl FnOnce(&mut Value)) -> BTreeMap<String, Value> {
 }
 
 /// p1 as a browser pane (no terminal), with one page open in it. The address the bar
-/// shows is whatever browsers() gives; stripping the query, fragment and userinfo is
+/// shows is whatever browsers() gives; cutting it to scheme and host is
 /// the host's job (`browser::public_url`), not the mod's.
 fn browser_values() -> BTreeMap<String, Value> {
     let mut p = props();
@@ -24,11 +24,11 @@ fn browser_values() -> BTreeMap<String, Value> {
     let pane = &mut values.get_mut("panes").unwrap()[0];
     pane["terminal"] = Value::Null;
     pane["browser"] = json!("b1");
-    pane["url"] = json!("https://example.test/docs");
+    pane["url"] = json!("https://example.test");
     pane["status"] = Value::Null;
     values.insert(
         "browsers".into(),
-        json!([{"browser":"b1","url":"https://example.test/docs","title":"Docs","profile":"person","chrome":"full",
+        json!([{"browser":"b1","url":"https://example.test","title":"Docs","profile":"person","chrome":"full",
                 "last_agent":null,"loading":false,"can_go_back":true,"can_go_forward":false,"space":"s1","pane":"p1",
                 "agent_access":false,"focused":true,"zoom":100,"viewport":null}]),
     );
@@ -91,6 +91,70 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
     assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
     assert!(!tree.contains("ph-r-p1"), "{tree}");
+}
+
+/// [`head`], with the host calls the mod made (`run` and the rest), as
+/// `describe_with_values` records them.
+fn head_and_effects(cx: &mut TestAppContext, values: BTreeMap<String, Value>, setup: &str) -> (String, Vec<(String, Vec<Value>)>) {
+    static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join(format!("store-header-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
+    let root = staged.wrapper("mods/sheet-pane", setup);
+    let window = cx.add_window(|_, _| Empty);
+    let tree = window
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(runtime, root, policy, window, cx)?;
+            session.describe(window, cx)?;
+            session.describe(window, cx)
+        })
+        .unwrap()
+        .unwrap();
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+    let effects = calls.borrow().effects.clone();
+    (tree, effects)
+}
+
+/// Enter on `text` in the bar, before the first draw. `go()` is the input's
+/// submit handler's body (a mod can't post GPUI's submit event;
+/// `scripts/fork-mods.test.ts` pins the handler calling it).
+fn enter(text: &str) -> String {
+    format!(r#"this.bar.browser = "b1"; this.bar.pane = "p1"; this.bar.url = "https://example.test"; this.bar.input.set_value({text:?}); this.bar.go();"#)
+}
+
+fn navigates(effects: &[(String, Vec<Value>)]) -> usize {
+    effects.iter().filter(|(name, args)| name == "run" && args.first() == Some(&json!("browser.navigate"))).count()
+}
+
+/// Enter on a token holds it: no navigate, and the note with the Search button,
+/// the only way it goes to the search engine (CAM-2398).
+#[gpui::test]
+fn a_held_back_query_shows_its_note(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), None);
+    assert!(!tree.contains("pb-held-p1"), "no note without a held query: {tree}");
+    // The control: Enter on a clear url navigates, and the recorder sees it.
+    let (tree, effects) = head_and_effects(cx, browser_values(), &enter("docs.rs/serde"));
+    assert_eq!(navigates(&effects), 1, "{effects:?}");
+    assert!(!tree.contains("pb-held-p1"), "{tree}");
+    let token = enter("madeupKey0000000000000000Q");
+    let (tree, effects) = head_and_effects(cx, browser_values(), &token);
+    assert_eq!(navigates(&effects), 0, "a held query is sent nowhere: {effects:?}");
+    assert!(tree.contains("pb-held-p1"), "{tree}");
+    assert!(tree.contains("pb-held-search-p1"), "{tree}");
+    // An unmeasured bar counts as narrow: the short label.
+    assert!(tree.contains("\"Held\""), "{tree}");
+    assert!(tree.contains("\"Search\""), "{tree}");
+    let wide = format!("this.bar.narrow = false; {token}");
+    let (tree, _) = head_and_effects(cx, browser_values(), &wide);
+    assert!(tree.contains("\"Not searched\""), "{tree}");
 }
 
 /// A mod pane has no terminal and no browser: it takes `sheet-pane`'s own header,

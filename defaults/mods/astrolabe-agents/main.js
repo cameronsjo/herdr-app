@@ -101,11 +101,14 @@ const normRepo = (r) => (typeof r === "string" ? r.replace(/^\./, "").replace(/-
 const repoOrder = (x, y) => (x === "~") - (y === "~") || x.localeCompare(y);
 // A pair sorts under one repo (its first unpinned tab-mate's), so sorting by repo never splits it.
 const sortRepo = (a, sec, repoKey) => repoKey(sec.paired(a) ? sec.tabmates(a).find((b) => !b.pinned) ?? a : a);
-// Status first, then repo, then a repo's lone rows before its pairs (a pair between them would
-// split the run under a second sub-header), then upstream's priority order (which keeps a pair together).
-const byRepoThenPriority = (sec, repoKey) => (x, y) =>
-  sec.rank(y) - sec.rank(x) || repoOrder(sortRepo(x, sec, repoKey), sortRepo(y, sec, repoKey))
-  || sec.paired(x) - sec.paired(y) || sec.compare(x, y);
+// Status first, then repo, then, where a repo's lone rows get a sub-header (clusters(rank, repo)),
+// those rows before its pairs (a pair between them would split the run under a second
+// sub-header), then upstream's priority order (which keeps a pair together).
+const byRepoThenPriority = (sec, repoKey, clusters = () => true) => (x, y) => {
+  const repo = sortRepo(x, sec, repoKey);
+  return sec.rank(y) - sec.rank(x) || repoOrder(repo, sortRepo(y, sec, repoKey))
+    || (clusters(sec.rank(x), repo) && sec.paired(x) - sec.paired(y)) || sec.compare(x, y);
+};
 // Whether row i of a section starts a repo run, and so gets the repo sub-header above it.
 const startsRepoRun = (members, i, clustered, repoKey) =>
   clustered(members[i]) && (i === 0 || !clustered(members[i - 1]) || repoKey(members[i - 1]) !== repoKey(members[i]));
@@ -294,13 +297,15 @@ export default class Agents extends View {
     const repoKeys = new Map(all.map((x) => [x.address, normRepo(x?.labels?.repo)]));
     const repoKey = (a) => repoKeys.get(a.address) ?? "~";
     const sec = fork.pairs(list, byPriority, rankOf, (a) => this.since(a)); // FORK(agents): agents sharing a tab sort and show as one pair
-    if (byPriority) list = [...list].sort(byRepo ? byRepoThenPriority(sec, repoKey) : sec.compare); // FORK(agents): upstream's order, a pair sorting as one
-    list = fork.order(sort.id, list, all, sec.rank); // FORK(agents): needs you keeps a blocked agent's partner
     const clusterSize = new Map();
     // Only unpinned, unpaired rows join a repo run: pinned rows sit in Pinned and a pair has its own header.
-    const clusterKey = (a) => `${rankOf(a) || RANK.idle}|${repoKey(a)}`;
+    const runKey = (rank, repo) => `${rank || RANK.idle}|${repo}`;
+    const clusterKey = (a) => runKey(rankOf(a), repoKey(a));
     for (const a of list) if (!a.pinned && !sec.paired(a)) clusterSize.set(clusterKey(a), (clusterSize.get(clusterKey(a)) ?? 0) + 1);
-    const clustered = (a) => byRepo && !a.pinned && !sec.paired(a) && repoKey(a) !== "~" && (clusterSize.get(clusterKey(a)) ?? 0) > 1;
+    const clusters = (rank, repo) => repo !== "~" && (clusterSize.get(runKey(rank, repo)) ?? 0) > 1;
+    const clustered = (a) => byRepo && !a.pinned && !sec.paired(a) && clusters(rankOf(a), repoKey(a));
+    if (byPriority) list = [...list].sort(byRepo ? byRepoThenPriority(sec, repoKey, clusters) : sec.compare); // FORK(agents): upstream's order, a pair sorting as one
+    list = fork.order(sort.id, list, all, sec.rank); // FORK(agents): needs you keeps a blocked agent's partner
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];

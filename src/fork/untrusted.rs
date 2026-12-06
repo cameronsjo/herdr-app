@@ -159,6 +159,29 @@ pub fn untrusted_folder(path: &Path) -> bool {
     within(path, &crate::mods::app_dir().join("outside-agents"))
 }
 
+/// `git -C <root> <args>` as `watchFolder` (`src/files.rs`) runs it: never in
+/// the agents' folder ([`untrusted_folder`]), where git would read config and
+/// ignore files an agent planted; with `core.fsmonitor` off, so no watched
+/// repo's setting runs a command (before git 2.36 the setting was a hook path,
+/// so `false` runs /usr/bin/false: harmless); and stopped after
+/// [`GIT_DEADLINE`] ([`output_within`]), since a repo holding the app home
+/// walks into `outside-agents/` too. None when it doesn't run, can't start or
+/// runs past the deadline.
+#[cfg(target_os = "linux")]
+pub fn watch_git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
+    if untrusted_folder(root) {
+        return None;
+    }
+    output_within(
+        std::process::Command::new("git")
+            .args(["-c", "core.fsmonitor=false"])
+            .arg("-C")
+            .arg(root)
+            .args(args),
+        GIT_DEADLINE,
+    )
+}
+
 /// True when `path` is `dir` or inside it, links resolved where they exist.
 #[cfg(target_os = "linux")]
 pub fn within(path: &Path, dir: &Path) -> bool {

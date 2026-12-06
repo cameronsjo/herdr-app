@@ -74,6 +74,9 @@ pub struct Entry {
     pub last_agent: Option<String>,
     /// When the page last took the keyboard, ms since the epoch (0: never).
     pub focused_at: u64,
+    /// The url before the last move (empty: none): an engine can report the
+    /// old page's title with the new url, so `json` cuts both (`public_title_after`).
+    pub prev_url: String,
 }
 
 impl Entry {
@@ -85,15 +88,12 @@ impl Entry {
     }
 
     /// One browser as mods and `herdr-app ls` see it.
-    /// The url keeps its userinfo, query and fragment only while agent access
-    /// is on (codes and magic links in a url stay out of `herdr-app ls`
-    /// otherwise), and so does a title that is the url (a page with none).
+    /// The url is scheme and host only, and the title is cut the same way
+    /// (`public_title`), whether agent access is on or off: this json can't
+    /// tell a mod from the CLI, and an attached agent reads the page's url
+    /// over CDP (CAM-2398).
     pub fn json(&self, focused: bool) -> Value {
-        let (url, title) = if self.agent_access {
-            (self.page.url.clone(), self.page.title.clone())
-        } else {
-            (super::public_url(&self.page.url), super::public_title(&self.page.title, &self.page.url))
-        };
+        let (url, title) = (super::public_url(&self.page.url), super::public_title_after(&self.page.title, &self.page.url, &self.prev_url));
         json!({
             "browser": self.browser, "url": url, "title": title, "profile": if self.agent_profile { "agent" } else { "person" },
             "chrome": if self.effective_chromeless() { "none" } else { "full" },
@@ -160,6 +160,7 @@ impl Registry {
                         chromeless: b.chromeless,
                         last_agent: None,
                         focused_at: 0,
+                        prev_url: String::new(),
                     });
                     changes.open.push((b.browser.clone(), url));
                 }
@@ -203,6 +204,9 @@ impl Registry {
     pub fn page(&mut self, browser: &str, page: Page) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.browser == browser) else { return false };
         let moved = e.page.url != page.url && !page.url.is_empty();
+        if moved {
+            e.prev_url = std::mem::take(&mut e.page.url);
+        }
         let url = if page.url.is_empty() { std::mem::take(&mut e.page.url) } else { page.url.clone() };
         e.page = Page { url, ..page };
         moved
@@ -352,20 +356,26 @@ mod tests {
     }
 
     #[test]
-    fn ls_shows_an_access_off_page_with_no_title_without_its_query() {
+    fn ls_and_mods_see_only_the_host_access_off_or_on() {
         let mut r = Registry::default();
         r.reconcile(&[block("b2", "http://127.0.0.1:18766/", "p2", Some("sp1"))]);
         // A page with no <title>: Chromium titles it with its url, scheme dropped.
-        let url = "http://me:pw@127.0.0.1:18766/notitle.html?code=SECRETQ2#fragSECRET";
-        r.page("b2", Page { url: url.into(), title: "127.0.0.1:18766/notitle.html?code=SECRETQ2".into(), ..Page::default() });
+        let url = "http://me:pw@127.0.0.1:18766/login/MADEUPPATHTOKEN0001?code=SECRETQ2#fragSECRET";
+        r.page("b2", Page { url: url.into(), title: "127.0.0.1:18766/login/MADEUPPATHTOKEN0001?code=SECRETQ2".into(), ..Page::default() });
+        let leaks = |v: &Value| ["SECRET", "pw@", "MADEUPPATHTOKEN0001", "/login"].iter().any(|s| v.to_string().contains(s));
         let off = r.get("b2").unwrap().json(false);
-        assert_eq!(off["url"], "http://127.0.0.1:18766/notitle.html");
-        assert_eq!(off["title"], "127.0.0.1:18766/notitle.html");
-        assert!(!off.to_string().contains("SECRET") && !off.to_string().contains("pw@"), "{off}");
-        // Access on: the agent's page, as it is.
+        assert_eq!((off["url"].as_str(), off["title"].as_str()), (Some("http://127.0.0.1:18766"), Some("127.0.0.1:18766")));
+        assert!(!leaks(&off), "{off}");
+        // Access on: the same (an agent reads the url over CDP).
         r.set_access("b2", true);
         let on = r.get("b2").unwrap().json(false);
-        assert_eq!((on["url"].as_str(), on["title"].as_str()), (Some(url), Some("127.0.0.1:18766/notitle.html?code=SECRETQ2")));
+        assert_eq!((on["url"].as_str(), on["title"].as_str()), (Some("http://127.0.0.1:18766"), Some("127.0.0.1:18766")));
+        assert!(!leaks(&on), "{on}");
+        // Moved to another host, the old page's title still reported: the old url's pieces come out too.
+        r.page("b2", Page { url: "https://b.test/".into(), title: "Sign in MADEUPPATHTOKEN0001".into(), ..Page::default() });
+        let moved = r.get("b2").unwrap().json(false);
+        assert_eq!(moved["title"].as_str(), Some("Sign in "));
+        assert!(!leaks(&moved), "{moved}");
     }
 
     #[test]
