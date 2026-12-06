@@ -1,0 +1,46 @@
+// FORK(astrolabe-tabs): the tab row's pane toggles (CAM-2381). Pure: no herdr import, so the
+// table and every action it can return are tested in bun without a host.
+//
+// Only toggles whose pane exists have a row. Doc, Queue and Factory add theirs with their panes.
+export const TOGGLES = [
+  { key: "web", label: "Web", icon: "mods/workspace-chrome/monitor.svg", kind: "browser", width: 62 },
+  { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "changes", width: 62 },
+  { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
+];
+export const ICON_WIDTH = 32;
+
+// Every fork macOS build carries the browser; nothing a mod can read says whether this one does.
+export const shownToggles = (platform) => TOGGLES.filter((t) => t.kind !== "browser" || platform === "macos");
+
+// A browser the person opened: never an agent-profile page or a chromeless relay session page.
+const personBrowser = (browsers, id) => browsers.some((b) => b.browser === id && b.profile === "person" && b.chrome === "full");
+
+// The panes a toggle stands for in one tab.
+export function openPanes(toggle, panes, browsers, tab) {
+  return panes.filter((p) => p.tab === tab && (toggle.kind === "mod" ? p.mod === toggle.mod : Boolean(p.browser) && personBrowser(browsers, p.browser)));
+}
+
+export const litToggles = (toggles, panes, browsers, tab) => tab ? toggles.filter((t) => openPanes(t, panes, browsers, tab).length > 0).map((t) => t.key) : [];
+
+// The tab's only pane: closing it would close the tab, and a space's last tab takes the space.
+export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab).length <= 1;
+
+// One command for one click, or null. Open splits beside the tab's focused pane (else its first
+// terminal pane, else its first pane); close takes the focused one of that kind, else the last.
+export function toggleAction(key, panes, browsers, space, tab) {
+  const toggle = TOGGLES.find((t) => t.key === key);
+  if (!toggle || !tab) return null;
+  const inTab = panes.filter((p) => p.tab === tab);
+  const open = openPanes(toggle, panes, browsers, tab);
+  if (open.length) {
+    if (inTab.length <= 1) return null;
+    const pane = open.find((p) => p.focused) ?? open[open.length - 1];
+    return toggle.kind === "mod" ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
+  }
+  const target = inTab.find((p) => p.focused) ?? inTab.find((p) => p.terminal) ?? inTab[0];
+  if (!target) return null;
+  if (toggle.kind === "browser") return { command: "browser.open", args: { url: "about:blank", place: "right", pane: target.pane } };
+  // A new pane takes focus, and a focused mod pane has no folder: pin the one it was opened for.
+  const props = { bare: true, folder: target.cwd ?? space?.folder ?? null, on: space?.machine ?? null };
+  return { command: "pane.split", args: { direction: "right", pane: target.pane, mod: toggle.mod, props } };
+}

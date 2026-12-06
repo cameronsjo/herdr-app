@@ -1,8 +1,8 @@
 ---
-status: planned
-next: "plan gate by the orchestrator (questions Q1-Q7) -> build T1-T8 on this branch -> Opus security review (T7) -> merge by the operator"
+status: built
+next: "orchestrator's diff review and Opus security review of the control files -> merge by the operator"
 branch: cam-2381-featherdr-app-pane-toggles-and-the-cost-chip-sit-at
-pr: TBD
+pr: "#178"
 updated: 2026-12-06
 approved_session_id: —
 date: 2026-12-06
@@ -22,7 +22,7 @@ Base: `origin/master` at `2ab216d`; `upstream/master` at `a5b0c75`.
 
 ## Goal
 
-On the astrolabe layout, the tab row shows tabs (the group's colored squares and its name, nothing else), then the toggles whose panes exist today, then the cost chip. Each toggle opens or closes its pane in the shown tab and is lit while one is open. The right-edge `panel` (Files, Changes) leaves the layout. The main layout and upstream's `sheet-tabs` do not change.
+On the astrolabe layout, the tab row shows tabs (the group's colored squares and its name, nothing else), then the toggles whose panes exist today, then an empty place for the cost chip (hidden until CAM-2386, Q2). Each toggle opens or closes its pane in the shown tab and is lit while one is open. The right-edge `panel` (Files, Changes) leaves the layout. The main layout and upstream's `sheet-tabs` do not change.
 
 ## What already does part of this
 
@@ -57,26 +57,26 @@ The toggle table holds only toggles whose pane exists; Doc, Queue and Factory ea
 - **Split target.** `pane` is the focused pane when it is in the shown tab, else the tab's first terminal pane, so the split never falls to the implicit path that fails when a layout block has focus (`defaults/herdr.d.ts:342-353`).
 - **Folder.** `folder` and `on` in the split's `props` are the target pane's `cwd` and the space's `machine`. A new pane takes focus (`src/model.rs:346`), and a focused mod pane reports `cwd: null` (`src/window.rs:2219`), so without them `location()` falls back to the space's folder on the first frame. Q6.
 - **No shown tab** (the `first-open` view of a space with no tab): the strip draws no toggles; `toggleAction` returns null.
-- **Close, Files and Diff.** `pane.close {pane}` on each pane of that mod in the shown tab, **except** a pane that is the tab's only pane: `pane.close` on a tab's last pane sends `tab.close`, and on a space's last tab that sends `space.close` (`src/window.rs:3484-3487`). For a lone pane the toggle returns no action and its tooltip says it is the last pane in this tab.
+- **Close, Files and Diff.** `pane.close {pane}` on one pane of that mod in the shown tab per click (the focused one, else the last), **except** a pane that is the tab's only pane: `pane.close` on a tab's last pane sends `tab.close`, and on a space's last tab that sends `space.close` (`src/window.rs:3484-3487`). For a lone pane the toggle returns no action and is drawn as not closable: still lit, dimmed, no click, and its tooltip and label say it is the last pane in this tab and to close the tab instead.
 - **Close, Web.** One person-profile, full-chrome browser per click: the focused one if it qualifies, else the last such in `panes()` order, by `browser.close {browser}`. An agent-profile or chromeless browser (the relay session page that `astrolabe-needs-you/main.js:308` opens, an `astrolabe-channel` page) neither lights Web nor is closed by it. The lone-pane rule applies here too.
 
 ### Layout ids and options the `sheet-*` mods read
 
 - `sheet-tabs` and its clone read `sidebar` and `sheet-left-margin` (`sidebar.js:12`, `main.js:165`), and `panel` and `panel-body` (`main.js:244`), plus the root's `traffic_lights` and `layoutOptions().sidebar_button`. The clone drops `panel` and `panel-body`; the rest stay.
-- `sheet-side` reads `sidebar` and `sheet-left-margin` (`sheet-side/sidebar.js:12`). Unchanged.
+- `sheet-side` reads `sidebar` and `sheet-left-margin` (`sheet-side/sidebar.js:12`), and the root's `space_marks` option. Unchanged; the layout keeps `space_marks` and `pane_gaps` (the frame test pins the root options to exactly those two).
 - `astrolabe-projects` reads `work-main` and `first-open` (`astrolabe-projects/main.js:31`, `:94`). Unchanged.
-- `frame/welcome` reads `panel` and `panel-body` and returns early when `panel` is missing (`frame/welcome/main.js:170`). Its panel cards still set `workspace.panels`, a global preference only the main layout's tab bar reads; on astrolabe a click there changes nothing visible, and its "buttons in the tab bar" line (`:452`) no longer describes astrolabe. Recorded in the ledger, not changed here.
+- `frame/welcome` reads `panel` and `panel-body`; its `togglePanel` returns before any layout command when `panel` is missing (`frame/welcome/main.js:170`). Page 3 still draws the Files and Changes cards on astrolabe, and a click only sets `workspace.panels`, a global preference only the main layout's tab bar reads; its "buttons in the tab bar" line is upstream's text (`git show upstream/master:defaults/frame/welcome/main.js`, line 448). Not changed here: hiding the cards takes a second seam in an upstream file, and would leave page 3 empty on astrolabe; the right page for astrolabe introduces the toggles, which belongs with the onboarding pass. Recorded in the ledger. The welcome test that astrolabe offers no Needs you card is unchanged and stays green.
 - The root's `pane_gaps` option `set` entries style `panel` (`pane_gaps.set["4"|"8"|"12"].panel`). With no `panel` node they match nothing (`src/layout/option_sets.rs:284` skips a missing id); T3 removes them so the layout names no missing node.
 
 ## Decisions handed up (each with a recommendation)
 
 - **Q1. Diff, and the Changes panel child.** The shipped `changes` view opens as a pane today. **Recommend B**: the Diff toggle opens `changes` as a pane until CAM-2390 replaces it with the Diff and PR pane, and the right-edge `panel` leaves whole, which meets every Done-when line. If T1's spike shows `changes` failing as a pane, the build stops and hands it up rather than building A: A (keep `panel` with Changes only) needs a Changes button and `layout.select`/`layout.show` runs the design does not have, or the panel is unreachable.
-- **Q2. What the cost chip shows until CAM-2386.** Two rules pull apart: decision #18 keeps the chip always on screen; "hidden, not dead" hides what is not built. **Recommend show it** as a readout, not a control: the word "Cost" and an empty 44 px pace track, no number, no percent, no currency sign; no hover, no click; accessibility label "Cost: not connected yet". It claims nothing it does not have. The owner-lens seat leans the other way (hide until CAM-2386, one rule for every unbuilt thing). Operator's call.
+- **Q2. What the cost chip shows until CAM-2386.** Two rules pull apart: decision #18 keeps the chip always on screen; "hidden, not dead" hides what is not built. **Recommend show it** as a readout, not a control: the word "Cost" and an empty 44 px pace track, no number, no percent, no currency sign; no hover, no click; accessibility label "Cost: not connected yet". It claims nothing it does not have. The owner-lens seat leans the other way (hide until CAM-2386, one rule for every unbuilt thing). Operator's call. **Ruled at the gate: hide it** (one rule for everything unbuilt). The row keeps an empty `cost-slot` place before the caption buttons so CAM-2386 adds only the chip. This deviates from the issue's "a placeholder is fine" (see Deviations).
 - **Q3. What the squares mean, and where their colors come from.** The design shows one small square per agent in the tab before its name. **Recommend**: one 7 px square per agent pane in the tab (panes whose `program.agent` is set), colored by program key on theme colors (`claude` → `t.ansi5`, `codex` → `t.ansi6`, `pi` → `t.ansi4`, any other agent → `t.ansi3`), so themes follow; a tab with no agent shows none. The table lives in its own file, `defaults/mods/astrolabe-tabs/marks.js`, owned by this PR; CAM-2380 copies it byte for byte and adds the equality test (the `agents/fork.js` pattern), or uses it as-is if it lands second.
 - **Q4. The Show sidebar button.** Cmd-B and the View menu's Toggle Sidebar do its job, so decision #22 would drop it. **Recommend keep**: with the sidebar hidden it is the one visible button back to the sidebar's `astrolabe-needs-you` block, the layout's approval surface.
 - **Q5. The main layout's Needs you button.** **Recommend keep**: it lives in upstream's `sheet-tabs`, which the main layout still uses and this PR does not touch. The astrolabe row never drew it.
 - **Q6. Files and Diff panes open on the agent's folder.** **Recommend** (decided now, confirmed by T1): the toggle passes the target pane's `cwd` and the space's machine as `props.folder` and `props.on`, and each mod's `location()` gets one marked seam that returns them when present. The pane then stays on the folder it was opened for, like a terminal does. Upstream's panel blocks pass no such props, so their behavior is unchanged.
-- **Q7. What the + button reached.** The + is the only opener of `new-menu` (`sheet-tabs/main.js:276`, `tabs/main.js:150`). Its rows and what remains on astrolabe: Terminal → Cmd-T; New space → Cmd-N and the palette; Needs you → the palette entry "Astrolabe: Open Needs You in a pane" (`astrolabe-needs-you/mod.json`); per-agent starts (number keys) → the palette's "Start … in …" rows for projects in the projects file (CAM-2352), and nothing for an agent outside a listed project. **Recommend accept** the loss for unlisted folders, recorded in the ledger, with CAM-2384 (palette entries for starting) as the route back.
+- **Q7. What the + button reached.** The + is the only opener of `new-menu` (`sheet-tabs/main.js:276`, `tabs/main.js:150`). Its rows and what remains on astrolabe: Terminal → Cmd-T; New space → Cmd-N and the palette; Needs you → the palette entry "Astrolabe: Open Needs You in a pane" (`astrolabe-needs-you/mod.json`); per-agent starts (number keys) → the palette's "Start … in …" rows for projects in the projects file (CAM-2352), and nothing for an agent outside a listed project. **Recommend accept** the loss for unlisted folders, recorded in the ledger, with CAM-2384 (palette entries for starting) as the route back. **Ruled: accepted; premise rechecked at build.** CAM-2384 merged (#147, in this branch's base): it adds the palette's `Hand <agent> to another agent…`, `Move <agent> to its own tab` and `Arrange panes: side by side` rows (`defaults/frame/palette/fork.js`, `src/fork/arrange.rs`), not starts. Starting an agent today: the palette's `Start <harness> in <project>` rows and the first-open view, for projects in the projects file (CAM-2352); in any other folder, a terminal (Cmd-T) and the agent's own command. The ledger line says so.
 
 ## Design
 
@@ -86,7 +86,7 @@ The toggle table holds only toggles whose pane exists; Doc, Queue and Factory ea
 
 - `main.js`: a whole clone of `sheet-tabs/main.js`, then cut and extended (below). `scripts/fork-mods.test.ts` `CLONED_FROM` records the source's sha256 (`c4c2f9932a82…`) and fails when it changes; the entry's note says that a change only in a part the clone cut (+, ×, tab marks, panel logic, Needs you) is re-pinned without a port.
 - `sidebar.js`: byte for byte `sheet-tabs/sidebar.js` (a mod cannot import another mod's code); an equality test pins it.
-- `toggles.js`: fork-only pure helpers with no `herdr` import: the toggle table (key, label, icon, kind), `shownToggles(platform)`, `litToggles(panes, browsers, tab)`, and `toggleAction(key, panes, browsers, focused, space, tab)` returning one `{command, args}` or null. Unit-tested in bun with no host.
+- `toggles.js`: fork-only pure helpers with no `herdr` import: the toggle table (key, label, icon, kind, width), `shownToggles(platform)`, `litToggles(toggles, panes, browsers, tab)`, `lonePane(panes, tab)`, and `toggleAction(key, panes, browsers, space, tab)` returning one `{command, args}` or null (the focused pane comes from `panes()`' `focused` flag). Unit-tested in bun with no host.
 - `marks.js`: fork-only, no `herdr` import: `agentMarks(panes, tab, theme)` and the program-key color table (Q3).
 - `mod.json`: `{ "place": "none", "title": "Astrolabe tabs" }`.
 - Icons load from their existing folders (`mods/sheet-tabs/foot-*.svg`, `mods/workspace-chrome/…`); no asset is copied.
@@ -94,14 +94,15 @@ The toggle table holds only toggles whose pane exists; Doc, Queue and Factory ea
 ### What the clone draws
 
 ```text
-[≡]  [■■ auth + rate]  [■ docs-pass]  ·····  [Web] [Diff] [Files]  [Cost ▭]  [_ □ ×]
- ^ Show sidebar, only    tabs: squares + name    toggles, lit = filled    chip   captions:
-   while it is hidden                           chip                             Windows/Linux only
+[≡]  [■■ auth + rate]  [■ docs-pass]  ·····  [Web] [Diff] [Files]  []  [_ □ ×]
+ ^ Show sidebar, only    tabs: squares + name    toggles, lit =      ^      captions:
+   while it is hidden                           filled chip         empty   Windows/Linux only
+                                                                    cost place (CAM-2386)
 ```
 
-- Kept from `sheet-tabs`: tab select, drag to reorder, double-click rename, right-click menu, wheel and swipe to switch tabs, the active tab joining the sheet (feet, program background), the sidebar sync and Show sidebar button (Q4), caption buttons where the platform has them.
+- Kept from `sheet-tabs`: tab select, drag to reorder, double-click rename, right-click menu, wheel and swipe to switch tabs, the active tab joining the sheet (feet, program background), the sidebar sync and Show sidebar button (Q4), caption buttons where the platform has them. The caption buttons (minimize, maximize, close window on Windows and Linux, which draw no title bar of their own) are an accepted exception to "tabs, toggles and the cost chip, nothing else": without them those windows have no close button.
 - Cut: the program icon, unzoom mark, spinner, status dot and close × on tabs; the + button; the Files and Changes panel buttons; `showPanel`, `choosePanel`, `savePanel`, `syncPanel` and `savedPanels`; the Needs you import, width terms and button. Zoom still shows as the pane header's Zoomed chip; working and blocked still show in the sidebar and pane headers.
-- Added: the squares (Q3) before each name; the toggle strip from `toggles.js`, dispatched by one `run(action.command, action.args)` call site; the cost chip (Q2). A lit toggle is a filled chip (`t.selected` background, `t.foreground` text), never an underline or border. The room math keeps the active tab's room first, as upstream's does; the toggles' labels give way to icons, then the chip keeps its place.
+- Added: the squares (Q3) before each name; the toggle strip from `toggles.js`, dispatched by one `run(action.command, action.args)` call site; an empty `cost-slot` place for the chip (Q2, hidden until CAM-2386). A lit toggle is a filled chip (`t.selected` background, `t.foreground` text), never an underline or border. The room math keeps the active tab's room first, as upstream's does; the toggles' labels give way to icons.
 
 ### The layout edit (exact JSON paths)
 
@@ -125,6 +126,11 @@ Nothing under `/children/0` (the sidebar) changes; CAM-2380's edit lives there, 
 | Tab status dot (which *background* tab holds a `blocked` agent, `sheet-tabs/main.js:232`) | shows on that tab | **gone**: the per-tab locator leaves; the agent's sidebar row and the needs-you block still name it | **gone**, and the sidebar is hidden: the status row and Dock badge give a count, not a place; Show sidebar or the palette entry finds it |
 | New menu's Needs you row (`astrolabe-needs-you.open`), reached by + | reachable | + leaves; the palette entry "Astrolabe: Open Needs You in a pane" stays (T4 pins it) | the palette entry |
 | Show sidebar button | shown while hidden | kept (Q4) | kept |
+| Sidebar agents list: the per-agent Needs you chip (`astrolabe-agents/main.js:265`, `status()` for a `blocked` agent, the reason via `needsYou` `:560`) and the "Needs you" section header (`SECTION`, `:115`, `:457`) | shows them | unchanged: the file is not in this diff (`git diff --stat origin/master -- defaults/mods/astrolabe-agents` is empty); `src/mods/render_tests/fork_agents.rs` still covers it | hidden with the sidebar, as before |
+| Spaces list: the per-space mark (`sheet-side/spaces.js:93` `glyph()`, a `●` in the status color for a `blocked` or `done` space, drawn at `:603`) | shows it | unchanged by this PR (file not in this diff). CAM-2380 removes the `spaces` block from the layout and moves the per-project count of agents needing you onto its project row | hidden with the sidebar, as before |
+| The Needs you pane once opened (`astrolabe-needs-you.open` splits an `agents` copy with `props.view = "needs-you"`, `astrolabe-needs-you/main.js:55-60`; it draws the relay's approvals as native `approvalCard`s, `agents/fork.js:39-77`, the same file as `astrolabe-agents/fork.js`) | shows the approvals and blocked agents, in the tab where it was opened | unchanged: no toggle names `agents`, so no toggle lights from it, splits it, or closes it (`toggleAction` closes only `files`, `changes` or a person's browser; T4 sweep), and both files are not in this diff | unchanged: it is a pane, not part of the sidebar |
+
+CAM-2380 changes only the spaces-list row above (its plan § The tree): the agents list becomes its tree with the Needs you chip kept; the `astrolabe-needs-you` block, the status row, the Dock badge, the pane header chip and the Needs you pane stay as they are in both PRs.
 
 No surface that can act on an approval moves; the tab row never drew an approve control and the clone draws none. T4's allowlist pins that the clone imports nothing from `herdr-native`, cannot hide the approval blocks or the status row, and cannot write `astrolabe.state`.
 
@@ -136,7 +142,7 @@ No surface that can act on an approval moves; the tab row never drew an approve 
 | 2 | Files opens upstream's file tree as a pane, not a right-edge panel | T2 Files → `pane.split {mod: "files"}`; T3 drops `panel` | T4 bun: Files' action is `pane.split` with `mod: "files"` and the target's folder; T5 frame test: no `panel` node |
 | 3 | The right-edge `panel` (Files, Changes) leaves the layout, once Files and Diff open as panes | T3 | T5 frame test: `ids("sheet")` = `["work-main"]`, `panel` and `panel-body` absent |
 | 4 | An open pane's toggle is a lit chip, not an underline | T2 lit style | T4 render test: the chip with id `toggle-files` has the `selected` background and no bottom border when lit, neither when unlit |
-| 5 | The cost chip shows pace and spend and opens the Cost pane; a placeholder until CAM-2386 | T2 placeholder (Q2) | T4 render test: the `cost-chip` subtree's text children are exactly `"Cost"`, and the subtree has no click handler |
+| 5 | The cost chip shows pace and spend and opens the Cost pane; a placeholder until CAM-2386 | Ruled at the gate: hidden until CAM-2386 (Q2). T2 keeps an empty `cost-slot` place | T4 render test `astrolabe_tabs_hold_an_empty_place_for_the_cost_chip`: the `cost-slot` element has no children, and no `cost-chip`, "Cost", `%` or `$` is drawn; it fails if a chip is drawn |
 | 6 | Tabs show the group's color squares and its name; no +, ×, status dot | T2 tab cut and `marks.js` (Q3) | T4 render test with a `blocked` tab holding two agents: `tab-sq-*` ids twice, the name, no `tab-new`, no `close-` id, and the tab's subtree has no 6 px rounded child |
 | 7 | A toggle whose pane is not built is hidden, not dead | T2 table holds only built toggles | T4 render test: no `toggle-doc`, `toggle-queue`, `toggle-factory`; bun: the table's keys are `web`, `diff`, `files` |
 | 8 | No Music toggle | T2 table | T4 bun: the same key assertion |
@@ -172,7 +178,7 @@ Untouched on purpose: `defaults/mods/sheet-tabs/**`, `defaults/layouts/main.json
 
 ## Ledger entry (`docs/fork/CHANGES.md`, after § Astrolabe layout's CAM-2354 paragraph)
 
-> Added 2026-12-xx (Linear CAM-2381): the astrolabe tab row. `astrolabe-tabs` is a whole clone of upstream's `sheet-tabs` (`CLONED_FROM` in `scripts/fork-mods.test.ts`; a change upstream makes only in a part the clone cut is re-pinned without a port; its `sidebar.js` is `sheet-tabs/sidebar.js` byte for byte) that the astrolabe layout names in place of `sheet-tabs`. Tabs show one square per agent pane, colored by program key on theme colors (`marks.js`, which CAM-2380's sidebar marks share), and the name; no program icon, spinner, status dot, close × or +. The + was the only way into the New menu on this layout: Terminal is Cmd-T, New space Cmd-N, Needs you the palette's "Astrolabe: Open Needs You in a pane", and agent starts the palette's project rows; an agent outside a listed project has no start row yet (CAM-2384). The right end holds pane toggles from the fork-only `toggles.js`: Web (a person-profile browser pane, macOS), Diff (the shipped `changes` view as a pane, until CAM-2390) and Files (the shipped `files` view as a pane). Doc, Queue and Factory get toggles with their panes. A toggle splits the focused pane of the shown tab with the target's folder in its props (one `FORK(astrolabe-tabs)` seam in each of `files` and `changes` `location()` reads it), or closes that kind of pane, never a tab's last pane; it is lit (filled) while one is open, read from `panes()` and `browsers()`. The cost chip is a placeholder that shows no number and opens nothing until CAM-2386. The layout drops the right-edge `panel` and its `pane_gaps` styles; the welcome screen's panel cards still set `workspace.panels`, which only the main layout reads. Upstream's `sheet-tabs`, the main layout and its Needs you button are unchanged. Seams: `files/main.js` and `changes/main.js` (one each), `src/mods/render_tests.rs` (the module line). Footprint: measured in T8.
+Written at build: `docs/fork/CHANGES.md` § Astrolabe layout, the "Added 2026-12-06 (Linear CAM-2381)" entry. It differs from the planned text where the gate ruled: the cost chip is hidden (an empty place), the Q7 start route is corrected, a lone pane's toggle is dimmed, and the welcome cards and caption buttons are recorded.
 
 ## Loop
 
@@ -186,7 +192,7 @@ Loop: none. A toggle creates a pane, and the same toggle, the pane menu, Cmd-Shi
 |---|---|---|---|---|---|
 | A whole clone of `sheet-tabs` instead of seams | a mod cannot import another mod's code, and the cuts touch most of `render()` (the brief's ruling) | upstream | maintainability 2×2 = **4**: upstream fixes need a hand port | n/a | kept, by the ruling; mitigated by Task 4 |
 | Diff opens the shipped `changes` view, not the Diff and PR pane | that pane is not built (CAM-2390) | owned | correctness 1×2 = 2 | CAM-2390 swaps the toggle's mod | kept until CAM-2390 (Q1) |
-| The cost chip is a placeholder with no number | no cost feed exists (CAM-2386) | owned | 1×1 = 1 | CAM-2386 | kept (Q2) |
+| The cost chip is hidden (an empty place) | no cost feed exists (CAM-2386) | owned | 1×1 = 1 | CAM-2386 adds the chip in `cost-slot` | kept (Q2, ruled hide) |
 | Files and Diff panes pinned to the folder they were opened for, via `props` and a seam in each mod | a focused mod pane has `cwd: null` and the new pane takes focus (`src/window.rs:2219`, `src/model.rs:346`) | owned (seams in upstream files) | maintainability 1×2 = 2: two marked seam lines to carry through syncs | a mod-pane `cwd` in the host, an upstream change | kept (Q6) |
 | Web shows on any macOS build, read from `window().platform` | no mod-readable sign of the browser engine: `browsers()` and `commands()` are the same with or without it (`src/mods.rs:1538`, `src/commands.rs:56`); every fork macOS build carries `browser-webkit` (`.github/workflows/fork-mac-build.yml`, `scripts/fork/daily-update`), a hand-made default-feature build does not (`src/browser/off.rs:33`) | owned | correctness 1×1 = 1: a dead Web toggle on a build nobody ships | a capability flag the mods can read | kept |
 
@@ -216,7 +222,7 @@ Main corrections folded in: a toggle never closes a tab's last pane (`pane.close
 - `defaults/mods/sheet-tabs/**`, `defaults/layouts/main.json`, `defaults/frame/welcome/main.js` and `defaults/mods/new-menu/**` keep their text.
 - Imports, per file: `astrolabe-tabs/main.js` takes from `herdr` only what `sheet-tabs/main.js` imports today plus `browsers`; `sidebar.js` keeps `layout, layoutOptions, run, setShared, shared, window`; `toggles.js` and `marks.js` import nothing from `herdr`. None imports `herdr-native`, `exec`, `hc`, `setBadge` or `writeTextFile`.
 - `run` call sites: string literals or ternaries of literals, plus exactly one dynamic site, the toggle dispatch, whose commands come only from `toggleAction`: `pane.split`, `pane.close`, `browser.open`, `browser.close`. Literal commands are only `tab.select`, `tab.move`, `tab.rename`, `tab.prev`, `tab.next`, `layout.show`, `layout.hide`, `layout.resize` and `window.minimize`, `window.maximize`, `window.close`. `layout.*` ids are only `sidebar` and `sheet-left-margin`; `layout.select` and `panel-body` never appear. `openOverlay` names only `menu`.
-- `browser.open` from the clone has exactly the keys `url`, `place`, `pane`, with `url` `"about:blank"`; the strings `profile` and `chrome` never appear in `astrolabe-tabs/*.js`.
+- `browser.open` from the clone has exactly the keys `url`, `place`, `pane`, with `url` `"about:blank"`; no `profile:` or `chrome:` key appears in `astrolabe-tabs/*.js` (`toggles.js` reads a browser's `profile` and `chrome` to filter, so the words themselves appear; see Deviations).
 - `setShared` keys are only `sidebarWidthKey()`; no `astrolabe.` string appears in `astrolabe-tabs/*.js`.
 - Layout edits stay inside the three JSON paths above.
 - Rust builds and runs use an isolated home (`FRESH=1 scripts/browser-dev-run --background --webkit`); never stop or restart the running app or `herdr-core`.
@@ -257,7 +263,7 @@ Staged breaks (each alone, run the named suite, restore with `cp` from the scrat
 - (a) layout `tabs` back to `sheet-tabs` → the frame test fails.
 - (b) a `doc` row added to the toggle table → the key test and the hidden-toggle render test fail.
 - (c) the lit style swapped for a `border_b` → the lit-chip test fails.
-- (d) `"Cost 0%"` as the chip text → the cost-chip test fails.
+- (d) a `cost-chip` child reading `"Cost 0%"` put in `cost-slot` → the cost-place test fails.
 - (e) the status-dot line put back in the tab → the tab test fails.
 - (f) `exec` added to the clone's `herdr` import → the allowlist test fails.
 - (g) Files' command in the toggle table changed to `app.quit` → the `toggleAction` output test fails.
@@ -294,7 +300,7 @@ The three JSON path edits.
 
 - bun (`scripts/fork-mods.test.ts`): `CLONED_FROM["astrolabe-tabs/main.js"]` with its note; the `sidebar.js` copy check; `toggles.js`: table keys, `shownToggles` per platform, `litToggles` (person vs agent browser), `toggleAction` for open, close, lone pane, no shown tab, a focused layout block, and that every command it can return is one of the four; `marks.js` colors per program key; the allowlist (§ Global constraints, each rule its own assertion); the `astrolabe-needs-you.open` palette entry.
 - bun (`files.test.ts`, `changes.test.ts`): a case that `props.folder` wins over the focused pane, if the suites can reach `props`.
-- Rust (`src/mods/render_tests/fork_tab_row.rs`, on the astrolabe layout, each case naming its fixture platform; Web cases set `platform: "macos"`): a tab with two agents and `blocked` status; the toggles shown, with one lit; the cost chip; the strip absent with no tab. Assertions match ids (`tab-sq-*`, `toggle-*`, `cost-chip`, `tab-new`, `close-*`), not bare digits.
+- Rust (`src/mods/render_tests/fork_tab_row.rs`, on the astrolabe layout, each case naming its fixture platform; Web cases set `platform: "macos"`): a tab with two agents and `blocked` status; the toggles shown, with one lit; a lone lit pane drawn as not closable; the empty cost place; the strip absent with no tab. Assertions match ids (`tab-sq-*`, `toggle-*`, `cost-slot`, `cost-chip`, `tab-new`, `close-*`), not bare digits.
 
 ### T5 — Pinned layout tests
 
@@ -314,7 +320,13 @@ The `CHANGES.md` entry with the measured footprint; this plan's status, `## Devi
 
 ## Deviations
 
-None yet.
+- **Gate rulings (orchestrator, 2026-12-06).** Q1 B; Q2 **hide** the cost chip (deviates from the issue's "a placeholder is fine": one rule for everything unbuilt), with an empty `cost-slot` place so CAM-2386 adds only the chip; Q3, Q4, Q5, Q6 as recommended; Q7 accepted with the premise rechecked (CAM-2384 adds hand-off, move and arrange rows, not starts). Done-when 5, the T4 cost test, break (d), the sketch and the ledger follow the hide ruling.
+- **Plan-gate corrections folded in.** Three more approval places added to the before-and-after table, each verified in code and untouched by this diff (agents list chip and section, the spaces list's per-space mark, the Needs you pane), with what CAM-2380 changes; a lone pane's toggle drawn as not closable (dimmed, no click, says why) and tested; `space_marks` named among the kept options; the caption buttons recorded as the accepted exception; the welcome page 3 cards left as they are, with the reason.
+- **Close takes one pane per click** (the focused one of that kind, else the last), not every pane of that kind: `toggleAction` returns one command. The toggle stays lit while another remains. `toggleAction` reads the focused pane from `panes()`' `focused` flag instead of a `focused()` argument.
+- **The `profile` and `chrome` word ban narrowed to object keys.** `toggles.js` must read a browser's `profile` and `chrome` to light and close only a person's full-chrome browser, so the allowlist test forbids a `profile:` or `chrome:` key (what would pass one to `browser.open`) instead of the words; break (i) still goes red. The command-string scan also allows `sidebar.width` in `sidebar.js` (the old shared width it reads).
+- **Icons.** Web uses `mods/workspace-chrome/monitor.svg`: no globe icon ships.
+- **Seam test.** `scripts/files.test.ts` needed no change; `scripts/changes.test.ts` (upstream's) gains a `props` stand-in, marked, because its harness strips imports and the seam reads `props()`. The seam's own test lives in `scripts/fork-mods.test.ts` (loads each mod's `location()` with stand-ins).
+- **Cargo builds use a per-worktree build folder** (`CARGO_BUILD_BUILD_DIR=$PWD/target/build`): this machine's shared `build-dir` let a sibling worktree's binaries run as fresh (orchestrator's warning).
 
 ## Learnings
 
