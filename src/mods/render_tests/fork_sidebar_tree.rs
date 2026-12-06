@@ -1,0 +1,156 @@
+//! FORK(astrolabe): the astrolabe sidebar as one tree of project, tab group and
+//! agents (`defaults/mods/astrolabe-agents`, Linear CAM-2380), drawn by the
+//! shipped mod in the real runtime. tree.js's order and clicks are pinned in
+//! scripts/fork-mods.test.ts; these check that the native runtime draws it.
+
+use super::*;
+
+/// The scene, with `outside` (JSON) as shared `fork.outside-agents` and the
+/// sidebar `width` px wide (under 160: the rail).
+///
+/// Work (shown, s1): tab `two` holds two Claude agents (`c1`, `c3`), tab `mix`
+/// a Claude and a Codex agent (`c4`, `x1`), tab `docs` one Claude agent (`d1`,
+/// done, with a task label and a warm prompt cache), tab `empty` none.
+/// Other (folded, s2): tab `queue` holds a blocked agent (`o1`, asking
+/// permission) and an idle one (`o2`), tab `kept` a pinned one (`p1`).
+/// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
+/// pane; `z1` is a live terminal no pane shows. All three are parked.
+fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
+    let staged = Staged::new();
+    std::fs::write(
+        staged.0.join("main.js"),
+        format!(
+            "import Real from './mods/astrolabe-agents/main.js'; import {{ setShared }} from 'herdr';\n\
+             export default class Scenario extends Real {{ init(props, cx) {{ setShared('fork.outside-agents', {outside}); super.init(props, cx); }} }}"
+        ),
+    )
+    .unwrap();
+    let claude = json!({"key":"claude","name":"Claude Code","icon":null,"tint":true,"agent":true,"shell":false});
+    let codex = json!({"key":"codex","name":"Codex","icon":null,"tint":true,"agent":true,"shell":false});
+    let tab = |id: &str, name: &str, active: bool| json!({"id":id,"index":1,"name":name,"named":true,"active":active,"status":"idle","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null});
+    let spaces = json!([
+        {"id":"s1","index":1,"name":"Work","folder":"/fixture/work","machine":null,"branch":"main","active":true,"status":"working",
+         "tabs":[tab("two","Two Claudes",true), tab("mix","Mixed",false), tab("docs","Docs",false), tab("empty","Empty",false)]},
+        {"id":"s2","index":2,"name":"Other","folder":"/fixture/other","machine":null,"branch":"main","active":false,"status":"blocked",
+         "tabs":[tab("queue","Queue",true), tab("kept","Kept",false)]}
+    ]);
+    // (address, space, space name, tab, title, status, program, extra agent fields)
+    let rows: [(&str, &str, &str, &str, &str, &str, &Value, Value); 8] = [
+        ("c1", "s1", "Work", "two", "Settle the bucket layout", "working", &claude, json!({})),
+        ("c3", "s1", "Work", "two", "Write the release notes", "idle", &claude, json!({})),
+        ("c4", "s1", "Work", "mix", "Review the plan", "idle", &claude, json!({})),
+        ("x1", "s1", "Work", "mix", "codex", "idle", &codex, json!({})),
+        ("d1", "s1", "Work", "docs", "Docs pass", "done", &claude, json!({})),
+        ("o1", "s2", "Other", "queue", "Deploy", "blocked", &claude, json!({"reason":"permission"})),
+        ("o2", "s2", "Other", "queue", "Tidy", "idle", &codex, json!({})),
+        ("p1", "s2", "Other", "kept", "Long run", "idle", &claude, json!({"pinned":true})),
+    ];
+    let warm = 4_102_444_800_000_i64; // 2100-01-01: a cache still warm whenever this runs
+    let mut agents = Vec::new();
+    let mut panes = Vec::new();
+    let mut terminals = Vec::new();
+    for (i, (address, space, space_name, tab, title, status, program, extra)) in rows.iter().enumerate() {
+        let pane = format!("p-{address}");
+        let mut agent = json!({"address":address,"pane":pane,"space":space,"space_name":space_name,"tab":tab,"tab_index":1,"tab_name":tab,"status":status,"app":program["key"],"program":program,"title":title,"seq":i,"focused":false});
+        for (k, v) in extra.as_object().unwrap() {
+            agent[k] = v.clone();
+        }
+        agents.push(agent);
+        panes.push(json!({"pane":pane,"terminal":address,"tab":tab,"title":title,"cwd":"/fixture/work","branch":"main","status":status,"app":program["key"],"program":program,"focused":false,"zoomed":false}));
+        let labels = if *address == "d1" {
+            json!({"task":"fix the login test","cache_until":warm.to_string()})
+        } else {
+            json!({})
+        };
+        terminals.push(json!({"address":address,"name":null,"title":title,"argv":[program["key"]],"parent":null,"labels":labels,"state":"live","status":status,"report":{"app":program["key"]},"program":program,"cwd":"/fixture/work"}));
+    }
+    terminals.push(json!({"address":"h1","name":"helper-a","title":"helper","argv":["claude"],"parent":"d1","labels":{},"state":"live","status":"error","report":{},"program":claude,"cwd":"/fixture/work"}));
+    terminals.push(json!({"address":"h2","name":"helper-b","title":"helper","argv":["claude"],"parent":"d1","labels":{},"state":"live","status":"working","report":{},"program":claude,"cwd":"/fixture/work"}));
+    terminals.push(json!({"address":"z1","name":null,"title":"zsh","argv":["zsh"],"parent":null,"labels":{},"state":"live","status":null,"report":{},"program":null,"cwd":"/fixture"}));
+    let mut values = fixture(false, json!(props()), updates("current", "current"));
+    values.insert("spaces".into(), spaces);
+    values.insert("agents".into(), Value::Array(agents));
+    values.insert("panes".into(), Value::Array(panes));
+    values.insert("terminals".into(), Value::Array(terminals));
+    values.insert("layout".into(), json!({"id":"root","type":"row","children":[{"id":"sidebar","type":"block","size":{"px":width}}]}));
+    describe_with_values(cx, &staged, "", values, None).unwrap()
+}
+
+/// The index of `needle` in `tree`, or a panic naming it.
+fn at(tree: &str, needle: &str) -> usize {
+    tree.find(needle).unwrap_or_else(|| panic!("missing {needle:?}: {tree}"))
+}
+
+/// The line of `tree` that first holds `needle`, with every line indented under it.
+fn node<'a>(tree: &'a str, needle: &str) -> &'a str {
+    let start = tree[..at(tree, needle)].rfind('\n').map_or(0, |end| end + 1);
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let mut lines = tree[start..].split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    let under: usize = lines.take_while(|line| indent(line) > indent(first)).map(str::len).sum();
+    &tree[start..start + first.len() + under]
+}
+
+#[gpui::test]
+fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = tree_scene(cx, "[]", 268);
+    // Order: the shown project, its tab groups and agents; then the folded project.
+    let order = [
+        "proj-s1", "grp-two", "ag-c1", "ag-c3", "grp-mix", "ag-c4", "ag-x1", "ag-d1", "sub-h1", "grp-empty", "proj-s2", "ag-o1", "ag-p1",
+    ];
+    for pair in order.windows(2) {
+        assert!(at(&tree, pair[0]) < at(&tree, pair[1]), "{} before {}: {tree}", pair[0], pair[1]);
+    }
+    // A one-agent tab is that agent's row; a folded project draws only its blocked and pinned agents.
+    assert!(!tree.contains("grp-docs"), "{tree}");
+    assert!(!tree.contains("ag-o2") && !tree.contains("grp-queue"), "{tree}");
+    // Two Claude agents in one tab read their own titles; a Claude and a Codex read their harness.
+    assert!(node(&tree, "ag-c1").contains("\"Settle the bucket layout\""), "{tree}");
+    assert!(node(&tree, "ag-c3").contains("\"Write the release notes\""), "{tree}");
+    assert!(node(&tree, "ag-c4").contains("\"Claude Code\""), "{tree}");
+    assert!(node(&tree, "ag-x1").contains("\"Codex\""), "{tree}");
+    assert!(node(&tree, "grp-two").contains("\"Two Claudes\""), "{tree}");
+    // The lone agent reads its tab's name, with its task line and warm cache timer.
+    assert!(node(&tree, "with-task-d1").contains("\"Docs\""), "{tree}");
+    assert!(tree.contains("fix the login test"), "{tree}");
+    assert!(node(&tree, "with-task-d1").contains("\u{23f1}"), "{tree}");
+    // The blocked agent in the folded project keeps its reason and its Needs you chip.
+    assert!(node(&tree, "ag-o1").contains("\"Approval\""), "{tree}");
+    assert!(tree.contains("needs-o1"), "{tree}");
+    // The working helper folds into a count; the blocked one keeps its own row.
+    assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
+    // Parked: h1, h2 and z1.
+    assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
+    // No pin mark until hovered, no + button, no spinner, no sort button.
+    for gone in ["pin-", "plus.svg", "spinner.svg", "ag-sort", "sec-"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+    // No outside agent: no Elsewhere.
+    assert!(!tree.contains("outside-agents"), "{tree}");
+}
+
+#[gpui::test]
+fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = tree_scene(cx, r#"[{"id":"cm1","name":"cmux-agent","status":"working"}]"#, 268);
+    // The shown tab's group row carries the fill and the gold left edge; another tab's doesn't.
+    let shown = node(&tree, "grp-two");
+    let other = node(&tree, "grp-mix");
+    assert!(shown.lines().next().unwrap().contains("border"), "{shown}");
+    assert!(!other.lines().next().unwrap().contains("border"), "{other}");
+    assert!(at(&tree, "ag-p1") < at(&tree, "outside-agents"), "{tree}");
+    assert!(tree.contains("outside-row-cm1"), "{tree}");
+}
+
+#[gpui::test]
+fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let rail = tree_scene(cx, "[]", 60);
+    let order = ["ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-d1", "ag-o1", "ag-o2", "ag-p1"];
+    for pair in order.windows(2) {
+        assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
+    }
+    assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
+    assert!(rail.contains("\"»\""), "{rail}");
+}

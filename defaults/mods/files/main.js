@@ -49,6 +49,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
 }
 
 function location() {
+  const pin = props(); if (typeof pin?.folder === "string") return { cwd: pin.folder, on: pin.on ?? null }; // FORK(astrolabe-tabs): a pane a tab-row toggle opened stays on its folder, in every space
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
