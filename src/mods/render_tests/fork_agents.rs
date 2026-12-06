@@ -215,7 +215,8 @@ fn the_astrolabe_agents_row_shows_a_named_tabs_name(cx: &mut TestAppContext) {
     let row = node(&tree, "ag-c2");
     assert!(row.contains("\"Tab name\""), "{tree}");
     assert!(!tree.contains("Helper label"), "{tree}");
-    // Two agents in a named tab: each row still names its own pane.
+    // Two agents in a named tab (the sidebar tree, CAM-2380): the tab's group row reads the tab's
+    // name, and each member row reads its harness, since the two run different ones.
     let shared = pair_scene_in(
         cx,
         "astrolabe-agents",
@@ -223,11 +224,13 @@ fn the_astrolabe_agents_row_shows_a_named_tabs_name(cx: &mut TestAppContext) {
         "priority",
         ["working", "idle", "idle"],
         false,
-        "setShared('astrolabe.agents.sort', 'grouped');",
+        "",
         &json!({"pair-tab":"Shared tab"}),
     );
-    assert!(shared.contains("\"Settle the bucket layout\""), "{shared}");
-    assert!(!shared.contains("\"Shared tab\""), "{shared}");
+    assert!(node(&shared, "grp-pair").contains("\"Shared tab\""), "{shared}");
+    assert!(node(&shared, "ag-c1").contains("\"Claude Code\""), "{shared}");
+    assert!(node(&shared, "ag-g1").contains("\"Antigravity\""), "{shared}");
+    assert!(!node(&shared, "ag-c1").contains("\"Shared tab\""), "{shared}");
 }
 
 /// The index of `needle` in `tree`, or a panic naming it.
