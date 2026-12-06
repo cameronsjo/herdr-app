@@ -457,12 +457,15 @@ fn url_title_cut(title: &str, url: &str) -> String {
     let starts_with_host = hosts.iter().any(|h| !h.is_empty() && shown.starts_with(h));
     // Any url, not only this page's (a title left from a page on another
     // host): the title's first word is a hostname (and port), ASCII or
-    // Unicode, followed by `/`.
+    // Unicode, followed by `/`, and either that word is the whole title or
+    // a second `/`, a `?` or a `#` follows. `Node.js/Deno comparison` stays.
     let first_word = shown.split(char::is_whitespace).next().unwrap_or_default();
-    let any_url = first_word.split_once('/').is_some_and(|(authority, _)| {
-        let host = authority.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).map_or(authority, |(h, _)| h);
-        title_host(host)
-    });
+    let more_url = first_word == shown.trim_end() || shown.split_once('/').is_some_and(|(_, rest)| rest.contains(['/', '?', '#']));
+    let any_url = more_url
+        && first_word.split_once('/').is_some_and(|(authority, _)| {
+            let host = authority.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).map_or(authority, |(h, _)| h);
+            title_host(host)
+        });
     if reads_as_url || has_path || starts_with_host || any_url {
         return title_authority(title);
     }
@@ -497,8 +500,8 @@ fn title_authority(title: &str) -> String {
 }
 
 /// `title` with the url's query, fragment, `userinfo@` and password taken
-/// out, and its path, path segments and query and fragment values of
-/// [`TITLE_PIECE`] or more characters, each matched as it is in the url,
+/// out, and its path, path segments, query and fragment values and
+/// hash-route segments of [`TITLE_PIECE`] or more characters, each matched as it is in the url,
 /// unescaped (Chromium shows a url's `%20` as a space) and with `+` read as
 /// a space, longest first, then any `?`,
 /// `#`, `&` or `=` left dangling at its end. A title that carries none of
@@ -513,7 +516,9 @@ fn without_url_secrets(title: &str, url: &str) -> String {
     let long = |s: &&str| s.chars().count() >= TITLE_PIECE;
     // Query values, and fragment ones (`#access_token=…`, an implicit grant).
     let values = query.split('&').chain(fragment.split('&')).map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
-    let pieces = std::iter::once(path).chain(path.split(['/', '\\'])).chain(values).filter(long);
+    // A hash route's segments too (`#/reset/<token>`, a single-page app's link).
+    let routes = fragment.split(['/', '\\', '?', '&', '=']);
+    let pieces = std::iter::once(path).chain(path.split(['/', '\\'])).chain(values).chain(routes).filter(long);
     let mut secrets: Vec<&str> = [query, fragment, userinfo.as_str(), password].into_iter().chain(pieces).filter(|s| !s.is_empty()).collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     secrets.dedup();
@@ -529,8 +534,9 @@ fn without_url_secrets(title: &str, url: &str) -> String {
     let mut unescaped: Vec<String> = secrets.iter().flat_map(|s| [unescape(s), unescape(&s.replace('+', " "))]).filter(|s| !s.is_empty()).collect();
     unescaped.sort_by_key(|s| std::cmp::Reverse(s.len()));
     unescaped.dedup();
-    if unescaped.iter().any(|s| unescape(&out).contains(s.as_str())) {
-        out = unescape(&out);
+    let plain = unescape(&out);
+    if unescaped.iter().any(|s| plain.contains(s.as_str())) {
+        out = plain;
         for s in &unescaped {
             out = out.replace(s.as_str(), "");
         }
@@ -733,10 +739,15 @@ mod tests {
         // A form's query reads `+` as a space; an implicit grant's token rides the fragment.
         assert_eq!(public_title("Bearer MADEUPKEY0001 at Search", "https://s.test/?q=Bearer+MADEUPKEY0001"), " at Search");
         assert_eq!(public_title("Signed in MADEUPFRAGTOKEN01", "https://a.test/cb#access_token=MADEUPFRAGTOKEN01&x=1"), "Signed in ");
+        // A hash route's segment.
+        assert_eq!(public_title("Reset password MADEUPTOKEN0001", "https://app.test/#/reset/MADEUPTOKEN0001"), "Reset password ");
         // Controls: short pieces are ordinary words and stay.
         assert_eq!(public_title("Data/analytics", "https://docs.test/a"), "Data/analytics");
         assert_eq!(public_title("Learn Rust en ligne", "https://docs.test/en"), "Learn Rust en ligne");
         assert_eq!(public_title("Rust docs", "https://docs.test/docs/std"), "Rust docs");
+        // A dotted name and one `/` followed by words is a title, not a url.
+        assert_eq!(public_title("Node.js/Deno comparison", "https://blog.test/a"), "Node.js/Deno comparison");
+        assert_eq!(public_title("Next.js/React: what to pick", "https://blog.test/a"), "Next.js/React: what to pick");
     }
 
     #[test]

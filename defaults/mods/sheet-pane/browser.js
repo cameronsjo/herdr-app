@@ -19,10 +19,12 @@ import { h_flex, InputState, Input } from "gpui-base";
 import { browsers, run } from "herdr";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
- *  too): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
+ *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
  *  ASCII letters, digits and - (1-63 each, none starting or ending with -,
- *  253 in all) whose last is letters only, at least 2. A pasted JWT or a
- *  dotted secret fails, so it is never looked up as a host. */
+ *  253 in all) whose last is letters only, at least 2. A pasted JWT, or a
+ *  dotted secret whose last label holds a digit, `_` or one letter, fails, so
+ *  it is never looked up as a host. A dotted string whose last label is
+ *  letters only passes and is looked up (an accepted limit, plan Q3). */
 export function strictHost(text) {
   const h = text.toLowerCase();
   if (h === "localhost" || /^\[[0-9a-f:.]+\]$/.test(h)) return true;

@@ -1691,10 +1691,12 @@ test("browser bar: Enter opens clear urls, searches plain words, holds the rest"
     ["eyJMADEUP.eyJMADEUP.MADEUPSIG0001", { held: ddg("eyJMADEUP.eyJMADEUP.MADEUPSIG0001") }],
     ["MADEUP.Value_x", { held: ddg("MADEUP.Value_x") }],
     // Accepted limits (plan Q3): a short mixed word inside a longer query, a run-together
-    // lowercase passphrase, and one letters-only word under 20 characters still search.
+    // lowercase passphrase, and one letters-only word under 20 characters still search;
+    // a dotted string whose last label is letters only opens as a host (a DNS lookup).
     ["rust 1a2b3c", { search: ddg("rust 1a2b3c") }],
     ["correcthorsebatterystaple", { search: ddg("correcthorsebatterystaple") }],
     ["MadeUpWordPass", { search: ddg("MadeUpWordPass") }],
+    ["MadeUp.Secretword", { open: "https://MadeUp.Secretword" }],
   ];
   for (const [text, want] of cases) expect([text, decide(text, shown)]).toEqual([text, want]);
 });
