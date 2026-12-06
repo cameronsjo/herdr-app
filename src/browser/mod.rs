@@ -356,9 +356,10 @@ pub fn public_url(url: &str) -> String {
 /// userinfo up to its last `@` dropped. None when the url has no valid
 /// scheme or no authority. The one authority parse for `public_url`, the
 /// popup same-origin check, the consent dialog's site and CDP's
-/// `securityOrigin`. Reading `\` as a delimiter matches WHATWG for the
-/// special schemes (http, https and the like) only; the callers that compare
-/// origins see only urls that passed `agent::allowed_url`.
+/// `securityOrigin`. Reading `\` as a delimiter is right for the special
+/// schemes (http, https and the like) only; the frame and page urls the
+/// popup check compares come canonicalized from the engine, which has
+/// already rewritten `\` to `/` there.
 pub fn url_authority(url: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = url_scheme(url)?;
     rest.strip_prefix("//").map(|after| (scheme, url_host(after)))
