@@ -1,10 +1,10 @@
 ---
-status: planned
-next: "plan gate by the orchestrator -> build T1-T4 on this branch -> T5 scratch check -> review at head -> merge by the operator"
+status: in-progress
+next: "review at head and the ready flip by the orchestrator -> merge by the operator; later: T5 live scratch check not run (build brief forbade it)"
 branch: cam-2421-fixherdr-app-browser-dev-run-inherits-the-launching
-pr: "—"
+pr: "#176"
 updated: 2026-12-06
-approved_session_id: —
+approved_session_id: — (plan gate passed at 65a7137, by the orchestrating session)
 date: 2026-12-06
 session_id: 26776686-9eac-4ae5-b2cf-23b6c2dd532f
 model: claude-sonnet-5-5
@@ -160,11 +160,11 @@ Staged breaks (copy to the scratch folder, break, run `bun test scripts/fork/bro
 
 ## Tasks
 
-- [ ] **T1** `scripts/browser-dev-run`: the unset, `HBD_TMPDIR`, the warning, `HBD_ROOT` for `--stop`, the exit trap's output left in the log, the header comment. `scripts/sandbox` and `scripts/default-layout-upgrade.ts`: the marked lines.
-- [ ] **T2** `scripts/fork/browser-dev-run.test.ts` per § Pinned tests; staged breaks (a)-(f).
-- [ ] **T3** Sweep recheck: `git grep -n 'hc server\|"server"' -- scripts` lists only the scripts in the table.
-- [ ] **T4** `docs/browser-dev.md`, `docs/fork/CHANGES.md`; `bun test scripts/changes.test.ts`.
-- [ ] **T5** One scratch check: `df -h /`; `FRESH=1 HBD_TMPDIR=<a folder of 32 bytes or fewer, writable by this shell> scripts/browser-dev-run --background --webkit` with the five variables cleared; take the root from the `home:` line; with the app up, the docs' three steps show the core's pid and the processes naming the root (positive control); `<root>/herdr-app do app.quit` (the exit trap stops the core, with no hand-typed stop); the same steps show no core pid and no process (staged break (g)), and the log holds the stop's output. If the core remains, that is a finding: stop it with `HBD_ROOT=<root> scripts/browser-dev-run --stop` and report that the trap alone was not enough. Never `hc server status`. The scratch home does not isolate the relay: click no approval.
+- [x] **T1** `scripts/browser-dev-run`: the unset, `HBD_TMPDIR`, the warning, `HBD_ROOT` for `--stop`, the exit trap's output left in the log, the header comment. `scripts/sandbox` and `scripts/default-layout-upgrade.ts`: the marked lines.
+- [x] **T2** `scripts/fork/browser-dev-run.test.ts` per § Pinned tests; staged breaks (a)-(f).
+- [x] **T3** Sweep recheck: `git grep -n 'hc server\|"server"' -- scripts` lists only the scripts in the table.
+- [x] **T4** `docs/browser-dev.md`, `docs/fork/CHANGES.md`; `bun test scripts/changes.test.ts`.
+- [ ] **T5 (not run: the build brief forbade a scratch app and any real `hc`; see Deviations)** One scratch check: `df -h /`; `FRESH=1 HBD_TMPDIR=<a folder of 32 bytes or fewer, writable by this shell> scripts/browser-dev-run --background --webkit` with the five variables cleared; take the root from the `home:` line; with the app up, the docs' three steps show the core's pid and the processes naming the root (positive control); `<root>/herdr-app do app.quit` (the exit trap stops the core, with no hand-typed stop); the same steps show no core pid and no process (staged break (g)), and the log holds the stop's output. If the core remains, that is a finding: stop it with `HBD_ROOT=<root> scripts/browser-dev-run --stop` and report that the trap alone was not enough. Never `hc server status`. The scratch home does not isolate the relay: click no approval.
 - [ ] Pre-PR review and polish pass over the diff, commit with explicit paths, push, assert the remote head, refresh the PR body.
 
 **Driver:** sonnet — a small shell and docs change with a stubbed test; the same cos worker builds it after the gate.
@@ -190,10 +190,52 @@ Main corrections folded in: the "is it gone" recipe matched its own `grep` and r
 - **Ship the "is it gone" check as a script mode (red-team I1)** — more script than this issue needs; the three steps are prose with a live positive and negative control in T5, and the one hazard that mattered (stopping a root) now has `HBD_ROOT`.
 - **Point `XDG_CONFIG_HOME` at the scratch root (red-team N6)** — the dev app's own settings live under it; recorded as a known gap and Q3.
 
+## Plan gate rulings
+
+By the orchestrating session, under the operator's standing word, at `65a7137`: Q1 accepted as recommended (`HBD_TMPDIR`, the non-blocking warning, `HBD_ROOT=<root> --stop`, the 43-byte arithmetic in `docs/browser-dev.md`); Q2 yes, one marked line in each upstream script, each in the CHANGES entry, the second said plainly to be syntax-checked only; Q3 recorded as a known gap, no change. The scratch core from 2026-12-04 (98707, 98959) is left alone: not stopped, signalled or queried. Every run of the script in the build phase is the stubbed dry run.
+
+## Build results
+
+Measured at the build head, macOS, with the five `HC_*` variables unset:
+
+| Command | Before (`2ab216d`) | After |
+|---|---|---|
+| `bash -n scripts/browser-dev-run scripts/sandbox` | rc 0 | rc 0 |
+| `shellcheck scripts/browser-dev-run` | 1 finding (SC2015, info) | the same 1 (line 69) |
+| `shellcheck scripts/sandbox` | 2 findings | the same 2 |
+| `bun build --no-bundle scripts/default-layout-upgrade.ts` | rc 0 | rc 0 |
+| `bun test scripts/fork/browser-daily-running.test.ts scripts/changes.test.ts scripts/docs.test.ts` | 19 pass | 19 pass |
+| `bun test scripts/fork/browser-dev-run.test.ts` | no such file | 12 pass |
+| `bun test` | 570 pass, 1 fail, 1 error (`typescript` not found) | 582 pass, the same 1 fail, 1 error |
+
+Staged breaks, each restored with `cp` and the file's hash checked, then the suite green (12 pass). Counts below are from the final run, after the polish round:
+
+| Break | Red |
+|---|---|
+| (a) the unset removed from `browser-dev-run` | 4 fail: the `FRESH` exit step, the named-root `--stop`, the trailing-slash `--stop`, the `HC_` tripwire |
+| (b) only `HC_SOCKET` unset | the same 4 |
+| (g) the stop step names `hbd-other` | 3 fail: the `FRESH` exit step, the named-root `--stop`, the trailing-slash `--stop` |
+| (c) the `sandbox` line removed | 1 fail: `sandbox down` |
+| (d1) the warning removed / (d2) unconditional | 1 fail each: the long-root warning / the short-root silence |
+| (e) the `hc` stub records nothing | 6 fail: the positive control, the `FRESH` exit step, the named-root and trailing-slash `--stop`, the long-root case, `sandbox down` |
+| (f) an unclassified `HC_FUTURE_SOCKET` mention under `scripts/` | 1 fail: the tripwire |
+| (h) the `HBD_ROOT` name check removed | 1 fail: the refusals |
+| (i) the trailing slash not stripped | 1 fail: the trailing-slash `--stop` |
+| (j) a failed `hc server stop` still prints the success line | 1 fail: the failed-stop case |
+| (k) the exit trap's stop output sent to `/dev/null` again | 1 fail: the `FRESH` exit step (the log must hold the stop's output) |
+
+The docs' three-step recipe was run against a stand-in (a `python3` holder on a socket in a throwaway `/var/tmp` root, its argv naming the root): empty before it started, the holder's pid from both `lsof` and `pgrep` while it ran, empty after it stopped, and step (a) said "wrong root" for a root with no `core.lock`.
+
 ## Deviations
 
-None yet.
+- **T5 not run.** The build brief forbids running the real `hc` against anything or starting a scratch app: every run of the script was the stubbed dry run. So the live positive and negative control of the docs recipe against a real scratch core, and the question of whether the exit trap alone stops a scratch core, are unchecked (the recipe was checked against a stand-in holder, above). Staged break (g) of the plan (the recipe against a live root) is therefore not run; the plan's letters (g) and (h) map to "the stop names another session" and "the `HBD_ROOT` name check" here.
+- **Twelve tests, not eight:** the plan's case 3 became several (the named-root `--stop`, the trailing-slash `--stop`, the failed-stop case, the `HBD_ROOT` refusals, absolute-path-only for `HBD_ROOT` and `HBD_TMPDIR`), and case 4 (root under `HBD_TMPDIR`) is its own. `bun test` is 582 pass, not 578.
+- **`--stop` shows hc's output and reports a failed stop.** `--stop` mode drops its `>/dev/null 2>&1`; a failed `hc server stop` prints and exits 1 instead of printing the success line (review finding). The exit trap appends the stop's output to the log file, not down the pipe to `tee`: a Ctrl-C that kills `tee` first could otherwise SIGPIPE the stop (security review nit).
+- **Polish round (review, security and performance arms, three fresh reviewers):** no Critical. Folded in: the trailing-slash `HBD_ROOT` was refused (the strip ran after the name check); `HBD_ROOT` and `HBD_TMPDIR` must be absolute (the script `cd`s to the repo root first); the 43-byte length counts bytes, not characters; the `hc kill` docs line now gives the cleaned-environment form; the docs name `~/.config` for an unset `XDG_CONFIG_HOME` and soften the claims no live scratch core has checked; the tripwire test says it covers this repo's sources only. Not applied: an owner check on `HBD_ROOT` (`[ -O ]`; a single-user machine, the kept `/tmp/hbd.dev` has the same exposure before this change), refusing `FRESH=1 --stop` without `HBD_ROOT` (the plan declined it), `hbd.a.b` taking the suffix after the last dot (the state folder is per root), a check that `default-layout-upgrade.ts` covers a new variable (syntax-checked only). Performance arm: clean.
+- **`bun build --no-bundle` parse is all that was run on `scripts/default-layout-upgrade.ts`**: it is Linux-only (`process.platform` is asserted) and was not executed.
+- **Seam arithmetic** is measured after the commit and reported in the PR body and the build report (the script counts committed files only).
 
 ## Learnings
 
-None yet.
+- A shell variable holding a command (`E="env -u …"`) does not word-split in zsh, so the verification command exited 127 without running `bun test`, and the exit code had to be read before the count. Write the `env -u` words out.
+- `pgrep -f` leaves itself out where `ps | grep` does not, and `lsof -t <socket>` is empty for a stopped core and for a wrong root alike; only `core.lock` tells them apart.
