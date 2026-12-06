@@ -1291,7 +1291,8 @@ impl Delegate {
         if error.code() == -999 && error.domain().to_string() == "NSURLErrorDomain" {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
         } else {
-            tracing::warn!("browser: {} load error {}", super::log_safe(id), super::log_safe(&text));
+            // The domain and code, never the description: it can quote the failing url.
+            tracing::warn!("browser: {} load error {} {}", super::log_safe(id), super::log_safe(&error.domain().to_string()), error.code());
         }
         emit(id, &json!({ "method": "Page.frameStoppedLoading", "params": { "frameId": translate::FRAME } }));
         answer_navigations(id, *generation, None, Some(&text));

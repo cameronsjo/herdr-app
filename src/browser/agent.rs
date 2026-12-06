@@ -173,9 +173,23 @@ pub fn turns_access_on(reply: &Reply, unchanged: bool) -> Result<(), &'static st
     Ok(())
 }
 
-/// `scheme://host[:port]` of a page, as the dialog names it.
+/// `scheme://host[:port]` of a page's origin, lowercased: the key the
+/// consent dialog's answer is checked against (`native.rs`: the page must
+/// still be at this site). A url with no authority is its own key, whole, so
+/// two `data:` pages never count as one site; `consent_text` names it by
+/// its scheme alone.
 pub fn site(url: &str) -> String {
     origin(url)
+}
+
+/// A site as the dialog names it to the person: itself, except that a url
+/// with no authority is named by its scheme alone (`public_url`), never
+/// whole, so a path or query never reaches the dialog.
+fn site_label(site: &str) -> String {
+    match super::origin_authority(site) {
+        Some(_) => site.to_owned(),
+        None => super::public_url(site).to_ascii_lowercase(),
+    }
 }
 
 /// The dialog's title and text: the browser, its profile, and its site.
@@ -190,7 +204,7 @@ pub fn consent_text(browser: &str, site: &str) -> Result<(String, String), &'sta
         "Let agents drive this browser?".to_owned(),
         format!(
             "Browser {browser}, agent profile, at {}.\n\nAny program running as you on this Mac, agents in Herdr terminals among them, can then read this page, click and type in it, run script in it and open other sites in this pane, until you click Stop agent. Use test accounts only.",
-            super::log_safe(site)
+            super::log_safe(&site_label(site))
         ),
     ))
 }
@@ -1397,6 +1411,7 @@ mod tests {
         assert!(!moves("blob:https://evil.test/1", main));
         // Unchanged.
         assert!(moves("https://A.test/f", main));
+        assert!(moves("HTTPS://a.test/f", main));
         assert!(moves("about:blank", "about:blank"));
         assert!(!moves("about:blank", main));
         assert!(!moves("data:text/html,x", main));
@@ -1486,6 +1501,13 @@ mod tests {
         // CAM-2531: the authority ends at `\`, and a blob url's site is its inner url's.
         assert_eq!(site("https://a.test\\@b.test/x"), "https://a.test");
         assert_eq!(site("blob:https://a.test/u"), "https://a.test");
+        // No authority: two such pages are never one site, and the dialog
+        // names the scheme only, never the whole url.
+        assert_ne!(site("data:text/html,MADEUPPATHTOKEN0001"), site("data:text/html,other"));
+        for page in ["data:text/html,MADEUPPATHTOKEN0001", "blob:blob:https://a.test/x?code=MADEUPQ"] {
+            let (_, body) = consent_text("b3", &site(page)).unwrap();
+            assert!(!body.contains("MADEUP") && !body.contains("a.test"), "{body}");
+        }
         let (title, body) = consent_text("b3", &site("https://example.test/x?y=1")).unwrap();
         assert_eq!(title, "Let agents drive this browser?");
         assert!(body.starts_with("Browser b3, agent profile, at https://example.test."), "{body}");
