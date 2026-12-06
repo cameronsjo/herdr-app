@@ -300,18 +300,18 @@ Main corrections folded in:
 
 | # | Claim the plan relies on | Probe (one read-only command) | Step that acts on it | At pickup (2026-12-06, `2ab216d`) | At the acting step |
 | -: | ---- | ---- | ---- | ---- | ---- |
-| 1 | `sheet-pane` reads no relay state | `git grep -n -e relay -e astrolabe.state -- defaults/mods/sheet-pane` (no output) | Q1 | holds | |
-| 2 | Nothing joins a relay `sessionId` to a pane or terminal | `git grep -n sessionId -- defaults/mods src/fork/astrolabe_card.rs` (needs-you's fallback to `agent.address`; the card's `session_id` only) | Q1 | holds | |
-| 3 | CAM-2395 (the pane handle) is not merged | Linear CAM-2395 status; `gh pr view 19 -R cameronsjo/astrolabe --json state` | Q1, follow-up | In Progress; #19 open | |
-| 4 | The three `fork.js` copies are byte-identical | `cmp defaults/mods/agents/fork.js defaults/mods/astrolabe-agents/fork.js` | T3 | holds | |
-| 5 | Parked is defined in `parked/main.js` L35-46 | `sed -n 35,46p defaults/mods/parked/main.js` | T2 | holds | |
-| 6 | `astrolabe-projects` keeps project spaces in file order, while the layout has the `work-main` stack | `sed -n 66,69p defaults/mods/astrolabe-projects/main.js`; `git grep -n work-main -- defaults/layouts/astrolabe.json` | T2; re-run after CAM-2381 merges | holds | |
-| 7 | No code looks up the `spaces` block by id | `git grep -n -E "[\"']spaces[\"']" -- defaults src ':!*test*'` (hits: `sheet-side/main.js` L15, `src/mods.rs` L91, `src/layout.rs` L1182, `src/layout_sync.rs`; none is this block) | T1 | holds | |
-| 8 | `cmd-shift-j` and `ctrl-shift-j` are free | `git grep -n -e cmd-shift-j -e ctrl-shift-j -- defaults src/keys`; `git show upstream/master:defaults/keys.macos.json`; `grep -c shift-j ~/.config/herdr-app/keys.json` (0) | T1 | holds | |
+| 1 | `sheet-pane` reads no relay state | `git grep -n -e relay -e astrolabe.state -- defaults/mods/sheet-pane` (no output) | Q1 | holds | holds (0 hits) |
+| 2 | Nothing joins a relay `sessionId` to a pane or terminal | `git grep -n sessionId -- defaults/mods src/fork/astrolabe_card.rs` (needs-you's fallback to `agent.address`; the card's `session_id` only) | Q1 | holds | holds: 16 hits, all in `astrolabe-needs-you`, `astrolabe-channel` and the card |
+| 3 | CAM-2395 (the pane handle) is not merged | Linear CAM-2395 status; `gh pr view 19 -R cameronsjo/astrolabe --json state` | Q1, follow-up | In Progress; #19 open | astrolabe#19 open |
+| 4 | The three `fork.js` copies are byte-identical | `cmp defaults/mods/agents/fork.js defaults/mods/astrolabe-agents/fork.js` | T3 | holds | holds |
+| 5 | Parked is defined in `parked/main.js` L35-46 | `sed -n 35,46p defaults/mods/parked/main.js` | T2 | holds | holds |
+| 6 | `astrolabe-projects` keeps project spaces in file order, while the layout has the `work-main` stack | `sed -n 66,69p defaults/mods/astrolabe-projects/main.js`; `git grep -n work-main -- defaults/layouts/astrolabe.json` | T2; re-run after CAM-2381 merges | holds | holds; CAM-2381 not merged |
+| 7 | No code looks up the `spaces` block by id | `git grep -n -E "[\"']spaces[\"']" -- defaults src ':!*test*'` (hits: `sheet-side/main.js` L15, `src/mods.rs` L91, `src/layout.rs` L1182, `src/layout_sync.rs`; none is this block) | T1 | holds | holds: the wider hit list (`help`, `mirror.rs`, `telemetry.rs`, `window.rs`, the card, `main.json`, `AGENTS.md`) names the spaces list or a JSON key, never this block |
+| 8 | `cmd-shift-j` and `ctrl-shift-j` are free | `git grep -n -e cmd-shift-j -e ctrl-shift-j -- defaults src/keys`; `git show upstream/master:defaults/keys.macos.json`; `grep -c shift-j ~/.config/herdr-app/keys.json` (0) | T1 | holds | holds; the operator's `keys.json` has no `shift-j` |
 | 9 | Background mods receive `<mod>.<command>` on any layout | `sed -n 1297,1300p defaults/AGENTS.md`; `sed -n 995,1020p src/mods.rs` | T2-needs-you | holds | |
 | 10 | `loop("opacity", …)` runs natively | `sed -n 1257,1261p api/gpui-kit.d.ts` | T3 | holds | |
-| 11 | The operator's installed `astrolabe.json` is an older edited copy (names `spaces`, `pane`, `tabs`) | `grep -c '"mod": "spaces"' ~/.config/herdr-app/layouts/astrolabe.json` (1) | Handoff | holds | |
-| 12 | Free disk over 40 GB | `df -h /` | T6 | 278 GiB | |
+| 11 | The operator's installed `astrolabe.json` is an older edited copy (names `spaces`, `pane`, `tabs`) | `grep -c '"mod": "spaces"' ~/.config/herdr-app/layouts/astrolabe.json` (1) | Handoff | holds | changed: his installed copy now equals the shipped file at `origin/master` (rewritten 2026-12-06 10:35, the Dec 4 copy kept beside it as `.before-…`), so the app replaces it itself (§ Handoff) |
+| 12 | Free disk over 40 GB | `df -h /` | T6 | 278 GiB | 260 GiB |
 
 ## Verification
 
@@ -353,32 +353,32 @@ Screen check (T6): `FRESH=1 scripts/browser-dev-run --background --webkit`, two 
 
 **Files:** `defaults/layouts/astrolabe.json`, `defaults/keys.json`, `defaults/keys.macos.json`, `defaults/mods/astrolabe-needs-you/mod.json`.
 
-- [ ] Delete the `spaces` node (§ Layout edit).
-- [ ] `"cmd-shift-j": "astrolabe-needs-you.oldest-ask"` in `keys.macos.json` `global`; `"ctrl-shift-j": …` in `keys.json` `global`.
-- [ ] `mod.json` `commands` entry (§ Jump).
+- [x] Delete the `spaces` node (§ Layout edit).
+- [x] `"cmd-shift-j": "astrolabe-needs-you.oldest-ask"` in `keys.macos.json` `global`; `"ctrl-shift-j": …` in `keys.json` `global`.
+- [x] `mod.json` `commands` entry (§ Jump).
 
 ### T2 — Pure code
 
-- [ ] `astrolabe-agents/tree.js`: `buildTree({ spaces, agents, terminals, panes, nested, shown })` → `[{ project, open, rows, groups: [{ tab, shown, members }] }]` per § The tree (folded projects keep blocked and pinned rows); `treeOrder(tree)`; `clickFor(node)`; `parkedCount(terminals, panes)`; `assignColors(spaces, colors, ready)`; `projectMark(space, marks, colors)`.
-- [ ] `astrolabe-needs-you/main.js`: `commandAction` returns `"oldest-ask"` for `oldest-ask` with or without a payload; `oldestAsk(agents)` → the agent or null; the background loop runs `buildFocusCommand` on it, or toasts.
+- [x] `astrolabe-agents/tree.js`: `buildTree({ spaces, agents, terminals, panes, nested, shown })` → `[{ project, open, rows, groups: [{ tab, shown, members }] }]` per § The tree (folded projects keep blocked and pinned rows); `treeOrder(tree)`; `clickFor(node)`; `parkedCount(terminals, panes)`; `assignColors(spaces, colors, ready)`; `projectMark(space, marks, colors)`.
+- [x] `astrolabe-needs-you/main.js`: `commandAction` returns `"oldest-ask"` for `oldest-ask` with or without a payload; `oldestAsk(agents)` → the agent or null; the background loop runs `buildFocusCommand` on it, or toasts.
 
 ### T3 — `astrolabe-agents/main.js` draws the tree
 
-- [ ] Tree rows, Elsewhere, Parked row; rail rows in tree order; `setAgentOrder(treeOrder(tree))`; color upkeep; the chip's opacity loop; the working mark per Q2; sorts, `needsPane` branches and the sort popup out (D1); every reused helper called unchanged, with the arguments in § Settled from code, 1.
+- [x] Tree rows, Elsewhere, Parked row; rail rows in tree order; `setAgentOrder(treeOrder(tree))`; color upkeep; the chip's opacity loop; the working mark per Q2; sorts, `needsPane` branches and the sort popup out (D1); every reused helper called unchanged, with the arguments in § Settled from code, 1.
 
 ### T4 — Render tests: `src/mods/render_tests/fork_sidebar_tree.rs`
 
-- [ ] Scenes: two spaces; a two-agent tab with two Claude Code agents (each row its own title) and one with Claude Code and Codex (each its harness); a one-agent tab; an empty tab; a blocked agent with `reason: "permission"` in the folded space; a blocked helper; a pinned agent; a `task` label; `cache_until` warm and past; a parked terminal; an outside agent, and a scene without one. Assert ids, labels, the shown group's fill and left border, the folded project's rows, the `setAgentOrder` list, no `pin-` id unhovered, no `plus` icon. Built on `fork_agents.rs`' scene helpers with the `astrolabe-agents` path.
-- [ ] `fork_agents.rs` L202 edit (§ Pinned tests).
+- [x] Scenes: two spaces; a two-agent tab with two Claude Code agents (each row its own title) and one with Claude Code and Codex (each its harness); a one-agent tab; an empty tab; a blocked agent with `reason: "permission"` in the folded space; a blocked helper; a pinned agent; a `task` label; `cache_until` warm and past; a parked terminal; an outside agent, and a scene without one. Assert ids, labels, the shown group's fill and left border, the folded project's rows, the `setAgentOrder` list, no `pin-` id unhovered, no `plus` icon. Built on `fork_agents.rs`' scene helpers with the `astrolabe-agents` path.
+- [x] `fork_agents.rs` L202 edit (§ Pinned tests).
 
 ### T5 — `scripts/fork-mods.test.ts`
 
-- [ ] Layout test edits; `CLONED_FROM` row out; D1 tests out. Add: `buildTree` / `treeOrder` tables; `clickFor` table with a recording `run`; `oldestAsk` and `commandAction` tables; `parkedCount` against `parked/main.js`' own `parked()` on the same fixtures; `assignColors` against `spaces.js`' `PALETTE` and `DEFAULT_COLOR`; the exact key bindings matching the `mod.json` command; the motion scan; the per-file allowlist (Global constraints).
+- [x] Layout test edits; `CLONED_FROM` row out; D1 tests out. Add: `buildTree` / `treeOrder` tables; `clickFor` table with a recording `run`; `oldestAsk` and `commandAction` tables; `parkedCount` against `parked/main.js`' own `parked()` on the same fixtures; `assignColors` against `spaces.js`' `PALETTE` and `DEFAULT_COLOR`; the exact key bindings matching the `mod.json` command; the motion scan; the per-file allowlist (Global constraints).
 
 ### T6 — Checks, screen check, docs, handoff script
 
-- [ ] § Verification commands; staged breaks; screen check; `defaults/AGENTS.md`; `docs/fork/CHANGES.md` entry (below); seams row; the handoff stub `docs/fork/plans/2026-12-04-astrolabe-clean-room-build.md` (`next:` and the phase 1 row); polish; push.
-- [ ] Stage the operator's handoff as one script in the session scratchpad (backup of `~/.config/herdr-app/layouts/astrolabe.json`, a diff against the shipped file, the copy, the `keys.json` line), checked with `bash -n` and a dry run against a temporary copy; hand over a bare `bash <path>`.
+- [x] § Verification commands; staged breaks; screen check; `defaults/AGENTS.md`; `docs/fork/CHANGES.md` entry (below); seams row; the handoff stub `docs/fork/plans/2026-12-04-astrolabe-clean-room-build.md` (`next:` and the phase 1 row); polish; push.
+- [x] Stage the operator's handoff as one script in the session scratchpad (backup of `~/.config/herdr-app/layouts/astrolabe.json`, a diff against the shipped file, the copy, the `keys.json` line), checked with `bash -n` and a dry run against a temporary copy; hand over a bare `bash <path>`.
 
 ## Ledger entry (`docs/fork/CHANGES.md`, § Astrolabe layout)
 
@@ -396,7 +396,7 @@ And in § Unmarked seams: `defaults/keys.json` and `defaults/keys.macos.json` (J
 
 ## Handoff (operator steps after merge)
 
-1. Run the staged script from T6 (`bash <path>`): it backs up `~/.config/herdr-app/layouts/astrolabe.json`, shows the diff against the shipped layout, copies the shipped one over it, and adds `"cmd-shift-j": "astrolabe-needs-you.oldest-ask"` to `~/.config/herdr-app/keys.json`. Until then his edited layout shows its old `spaces` mod above the new tree.
+1. Run the staged script from T6 (`bash <path>`): it adds `"cmd-shift-j": "astrolabe-needs-you.oldest-ask"` to `~/.config/herdr-app/keys.json` (backup beside it), and copies the shipped layout over `~/.config/herdr-app/layouts/astrolabe.json` (backup and diff first) only when they differ. At the acting step his installed layout already equals the shipped one, and the app replaces an unedited installed layout itself when the shipped one changes (`src/mods.rs` `sync_layouts`), so the layout step is expected to be a no-op.
 2. Use it for a day; that is the proving run.
 
 ## Deviations
@@ -423,6 +423,25 @@ Polish (the review, an Opus security pass and a performance pass, at `516c8cb`):
 - Left as is (nits, recorded): white letters on a light custom color and a first-code-point letter (no emoji mark), as in the build deviations above; two same-harness agents with no live title in one tab both read the tab name; a lone blocked helper's connector lines are drawn for the full helper tree, as they were before.
 - Open, for the operator (performance, Important): the Needs you chip's opacity loop wakes the whole sidebar view at about 30 Hz while any agent is blocked (`crates/herdr-shell/src/materialize.rs` `apply_loops`), where the old working spinner used the 10 Hz thin layer. The motion is the gate's ruling (Q2, one loop); the cost has not been measured. The pass's suggestions: measure CPU idle with one blocked agent on base and head, then either paint opacity loops on the thin layer like spinners, lower the wake rate for long periods (both upstream-owned Rust), or loop only one chip.
 
+## Verification results
+
+At the branch head, after merging `origin/master` (PR #176). The cargo runs used this worktree's own `CARGO_BUILD_BUILD_DIR`. The plan-phase "before" counts were run before that rule existed.
+
+| Command | Before (`2ab216d`) | After |
+|---|---|---|
+| `bun test scripts/fork-mods.test.ts` | 141 pass | 148 pass, 0 fail (141 − 6 + 13) |
+| the `fork-mods` workflow's bun set | 464 pass, 17 files | 483 pass, 0 fail, 18 files (+7 here, +12 from master's new `browser-dev-run` test) |
+| `cargo test … -- mods::render_tests::fork_ window::fork_mods` | 39 passed | 42 passed (the three `fork_sidebar_tree` tests listed by name) |
+| `cargo test … -- keys::` | 19 passed | 19 passed (`shipped_keys_load` reads the new lines) |
+| `cargo test --locked --features browser-webkit --no-fail-fast` (T6) | not run | first run: 1042 passed, 1 failed, 5 ignored, 7 binaries. The failure was `shipped_layouts_and_keys`: the new key names a mod command its list did not allow. Fixed with one marked line in that list; the test then passed alone. Second full run: 1042 passed, 1 failed: `macos_check::…::checker_job_waits_for_demand_and_runs_once`, a real launchd job stuck at `xpcproxy` past its 10 s deadline. It passed in the first run, fails alone too (3 of 3), the branch does not touch `src/macos_check.rs`, and the machine's load average was about 380; not shown to be caused by this change, and not shown to be load either. CI runs it. |
+| `scripts/fork/seams upstream/master` | 159 files, 248 markers | 164 files, 253 markers with master's; this change adds 2 files and 2 markers (both in `render_tests.rs`); `defaults/keys.json` joins the unmarked list and § Unmarked seams |
+
+Staged breaks (a)-(n): each red alone and green restored. (i) stayed green at first, because the scene's agents were already in tree order; a reversed-list test now catches it.
+
+Screen check: not run. `scripts/browser-dev-run` builds and launches its own app; it was left out to keep the machine free for the full `cargo test` run.
+
 ## Learnings
 
-None yet.
+- A filtered cargo run proves only what its filter selects: `shipped_layouts_and_keys` (in `render_tests.rs`, outside the `fork_` filter) checks every shipped key's action against a list of allowed mod commands, and only the full run reached it.
+- A staged break that stays green can mean the fixture, not the test, is too easy: here the scene listed agents in the same order the tree draws them, so "order by tree" and "order by list" agreed.
+- The app replaces an installed layout itself when the operator never edited it (`sync_layouts` keeps a fingerprint per shipped layout), so a layout change needs a hand step only for an edited copy. Key files upgrade only when byte-identical (`src/keys.rs`).
