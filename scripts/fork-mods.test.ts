@@ -1530,7 +1530,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines its agents tree, its needs-you queue, main, panel, and astrolabe-status", async () => {
+test("astrolabe layout JSON defines its agents tree, its needs-you queue, main, and astrolabe-status", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -1552,8 +1552,9 @@ test("astrolabe layout JSON defines its agents tree, its needs-you queue, main, 
   expect(mods).toContain("astrolabe-agents");
   expect(mods).toContain("astrolabe-needs-you");
   expect(mods).toContain("astrolabe-status");
-  expect(mods).toContain("files");
-  expect(mods).toContain("changes");
+  // Files and Diff open as panes in the tab from the tab row's toggles (CAM-2381), not a right-edge panel.
+  expect(mods).not.toContain("files");
+  expect(mods).not.toContain("changes");
   // The sidebar lists: the agents tree, then needs-you, which gets less room than the tree.
   const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
   expect(lists.children[0].content?.mod).toBe("astrolabe-agents");
@@ -1580,12 +1581,13 @@ test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe
   expect(mods).toContain("astrolabe-agents");
   expect(mods).toContain("astrolabe-needs-you");
   expect(mods).toContain("sheet-pane");
+  expect(mods).toContain("astrolabe-tabs");
   expect(doc.terminal_menu).toBe("astrolabe-menu");
-  for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu", "pane"]) expect(mods).not.toContain(old);
+  for (const old of ["agents", "needs-you", "menu", "agents-tight", "my-menu", "pane", "sheet-tabs"]) expect(mods).not.toContain(old);
 });
 
 // FORK(astrolabe): the layout sits on upstream 0.1.19's one-row frame (CAM-2354), built from
-// main.json. The sheet-* mods find the sidebar, sheet-left-margin, panel and panel-body by id.
+// main.json. The sheet-* mods find the sidebar and sheet-left-margin by id; the right-edge panel left in CAM-2381.
 test("astrolabe layout sits on the one-row frame", async () => {
   const doc = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
   const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
@@ -1597,7 +1599,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "sidebar-footer"]);
   expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
   // FORK(astrolabe-projects): main shares a stack with the projects view shown while no space has a tab (CAM-2352).
-  expect(ids("sheet")).toEqual(["work-main", "panel"]);
+  expect(ids("sheet")).toEqual(["work-main"]);
   expect(ids("work-main")).toEqual(["main", "first-open"]);
   expect(find(doc, "work-main")).toMatchObject({ type: "stack", active: "main" });
   expect(content("first-open")).toEqual({ mod: "astrolabe-projects", props: { part: "first-open" } });
@@ -1615,7 +1617,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Work column: one 46 px tab row, the sheet, an 8 px bottom margin, then the 28 px status row.
   const work = find(doc, "work");
   expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "work-body", "work-bottom", "status"]);
-  expect(content("tabs")).toEqual({ mod: "sheet-tabs" });
+  expect(content("tabs")).toEqual({ mod: "astrolabe-tabs" });
   expect(px("tabs")).toBe(46);
   expect(px("work-bottom")).toBe(8);
   expect(content("status")).toEqual({ mod: "astrolabe-status" });
@@ -1635,9 +1637,10 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(main.content.pane.header.height).toBe(32);
   expect(main.content.pane.header.content).toEqual({ mod: "sheet-pane" });
 
-  // The panel keeps Files and Changes and no Needs you child (the sidebar block is this layout's).
-  expect(find(doc, "panel")).not.toBeNull();
-  expect(find(doc, "panel-body").children.map((c: any) => c.id)).toEqual(["files", "changes"]);
+  // No right-edge panel (CAM-2381): Files and Diff are panes in the tab, and no option styles a panel.
+  expect(find(doc, "panel")).toBeNull();
+  expect(find(doc, "panel-body")).toBeNull();
+  expect(JSON.stringify(doc.options)).not.toContain('"panel"');
 
   // Root options: no sidebar_button (its Hide would hide the needs-you block) and no helpers.
   expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
@@ -1892,8 +1895,11 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
 // the sidebar tree (CAM-2380); its fork.js is still agents/fork.js, byte for byte.
 const CLONED_FROM: Record<string, { from: string; sha256: string }> = {
   "astrolabe-menu/main.js": { from: "menu/main.js", sha256: "de4076fc42cbef479d459efa2200b4dcdb72dd13b166095c792b00e6458fdf9c" },
+  // A change upstream makes only in a part astrolabe-tabs cut (the +, close, status dot, tab icons,
+  // panel buttons and Needs you button) needs no port: re-pin the hash.
+  "astrolabe-tabs/main.js": { from: "sheet-tabs/main.js", sha256: "c4c2f9932a8237dab321c437243e2114d2dd73857bf75f15613625821c4378f4" },
 };
-test("astrolabe clones: upstream agents and menu are still the versions the clones came from", async () => {
+test("astrolabe clones: upstream agents, menu and sheet-tabs are still the versions the clones came from", async () => {
   const { createHash } = await import("node:crypto");
   const read = (p: string) => readFile(new URL("../defaults/mods/" + p, import.meta.url), "utf8");
   for (const [clone, { from, sha256 }] of Object.entries(CLONED_FROM)) {
@@ -1906,6 +1912,326 @@ test("astrolabe clones: upstream agents and menu are still the versions the clon
   if ((await read("astrolabe-agents/fork.js")) !== (await read("agents/fork.js"))) {
     throw new Error("defaults/mods/astrolabe-agents/fork.js differs from defaults/mods/agents/fork.js: copy agents/fork.js over it.");
   }
+  // FORK(astrolabe-tabs): the tab row's sidebar sync is upstream's, byte for byte.
+  if ((await read("astrolabe-tabs/sidebar.js")) !== (await read("sheet-tabs/sidebar.js"))) {
+    throw new Error("defaults/mods/astrolabe-tabs/sidebar.js differs from defaults/mods/sheet-tabs/sidebar.js: copy sheet-tabs/sidebar.js over it.");
+  }
+});
+
+// FORK(astrolabe-tabs): the astrolabe tab row's pane toggles and agent squares (CAM-2381).
+const tabsModule = (f: string) => import(new URL(`../defaults/mods/astrolabe-tabs/${f}`, import.meta.url).href);
+const tp = (pane: string, tab: string, more: Record<string, unknown> = {}) => ({ pane, tab, terminal: null, focused: false, cwd: null, ...more });
+const person = (browser: string) => ({ browser, profile: "person", chrome: "full" });
+
+test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
+  const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["diff", "files"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["diff", "files"]);
+  expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("changes");
+  expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
+});
+
+test("astrolabe-tabs: a toggle is lit by its own kind of pane in the shown tab, and Web only by a person's browser", async () => {
+  const { TOGGLES, litToggles } = await tabsModule("toggles.js");
+  const panes = [
+    tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t2", { mod: "changes" }),
+    tp("p4", "t1", { browser: "b1" }), tp("p5", "t2", { browser: "b2" }), tp("p6", "t2", { browser: "b3" }),
+  ];
+  const browsers = [person("b1"), { browser: "b2", profile: "agent", chrome: "full" }, { browser: "b3", profile: "person", chrome: "none" }];
+  expect(litToggles(TOGGLES, panes, browsers, "t1")).toEqual(["web", "files"]);
+  // The relay session page (agent profile) and a chromeless page never light Web.
+  expect(litToggles(TOGGLES, panes, browsers, "t2")).toEqual(["diff"]);
+  expect(litToggles(TOGGLES, panes, browsers, undefined)).toEqual([]);
+});
+
+test("astrolabe-tabs: opening splits beside the tab's focused pane with that pane's folder pinned", async () => {
+  const { toggleAction } = await tabsModule("toggles.js");
+  const space = { folder: "/space", machine: "vps" };
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b", focused: true }), tp("p9", "t2", { terminal: "9" })];
+  expect(toggleAction("files", panes, [], space, "t1")).toEqual({ command: "pane.split", args: { direction: "right", pane: "p2", mod: "files", props: { bare: true, folder: "/b", on: "vps" } } });
+  expect(toggleAction("diff", panes, [], space, "t1")?.args.mod).toBe("changes");
+  // A focused layout block (no pane focused in the tab): the tab's first terminal pane.
+  const unfocused = panes.map((p) => ({ ...p, focused: false }));
+  expect(toggleAction("files", unfocused, [], space, "t1")?.args.pane).toBe("p1");
+  // A target with no folder of its own (a mod pane): the space's folder.
+  expect(toggleAction("files", [tp("m1", "t3", { mod: "markdown", focused: true })], [], space, "t3")?.args.props.folder).toBe("/space");
+  // The pane the first toggle opened took focus: the second still pins the terminal's folder.
+  const afterFiles = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("f1", "t1", { mod: "files", focused: true })];
+  expect(toggleAction("diff", afterFiles, [], space, "t1")?.args).toMatchObject({ pane: "f1", props: { folder: "/a" } });
+  // A terminal whose folder is not known yet (""): the space's folder, never "".
+  expect(toggleAction("files", [tp("p1", "t1", { terminal: "1", cwd: "", focused: true })], [], space, "t1")?.args.props.folder).toBe("/space");
+  // No shown tab (the first-open view) or an unknown toggle: nothing to do.
+  expect(toggleAction("files", panes, [], space, undefined)).toBeNull();
+  expect(toggleAction("doc", panes, [], space, "t1")).toBeNull();
+  expect(toggleAction("files", panes, [], space, "t-empty")).toBeNull();
+});
+
+test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
+  const { toggleAction } = await tabsModule("toggles.js");
+  const action = toggleAction("web", [tp("p1", "t1", { terminal: "1", focused: true })], [], null, "t1");
+  expect(action).toEqual({ command: "browser.open", args: { url: "about:blank", place: "right", pane: "p1" } });
+  expect(Object.keys(action.args).sort()).toEqual(["pane", "place", "url"]);
+});
+
+test("astrolabe-tabs: closing takes one pane of that kind, never a tab's last pane, and never an agent's browser", async () => {
+  const { toggleAction, lonePane } = await tabsModule("toggles.js");
+  const two = [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t1", { mod: "files", focused: true })];
+  expect(toggleAction("files", two, [], null, "t1")).toEqual({ command: "pane.close", args: { pane: "p3" } });
+  expect(toggleAction("files", two.map((p) => ({ ...p, focused: false })), [], null, "t1")).toEqual({ command: "pane.close", args: { pane: "p3" } });
+  // The tab's only pane: pane.close would close the tab, and a space's last tab the space.
+  const lone = [tp("p2", "t1", { mod: "files" })];
+  expect(lonePane(lone, "t1")).toBe(true);
+  expect(toggleAction("files", lone, [], null, "t1")).toBeNull();
+  expect(toggleAction("web", [tp("p4", "t1", { browser: "b1" })], [person("b1")], null, "t1")).toBeNull();
+  // A person's browser closes; an agent-profile one (the relay session page) is left alone, so Web opens instead.
+  const web = [tp("p1", "t1", { terminal: "1" }), tp("p4", "t1", { browser: "b1" })];
+  expect(toggleAction("web", web, [person("b1")], null, "t1")).toEqual({ command: "browser.close", args: { browser: "b1" } });
+  expect(toggleAction("web", web, [{ browser: "b1", profile: "agent", chrome: "full" }], null, "t1")?.command).toBe("browser.open");
+  expect(toggleAction("web", web, [{ browser: "b1", profile: "person", chrome: "none" }], null, "t1")?.command).toBe("browser.open");
+});
+
+test("astrolabe-tabs: every command a toggle can send is one of four", async () => {
+  const { TOGGLES, toggleAction } = await tabsModule("toggles.js");
+  const tabs = [
+    [tp("p1", "t1", { terminal: "1", focused: true })],
+    [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t1", { mod: "changes" }), tp("p4", "t1", { browser: "b1" })],
+    [tp("p2", "t1", { mod: "files" })],
+    [tp("m1", "t1", { mod: "astrolabe-needs-you" }), tp("p4", "t1", { browser: "b2" })],
+  ];
+  const browsers = [person("b1"), { browser: "b2", profile: "agent", chrome: "none" }];
+  const sent = new Set<string>();
+  for (const panes of tabs) for (const t of TOGGLES) {
+    const action = toggleAction(t.key, panes, browsers, { folder: "/s", machine: null }, "t1");
+    if (!action) continue;
+    sent.add(action.command);
+    // A close names only a pane of that toggle's own kind: never the Needs you pane or an agent's browser.
+    if (action.command === "pane.close") expect(`${t.key} closes ${panes.find((p: any) => p.pane === action.args.pane)?.mod}`).toBe(`${t.key} closes ${t.mod}`);
+    if (action.command === "browser.close") expect(browsers.find((b) => b.browser === action.args.browser)).toMatchObject({ profile: "person", chrome: "full" });
+  }
+  expect([...sent].sort()).toEqual(["browser.close", "browser.open", "pane.close", "pane.split"]);
+});
+
+test("astrolabe-tabs: agent squares are one per agent pane, colored from the theme by program", async () => {
+  const { agentMarks, markColor } = await tabsModule("marks.js");
+  const theme = { ansi3: "#333333", ansi4: "#444444", ansi5: "#555555", ansi6: "#666666" };
+  const agent = (key: string) => ({ key, agent: true });
+  const panes = [
+    tp("p1", "t1", { program: agent("claude") }), tp("p2", "t1", { program: agent("codex") }), tp("p3", "t1", { program: { key: "nvim", agent: false } }),
+    tp("p4", "t1", { program: agent("pi") }), tp("p5", "t1", { program: agent("gemini") }), tp("p6", "t2", { program: agent("claude") }),
+  ];
+  expect(agentMarks(panes, "t1", theme).map((m: any) => m.color)).toEqual(["#555555", "#666666", "#444444", "#333333"]);
+  expect(agentMarks([tp("p3", "t3", { program: { key: "shell", agent: false } })], "t3", theme)).toEqual([]);
+  expect(markColor("claude", theme)).toBe("#555555");
+});
+
+// FORK(astrolabe-tabs): the tab row reaches the app through a fixed set of imports, commands, layout
+// ids and shared keys (CAM-2381). An allowlist, so a new power in any of its files turns this red:
+// above all, nothing here may hide the approval blocks, write the relay state, or open an agent browser.
+test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layout ids and shared keys", async () => {
+  const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const files: Record<string, string> = {};
+  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js"]) files[f] = code(await read(f));
+
+  const SOURCES: Record<string, string[]> = {
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js"],
+    "sidebar.js": ["herdr"],
+    "toggles.js": [],
+    "marks.js": [],
+  };
+  const HERDR: Record<string, string[]> = {
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings"],
+    "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
+  };
+  const COMMANDS = [
+    "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next",
+    "layout.show", "layout.hide", "layout.resize",
+    "window.minimize", "window.maximize", "window.close",
+  ];
+  // The four toggle commands are written only in toggles.js: main.js reaches them through the one
+  // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
+  // an agent's terminal) fails here.
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const allowed = (f: string, c: string) => f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width");
+  for (const [f, src] of Object.entries(files)) {
+    // run is never bound to another name (an alias would slip past the run( scans below).
+    const body = src.replace(/^\s*import\b[^;]*;/gm, "");
+    expect(`${f}: ${body.match(/[=:(,]\s*run\b(?!\s*\()/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+    expect(`${f}: ${src.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe(`${f}: none`);
+    const imports = src.match(/^\s*import\b[^;]*;/gm) ?? [];
+    for (const i of imports) expect(i).toMatch(/^\s*import\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+"[^"]+";$/);
+    const sources = imports.map((i) => i.match(/"([^"]+)";$/)?.[1] ?? "<unparsed>");
+    expect(`${f}: ${sources.join(", ")}`).toBe(`${f}: ${SOURCES[f].join(", ")}`);
+    const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+    expect(`${f}: ${herdr.join(", ")}`).toBe(`${f}: ${(HERDR[f] ?? []).join(", ")}`);
+    // Every command-shaped string, in any quotes, is an allowed command (layout.select is not), or
+    // the old shared sidebar width sidebar.js reads.
+    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
+    // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
+    for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
+      const ok = /^"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
+      expect(`${f}: run(${arg.trim()})`).toBe(`${f}: run(${ok ? arg.trim() : "<not a literal>"})`);
+    }
+    // Layout ids it names: the sidebar and the margin that stands in for it. Never the approval blocks.
+    for (const [, id] of src.matchAll(/\bid:\s*"([^"]+)"/g)) expect(`${f}: id ${id}`).toBe(`${f}: id ${["sidebar", "sheet-left-margin"].includes(id) ? id : "<not allowed>"}`);
+    for (const word of ["panel-body", "needs-you", "astrolabe-status", "astrolabe.", "herdr-native"]) expect(`${f}: ${src.includes(word) ? word : "clean"}`).toBe(`${f}: clean`);
+    // Shared state it writes: only the sidebar's remembered width.
+    // `key` is sidebar.js's own `const key = sidebarWidthKey()`, allowed there only.
+    for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
+    // No browser it opens names a profile or chrome: it gets the person's, with full chrome.
+    expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
+    // The only overlay is the tab's right-click menu.
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"menu"/);
+  }
+  expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
+});
+
+// The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
+// and the handlers it is given, and run() records each call with the element whose handler made it.
+async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number }) {
+  const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
+  const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
+  const el = (): any => {
+    const node = { id: null as string | null, handlers: [] as [string, Function][] };
+    nodes.push(node);
+    const p: any = new Proxy(() => {}, {
+      get: (_t, k) => {
+        if (k === "id") return (v: string) => ((node.id = v), p);
+        if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(p) : p);
+        if (typeof k === "string" && k.startsWith("on_")) return (...a: any[]) => (node.handlers.push([k, a[a.length - 1]]), p);
+        return () => p;
+      },
+    });
+    return p;
+  };
+  const calls: { from: string; command: string; args: any }[] = [];
+  let from = "render";
+  const notes: any[] = [];
+  const herdr = {
+    spaces: () => [{ id: "s1", active: true, folder: "/s", machine: null, tabs: [{ id: "t1", name: "Work", active: true, status: "working" }, { id: "t2", name: "Other", active: false, status: "blocked" }] }],
+    panes: () => scene.panes,
+    browsers: () => scene.browsers ?? [],
+    run: (command: string, args: any) => {
+      if (command === scene.fail) throw new Error("refused");
+      calls.push({ from, command, args });
+      return null;
+    },
+    notify: (n: any) => notes.push(n),
+    openOverlay: () => "o1",
+    theme: () => new Proxy({}, { get: () => "#202020" }),
+    window: () => ({ platform: scene.platform ?? "macos", titlebar: "none", buttons: true, fullscreen: false }),
+    shared: () => null,
+    setShared: () => null,
+    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
+    layoutOptions: () => ({}),
+    settings: () => ({ zoom: 1 }),
+  };
+  const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
+  const sidebar = new Function(...Object.keys(herdr), `${strip(await read("sidebar.js"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
+  const toggles = await tabsModule("toggles.js");
+  const marks = await tabsModule("marks.js");
+  const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: el } };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, agentMarks: marks.agentMarks };
+  const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
+  const row = new Tabs();
+  row.init();
+  row.rowWidth = scene.rowWidth ?? 1400;
+  row.render({ notify() {} });
+  const cx = { stop_propagation() {}, notify() {} };
+  const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400 };
+  for (const node of nodes.slice()) for (const [, handler] of node.handlers) {
+    from = node.id ?? "<no id>";
+    handler(event, cx);
+  }
+  return { calls, notes, ids: nodes.map((n) => n.id), clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")) };
+}
+
+test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const MOD = { files: "files", diff: "changes" } as Record<string, string>;
+  const agent = { agent: true, key: "claude" };
+  const scenes = [
+    // Every toggle off; the focused pane is an agent's terminal (what a bare close would take).
+    { name: "off", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("p9", "t2", { terminal: "9", program: agent })],
+      want: { "toggle-web": ["browser.open", "p1"], "toggle-diff": ["pane.split", "p1"], "toggle-files": ["pane.split", "p1"] } },
+    // Every toggle on, beside an agent's terminal and an agent's browser.
+    { name: "on", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("f1", "t1", { mod: "files" }), tp("c1", "t1", { mod: "changes" }), tp("w1", "t1", { browser: "b1" }), tp("w2", "t1", { browser: "b2" })],
+      browsers: [person("b1"), { browser: "b2", profile: "agent", chrome: "full" }],
+      want: { "toggle-web": ["browser.close", "b1"], "toggle-diff": ["pane.close", "c1"], "toggle-files": ["pane.close", "f1"] } },
+    // The tab's only pane is a Files pane: its toggle has no click; the others still open.
+    { name: "lone", panes: [tp("f1", "t1", { mod: "files", focused: true })],
+      want: { "toggle-web": ["browser.open", "f1"], "toggle-diff": ["pane.split", "f1"], "toggle-files": null } },
+  ];
+  // As the tree's click test on master: every command any fired handler (or render) sends is in one
+  // allowed set, and the scenes reach every toggle command, so that check is not empty.
+  const allowed = new Set([...TOGGLE_COMMANDS, "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close"]);
+  const seen = new Set<string>();
+  for (const scene of scenes) {
+    const { calls, clicks } = await tabRowScene(scene);
+    for (const c of calls) seen.add(c.command);
+    for (const [id, want] of Object.entries(scene.want)) {
+      expect(`${scene.name} ${id}: ${clicks(id).length}`).toBe(`${scene.name} ${id}: ${want ? 1 : 0}`);
+      const sent = calls.filter((c) => c.from === id);
+      expect(`${scene.name} ${id}: ${sent.map((c) => `${c.command} ${c.args?.pane ?? c.args?.browser}`).join("; ")}`).toBe(`${scene.name} ${id}: ${want ? want.join(" ") : ""}`);
+      for (const c of sent) {
+        if (c.command === "pane.close") expect(`${id} closes ${scene.panes.find((p: any) => p.pane === c.args.pane)?.mod}`).toBe(`${id} closes ${MOD[id.slice(7)]}`);
+        if (c.command === "browser.close") expect((scene.browsers ?? []).find((b) => b.browser === c.args.browser)).toMatchObject({ profile: "person", chrome: "full" });
+        if (c.command === "pane.split") expect(c.args.mod).toBe(MOD[id.slice(7)]);
+      }
+    }
+    // Nothing else (render, tabs, caption buttons, the sidebar, the wheel) sends a toggle command.
+    for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${scene.name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${scene.name} ${c.from}: ok`);
+    expect(calls.filter((c) => c.from === "render").length).toBeLessThan(3);
+  }
+  expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
+  for (const c of [...TOGGLE_COMMANDS, "tab.select", "window.close"]) expect(seen.has(c)).toBe(true);
+});
+
+test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a double click) send no toggle command outside a toggle", async () => {
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: { agent: true, key: "claude" } }), tp("f1", "t1", { mod: "files" })];
+  for (const state of [
+    { sidebarHidden: true, platform: "windows" },
+    { sidebarHidden: true, platform: "linux", rowWidth: 300 },
+    { platform: "macos", clickCount: 2 },
+  ]) {
+    const { calls, ids } = await tabRowScene({ panes, ...state });
+    const name = JSON.stringify(state);
+    if (state.sidebarHidden) expect(`${name}: ${ids.includes("restore-sidebar")}`).toBe(`${name}: true`);
+    if (state.clickCount === 2) expect(calls.some((c) => c.command === "tab.rename")).toBe(true);
+    for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${name} ${c.from}: ok`);
+  }
+});
+
+test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
+  const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
+  expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"]]);
+});
+
+test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {
+  for (const mod of ["files", "changes"]) {
+    const env = (props: unknown) => ({
+      spaces: () => [{ id: "s1", active: true, folder: "/space", machine: null }],
+      panes: () => [{ pane: "p9", cwd: null }],
+      // The new pane took focus: a mod pane, with no folder of its own.
+      focused: () => ({ pane: "p9", terminal: null, cwd: null }),
+      props: () => props,
+    });
+    const pinned = (await load(mod, ["location"], env({ bare: true, folder: "/repo/a", on: "vps" }))).location();
+    expect(`${mod}: ${pinned.cwd} on ${pinned.on}`).toBe(`${mod}: /repo/a on vps`);
+    // Upstream's panel blocks pass no folder: they follow focus as before.
+    const panel = (await load(mod, ["location"], env({ bare: true }))).location();
+    expect(`${mod}: ${panel.cwd}`).toBe(`${mod}: /space`);
+  }
+});
+
+test("astrolabe-tabs: the Needs you palette entry stays, the route to the queue the + used to reach", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-needs-you/mod.json", import.meta.url), "utf8"));
+  expect(manifest.commands.map((c: any) => c.command)).toContain("astrolabe-needs-you.open");
 });
 
 // FORK(astrolabe): astrolabe-agents, loaded with fork.js stubbed in.
