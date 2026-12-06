@@ -9,6 +9,8 @@ mod fork_needs_you;
 mod fork_projects;
 // FORK(browser): sheet-pane's browser bar and move button, in render_tests/fork_pane_header.rs.
 mod fork_pane_header;
+// FORK(astrolabe-tabs): the astrolabe tab row's squares, toggles and cost place, in render_tests/fork_tab_row.rs.
+mod fork_tab_row;
 // FORK(astrolabe): the astrolabe sidebar's one tree, in render_tests/fork_sidebar_tree.rs.
 mod fork_sidebar_tree;
 use super::*;

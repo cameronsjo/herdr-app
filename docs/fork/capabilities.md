@@ -165,7 +165,7 @@ are shared as folders (herdr.dev/layouts, herdr.dev/mods), each with a
 
 | Astrolabe part | Built from | Tier it took |
 |---|---|---|
-| Cockpit layout (sidebar, tabs, status bar, hidden right panel) | `astrolabe.json` | Easy |
+| Cockpit layout (sidebar, tab row with pane toggles, status bar) | `astrolabe.json` + `astrolabe-tabs` (clone of `sheet-tabs`) | Easy |
 | Agents list with repo sort and title-first rows | `astrolabe-agents` (clone of `agents`) | Easy |
 | Needs-you queue, Dock badge, panel and pane copies | `astrolabe-needs-you` + background mod | Easy (background mods were Some work, once) |
 | Approve / Deny that no agent or mod can fake | `approvalCard` + review modal in Rust | Some work |
