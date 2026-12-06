@@ -9,6 +9,10 @@ mod fork_needs_you;
 mod fork_projects;
 // FORK(browser): sheet-pane's browser bar and move button, in render_tests/fork_pane_header.rs.
 mod fork_pane_header;
+// FORK(astrolabe-tabs): the astrolabe tab row's squares, toggles and cost place, in render_tests/fork_tab_row.rs.
+mod fork_tab_row;
+// FORK(astrolabe): the astrolabe sidebar's one tree, in render_tests/fork_sidebar_tree.rs.
+mod fork_sidebar_tree;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};
@@ -1725,7 +1729,7 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
         layouts.insert(path.file_stem().unwrap().to_str().unwrap().to_owned());
     }
     assert_eq!(layouts, crate::window::shipped_layouts().into_iter().map(str::to_owned).collect());
-    let mod_commands = ["ribbon.next"];
+    let mod_commands = ["ribbon.next", "astrolabe-needs-you.oldest-ask"]; // FORK(astrolabe): the jump key names a mod command
     for text in [
         include_str!("../../defaults/keys.json"),
         include_str!("../../defaults/keys.macos.json"),

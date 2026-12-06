@@ -27,7 +27,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date", "props", // FORK(astrolabe-tabs): the panes a tab-row toggle opens read props().folder
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
@@ -57,7 +57,8 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now },
+    // FORK(astrolabe-tabs): the trailing `() => ({})` is the props stand-in named above.
+    () => ({ active: at.active }), vm, { now: () => now }, () => ({}),
   );
   const Changes = define(source), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];

@@ -11,7 +11,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, focused, home, layout, nextCommand, panes, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -65,9 +65,21 @@ function openNeedsPane(all, tab) {
 }
 
 // What a astrolabe-needs-you.<command> asks of the background copy ("open:<x>" is open), or null.
+// "oldest-ask" (Linear CAM-2380) ignores any payload: it only ever picks by age.
 function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
-  return name === "open" || name === "refresh" ? name : null;
+  return name === "open" || name === "refresh" || name === "oldest-ask" ? name : null;
+}
+
+// astrolabe-needs-you.oldest-ask: the blocked agent waiting longest, or null. Oldest core `since`
+// first; an agent with no time goes after every timed one; ties go to the lower `seq`. Agents
+// outside Herdr's terminals have no pane and are not in agents(). Relay asks are not reached
+// yet: nothing joins a relay session to a pane until CAM-2395 (the follow-up is CAM-2541).
+function oldestAsk(list) {
+  const blocked = (Array.isArray(list) ? list : []).filter((a) => a && a.status === "blocked" && (a.pane || a.address));
+  const time = (a) => (Number.isFinite(a.since) ? a.since : Infinity);
+  blocked.sort((x, y) => time(x) - time(y) || (x.seq ?? 0) - (y.seq ?? 0));
+  return blocked[0] ?? null;
 }
 
 // The background copy is never drawn, so live data doesn't wake it: it recounts on this tick
@@ -222,6 +234,7 @@ export default class NeedsYou extends View {
           const action = commandAction(await nextCommand());
           if (action === "open") this.openPane(cx);
           else if (action === "refresh") await this.reload();
+          else if (action === "oldest-ask") this.jumpToOldest();
         }
       });
       cx.timer.every(BADGE_TICK_MS, () => this.publish());
@@ -297,6 +310,15 @@ export default class NeedsYou extends View {
       if (++tries < 10) cx.timer.after(100, name);
     };
     cx.timer.after(0, name);
+  }
+
+  // astrolabe-needs-you.oldest-ask: focus the blocked agent waiting longest. It only moves focus:
+  // on a terminal showing a permission prompt, the person's next Enter answers that prompt.
+  jumpToOldest() {
+    const target = oldestAsk(agents());
+    const cmd = target ? buildFocusCommand({ pane: target.pane, address: target.address }) : null;
+    if (!cmd) return notify({ title: "Needs you", body: "Nothing needs you.", level: "info" });
+    run(cmd.command, cmd.args);
   }
 
   async openSessionPane(sessionId) {
