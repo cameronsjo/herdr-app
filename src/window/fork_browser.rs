@@ -762,6 +762,19 @@ impl AppWindow {
                 self.answer(r);
             }
             "browser.agent_browser_setup" => self.answer(crate::browser::agent_browser_setup()),
+            // The focused page's whole url onto the clipboard, from Herdr's own
+            // record (CAM-2531). Never in the arm below, which copies a reply's
+            // url into the tab document and answers with it: this command's
+            // reply and errors carry no part of the url.
+            "browser.copy_url" => {
+                let focused = self.focused_browser();
+                let url = focused.as_deref().and_then(|b| self.fork.browsers.page_url(b));
+                let r = crate::browser::copy_url(person, focused, url).map(|(url, reply)| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                    reply
+                });
+                self.answer(r.map_err(str::to_owned));
+            }
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
                 // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
@@ -1159,7 +1172,7 @@ mod window_tests {
         if crate::browser::AVAILABLE {
             // Regression (cameronsjo/herdr-app#68): the placement canvas must sit on the block
             // (inset_0), not below it at its static flex position, so nativeView's report lands inside.
-            let (offset, size) = crate::browser::element::debug_held("b1").expect("nativeView placed b1 inside its block");
+            let (offset, size) = crate::browser::element::debug_held(crate::browser::element::Kind::Browser, "b1").expect("nativeView placed b1 inside its block");
             assert_eq!(offset, gpui::point(gpui::px(0.0), gpui::px(0.0)));
             assert!(size.width > gpui::px(0.0) && size.height > gpui::px(0.0), "non-empty spot: {size:?}");
         }
@@ -1179,6 +1192,69 @@ mod window_tests {
             let page = this.copies.get("page").expect("the browser block's mod copy after a restart");
             assert!(page.root.is_some() && page.error.is_none(), "browser-prototype did not load after restart_mods: {:?}", page.error);
         });
+    }
+
+    /// CAM-2531: the control socket can't copy a page's address (an agent
+    /// running `herdr-app do browser.copy_url` then `pbpaste`), and a refusal
+    /// leaves the clipboard as it was. Every build.
+    #[test]
+    fn copy_url_refuses_the_socket() {
+        in_own_process("window_copy_url_refuses_the_socket");
+    }
+
+    #[gpui::test]
+    fn window_copy_url_refuses_the_socket(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_copy_url_refuses_the_socket") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let socket = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.copy_url", serde_json::Value::Null, false, window, cx)));
+        let error = socket["error"].as_str().unwrap_or_default();
+        assert!(error.contains("control socket"), "the socket is refused: {socket}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a refusal leaves the clipboard");
+        // A person with no browser focused gets a fixed error, and the clipboard stays.
+        let person = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.copy_url", serde_json::Value::Null, true, window, cx)));
+        assert!(person["error"].as_str().is_some_and(|e| e.contains("focus")), "{person}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// `Browsers::page_url` hands out a page's whole url, so its callers are
+    /// pinned: the `browser.copy_url` arm (and, from T4, the painted address).
+    #[test]
+    fn page_url_has_two_callers() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    rust_files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let needle = [".page", "_url("].concat(); // a method call; split so this line isn't one
+        let mut callers: Vec<(String, usize)> = files
+            .iter()
+            .filter_map(|f| {
+                let text = std::fs::read_to_string(f).unwrap();
+                let n = text.lines().filter(|l| l.contains(&needle)).count();
+                (n > 0).then(|| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), n))
+            })
+            .collect();
+        callers.sort();
+        assert!(files.len() > 50, "read the real tree: {} files", files.len());
+        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 1)], "a new caller of the whole-url getter");
     }
 
     /// The body of `fn <name>(` in `source`: up to the next item at the same

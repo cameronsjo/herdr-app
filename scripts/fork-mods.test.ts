@@ -1845,7 +1845,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   const files: Record<string, string> = {};
   for (const f of ["main.js", "fork.js", "browser.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js"];
+  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js"];
   const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
@@ -1862,6 +1862,12 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
+    // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
+    // a page (or an approval card), it only says where the window paints the address.
+    const native = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr-native"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+    for (const n of native) expect(`${f}: herdr-native.${n}`).toBe(`${f}: herdr-native.nativeView`);
+    for (const [, kind] of src.matchAll(/\bnativeView\(\s*([^\s,)]+)/g)) expect(`${f}: nativeView(${kind}`).toBe(`${f}: nativeView("address"`);
+    if (!native.length) expect(`${f}: ${/\bnativeView\b/.test(src)}`).toBe(`${f}: false`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
@@ -1877,6 +1883,9 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // The move button and the bar are reached: fork.js opens move-pane, and the bar navigates.
   expect(files["fork.js"]).toContain('openOverlay({ mod: "move-pane"');
   expect(files["browser.js"]).toContain('run("browser.navigate"');
+  // The bar places the address slot (CAM-2531), and only browser.js imports herdr-native.
+  expect(files["browser.js"]).toContain('nativeView("address", p.browser)');
+  expect(Object.entries(files).filter(([, s]) => s.includes("herdr-native")).map(([f]) => f)).toEqual(["browser.js"]);
 });
 
 // FORK(astrolabe): drift alarm. A mod can't import another mod's code, so astrolabe-agents and

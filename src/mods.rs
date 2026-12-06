@@ -1372,6 +1372,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let props = inst.props.clone();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
+    let fork_caller = inst.name.clone(); // FORK(browser): run() asks crate::browser::mod_may_run
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -1515,8 +1516,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
-        .function("run", |a| {
+        .function("run", move |a| { // FORK(browser): `move` takes fork_caller
             let name = a.string(0)?.to_owned();
+            crate::browser::mod_may_run(&fork_caller, &name).map_err(HostError::new)?; // FORK(browser): browser.copy_url from the palette only
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;

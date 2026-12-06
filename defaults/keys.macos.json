@@ -63,7 +63,8 @@
     "cmd-=": "browser.zoom:in",
     "cmd-+": "browser.zoom:in",
     "cmd--": "browser.zoom:out",
-    "cmd-0": "browser.zoom:reset"
+    "cmd-0": "browser.zoom:reset",
+    "cmd-shift-c": "browser.copy_url"
   },
   "terminal": {
     "cmd-f": "terminal.search",

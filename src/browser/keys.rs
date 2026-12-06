@@ -267,6 +267,50 @@ mod tests {
         }
     }
 
+    /// CAM-2531: with a page holding the keyboard, cmd-shift-c copies its
+    /// address (the shipped mac keys, as the monitor reads them); plain cmd-c
+    /// stays the page's own copy.
+    #[test]
+    fn copy_url_is_a_page_key() {
+        let sections: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+            serde_json::from_str(include_str!("../../defaults/keys.macos.json")).unwrap();
+        let listing: Vec<(String, String, String)> =
+            sections.into_iter().flat_map(|(s, keys)| keys.into_iter().map(move |(k, a)| (s.clone(), k, a))).collect();
+        let b = page_bindings(&listing, "main");
+        assert_eq!(find(&b, &press("ms", "c", Some("C"))), Some("browser.copy_url"));
+        assert_eq!(find(&b, &press("m", "c", Some("c"))), None);
+        // It is bound only in the `browser` section: Herdr's own keyboard keeps cmd-shift-c.
+        assert_eq!(listing.iter().filter(|(_, _, a)| a == "browser.copy_url").map(|(s, k, _)| (s.as_str(), k.as_str())).collect::<Vec<_>>(), vec![("browser", "cmd-shift-c")]);
+    }
+
+    /// The palette lists the copy: the real command takes no required
+    /// argument, and the shipped palette's `HIDDEN` does not name it.
+    #[test]
+    fn copy_url_shows_in_the_palette() {
+        let command = crate::commands::find("browser.copy_url").expect("the command exists");
+        assert!(command.args.iter().all(|a| !a.required), "a required argument hides it from the palette");
+        let palette = include_str!("../../defaults/frame/palette/main.js");
+        let hidden = &palette[palette.find("const HIDDEN = new Set([").expect("the palette's HIDDEN set")..];
+        let hidden = &hidden[..hidden.find("]);").unwrap()];
+        assert!(hidden.contains("\"app.palette\""), "read the real set");
+        assert!(!hidden.contains("browser.copy_url"));
+        assert!(palette.contains("c.args.some((a) => a.required"), "the palette still filters on required arguments");
+    }
+
+    /// R5: an agent's synthesized key never reaches `route`, so it can't run
+    /// `browser.copy_url` (or any Herdr action): the key monitor drops
+    /// `engine::agent_event` first. A source-order test: the monitor is an
+    /// AppKit block with no pure seam.
+    #[test]
+    fn an_agent_key_never_runs_a_herdr_action() {
+        let view = include_str!("view.rs");
+        let monitor = &view[view.find("pub fn install_monitor()").expect("the key monitor")..];
+        let agent = monitor.find("if engine::agent_event(ev) {").expect("the agent check");
+        let dropped = monitor[agent..].find("return std::ptr::null_mut();").map(|i| i + agent).expect("an agent key is dropped");
+        let route = monitor.find("match route(ev)").expect("routing");
+        assert!(agent < dropped && dropped < route, "an agent's key is dropped before routing");
+    }
+
     #[test]
     fn hiding_the_app_is_macoss_own() {
         assert_eq!(native("app.hide"), Some(Native::Hide));

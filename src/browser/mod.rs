@@ -587,6 +587,48 @@ fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The one mod whose `run()` may run `browser.copy_url` (CAM-2531): the
+/// shipped palette. A key runs it too; nothing else does.
+pub const COPY_URL_MOD: &str = "frame-palette";
+
+/// Whether a mod named `caller` may `run()` `command`. `browser.copy_url`
+/// puts a page's whole url on the clipboard, which every mod can read, so a
+/// mod runs it only if it is the shipped palette: an agent refused on the
+/// control socket could otherwise write a mod that copies and reads the
+/// address. An exact name, not the `frame-` prefix: `mods::scan` names a user
+/// mod after its directory, so a user mod can take any other `frame-` name.
+/// `frame-palette` itself is safe, because the frame directory is rewritten
+/// from the shipped set at every start (`mods::write_workspace`) and a frame mod wins
+/// a clash over its name (`mods::scan`).
+pub fn mod_may_run(caller: &str, command: &str) -> Result<(), &'static str> {
+    if command == "browser.copy_url" && caller != COPY_URL_MOD {
+        return Err("browser.copy_url runs only from its key or the palette");
+    }
+    Ok(())
+}
+
+/// `browser.copy_url`: what to put on the clipboard, and the reply. `person`
+/// is false on the control socket, which is refused (an agent running
+/// `herdr-app do browser.copy_url` and then `pbpaste` is the accident this
+/// stops). `focused` is the focused browser and `url` its page's whole url
+/// from Herdr's own record. The scheme check is `url_authority`'s, not
+/// `agent::allowed_url`: `agent` is not built without the browser feature,
+/// and this runs in every build. The reply and every error name no part of the
+/// url: an error reaches a mod as a toast's props, and the log.
+pub fn copy_url(person: bool, focused: Option<String>, url: Option<String>) -> Result<(String, serde_json::Value), &'static str> {
+    if !person {
+        return Err("browser.copy_url is refused on the control socket: it runs only from its key or the palette");
+    }
+    let browser = focused.ok_or("no browser pane has the focus")?;
+    let url = url.filter(|u| !u.is_empty()).ok_or("the focused browser has no page yet")?;
+    let web = url == "about:blank"
+        || url_authority(&url).is_some_and(|(scheme, host)| !host.is_empty() && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")));
+    if !web || url.chars().any(char::is_control) {
+        return Err("the focused page's address is not an http, https or about:blank url");
+    }
+    Ok((url, serde_json::json!({ "browser": browser, "copied": true })))
+}
+
 /// Text from outside Herdr (an agent's CDP method name, a url it asked for,
 /// a key binding's action, a site the consent dialog names) as a log line or
 /// the dialog may carry it: control characters, line and paragraph
@@ -710,7 +752,7 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, hand, keyboard_page, log_escaped, log_safe, may_focus, public_title, public_title_after, public_url, url_title_cut};
+    use super::{Hand, Responder, Source, access_line, copy_url, hand, keyboard_page, mod_may_run, log_escaped, log_safe, may_focus, public_title, public_title_after, public_url, url_title_cut};
 
     #[test]
     fn public_urls_go_out_as_scheme_and_host() {
@@ -924,5 +966,98 @@ mod tests {
     fn otherwise_the_focused_panes_page_or_herdr() {
         assert_eq!(keyboard_page(false, false, None, Some("b1")), Some("b1"));
         assert_eq!(keyboard_page(false, false, None, None), None);
+    }
+
+    // CAM-2531: only the shipped palette's run() may copy a page's address.
+    #[test]
+    fn copy_url_is_refused_to_any_mod_but_the_palette() {
+        assert_eq!(mod_may_run("frame-palette", "browser.copy_url"), Ok(()));
+        // Another frame-named mod (a user mod can take any such directory name),
+        // a user mod and a near miss are refused.
+        for caller in ["frame-x", "frame-palettes", "my-mod", "Frame-palette", ""] {
+            assert!(mod_may_run(caller, "browser.copy_url").is_err(), "{caller} ran browser.copy_url");
+        }
+        // Every other command is as before.
+        assert_eq!(mod_may_run("my-mod", "browser.open_external"), Ok(()));
+        assert_eq!(mod_may_run("frame-x", "tab.new"), Ok(()));
+    }
+
+    #[test]
+    fn copy_url_takes_only_http_https_and_blank() {
+        let url = "https://a.test/dl/MADEUPPATHTOKEN0001?code=MADEUPQUERYVALUE01#frag";
+        let (copied, reply) = copy_url(true, Some("b1".into()), Some(url.into())).unwrap();
+        assert_eq!(copied, url, "the whole address, as the page has it");
+        assert_eq!(reply, serde_json::json!({ "browser": "b1", "copied": true }), "the reply names no part of the url");
+        assert_eq!(copy_url(true, Some("b1".into()), Some("about:blank".into())).unwrap().0, "about:blank");
+        assert_eq!(copy_url(true, Some("b1".into()), Some("HTTP://A.Test/x".into())).unwrap().0, "HTTP://A.Test/x");
+        // The control socket is refused, whatever the page.
+        let socket = copy_url(false, Some("b1".into()), Some(url.into())).unwrap_err();
+        assert!(socket.contains("control socket"), "{socket}");
+        assert!(copy_url(true, None, Some(url.into())).unwrap_err().contains("focus"));
+        assert!(copy_url(true, Some("b1".into()), None).unwrap_err().contains("no page"));
+        assert!(copy_url(true, Some("b1".into()), Some(String::new())).unwrap_err().contains("no page"));
+    }
+
+    /// A refusal becomes a mod's toast props and a log line: it is a fixed
+    /// string, naming no part of the url.
+    #[test]
+    fn copy_url_errors_carry_no_part_of_the_url() {
+        for bad in ["data:text/html,MADEUP", "file:///etc/MADEUP", "javascript:MADEUP", "https:///MADEUP", "https://a.test/MADEUP\u{7}x", "https://a.test/MADEUP\nx", "about:blankMADEUP"] {
+            let e = copy_url(true, Some("b1".into()), Some(bad.into())).unwrap_err();
+            assert!(!e.contains("MADEUP") && !e.contains("a.test"), "an error carries part of the url: {e}");
+        }
+    }
+
+    /// The gate trusts the name `frame-palette`: a user mod by that name (or a
+    /// planted `frame/palette`) never runs as it, because every start rewrites
+    /// the frame dir from the binary and the frame mod wins the name in `scan`.
+    /// Another `frame-` name stays a user mod's, which `mod_may_run` refuses.
+    #[test]
+    fn a_user_mod_named_frame_palette_loses_to_the_shipped_one() {
+        const CHILD: &str = "HERDR_TEST_FRAME_PALETTE_NAME";
+        let me = "browser::tests::a_user_mod_named_frame_palette_loses_to_the_shipped_one";
+        if std::env::var_os(CHILD).is_none() {
+            let home = crate::test_tmp().join(format!("herdr-frame-palette-name-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", me, "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("HERDR_APP_HOME", &home)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        let planted = "export default () => null; // MADEUP-PLANTED\n";
+        for dir in [crate::mods::mods_dir().join("frame-palette"), crate::mods::mods_dir().join("frame-x"), crate::mods::frame_dir().join("palette")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("main.js"), planted).unwrap();
+        }
+        crate::mods::write_workspace().unwrap();
+        let found = crate::mods::scan(&Default::default());
+        assert_eq!(found["frame-palette"].dir, crate::mods::frame_dir().join("palette"), "the shipped palette wins its name");
+        let shipped = std::fs::read_to_string(crate::mods::frame_dir().join("palette/main.js")).unwrap();
+        assert!(!shipped.contains("MADEUP-PLANTED"), "a planted frame/palette survived a start");
+        assert_eq!(shipped, include_str!("../../defaults/frame/palette/main.js"));
+        // A user mod can take another `frame-` name; the gate refuses it.
+        assert_eq!(found["frame-x"].dir, crate::mods::mods_dir().join("frame-x"));
+        assert!(mod_may_run("frame-x", "browser.copy_url").is_err());
+    }
+
+    /// The gate is wired: `run()` in `mods::module` asks `mod_may_run` before
+    /// it looks the command up, for the copy's own name.
+    #[test]
+    fn a_mods_run_asks_the_copy_url_gate() {
+        let source = include_str!("../mods.rs");
+        let module = &source[source.find("fn module(inst: Instance").unwrap()..];
+        let caller = module.find("let fork_caller = inst.name.clone();").expect("the caller is the copy's own name");
+        let run = module.find(".function(\"run\", move |a|").expect("run() takes the caller");
+        let gate = module.find("crate::browser::mod_may_run(&fork_caller, &name).map_err(HostError::new)?;").expect("run() asks the gate");
+        let lookup = module[run..].find("crate::commands::find(&name)").map(|i| i + run).expect("run() looks the command up");
+        assert!(caller < run && run < gate && gate < lookup, "the gate runs before the command does");
     }
 }

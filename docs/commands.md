@@ -270,6 +270,12 @@ Open a browser's page (default: the focused browser) in the default web browser:
 |---|---|
 | `browser` | no |
 
+## `browser.copy_url`
+
+Copy the focused browser pane's page address to the clipboard, whole. Only from its key (cmd-shift-c while a page has the keyboard) or the palette: the control socket and other mods are refused.
+
+No arguments.
+
 ## `browser.devtools`
 
 Open or close a browser's web inspector (no open: toggle): Chromium's DevTools window on the CEF engine; on the WebKit engine the page becomes inspectable from Safari's Develop menu.

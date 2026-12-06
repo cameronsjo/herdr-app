@@ -7,9 +7,11 @@
 //! ```
 //!
 //! The element draws nothing itself: it says where in its block the native
-//! view goes. The only kind is `browser`, a browser block's page, and the
-//! `browser-prototype` mod (`defaults/mods/browser-prototype/`) is what draws
-//! it. The app still owns everything else about the page: whether it opens
+//! view goes. Two kinds: `browser`, a browser block's page, which the
+//! `browser-prototype` mod (`defaults/mods/browser-prototype/`) draws; and
+//! `address`, the spot in a browser pane's header bar where the window paints
+//! that page's whole address (CAM-2531, `AppWindow::fork_header_address`), so
+//! no mod ever holds the address text. The app still owns everything else about the page: whether it opens
 //! (`registry`), which block owns it, who has the keyboard (`keyboard_page`),
 //! and agent access.
 //!
@@ -22,7 +24,8 @@
 //! relative to the block. A report outside the block that owns the page is
 //! ignored, so the page never leaves its block.
 //!
-//! Reports are keyed by the id a mod names, not by which mod painted them:
+//! Reports are keyed by kind and the id a mod names (an id can't reach another
+//! kind's spot), not by which mod painted them:
 //! another mod that draws `nativeView("browser", "b1")` with a rect inside
 //! b1's block can move or resize the page within that block. A report
 //! outside the block is ignored, so it can't take the page out of the block,
@@ -45,7 +48,26 @@ pub const MODULE: &str = "herdr-native";
 
 /// The native views a mod can place. Only Herdr's own: a mod can't create
 /// one, only say where an existing one goes.
-const KINDS: &[&str] = &["browser"];
+const KINDS: &[&str] = &["browser", "address"];
+
+/// Which native view a report places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// A browser block's page.
+    Browser,
+    /// The page's address in its pane's header (CAM-2531).
+    Address,
+}
+
+impl Kind {
+    fn named(kind: &str) -> Option<Self> {
+        match kind {
+            "browser" => Some(Kind::Browser),
+            "address" => Some(Kind::Address),
+            _ => None,
+        }
+    }
+}
 
 /// How far (px) a report may stick out of its block and still count:
 /// layout rounding, not a way out.
@@ -53,17 +75,18 @@ const SLACK: f32 = 0.5;
 
 /// What a `nativeView` element names.
 struct Hosted {
+    kind: Kind,
     id: String,
 }
 
 thread_local! {
-    /// This frame's reports: id → every rect a `nativeView` element for it
+    /// This frame's reports: (kind, id) → every rect a `nativeView` element for it
     /// was laid out at, in order. Cleared by [`end_frame`].
-    static REPORTS: RefCell<HashMap<String, Vec<Bounds<Pixels>>>> = RefCell::default();
-    /// The last report each block's frame took: id → (offset from the
+    static REPORTS: RefCell<HashMap<(Kind, String), Vec<Bounds<Pixels>>>> = RefCell::default();
+    /// The last report each block's frame took: (kind, id) → (offset from the
     /// block's origin, size). Used on frames where the mod's paint was
     /// reused.
-    static HELD: RefCell<HashMap<String, (Point<Pixels>, Size<Pixels>)>> = RefCell::default();
+    static HELD: RefCell<HashMap<(Kind, String), (Point<Pixels>, Size<Pixels>)>> = RefCell::default();
 }
 
 /// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, and
@@ -84,8 +107,10 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
             .with_constructors(vec![ConstructorDescriptor::new("nativeView", args, payload)])
             .with_methods(Vec::new())
             .with_documentation(
-                "Where a native view Herdr owns goes in this mod's block: `nativeView(\"browser\", id)` for a browser block's page. \
-                 Size it like any element (usually `.absolute().inset_0()`). It draws nothing; the page shows only while the block that owns it shows.",
+                "Where a native view Herdr owns goes in this mod's block: `nativeView(\"browser\", id)` for a browser block's page, \
+                 `nativeView(\"address\", id)` for where the window paints that page's whole address in its pane's header. \
+                 Size it like any element (usually `.absolute().inset_0()`). It draws nothing; the page shows only while the block that owns it shows, \
+                 and an address slot of zero width or height shows no address.",
             ),
     )?;
     crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
@@ -94,8 +119,11 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
 
 fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
     match args {
-        [ComponentArgument::Enum(kind), ComponentArgument::String(id)] if KINDS.contains(&kind.as_str()) => Ok(ComponentPayload::new(Hosted { id: id.clone() })),
-        _ => Err("nativeView(kind, id): kind is \"browser\", id a browser id".into()),
+        [ComponentArgument::Enum(kind), ComponentArgument::String(id)] => match Kind::named(kind) {
+            Some(kind) => Ok(ComponentPayload::new(Hosted { kind, id: id.clone() })),
+            None => Err("nativeView(kind, id): kind is \"browser\" or \"address\", id a browser id".into()),
+        },
+        _ => Err("nativeView(kind, id): kind is \"browser\" or \"address\", id a browser id".into()),
     }
 }
 
@@ -103,20 +131,20 @@ struct Materializer;
 
 impl ComponentMaterializer for Materializer {
     fn materialize(&self, request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
-        let id = request.payload().downcast_ref::<Hosted>().map(|h| h.id.clone()).ok_or_else(|| anyhow::anyhow!("nativeView: no view named"))?;
+        let (kind, id) = request.payload().downcast_ref::<Hosted>().map(|h| (h.kind, h.id.clone())).ok_or_else(|| anyhow::anyhow!("nativeView: no view named"))?;
         // Reported while prepainting, so the block's frame, prepainted after
         // the mod, takes this frame's report.
-        request.finish(div().child(canvas(move |bounds, _, _| report(&id, bounds), |_, _, _, _| {}).size_full()))
+        request.finish(div().child(canvas(move |bounds, _, _| report(kind, &id, bounds), |_, _, _, _| {}).size_full()))
     }
 }
 
 /// A `nativeView` element laid out at `bounds` this frame.
-fn report(id: &str, bounds: Bounds<Pixels>) {
+fn report(kind: Kind, id: &str, bounds: Bounds<Pixels>) {
     // No pages in this build: nothing would take the report.
     if !super::AVAILABLE {
         return;
     }
-    REPORTS.with_borrow_mut(|r| r.entry(id.to_owned()).or_default().push(bounds));
+    REPORTS.with_borrow_mut(|r| r.entry((kind, id.to_owned())).or_default().push(bounds));
 }
 
 fn inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
@@ -129,18 +157,30 @@ fn inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
 /// that owns it: the mod's last report this frame inside the block, else
 /// the last one taken, moved with the block. None: the mod hasn't placed it
 /// inside the block yet (still loading).
+///
+/// `Kind::Address` only: when this frame's reports hold no rect inside the
+/// block but do hold an empty one (zero width or height) whose corner is
+/// inside it, the bar shrank the slot to nothing: the held spot is cleared
+/// and nothing is painted, so the address never paints over the bar's other
+/// controls. A page keeps its last spot (it has nowhere else to show). An
+/// empty report elsewhere (another mod's slot) changes nothing, and a
+/// non-empty report inside the block in the same frame wins over it.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
-pub fn spot(id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-    let reports = REPORTS.with_borrow_mut(|r| r.remove(id)).unwrap_or_default();
+pub fn spot(kind: Kind, id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let key = (kind, id.to_owned());
+    let reports = REPORTS.with_borrow_mut(|r| r.remove(&key)).unwrap_or_default();
     // A report outside the block (another mod drawing the same id) is
     // ignored, not taken as "hide": the block's own mod, its paint reused
     // this frame, still holds the spot.
     let mut chosen = None;
+    let mut emptied = false;
     for b in reports.into_iter().rev() {
         if inside(&b, &block) {
             if chosen.is_none() {
                 chosen = Some(b);
             }
+        } else if kind == Kind::Address && empty_inside(&b, &block) {
+            emptied = true;
         } else {
             tracing::debug!(
                 "browser: nativeView {} rejected report {},{} {}x{} outside block {},{} {}x{}",
@@ -157,17 +197,28 @@ pub fn spot(id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         }
     }
     if let Some(b) = chosen {
-        HELD.with_borrow_mut(|h| h.insert(id.to_owned(), (b.origin - block.origin, b.size)));
+        HELD.with_borrow_mut(|h| h.insert(key, (b.origin - block.origin, b.size)));
         return Some(b);
     }
-    HELD.with_borrow(|h| h.get(id).map(|(offset, size)| Bounds { origin: block.origin + *offset, size: *size })).filter(|b| inside(b, &block))
+    if emptied {
+        HELD.with_borrow_mut(|h| h.remove(&key));
+        return None;
+    }
+    HELD.with_borrow(|h| h.get(&key).map(|(offset, size)| Bounds { origin: block.origin + *offset, size: *size })).filter(|b| inside(b, &block))
+}
+
+/// An empty rect (zero width or height) whose corner is inside `block`.
+fn empty_inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
+    let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+    let (bx, by, bw, bh) = (f32::from(block.origin.x), f32::from(block.origin.y), f32::from(block.size.width), f32::from(block.size.height));
+    (w <= 0.0 || h <= 0.0) && x >= bx - SLACK && y >= by - SLACK && x <= bx + bw + SLACK && y <= by + bh + SLACK
 }
 
 /// The page closed: a page opened later under the same id starts from its
-/// mod's first report, not this one's last spot.
+/// mod's first report, not this one's last spot, for every kind.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn forget(id: &str) {
-    HELD.with_borrow_mut(|h| h.remove(id));
+    HELD.with_borrow_mut(|h| h.retain(|(_, held), _| held != id));
 }
 
 /// After a frame: reports no block took (an id nobody owns) go.
@@ -177,8 +228,8 @@ pub fn end_frame() {
 }
 
 #[cfg(test)]
-pub fn debug_held(id: &str) -> Option<(Point<Pixels>, Size<Pixels>)> {
-    HELD.with_borrow(|h| h.get(id).copied())
+pub fn debug_held(kind: Kind, id: &str) -> Option<(Point<Pixels>, Size<Pixels>)> {
+    HELD.with_borrow(|h| h.get(&(kind, id.to_owned())).copied())
 }
 
 #[cfg(test)]
@@ -196,8 +247,16 @@ mod tests {
     }
 
     /// `report` without the AVAILABLE gate, so Linux tests run the logic.
+    fn painted_as(kind: Kind, id: &str, b: Bounds<Pixels>) {
+        REPORTS.with_borrow_mut(|r| r.entry((kind, id.to_owned())).or_default().push(b));
+    }
+
     fn painted(id: &str, b: Bounds<Pixels>) {
-        REPORTS.with_borrow_mut(|r| r.entry(id.to_owned()).or_default().push(b));
+        painted_as(Kind::Browser, id, b);
+    }
+
+    fn page(id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        spot(Kind::Browser, id, block)
     }
 
     #[test]
@@ -210,6 +269,7 @@ mod tests {
     #[test]
     fn only_a_known_kind_and_a_string_id_make_a_view() {
         assert!(payload(&[ComponentArgument::Enum("browser".into()), ComponentArgument::String("b1".into())]).is_ok());
+        assert!(payload(&[ComponentArgument::Enum("address".into()), ComponentArgument::String("b1".into())]).is_ok());
         assert!(payload(&[ComponentArgument::Enum("webcam".into()), ComponentArgument::String("b1".into())]).is_err());
         assert!(payload(&[ComponentArgument::Enum("browser".into())]).is_err());
     }
@@ -219,14 +279,14 @@ mod tests {
         reset();
         let block = rect(100.0, 50.0, 400.0, 300.0);
         painted("b1", rect(100.0, 80.0, 400.0, 270.0));
-        assert_eq!(spot("b1", block), Some(rect(100.0, 80.0, 400.0, 270.0)));
+        assert_eq!(page("b1", block), Some(rect(100.0, 80.0, 400.0, 270.0)));
         end_frame();
         // The mod's paint was reused: no report, same place.
-        assert_eq!(spot("b1", block), Some(rect(100.0, 80.0, 400.0, 270.0)));
+        assert_eq!(page("b1", block), Some(rect(100.0, 80.0, 400.0, 270.0)));
         // The block moved without resizing (its paint reused too): the view follows.
-        assert_eq!(spot("b1", rect(140.0, 50.0, 400.0, 300.0)), Some(rect(140.0, 80.0, 400.0, 270.0)));
+        assert_eq!(page("b1", rect(140.0, 50.0, 400.0, 300.0)), Some(rect(140.0, 80.0, 400.0, 270.0)));
         // The block shrank and the mod hasn't painted yet: the old size doesn't fit, no place.
-        assert_eq!(spot("b1", rect(100.0, 50.0, 200.0, 300.0)), None);
+        assert_eq!(page("b1", rect(100.0, 50.0, 200.0, 300.0)), None);
     }
 
     #[test]
@@ -234,15 +294,15 @@ mod tests {
         reset();
         let block = rect(0.0, 0.0, 300.0, 300.0);
         painted("b1", rect(0.0, 0.0, 300.0, 300.0));
-        assert!(spot("b1", block).is_some());
+        assert!(page("b1", block).is_some());
         // Another mod draws the same page elsewhere on a frame where the block's own
         // mod was reused: ignored, and the page stays where its own mod put it.
         painted("b1", rect(500.0, 0.0, 300.0, 300.0));
-        assert_eq!(spot("b1", block), Some(block));
-        assert_eq!(spot("b1", block), Some(block));
+        assert_eq!(page("b1", block), Some(block));
+        assert_eq!(page("b1", block), Some(block));
         // Never placed inside its block, a page has no spot however many reports it gets.
         painted("b2", rect(500.0, 0.0, 300.0, 300.0));
-        assert_eq!(spot("b2", block), None);
+        assert_eq!(page("b2", block), None);
     }
 
     #[test]
@@ -252,7 +312,7 @@ mod tests {
         painted("b1", rect(0.0, 0.0, 100.0, 100.0));
         painted("b1", rect(0.0, 0.0, 300.0, 300.0));
         painted("b1", rect(900.0, 0.0, 300.0, 300.0));
-        assert_eq!(spot("b1", block), Some(rect(0.0, 0.0, 300.0, 300.0)));
+        assert_eq!(page("b1", block), Some(rect(0.0, 0.0, 300.0, 300.0)));
     }
 
     #[test]
@@ -260,9 +320,9 @@ mod tests {
         reset();
         let block = rect(10.0, 10.0, 100.0, 100.0);
         painted("b1", rect(9.75, 10.0, 100.5, 100.0));
-        assert!(spot("b1", block).is_some());
+        assert!(page("b1", block).is_some());
         painted("b2", rect(10.0, 10.0, 0.0, 100.0));
-        assert_eq!(spot("b2", block), None);
+        assert_eq!(page("b2", block), None);
     }
 
     #[test]
@@ -270,9 +330,50 @@ mod tests {
         reset();
         let block = rect(0.0, 0.0, 300.0, 300.0);
         painted("b1", block);
-        assert!(spot("b1", block).is_some());
+        assert!(page("b1", block).is_some());
         forget("b1");
-        assert_eq!(spot("b1", block), None);
+        assert_eq!(page("b1", block), None);
+    }
+
+    /// CAM-2531: the address slot is its own report. A page's report never
+    /// places the address (or the reverse), and an empty slot in its block
+    /// paints no address, unless the bar reported a real slot that frame.
+    #[test]
+    fn an_address_slot_is_its_own_report() {
+        reset();
+        let header = rect(0.0, 0.0, 600.0, 32.0);
+        // A page report for b1 is not an address spot, nor the reverse.
+        painted("b1", rect(200.0, 5.0, 300.0, 22.0));
+        assert_eq!(spot(Kind::Address, "b1", header), None, "a page's report placed the address");
+        reset();
+        painted_as(Kind::Address, "b1", rect(200.0, 5.0, 300.0, 22.0));
+        assert_eq!(page("b1", header), None, "an address report placed the page");
+        assert_eq!(spot(Kind::Address, "b1", header), Some(rect(200.0, 5.0, 300.0, 22.0)));
+        end_frame();
+        // Reused paint: held.
+        assert_eq!(spot(Kind::Address, "b1", header), Some(rect(200.0, 5.0, 300.0, 22.0)));
+        // The bar shrank the slot to nothing: no address, and nothing held.
+        painted_as(Kind::Address, "b1", rect(560.0, 5.0, 0.0, 22.0));
+        assert_eq!(spot(Kind::Address, "b1", header), None, "an empty slot paints no address");
+        assert_eq!(debug_held(Kind::Address, "b1"), None);
+        assert_eq!(spot(Kind::Address, "b1", header), None, "and stays empty on reused frames");
+        // A real slot and an empty one in the same frame: the real one wins.
+        painted_as(Kind::Address, "b1", rect(200.0, 5.0, 300.0, 22.0));
+        painted_as(Kind::Address, "b1", rect(560.0, 5.0, 0.0, 22.0));
+        assert_eq!(spot(Kind::Address, "b1", header), Some(rect(200.0, 5.0, 300.0, 22.0)));
+        // Another mod's empty slot outside the header changes nothing.
+        painted_as(Kind::Address, "b1", rect(10.0, 400.0, 0.0, 0.0));
+        assert_eq!(spot(Kind::Address, "b1", header), Some(rect(200.0, 5.0, 300.0, 22.0)));
+        // A page keeps its last spot on an empty report.
+        let block = rect(0.0, 32.0, 600.0, 400.0);
+        painted("b1", block);
+        assert_eq!(page("b1", block), Some(block));
+        painted("b1", rect(0.0, 32.0, 0.0, 400.0));
+        assert_eq!(page("b1", block), Some(block));
+        // A closed page forgets both spots.
+        forget("b1");
+        assert_eq!(debug_held(Kind::Address, "b1"), None);
+        assert_eq!(debug_held(Kind::Browser, "b1"), None);
     }
 
     #[test]
@@ -281,6 +382,6 @@ mod tests {
         let block = rect(0.0, 0.0, 300.0, 300.0);
         painted("b9", block);
         end_frame();
-        assert_eq!(spot("b9", block), None, "a report no block took this frame doesn't place a later one");
+        assert_eq!(page("b9", block), None, "a report no block took this frame doesn't place a later one");
     }
 }

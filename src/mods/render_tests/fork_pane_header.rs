@@ -93,6 +93,65 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
+/// CAM-2531: while nobody edits the field, the bar places the `address` slot
+/// the window paints the whole address into; while editing, no slot.
+#[gpui::test]
+fn a_browser_pane_places_the_address_slot(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), None);
+    let slot = line_of(&tree, "pb-addr-p1");
+    assert!(slot.contains(".flex_1") && slot.contains(".h[Number(22.0)]"), "{slot}");
+    assert!(line_of(&tree, "pb-url-p1").contains(".max_w[Number(168.0)]"), "the field keeps room for a host only: {tree}");
+    let tree = head(cx, browser_values(), Some("this.bar.editing = true;"));
+    assert!(!tree.contains("pb-addr-p1") && !tree.contains("NativeView"), "no slot while editing: {tree}");
+    assert!(!line_of(&tree, "pb-url-p1").contains(".max_w"), "a typed url gets the whole bar: {tree}");
+}
+
+/// The tree's line holding `id`.
+fn line_of<'a>(tree: &'a str, id: &str) -> &'a str {
+    tree.lines().find(|l| l.contains(&format!("{id:?}"))).unwrap_or_else(|| panic!("no {id}: {tree}"))
+}
+
+/// The bar's direct children: the lines one level under `pb-p1`.
+fn bar_children(tree: &str) -> Vec<&str> {
+    let lines: Vec<&str> = tree.lines().collect();
+    let at = lines.iter().position(|l| l.contains("\"pb-p1\"")).expect("the bar");
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let bar = indent(lines[at]);
+    lines[at + 1..].iter().take_while(|l| indent(l) > bar).filter(|l| indent(l) == bar + 2).copied().collect()
+}
+
+/// CAM-2531 (claim 4): the mod's tree holds the host the field shows and the
+/// address slot, and no other address text: the one `NativeView` sits in
+/// the slot, and no text node names the page.
+#[gpui::test]
+fn the_bar_holds_only_the_host_and_the_slot(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), Some(HOVERED));
+    let lines: Vec<&str> = tree.lines().collect();
+    let views: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.contains("NativeView")).map(|(i, _)| i).collect();
+    assert_eq!(views.len(), 1, "one native view, the address slot: {tree}");
+    assert!(lines[views[0] - 1].contains("\"pb-addr-p1\""), "the native view is the slot's only child: {tree}");
+    for l in lines.iter().filter(|l| l.trim_start().starts_with("text ")) {
+        assert!(!l.contains("example.test") && !l.contains("://"), "address text in the mod's tree: {l}");
+    }
+}
+
+/// CAM-2531 (claim 6): the address slot is the only bar child that may
+/// shrink to nothing, so the held note, the spinner, zoom and the rest keep
+/// their room; the field keeps its floor.
+#[gpui::test]
+fn the_address_slot_is_the_only_shrinkable_child(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), Some(HOVERED));
+    let children = bar_children(&tree);
+    assert!(children.len() >= 7, "the bar's children: {children:#?}");
+    let shrinkable: Vec<&str> = children.iter().filter(|l| l.contains(".min_w[Number(0.0)]")).copied().collect();
+    assert_eq!(shrinkable.len(), 1, "{children:#?}");
+    assert!(shrinkable[0].contains("\"pb-addr-p1\""), "{shrinkable:?}");
+    assert!(line_of(&tree, "pb-url-p1").contains(".min_w[Number(64.0)]"), "the field keeps its floor");
+}
+
 /// [`head`], with the host calls the mod made (`run` and the rest), as
 /// `describe_with_values` records them.
 fn head_and_effects(cx: &mut TestAppContext, values: BTreeMap<String, Value>, setup: &str) -> (String, Vec<(String, Vec<Value>)>) {

@@ -269,8 +269,9 @@ A layout is a tree of nodes. Four types:
   pane's agent or the first agent in navigation order. Or `{ "mod": "browser-prototype",
   "props": { "browser": "b1", "url": "...", "profile"?: "agent" } }` (a web
   page: the shipped `browser-prototype` mod draws it, and the page itself is a
-  native view the app places with `nativeView` from `herdr-native`; it never
-  opens in `floating`). <!-- FORK(browser) -->
+  native view the app places with `nativeView("browser", id)` from `herdr-native`; it never
+  opens in `floating`). A browser pane's header bar places `nativeView("address", id)`, where the
+  app paints the page's whole address: a mod never gets it, and an empty slot shows none. <!-- FORK(browser) -->
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
@@ -900,6 +901,7 @@ The main ones:
   says `{browser, pane}`), `browser.navigate {browser, url}`, `browser.back {browser}`,
   `browser.forward {browser}`, `browser.reload {browser}`, `browser.close {browser}`,
   `browser.open_external {browser?}` (the page in the default web browser; http and https only),
+  `browser.copy_url` (the focused browser's whole page address to the clipboard; only from its key, `cmd-shift-c` while a page has the keyboard, or the palette: the control socket and other mods are refused),
   `browser.agent_browser_setup` (adds Herdr's provider to `~/.agent-browser/config.json`; a terminal
   older than this Herdr then runs `agent-browser -p herdr --session herdr-$HC_TERMINAL_ID …`),
   `browser.devtools {browser, open?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
