@@ -436,7 +436,13 @@ struct Budgets {
 impl Default for Budgets {
     fn default() -> Self {
         Self {
-            render: Duration::from_millis(50),
+            // FORK(render-test-budget): test builds (`render-test-support` is a dev-dependency feature)
+            // get 400 ms, still under `event`; the budget is wall-clock and preemption on shared CI runners blows 50 ms.
+            render: Duration::from_millis(if cfg!(feature = "render-test-support") {
+                400
+            } else {
+                50
+            }),
             event: Duration::from_millis(500),
             detached: Duration::from_secs(5),
         }

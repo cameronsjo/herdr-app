@@ -18,7 +18,7 @@
 //!   the third paint, once layout has settled).
 //! - The option's `shown` strings fit the relay's limit ([`card::approve_blocked`]),
 //!   and the modal laid out the whole detail: a detail cut for display is
-//!   never approvable ([`approve_blocked`]).
+//!   never approvable (`approve_blocked`).
 //! - The click was a mouse click: no key reaches Approve (its buttons take no
 //!   focus, and a keyboard click event is refused).
 //! - The mouse-down was the trackpad's or mouse's, and this exact one: the
@@ -1257,7 +1257,10 @@ mod tests {
     /// cameronsjo/herdr-app#156: the cut check has its own reason. With the
     /// display limit below `DETAIL_MAX`, a detail the relay limit allows but
     /// the modal cuts is refused for the cut alone; at today's limits the two
-    /// coincide, so this is the test that fails if the cut check goes.
+    /// coincide, so this is the test that fails if the cut check goes from
+    /// `approve_blocked_at`. It calls `approve_blocked_at` directly: while
+    /// `DETAIL_SHOWN_MAX` equals `DETAIL_MAX`, no test can tell whether
+    /// `approve_blocked` still delegates to it, so keep that one line as is.
     #[test]
     fn a_detail_cut_below_the_relay_limit_is_refused_for_the_cut() {
         let detail = "x".repeat(10);

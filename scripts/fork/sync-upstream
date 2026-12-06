@@ -76,9 +76,12 @@ echo "==> upstream is remote $ORIGIN_REMOTE, the fork is remote $FORK_REMOTE"
 # itself would report "already current" forever, and upstream is fetch-only.
 origin_url=$(git remote get-url "$ORIGIN_REMOTE" 2>/dev/null) || { echo "error: remote '$ORIGIN_REMOTE' is not configured (expected $ORIGIN_REPO)" >&2; exit 2; }
 fork_push=$(git remote get-url --push "$FORK_REMOTE" 2>/dev/null) || { echo "error: remote '$FORK_REMOTE' is not configured (expected $FORK_REPO)" >&2; exit 2; }
+# GitHub slugs are case-insensitive, as in remote_for.
+origin_url=$(printf '%s' "$origin_url" | tr '[:upper:]' '[:lower:]')
+fork_push=$(printf '%s' "$fork_push" | tr '[:upper:]' '[:lower:]')
 case "$origin_url" in *"$ORIGIN_REPO"|*"$ORIGIN_REPO.git") ;; *) echo "error: $ORIGIN_REMOTE is $origin_url, expected $ORIGIN_REPO" >&2; exit 2 ;; esac
 case "$fork_push" in *"$FORK_REPO"|*"$FORK_REPO.git") ;; *) echo "error: $FORK_REMOTE pushes to $fork_push, expected $FORK_REPO" >&2; exit 2 ;; esac
-if [[ "$(git remote get-url --push "$ORIGIN_REMOTE")" == *"$ORIGIN_REPO"* ]]; then
+if [[ "$(git remote get-url --push "$ORIGIN_REMOTE" | tr '[:upper:]' '[:lower:]')" == *"$ORIGIN_REPO"* ]]; then
   git remote set-url --push "$ORIGIN_REMOTE" DISABLED
   echo "==> disabled pushes to $ORIGIN_REMOTE ($ORIGIN_REPO is fetch-only)"
 fi
@@ -93,12 +96,15 @@ git worktree prune
 # Capture first: `grep -q` under pipefail can SIGPIPE the producer.
 worktree_list=$(git worktree list --porcelain)
 
+# `$(trap - ERR; …) || continue` below: under set -E, bash 3.2 (macOS /bin/bash)
+# runs the inherited ERR trap inside the substitution when its git fails, ignoring
+# the `|| continue`, and prints a spurious "error: line N" before carrying on.
 # Resume any sync worktree with a merge in progress, whatever day it is named for.
 resume_dir=""
 while IFS= read -r line; do
   case "$line" in "worktree $WORKTREES_DIR/sync-upstream-"*) ;; *) continue ;; esac
   dir=${line#worktree }
-  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
+  git_dir=$(trap - ERR; git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
   [[ -f "$git_dir/MERGE_HEAD" ]] || continue
   if [[ -n "$resume_dir" ]]; then
     echo "error: more than one sync worktree has a merge in progress: $resume_dir and $dir; finish or abort all but one" >&2
@@ -121,10 +127,10 @@ while IFS= read -r line; do
   case "$line" in "worktree $WORKTREES_DIR/sync-upstream-"*) ;; *) continue ;; esac
   dir=${line#worktree }
   [[ "$dir" == "$resume_dir" ]] && continue
-  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
+  git_dir=$(trap - ERR; git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || continue
   [[ -f "$git_dir/MERGE_HEAD" ]] && continue
   # A failed status must read as dirty, not as an empty (clean) result.
-  st=$(git -C "$dir" status --porcelain) || continue
+  st=$(trap - ERR; git -C "$dir" status --porcelain) || continue
   [[ -z "$st" ]] || continue
   git merge-base --is-ancestor "$(git -C "$dir" rev-parse HEAD)" "$fork_base" || continue
   # --force: an initialized vendor/ghostty submodule blocks a plain remove. A

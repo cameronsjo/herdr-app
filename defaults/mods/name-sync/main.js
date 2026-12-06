@@ -21,6 +21,9 @@ const SETTLED = 30;
 // A rename that never shows on its tab is asked for this many times, each wait
 // twice the last (1, 2, 4, ... looks), then given up until its name changes.
 const TRIES = 6;
+// Looks in a row a tab given up on may be missing before the give-up goes with
+// it: a remote machine's tabs vanishing for a look or two keep it.
+const GONE = 3;
 
 // Terminal address -> the tab whose pane shows it, from the app's own model.
 // Not the terminal's herdr.tab label: an agent can rewrite its labels, and
@@ -35,9 +38,10 @@ const machineOf = (address) => (address.includes("/") ? address.slice(0, address
 
 // The tab.rename calls to make, and what each named terminal was called and
 // where. `all`: terminals(); `tabs`: id -> TabInfo; `last`: address ->
-// {name, tab} last decided on (tab null: kept from a build that stored bare
-// names, so it matches whatever tab the terminal is in); `where`: address ->
-// tab id, from tabsByTerminal.
+// {name, tab, asked?} last decided on (tab null: kept from a build that stored
+// bare names, so it matches whatever tab the terminal is in; `asked`: a rename
+// asked for and not yet seen on the tab, and `name` may be missing when there
+// was none before it); `where`: address -> tab id, from tabsByTerminal.
 function plan(all, tabs, last, where) {
   const tabOf = (t) => where.get(t.address);
   const named = all.filter((t) => t.state === "live" && typeof t.name === "string" && t.name.trim() && tabOf(t));
@@ -62,14 +66,18 @@ function plan(all, tabs, last, where) {
       continue;
     }
     // A terminal new to this tab counts as unseen.
-    const before = prev && (prev.tab === id || prev.tab === null) ? prev.name : undefined;
-    // New to us: only a tab nobody named. Renamed: a tab still called the old name too.
-    const follows = before !== name && (!tab.named || (before !== undefined && tab.name === before));
+    const mine = prev && (prev.tab === id || prev.tab === null) ? prev : undefined;
+    const before = mine?.name;
+    // New to us: only a tab nobody named. Renamed: a tab still called the old name too,
+    // or the name last asked for (it landed just as the terminal's name changed again).
+    const follows = (before !== name && (!tab.named || (before !== undefined && tab.name === before)))
+      || (typeof mine?.asked === "string" && tab.name === mine.asked);
     if (follows && tab.name !== name) {
       renames.push({ id, name });
-      // Record nothing new until the tab shows the name: run() doesn't report a
-      // failed rename, so the next look decides (and renames) again.
-      if (prev) seen[t.address] = prev;
+      // Record the name asked for, apart from the one decided on, until the tab
+      // shows it: run() doesn't report a failed rename, so the next look decides
+      // (and renames) again.
+      seen[t.address] = mine ? { ...mine, asked: name } : { tab: id, asked: name };
       continue;
     }
     seen[t.address] = { name, tab: id };
@@ -219,23 +227,33 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
 // Which of `renames` to ask for at look `look`. `tries`: "id\nname" -> {tries,
 // next} from earlier looks; a request no longer made (it showed, or the name
 // changed) is forgotten, except one given up on: that stays until its tab is
-// asked for another name, so a tab missing for a look (hidden, its pane
-// swapped) doesn't start the tries and the warning over; it goes with its tab.
-// `present`: the tab ids there now (null: keep every give-up). `gaveUp`: the
-// renames given up on at this look, to report.
+// asked for another name or shows the name asked (so asking for it again later
+// sends it again), or its tab has been missing for GONE looks in a row. A tab
+// missing for a look or two (hidden, its pane swapped, its machine's tabs not
+// listed for a moment) doesn't start the tries and the warning over.
+// `present`: tab id -> the name it shows now (null: keep every give-up).
+// `gaveUp`: the renames given up on at this look, to report.
 function due(renames, tries, look, present = null) {
   const now = [], gaveUp = [], kept = new Map();
   const asked = new Set(renames.map((r) => r.id));
   for (const [k, prev] of tries) {
-    const id = k.slice(0, k.indexOf("\n"));
-    if (prev.gaveUp && !asked.has(id) && (!present || present.has(id))) kept.set(k, prev);
+    const cut = k.indexOf("\n");
+    const id = k.slice(0, cut), name = k.slice(cut + 1);
+    if (!prev.gaveUp || asked.has(id)) continue;
+    if (!present) {
+      kept.set(k, prev);
+    } else if (present.has(id)) {
+      if (present.get(id) !== name) kept.set(k, { ...prev, missing: 0 });
+    } else if ((prev.missing ?? 0) + 1 < GONE) {
+      kept.set(k, { ...prev, missing: (prev.missing ?? 0) + 1 });
+    }
   }
   for (const r of renames) {
     const k = `${r.id}\n${r.name}`;
     if (kept.has(k)) continue;
     const prev = tries.get(k);
     if (prev && (look < prev.next || prev.gaveUp)) {
-      kept.set(k, prev);
+      kept.set(k, prev.gaveUp ? { ...prev, missing: 0 } : prev);
       continue;
     }
     // Still not shown a wait after the last try: given up, and said so once.
@@ -256,10 +274,10 @@ export default class NameSync extends View {
     if (checking()) return;
     try { this.last = JSON.parse(localStorage.getItem("names") ?? "{}"); } catch { this.last = {}; }
     if (!this.last || typeof this.last !== "object" || Array.isArray(this.last)) this.last = {};
-    // {name, tab} entries; the first build kept bare names, which match any tab once.
+    // {name, tab, asked?} entries; the first build kept bare names, which match any tab once.
     this.last = Object.fromEntries(Object.entries(this.last)
       .map(([k, v]) => [k, typeof v === "string" ? { name: v, tab: null } : v])
-      .filter(([, v]) => typeof v?.name === "string" && (typeof v?.tab === "string" || v?.tab === null)));
+      .filter(([, v]) => (typeof v?.name === "string" || typeof v?.asked === "string") && (typeof v?.tab === "string" || v?.tab === null)));
     this.tasks = {};
     try {
       const stored = JSON.parse(localStorage.getItem("tasks") ?? "{}");
@@ -276,7 +294,7 @@ export default class NameSync extends View {
     const all = terminals(), where = tabsByTerminal(panes());
     const { renames, seen } = plan(all, tabs, this.last, where);
     const tasks = taskPlan(all, agents(), tabs, where, machines(), ++this.looks > SETTLED, this.tasks);
-    const asked = due([...renames, ...tasks.renames], this.tries, this.looks, new Set(tabs.keys()));
+    const asked = due([...renames, ...tasks.renames], this.tries, this.looks, new Map([...tabs].map(([id, tab]) => [id, tab.name])));
     this.tries = asked.tries;
     for (const r of asked.now) run("tab.rename", r);
     for (const r of asked.gaveUp) {
