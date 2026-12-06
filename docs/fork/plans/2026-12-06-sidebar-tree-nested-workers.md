@@ -1,8 +1,8 @@
 ---
 status: in-progress
-next: "build on this branch in the same pass, then the orchestrator's review"
+next: "the operator's UX review, then polish and the orchestrator's review at head"
 branch: cam-2577-fixherdr-app-sidebar-tree-shows-worker-sessions-nested
-pr: none yet
+pr: "#181"
 updated: 2026-12-06
 approved_session_id: — (no plan gate: the orchestrator's ruling for this regression fix)
 date: 2026-12-06
@@ -74,3 +74,19 @@ This change moves nothing that shows an approval. A blocked paned worker's Needs
 ## Panel
 
 Panel: not run — orchestrator's ruling (regression fix, fast pass).
+
+## Build results
+
+| Command | Before (`59f4fd2`) | After (merged with `origin/master` at `48d4b1a`) |
+|---|---|---|
+| `bun test scripts/fork-mods.test.ts` | 149 pass | 152 pass at `9efe501`; with `scripts/changes.test.ts` on the merge, 177 pass |
+| `bun test` | — | 603 pass, 1 fail, 1 error at `fa9c289` (`scripts/api-lock.ts` cannot find `typescript`; no `bun install` here) |
+| `cargo test --locked fork_sidebar_tree` | not run (submodule missing) | 3 pass, before and after the merge |
+
+Staged breaks, each restored with `cp` and the suite green after: (1) paneled helpers not drawn → 1 red; (2) the count unfolds everything → 2 red; (3) `away` ignored → 3 red; (4) the blocked helper dropped → 5 red; (5) a tab named after the program still wins → 1 red; (6) "alone" counted after nesting → 1 red.
+
+## Deviations
+
+- **Two label fixes added after the operator's live look.** In the live sidebar a second session left in a worker's tab read the worker's tab name (it looked like a duplicate), and a session titled `chief-of-staff` read "Claude Code" (its tab's name, which is the program's). `paneLabel` now ignores a tab name equal to the program's, and "alone in its tab" counts nested workers too. Tests and breaks (5), (6).
+- **Screen check not run** (Q2). The operator looked at the live app instead: the fixed files were copied into `~/.config/herdr-app/mods/astrolabe-agents/` at the operator's ask; the app reloads a mod without a restart. Its frame: `.claude/runs/astrolabe-design/reports/shots/cam-2577/live-now.png` in the cadence-ecosystem checkout.
+- **Out of scope, handed up:** the Needs you card at the sidebar's foot (the operator dislikes it) and two spaces both named "Projects" (space data: one on `/Users/cameron`, one on `~/Projects`).
