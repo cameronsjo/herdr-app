@@ -1,0 +1,76 @@
+---
+status: in-progress
+next: "build on this branch in the same pass, then the orchestrator's review"
+branch: cam-2577-fixherdr-app-sidebar-tree-shows-worker-sessions-nested
+pr: none yet
+updated: 2026-12-06
+approved_session_id: — (no plan gate: the orchestrator's ruling for this regression fix)
+date: 2026-12-06
+session_id: 67e01757-4db7-4b50-911f-5a550be6676a
+model: claude-opus-5-5
+harness: claude-code
+machine: cf6e768835c7
+---
+
+# Worker sessions nest under their parent again (CAM-2577)
+
+## Context
+
+The one-tree sidebar (#177, merge `59f4fd2`) folds every agent with a `parent` into its parent's helper count unless the count is unfolded or the helper is blocked (`defaults/mods/astrolabe-agents/main.js:274`), and drops every sub-agent from its own tab's group (`main.js:253-254`). A worker started in its own tab therefore hides behind `7 ›`, and its tab, now with no members, draws a bare name row (`tree.js:69-75`, "the group row alone for a tab with none"). Source: Linear CAM-2577 (private; cited by id only).
+
+## What "has its own pane" means, from the host's data
+
+`agents()` lists only terminals shown in a pane: the host builds it by walking each tab's panes (`src/window.rs:2176-2205`), so every entry has `pane` and `tab`. `terminals()` carries `parent`. A sub-agent is "with its own pane" exactly when its address is in `agents()`; main.js already reads it that way (`kidStatus`, `main.js:85-92`, "A kept sub-agent (one with a pane) is in agents() too"). A helper with no pane (parked, or never placed) is not in `agents()`. The data tells them apart; no host change.
+
+## What already does part of this
+
+- `main.js:170-179` `tree()` walks live sub-agents from `terminals()`'s `parent`; `kidStatus` already gives a paned helper its own status; `subRow` (`main.js:181-205`) already focuses a paned helper's pane on click (`pane.focus`) and draws its Needs you chip with that pane.
+- `main.js:274` already keeps a blocked helper's row in every state; the count already folds the rest.
+- The rail already gives a paned helper its own numbered row (`main.js:252`).
+- Nothing in forgectl or upstream: upstream's `agents` mod nests sub-agents the same way (it is where `tree`/`subRow` came from) and has no tab groups.
+
+## Design
+
+1. `main.js`: a paned helper draws under its parent with no click (`helpers()` takes blocked helpers and paned ones); the count holds only pane-less, unblocked helpers, and the chevron still unfolds them.
+2. A paned helper nests only when it shares its parent's project and is not pinned. A pinned one stays at the top of its own tab (what pinning promises), and one in another project stays in its own tab, so a fold elsewhere never hides a working agent in the open project.
+3. `tree.js`: `buildTree` takes `away`, the tab ids whose agents all draw under a parent elsewhere; `projectRows` draws no group row for a tab with no members that is in `away`. A tab that is simply empty keeps its row (pinned by the existing `grp-tE` assertion).
+
+## Done when → change → check
+
+| # | Done when | Change | Check (`scripts/fork-mods.test.ts`) |
+|-:|---|---|---|
+| 1 | A helper with its own pane draws under its parent, no click | design 1, 2 | new scene test: `sub-w1`, `sub-w2` follow `ag-d1` |
+| 2 | Only pane-less helpers fold into the count; the chevron unfolds them | design 1 | the same test: `fold-d1` reads `1` (h2 only); firing its click shows `sub-h2` |
+| 3 | A tab whose agents all draw elsewhere draws no name row | design 3 | the same test: no `grp-tW1`/`grp-tW2`, `grp-tE` stays; a `tree.js` unit test on `away` |
+| 4 | A blocked helper keeps its row in every state | unchanged | existing `sub-h1`/`sub-h3` assertions; the new test adds a blocked worker in another project kept in its folded project |
+
+Staged break per line (scratch copy, restored with `cp`): (1) `helpers()` back to blocked-only; (2) `helpers()` returns every sub-agent; (3) `projectRows` ignores `away`; (4) `helpers()` drops blocked ones. Each must turn a named test red.
+
+## Files
+
+`defaults/mods/astrolabe-agents/main.js`, `defaults/mods/astrolabe-agents/tree.js`, `scripts/fork-mods.test.ts`, `docs/fork/CHANGES.md`, this plan. No Rust: `src/mods/render_tests/fork_sidebar_tree.rs` pins only pane-less helpers (`fold-d1`, no `sub-h2`), which this keeps; it is rerun, not edited. No pinned test is changed or deleted; the click-allowlist and import tests from #177 are untouched, and no command, import or click handler is added.
+
+## Loop
+
+Loop: none — no queue, flag, claim or lease.
+
+## Workarounds
+
+Workarounds: none.
+
+## CHANGES line (§ Astrolabe layout)
+
+> - A sub-agent with its own pane draws under its parent again, with no click, when both are in one project and it is not pinned; only pane-less helpers fold into the count, and a tab whose agents all draw under a parent elsewhere draws no name row (Linear CAM-2577, 2026-12). A blocked helper keeps its row as before.
+
+## Pending relay approvals
+
+This change moves nothing that shows an approval. A blocked paned worker's Needs you chip draws on its row under the parent, before and after; only its bare tab-name row goes. A relay ask is not on any tree row before or after (CAM-2541); it shows where it did.
+
+## Questions handed up
+
+- **Q1. The keyboard walk.** Since #177, `agent.next`/`agent.prev` skip nested sub-agents on the wide sidebar (they visit them on the rail). Recommendation: leave it in this fix; if wanted, a follow-up puts each nested worker after its parent.
+- **Q2. Screen check.** It needs two agent terminals with a `parent` in a scratch home; the build brief forbids starting agents through `hc`/herdr. Recommendation: skip, rely on the scene test that drives the real `main.js`; the operator's next build is the live check.
+
+## Panel
+
+Panel: not run — orchestrator's ruling (regression fix, fast pass).
