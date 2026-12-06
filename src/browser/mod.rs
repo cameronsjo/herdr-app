@@ -344,12 +344,39 @@ pub fn public_url(url: &str) -> String {
     if url == "about:blank" {
         return url.to_owned();
     }
-    match url_scheme(url) {
-        Some((scheme, rest)) => match rest.strip_prefix("//") {
-            Some(after) => format!("{scheme}://{}", url_host(after)),
-            None => format!("{scheme}:"),
-        },
-        None => String::new(),
+    match (url_authority(url), url_scheme(url)) {
+        (Some((scheme, host)), _) => format!("{scheme}://{host}"),
+        (None, Some((scheme, _))) => format!("{scheme}:"),
+        (None, None) => String::new(),
+    }
+}
+
+/// A url's scheme and host (`host[:port]`), as written: a valid scheme
+/// followed by `//`, the authority ending at the first `/`, `\`, `?` or `#`,
+/// userinfo up to its last `@` dropped. None when the url has no valid
+/// scheme or no authority. The one authority parse for `public_url`, the
+/// popup same-origin check, the consent dialog's site and CDP's
+/// `securityOrigin`. Reading `\` as a delimiter is right for the special
+/// schemes (http, https and the like) only; the frame and page urls the
+/// popup check compares come canonicalized from the engine, which has
+/// already rewritten `\` to `/` there.
+pub fn url_authority(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url_scheme(url)?;
+    rest.strip_prefix("//").map(|after| (scheme, url_host(after)))
+}
+
+/// `url_authority` of a url's origin: a `blob:` url's origin is its inner
+/// url's (`blob:https://a.test/x` → `https`, `a.test`), as Chromium reads it.
+/// Only a lowercase `blob:` prefix, and only one, is unwrapped. A `blob:`
+/// inside a `blob:` (any case) has no authority: Chromium gives such a url
+/// an opaque origin, so `blob:blob://a.test/1` and `blob:blob://a.test/2`
+/// never compare equal.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn origin_authority(url: &str) -> Option<(&str, &str)> {
+    match url.strip_prefix("blob:") {
+        Some(inner) if inner.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("blob:")) => None,
+        Some(inner) => url_authority(inner),
+        None => url_authority(url),
     }
 }
 
@@ -698,6 +725,8 @@ mod tests {
         assert_eq!(public_url("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765");
         assert_eq!(public_url("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765");
         assert_eq!(public_url("https://a.test/p@q?x=1"), "https://a.test");
+        // As written: case is kept (the origin checks lowercase their own copy).
+        assert_eq!(public_url("HTTPS://A.Test/x"), "HTTPS://A.Test");
         assert_eq!(public_url("about:blank"), "about:blank");
         // A token in the path (a magic link, a signed download) stays in.
         assert_eq!(public_url("https://a.test/login/MADEUPPATHTOKEN0001"), "https://a.test");

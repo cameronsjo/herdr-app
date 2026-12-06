@@ -64,16 +64,28 @@ pub fn popup_allowed(target: &str, frame_url: &str, main_url: &str, is_main_fram
     allowed_url(target) && (is_main_frame || user_gesture || origin(frame_url) == origin(main_url))
 }
 
-/// `scheme://host[:port]`, lowercased.
+/// `scheme://host[:port]` of a url's origin (`super::origin_authority`),
+/// lowercased; a url with no authority is its own origin, lowercased.
 fn origin(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            format!("{scheme}://{host}").to_ascii_lowercase()
-        }
+    match super::origin_authority(url) {
+        Some((scheme, host)) => format!("{scheme}://{host}").to_ascii_lowercase(),
         None => url.to_ascii_lowercase(),
     }
+}
+
+/// The log line for a main frame's load error: the browser id, the page's
+/// host and the engine's error code. Never the engine's error text: it can
+/// quote the failing url, path and query included.
+#[cfg_attr(not(feature = "browser"), allow(dead_code))] // CEF only
+pub fn load_error_line(id: &str, url: &str, code: &str) -> String {
+    format!("browser: {} load error {} {}", super::log_safe(id), loggable(url), super::log_safe(code))
+}
+
+/// WebKit's line for a failed load: the browser id and the error's domain
+/// and code. Never `localizedDescription`: it can quote the failing url.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-webkit")), allow(dead_code))] // WebKit only
+pub fn webkit_load_error_line(id: &str, domain: &str, code: isize) -> String {
+    format!("browser: {} load error {} {code}", super::log_safe(id), super::log_safe(domain))
 }
 
 /// Chromium switches that would open a DevTools port or let pages reach one.
@@ -168,9 +180,23 @@ pub fn turns_access_on(reply: &Reply, unchanged: bool) -> Result<(), &'static st
     Ok(())
 }
 
-/// `scheme://host[:port]` of a page, as the dialog names it.
+/// `scheme://host[:port]` of a page's origin, lowercased: the key the
+/// consent dialog's answer is checked against (`native.rs`: the page must
+/// still be at this site). A url with no authority is its own key, whole, so
+/// two `data:` pages never count as one site; `consent_text` names it by
+/// its scheme alone.
 pub fn site(url: &str) -> String {
     origin(url)
+}
+
+/// A site as the dialog names it to the person: itself, except that a url
+/// with no authority is named by its scheme alone (`public_url`), never
+/// whole, so a path or query never reaches the dialog.
+fn site_label(site: &str) -> String {
+    match super::origin_authority(site) {
+        Some(_) => site.to_owned(),
+        None => super::public_url(site).to_ascii_lowercase(),
+    }
 }
 
 /// The dialog's title and text: the browser, its profile, and its site.
@@ -185,7 +211,7 @@ pub fn consent_text(browser: &str, site: &str) -> Result<(String, String), &'sta
         "Let agents drive this browser?".to_owned(),
         format!(
             "Browser {browser}, agent profile, at {}.\n\nAny program running as you on this Mac, agents in Herdr terminals among them, can then read this page, click and type in it, run script in it and open other sites in this pane, until you click Stop agent. Use test accounts only.",
-            super::log_safe(site)
+            super::log_safe(&site_label(site))
         ),
     ))
 }
@@ -1371,6 +1397,67 @@ mod tests {
         assert!(popup_allowed("https://b.example/", "https://a.example/frame", page, false, false));
     }
 
+    /// A frame moves the page with no gesture only when its origin is the
+    /// page's, as Chromium reads both urls (CAM-2531): `\` ends the
+    /// authority, userinfo goes, and a `blob:` url's origin is its inner url's.
+    #[test]
+    fn popups_compare_origins_as_chromium_reads_them() {
+        let moves = |frame: &str, main: &str| popup_allowed("https://b.test/", frame, main, false, false);
+        let main = "https://a.test/";
+        // Narrowed: Chromium reads host `ads.test` here (before the `\`).
+        assert!(!moves("https://ads.test\\@a.test/f", main));
+        // Widened, as Chromium reads them: host `a.test`, path `/@evil.test/f`
+        // or `/x`; a blob frame whose inner url is the page's origin.
+        assert!(moves("https://a.test\\@evil.test/f", main));
+        assert!(moves("https://a.test\\x", main));
+        assert!(moves("blob:https://a.test/1", main));
+        assert!(moves("blob:https://a.test/1", "blob:https://a.test/2"));
+        // Only one lowercase `blob:` is unwrapped.
+        assert!(!moves("blob:blob:https://a.test/1", main));
+        assert!(!moves("BLOB:https://a.test/1", main));
+        assert!(!moves("blob:https://evil.test/1", main));
+        // Unchanged.
+        assert!(moves("https://A.test/f", main));
+        assert!(moves("HTTPS://a.test/f", main));
+        assert!(moves("about:blank", "about:blank"));
+        assert!(!moves("about:blank", main));
+        assert!(!moves("data:text/html,x", main));
+        assert!(!moves("https://b.test#@a.test", main));
+        assert!(!moves("https://evil.test/@a.test", main));
+        // A blob inside a blob is opaque (no authority): two of them never match,
+        // whatever their inner host, and never match the inner page.
+        assert!(!moves("blob:blob://a.test/1", "blob:blob://a.test/2"));
+        assert!(!moves("blob:BLOB:https://a.test/1", "blob:BLOB:https://a.test/2"));
+        assert!(!moves("blob:blob://a.test/1", "blob://a.test/"));
+        // The table's no-authority rows, unchanged: such a url is its own origin
+        // (the whole url, lowercased), so two different ones never match and
+        // none matches an https page.
+        assert!(!moves("data:text/html,x", "data:text/html,y"));
+        assert!(!moves("data:text/html,x://y", main));
+        assert!(!moves("mailto:x@a.test", main));
+        assert!(!moves("mailto:x@a.test", "mailto:y@a.test"));
+        assert!(!moves("javascript:alert(1)//x://y", main));
+        // An invalid scheme has no authority either: no longer `1nvalid://a.test`.
+        assert!(!moves("1nvalid://a.test/x", "1nvalid://a.test/y"));
+        assert!(!moves("1nvalid://a.test/x", main));
+        // Pinned as it is: the same no-authority url on both sides compares
+        // equal (Chromium would call two opaque origins different).
+        assert!(moves("data:text/html,x", "data:text/html,x"));
+    }
+
+    /// The engine's error text can quote the failing url, path and query
+    /// included; the log line carries only the id, the host and the code.
+    #[test]
+    fn a_load_error_line_carries_no_engine_text() {
+        let line = load_error_line("b1\nforged", "https://a.test/login/MADEUPPATHTOKEN0001?code=MADEUPQ", "ERR_NAME_NOT_RESOLVED");
+        assert_eq!(line, "browser: b1\\nforged load error https://a.test ERR_NAME_NOT_RESOLVED");
+        assert!(!line.contains("MADEUP"), "{line}");
+        assert!(load_error_line("b1", "https://a.test/", "X\u{202e}").ends_with("X\\u{202e}"));
+        // WebKit's line: the id, the error's domain and code, escaped; no description.
+        assert_eq!(webkit_load_error_line("b1\nforged", "NSURLErrorDomain", -1003), "browser: b1\\nforged load error NSURLErrorDomain -1003");
+        assert_eq!(webkit_load_error_line("b1", "Web\u{202e}Kit", 102), "browser: b1 load error Web\\u{202e}Kit 102");
+    }
+
     #[test]
     fn remote_debugging_switches_are_found_in_any_spelling() {
         assert_eq!(forbidden_switch(["herdr-app", "--remote-debugging-port=9222"]), Some("remote-debugging-port"));
@@ -1440,6 +1527,16 @@ mod tests {
     fn the_dialog_names_the_browser_its_profile_and_only_the_site() {
         assert_eq!(site("http://me:pw@127.0.0.1:8765/browser-fixture.html?code=SECRET#f"), "http://127.0.0.1:8765");
         assert_eq!(site("https://Example.TEST/a"), "https://example.test");
+        // CAM-2531: the authority ends at `\`, and a blob url's site is its inner url's.
+        assert_eq!(site("https://a.test\\@b.test/x"), "https://a.test");
+        assert_eq!(site("blob:https://a.test/u"), "https://a.test");
+        // No authority: two such pages are never one site, and the dialog
+        // names the scheme only, never the whole url.
+        assert_ne!(site("data:text/html,MADEUPPATHTOKEN0001"), site("data:text/html,other"));
+        for page in ["data:text/html,MADEUPPATHTOKEN0001", "blob:blob:https://a.test/x?code=MADEUPQ"] {
+            let (_, body) = consent_text("b3", &site(page)).unwrap();
+            assert!(!body.contains("MADEUP") && !body.contains("a.test"), "{body}");
+        }
         let (title, body) = consent_text("b3", &site("https://example.test/x?y=1")).unwrap();
         assert_eq!(title, "Let agents drive this browser?");
         assert!(body.starts_with("Browser b3, agent profile, at https://example.test."), "{body}");

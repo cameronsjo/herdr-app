@@ -995,13 +995,12 @@ wrap_load_handler! {
             _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             error_code: Errorcode,
-            error_text: Option<&CefString>,
+            _error_text: Option<&CefString>,
             failed_url: Option<&CefString>,
         ) {
             if frame.is_some_and(|f| f.is_main() == 1) {
-                let text = error_text.map(|t| t.to_string()).unwrap_or_default();
                 let url = failed_url.map(|u| u.to_string()).unwrap_or_default();
-                tracing::warn!("browser: {} load error {} {error_code:?} {text}", super::log_safe(&self.id), agent::loggable(&url));
+                tracing::warn!("{}", agent::load_error_line(&self.id, &url, &format!("{error_code:?}")));
             }
         }
     }

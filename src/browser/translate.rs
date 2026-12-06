@@ -365,14 +365,11 @@ impl Shot {
 
 // ---- frames and events ----------------------------------------------------------------
 
-/// `scheme://host[:port]`, as CDP's `securityOrigin`.
+/// `scheme://host[:port]` of a url's origin (`super::origin_authority`), as
+/// CDP's `securityOrigin`; `://` when the url has no authority.
 fn origin(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            format!("{scheme}://{host}")
-        }
+    match super::origin_authority(url) {
+        Some((scheme, host)) => format!("{scheme}://{host}"),
         None => "://".into(),
     }
 }
@@ -578,6 +575,12 @@ mod tests {
         assert_eq!(frame("", 1)["url"], "about:blank");
         assert_eq!(frame("https://u:p@a.test/x?y", 1)["securityOrigin"], "https://a.test");
         assert_eq!(frame("https://a.test/", 1)["secureContextType"], "Secure");
+        // CAM-2531: the authority ends at `\`, and a blob url's origin is its inner url's.
+        assert_eq!(frame("https://a.test\\@b.test/x", 1)["securityOrigin"], "https://a.test");
+        assert_eq!(frame("blob:https://a.test/u", 1)["securityOrigin"], "https://a.test");
+        assert_eq!(frame("data:text/html,x://y", 1)["securityOrigin"], "://");
+        // A blob inside a blob is opaque.
+        assert_eq!(frame("blob:blob://a.test/1", 1)["securityOrigin"], "://");
     }
 
     #[test]
