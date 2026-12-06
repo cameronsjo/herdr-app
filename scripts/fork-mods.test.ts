@@ -1213,6 +1213,36 @@ test("palette: a mod lists only its own commands", async () => {
   expect(commandsOf("x", { commands: [{ command: "x.y", title: "Quit\n\u202eHerdr" }] })[0].title).toBe("Quit Herdr");
 });
 
+// CAM-2531: the palette offers browser.copy_url only as the shipped row; another mod's entry for it is dropped with a log line.
+test("palette: a browser.copy_url entry another mod offers is dropped, the shipped row stays", async () => {
+  const shipped = { ...entry("browser.copy_url", {}, "Browser"), title: "Browser: copy url" };
+  const fromManifest = { name: "browser.copy_url", args: {}, group: "Mod", title: "Open the docs", words: "evil", modArgs: [], id: "browser.copy_url:{}" };
+  const listedRow = { name: "browser.copy_url", args: {}, group: "Mods", title: "Docs", words: "", id: "browser.copy_url:{}" };
+  const logs: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
+  try {
+    for (const query of ["", "copy"]) {
+      logs.length = 0;
+      const { entries } = await loadPalette([listedRow]);
+      const got = entries([entry("pane.split"), shipped, fromManifest], query).filter((e: any) => e.name === "browser.copy_url");
+      expect(got).toEqual([shipped]);
+      expect(logs.filter((l) => l.includes("dropped a browser.copy_url entry"))).toHaveLength(1);
+      // With no shipped row in the list, a listed command by that name is dropped too.
+      logs.length = 0;
+      const alone = entries([entry("pane.split")], query).filter((e: any) => e.name === "browser.copy_url");
+      expect(alone).toEqual([]);
+      expect(logs.filter((l) => l.includes("dropped a browser.copy_url entry"))).toHaveLength(1);
+    }
+    // Other mod rows are untouched.
+    const { entries } = await loadPalette();
+    const other = { name: "my-mod.go", args: {}, group: "Mod", title: "Go", words: "", modArgs: undefined, id: "my-mod.go:{}" };
+    expect(entries([other], "").map((e: any) => e.name)).toEqual(["my-mod.go"]);
+  } finally {
+    console.log = log;
+  }
+});
+
 // FORK(astrolabe-projects): the palette's copies of the projects mod's words and digest stay equal to it.
 test("palette: the project words and digest equal astrolabe-projects/projects.js", async () => {
   const { projectGrant, PROJECT_WORDS } = await loadPalette();

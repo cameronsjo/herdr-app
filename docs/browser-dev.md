@@ -423,7 +423,10 @@ env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
   the keyboard, or the palette) puts the focused page's whole url on the
   clipboard, from Herdr's own record. It takes no browser argument; the
   control socket is refused, and so is a mod's `run`, except the shipped
-  palette's. To give `cmd-shift-c` back to the page, bind it to `terminal`
+  palette's: its files in the app home are compared with the binary's copy
+  at every open, so an edited palette loses the copy. The copy is the url as
+  the page has it, `user:password@` included, though the header never shows
+  that part. To give `cmd-shift-c` back to the page, bind it to `terminal`
   in keys.json's `browser` section. After a copy the url is on the system
   clipboard like any other: every mod and process can read it, a clipboard
   manager may keep it, and Universal Clipboard can carry it to your other

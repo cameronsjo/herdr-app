@@ -278,11 +278,23 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
     keeps it past the next copy; Universal Clipboard carries it to your
     other Apple devices (GPUI cannot mark the item concealed or transient).
     Terminal programs can't read it through OSC 52: Herdr sets no read
-    callback. The copy is the person's own act.
+    callback. The copy is the person's own act. It is the url as the page
+    has it, so a `user:password@` the header never shows is copied too.
   - (R3) A mod's `run()` counts as the person, so the `run` host function
-    refuses `browser.copy_url` unless the calling mod is exactly the shipped
-    palette, `frame-palette`. The palette itself (Herdr's own code) can
-    still copy. A name-prefix gate would not hold, and is not used.
+    refuses `browser.copy_url` unless the calling copy is the shipped
+    palette: named `frame-palette`, loaded from the frame folder, every file
+    byte-equal to the binary's copy, checked at every open. Closed: user mods
+    under any name, a user folder named `frame-palette`, and an edit to the
+    palette's files while the app runs (the edited copy loses the grant; the
+    script cache never serves edited code to a granted load; the palette
+    never reloads in place). The palette drops a `browser.copy_url` row that
+    another mod's `mod.json` offers. Left: the palette itself (Herdr's own
+    code); a race, where a process swapping the files back and forth during
+    a load can win between Herdr's check and the engine's read, which only
+    loading the palette from the binary would close; and two key routes: a
+    mod can rebind a key the person presses often to the copy in
+    `keys.json`, and an app with the Accessibility permission can post
+    `cmd-shift-c`, which the window takes as the person's key.
   - (R4) The screen: a screen share, any app with Screen Recording, your own
     screenshots, and, if you ever grant Herdr Screen Recording, a mod's
     `exec("screencapture")` or a terminal child of Herdr see the painted

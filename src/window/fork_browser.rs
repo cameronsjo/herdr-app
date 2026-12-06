@@ -1283,6 +1283,102 @@ mod window_tests {
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
     }
 
+    /// CAM-2531 fix round 1: the palette's grant is its shipped bytes, not its
+    /// name. Opens the palette from the socket (no person needed), edits
+    /// `frame/palette/main.js` in the app home while the app runs, and opens it
+    /// again: the edited code's `run("browser.copy_url")` is refused and the
+    /// clipboard stays. Then puts the shipped bytes back with the edited file's
+    /// size, permissions and mtime, which the script cache's file check can't tell
+    /// apart: the edited code compiled earlier must not come back with the grant.
+    #[test]
+    fn an_edited_palette_loses_copy_url() {
+        in_own_process("window_an_edited_palette_loses_copy_url");
+    }
+
+    #[gpui::test]
+    fn window_an_edited_palette_loses_copy_url(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_an_edited_palette_loses_copy_url") {
+            return;
+        }
+        const PROBE: &str = "cam2531.probe";
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        // Opens the palette from the socket, waits, reports whether its copy loaded, and closes it.
+        let open_and_close = |cx: &mut gpui::VisualTestContext| {
+            let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
+            assert!(reply.get("error").is_none(), "{reply}");
+            cx.run_until_parked();
+            let loaded = view.update(cx, |this, _| {
+                let slot = this.overlays.iter().find(|o| o.id == "palette").map(|o| o.slot.clone()).expect("the palette is open");
+                let copy = this.copies.get(&slot).expect("the palette's copy");
+                assert_eq!(copy.inst.name, crate::browser::COPY_URL_MOD);
+                assert!(copy.root.is_some() && copy.error.is_none(), "the palette did not load: {:?}", copy.error);
+                crate::browser::loads_shipped_palette(crate::browser::COPY_URL_MOD)
+            });
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
+            cx.run_until_parked();
+            view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "palette"), "the palette closed"));
+            loaded
+        };
+        // The shipped palette loads with the grant; this also fills the script cache.
+        assert!(open_and_close(cx), "the untouched shipped palette is granted");
+        let main = crate::mods::frame_dir().join("palette/main.js");
+        let shipped = std::fs::read(&main).unwrap();
+        // Edited in place, same name, same folder, the same size as the shipped file.
+        let probe = "import { View, div } from \"gpui-kit\";\nimport { run, setShared } from \"herdr\";\nexport default class Probe extends View {\n  init() {\n    try { run(\"browser.copy_url\"); setShared(\"cam2531.probe\", \"passed\"); }\n    catch (e) { setShared(\"cam2531.probe\", \"refused: \" + e); }\n  }\n  render() { return div(); }\n}\n";
+        let mut edited = probe.as_bytes().to_vec();
+        assert!(edited.len() < shipped.len());
+        edited.resize(shipped.len(), b' ');
+        std::fs::write(&main, &edited).unwrap();
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        assert!(!open_and_close(cx), "an edited palette was granted");
+        let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        assert!(seen.starts_with("refused") && seen.contains("runs only from its key or the palette"), "the edited palette's run() was not refused: {seen:?}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a refusal leaves the clipboard");
+        // A reload of the same edit stays refused.
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        assert!(!open_and_close(cx));
+        assert!(crate::mods::shared(PROBE).is_some_and(|v| v.as_str().is_some_and(|s| s.starts_with("refused"))), "the second load of the edit ran it granted");
+        // The shipped bytes back, with the edited file's size, permissions and mtime.
+        let stamp = std::fs::metadata(&main).unwrap().modified().unwrap();
+        std::fs::write(&main, &shipped).unwrap();
+        std::fs::File::options().write(true).open(&main).unwrap().set_modified(stamp).unwrap();
+        assert_eq!(std::fs::metadata(&main).unwrap().modified().unwrap(), stamp, "the forged mtime held");
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        let granted = open_and_close(cx);
+        let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(seen, None, "the edited code ran again, now with the grant");
+        assert!(granted, "the shipped bytes are granted again");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// The shot's host-only rule rests on one call: `paint_address` shapes
+    /// `painted_text(url)`, which gives the host while a shot renders. Shaping
+    /// `address_text` (or the url) instead would keep the `painted()` record, so
+    /// the shot check would pass and the file would show the whole address.
+    #[test]
+    fn the_header_paints_painted_text() {
+        let source = include_str!("fork_browser.rs");
+        let start = source.find("\nfn paint_address(").expect("paint_address");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches("crate::browser::address::painted_text(url)").count(), 1, "the text is painted_text's");
+        assert!(body.contains("let text = crate::browser::address::painted_text(url);"));
+        let shaped = ["address_", "text("].concat(); // split so this line isn't one
+        assert!(!body.contains(&shaped), "paint_address shapes address_text");
+        // The url reaches nothing else that is drawn: only the host length for the colors.
+        let uses: Vec<&str> = body.match_indices("(url)").map(|(i, _)| &body[body[..i].rfind(|c: char| c.is_whitespace() || c == '=').map_or(0, |j| j + 1)..i]).collect();
+        assert_eq!(uses, ["crate::browser::address::painted_text", "crate::browser::public_url"], "{uses:?}");
+        assert!(body.contains("shape_line(text, size, &runs, None)"), "the truncated painted text is what is shaped");
+    }
+
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
     /// pinned: the `browser.copy_url` arm and `fork_header_address`.
     #[test]
