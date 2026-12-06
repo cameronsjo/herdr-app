@@ -1,0 +1,411 @@
+---
+status: planned
+next: "Orchestrator: plan gate on the draft PR (Q1-Q6) -> T0 security review -> build T1-T7 on this branch"
+branch: cam-2531-featherdr-app-show-and-copy-a-browser-panes-full
+pr: "—"
+updated: 2026-12-06
+approved_session_id: "—"
+date: 2026-12-06
+session_id: cf58c51b-2d75-4cee-89ff-a66d89c33c07
+model: claude-opus-5-5
+harness: claude-code
+machine: cf6e768835c7
+---
+
+# The person sees and copies a browser pane's full address; mods still get only the host (CAM-2531)
+
+## Context
+
+Since CAM-2398 (`2ab216d`, PR #175) every url the browser module hands out is `scheme://host[:port]` (`public_url`, `src/browser/mod.rs:343`). The browser bar is a mod (`defaults/mods/sheet-pane/browser.js`), so it shows and copies the host only, and the person can no longer see or copy the address of the page in their own pane. This change gives the person the address back through two Rust-only paths, and gives mods nothing new to read.
+
+Two small items from the CAM-2398 plan are folded in (its Q4 and Q5): a CEF load-error text logged without `log_safe`, and three origin parsers that disagree.
+
+Sources: Linear CAM-2531 and the orchestrator's rulings of 2026-12-06 (nothing mod-readable gets the full url; the copy is the person's deliberate act; the address element is display plus copy; editing stays in the bar). The issue is private; this plan cites it by id only.
+
+Base: `origin/master` at `2ab216d`. `origin/master` has since moved to `70ce1ce` (CAM-2421: `scripts/browser-dev-run` clears the launching terminal's `HC_*` variables, plus `docs/browser-dev.md` and `docs/fork/CHANGES.md`). T1 starts with `git merge origin/master`.
+
+## Goal
+
+A `browser.copy_url` command, run in Rust from a key or the palette, puts the focused browser pane's full url on the clipboard; the pane header shows the full address painted by the window into a slot the bar mod places, so no mod API, shared value, event, `herdr-app ls`, `status`, Herdr log line or `herdr-app shot` returns it (a mod can still trigger a copy of the focused page and read the clipboard: R3); one authority parse serves `public_url`, the popup same-origin check, the consent dialog's site and CDP's `securityOrigin`; and a CEF load-error line escapes its text.
+
+## Prior art: what already does part of this
+
+- **`browser.open_external`** (`src/browser/native.rs:142-148`, `registry::external_url` at `src/browser/registry.rs:325`): a command that reads the page's whole url from Herdr's own record (`registry.get(b).page.url`), never from a caller, uses it in Rust, and replies with the browser id only. `browser.copy_url` has the same shape with the clipboard as the sink, which `src/terminal.rs:957` already writes with `cx.write_to_clipboard`.
+- **`nativeView`** (`src/browser/element.rs`): a mod places a slot; the window paints into it after the mod (`spot`, `HELD`, `report`), and a report outside the owning block is ignored. The page itself is drawn this way. The address uses the same mechanism with a second kind.
+- **`approvalCard(id)`** (`src/fork/astrolabe_card.rs:1-21`): a `herdr-native` component that takes only an id from the mod and reads the data itself (`state.json`), so the mod never holds what the card draws. The address takes only a browser id the same way.
+- **Rust-drawn pane header pieces**: `fork_chromeless_header` (`src/window/fork_browser.rs:804`, seam `src/window.rs:4981`) replaces the header for a chromeless pane; `agent_bar` (`fork_browser.rs:439`) is Herdr's own strip inside an agent-profile browser block.
+- **Keys while a page has the keyboard**: the `browser` section of `defaults/keys.macos.json:62-67` (zoom keys), run by `src/browser/keys.rs` `find` through `view.rs:277` → `Request::Run` → `run_as(…, true)` (`src/window.rs:3292`).
+- **Palette**: `defaults/frame/palette/main.js:170-173` lists every app command with no required argument and not in `HIDDEN`, so a command with no arguments appears with no palette code.
+- **Window tests**: `src/window/fork_arrange.rs:52` `alone()` runs a `#[gpui::test]` in its own process with `HERDR_TEST_WINDOW` and drives `run_as` with either `person` value.
+- **forgectl and upstream**: neither has a browser address or a copy command. Upstream has no browser pane.
+
+## Where the full url lives in Rust today, and the one new getter
+
+| Holder | Function that returns or uses it whole | Reaches a mod or the CLI? |
+|---|---|---|
+| `registry::Page.url` (`registry.rs:41`) | `Registry::get(b).page.url`, private to `native::Browsers` | no: `Entry::json` (`registry.rs:91`) runs `public_url` |
+| `Entry.prev_url` (`registry.rs:79`) | only `public_title_after` | no |
+| `native.rs` `Browsers::command` `open_external` (`:143`) | passed to `links::open` | no |
+| `native.rs` `apply` (`:52-56`) | `Update.url` → `save_browser_url` (`fork_browser.rs:661`) | the tab document (residual R1, CAM-2530) |
+| `browser.navigate` reply (`native.rs:135`) | the url the caller sent | only to that caller |
+| `translate.rs` `frame` (`:381`) | CDP `url` to an attached agent | an agent with access on (unchanged) |
+| `agent::site` (`agent.rs:172`) | origin only, for the consent dialog | no |
+| `native.rs:350-355`, `off.rs:110` placeholders | `public_url` / `public_title_after` (CAM-2398) | `herdr-app shot` sees host only |
+| **New:** `Browsers::page_url(b) -> Option<String>` (`native.rs`; `off.rs` returns `None`) | the registry's `page.url` | no: its only callers are the `browser.copy_url` arm and `fork_header_address`, pinned by `page_url_has_two_callers` (a source test in the style of `the_browser_click_copies_render_slots_overlay_test`) |
+
+## How the pane header is built today
+
+```text
+frame_pane (src/window.rs:4910-5025, upstream)
+  +- chromeless pane? -> fork_chromeless_header (Rust)        window.rs:4981
+  +- head = div(h = header_height)                            window.rs:4983
+  |    +- program color canvas (Rust, upstream)               window.rs:4997
+  |    +- render_slot("<pane>#frame")  = sheet-pane mod       window.rs:5018
+  |         +- browser pane: fork.js browserHead -> browser.js bar
+  |         |     back fwd reload [field: host, editable] held-note
+  |         |     spinner zoom viewport ext devtools  split zoom close
+  |         +- terminal pane: icon name folder·branch Needs-you chip ...
+  +- body: fork_render_browser (Rust + browser-prototype mod) window.rs:5120
+```
+
+Rust-drawn: the frame, the program-color fill, the chromeless strip, the agent bar inside the body. Mod-drawn: everything in the header row of a normal pane. The mod's view is cached (`window.rs:5722` `.cached(..)`); the window's own elements run on every root render, and `browser_event` ends in `cx.notify()` (`fork_browser.rs:430`), so a page move redraws the window.
+
+## What this change builds
+
+### Step 1: `browser.copy_url`
+
+- `src/commands.rs`: `cmd("browser.copy_url", &[], "Copy the focused browser pane's page address to the clipboard, whole. Only from the person's key or the palette; the control socket is refused.")` in the `FORK(browser)` block. No `browser` argument: it always copies the focused browser (`self.focused_browser()`, `fork_browser.rs:379`), so a mod cannot copy a background or agent-profile pane's url without moving the focus where the person sees it.
+- `src/window/fork_browser.rs` `fork_dispatch`: its own `"browser.copy_url"` arm, never added to the shared `browser.navigate | …` arm (`:765`), which copies a reply's `url` into `save_browser_url` and returns it; a comment on that arm says so. Refused when `person` is false (the control socket, `src/window.rs:4483-4487`): an agent running `herdr-app do browser.copy_url` and then `pbpaste` is the accident this stops. Otherwise `registry::copy_url(&page_url)` checks the url and the window writes it with `cx.write_to_clipboard(ClipboardItem::new_string(url))`.
+- `registry::copy_url(url) -> Result<String, String>` (pure): http, https or `about:blank` only (`agent::allowed_url`); no control characters. Every error is a fixed string that names no part of the url: a refusal reaches a mod as toast props (`run` → `command_error` → `open_overlay`, `src/window.rs:3291-3299`, `:4289`) and the log (`answer`, `:3277-3281`).
+- Reply `{"browser": b, "copied": true}`: no url. The log line names the browser id only (`log_safe`).
+- Key: `"cmd-shift-c": "browser.copy_url"` in the `browser` section of `defaults/keys.macos.json` (no binding in Herdr today: `grep -rn 'cmd-shift-c' defaults/ src/` finds nothing). It takes the key from every page while a page has the keyboard (Gmail's add-Cc, Google Docs' word count); mapping it to `"terminal"` in a personal `keys.json` `browser` section hands it back to the page (`keys.rs` `find` filters `"terminal"`), and `docs/browser-dev.md` says so. Q2.
+- Palette: automatic (no required argument, not `HIDDEN`).
+- No button anywhere (design rule: a control with a key or palette entry gets none). "Display plus copy" in the ruling is read as: the element displays, and the copy is the key and the palette.
+
+### Step 2: the address painted by the window
+
+- **Slot.** `src/browser/element.rs`: `KINDS` becomes `["browser", "address"]`. `Hosted` keeps the kind, and `REPORTS` and `HELD` are keyed by `(kind, id)`, so no id string can reach another kind's spot. `nativeView("address", id)` draws nothing and reports its rect, as the page slot does. For the `address` kind, a report made this frame with zero width or height means "paint nothing" and clears its `HELD` entry (the page kind keeps its last spot, `element.rs:30-32`; the address must not paint over the held note or the zoom buttons when its slot shrinks to nothing). The catalog's documentation and the `payload` error text name both kinds; `defaults/AGENTS.md:272` too.
+- **Bar.** `defaults/mods/sheet-pane/browser.js` `render`: after the field, `nativeView("address", this.browser)` in `div().id("pb-addr-<pane>").flex_1().min_w(0).h(22)`, drawn only while the field is not being edited. While not editing, the field is `flex_1().min_w(ADDRESS_MIN).max_w(FIELD_W)` (`FIELD_W` about 168 px, room for a host); while editing, it has no `max_w` and the slot is not drawn, so a typed url gets the whole bar as today. The field keeps every rule it has (host shown, `decide`, held note). The slot is the only bar child with `min_w(0)`, so it gives up its width before anything else.
+- **Paint.** `src/window/fork_browser.rs` `fork_header_address(&self, n) -> Option<AnyElement>`: for a pane whose block is a browser this window owns, an `absolute().inset_0()` canvas. Its paint closure takes `element::spot(Kind::Address, b, head_bounds)`, reads `Browsers::page_url(b)`, gets `address::painted_text(&url)` and paints one shaped line (`WindowTextSystem::shape_line(text, font_size, &[TextRun], Option<Pixels>)`, `vendor/gpui-pre/src/text_system.rs:701`; `ShapedLine::paint`, `line.rs:127`) clipped to the spot: the host in `foreground`, the rest in `dim`, cut at the end with `…`. Seam: one line in `src/window.rs` after `head.child(self.render_slot(...))` (line 5018): `let head = head.children(self.fork_header_address(n)); // FORK(browser): the page's address, painted by the window`.
+- **What the text is.** `src/browser/address.rs` (new, compiled in every build like `element.rs`, so the `window.rs` seam needs no `cfg`): `address_text(url) -> String` (pure) is the url with userinfo removed (browsers hide it) and control characters, line separators, bidi and invisible format characters escaped (`log_safe`'s rule without its 200-character cut). `painted_text(url) -> String` reads the thread-local `FOR_SHOT` and returns `public_url(url)` while it is set, else `address_text(url)`; the paint closure calls only `painted_text`, so the flag's wiring has a unit seam.
+- **Shot, fail closed.** `address::save_shot(window, cx, path)`: sets `FOR_SHOT` (a guard type that clears it on drop, error paths included), calls `window.refresh()` inside an update (the whole window dirty, not one view), records the painted-under-shot counter, calls `crate::control::save_shot`, and checks the counter: if any address spot was painted in the last frame and the counter did not move during the capture, it removes the file and returns an error ("the address was not redrawn for the shot"). Then it refreshes again so the live window paints the whole address. Seam: the call at `src/window.rs:773` becomes `crate::browser::address::save_shot(`, marked `// FORK(browser)`. Q1. A `debt:` marker on `save_shot` names the ceiling (the live window repaints host-only for the capture's frames) and the trigger (gpui-pre gains a capture-only render).
+- **Click.** None. A click on the slot falls through to the header's `pane.focus` (`fork.js:31`).
+
+**Why the whole url is painted, host included, beside a field that shows the host.** If the mod drew the host and Rust drew only the path, the person would read one address made of a mod string and a Rust string, and a buggy mod could show the wrong host next to the true path. The painted line is Herdr's whole record of the page. Q5 asks whether the painted address should take the field's place while it is not being edited.
+
+Size: step 1 about 1.5 hours with tests; step 2 about 4 hours plus the security review; the shot rule about 1.5 hours; the folded items about 2 hours. About a day and a half in all, one PR (the owner seat's split is Q6).
+
+## Every way a mod could observe the header or the clipboard, and why the address is in none
+
+| Route | What it gives a mod | Address in it? | Cite |
+|---|---|---|---|
+| `browsers()`, `panes()` | `Entry::json`, `fork_pane_json` | no: `public_url` | `registry.rs:91-104`, `fork_browser.rs:857-871` |
+| `props()` of a header or browser block | the pane's props | no url (`mod_props`) | `block.rs:66-79` |
+| `shared()`, `setShared()` | values mods write | the address is never written | T5: `git grep -n 'set_shared\\|publish_shared' -- src/browser src/window.rs src/window/fork_browser.rs` finds only `fork_browser.rs:1142-1143` (test fixtures) today |
+| Events, `nextCommand()` | command names a mod registered | no url | `defaults/herdr.d.ts:590` |
+| `run("browser.copy_url")` | `null` (fire and forget) | no; a mod can still copy the focused page (R3) | `herdr.d.ts:107` |
+| A `copy_url` error | toast props (a mod renders the toast) and a log line | no: fixed strings | `window.rs:3291-3299`, `:4289`; test `copy_url_errors_carry_no_part_of_the_url` |
+| `hc(["do","browser.copy_url"])` | the socket reply | refused | Step 1 |
+| `hc(["ls"])`, `hc(["status"])` | `Entry::json`, `browser_status` | no | CAM-2398 tests |
+| `hc(["shot", path])` / `exec("herdr-app", ["shot"])` | the window as pixels | host only while a shot renders; fails closed if the header did not repaint | Step 2, Q1 |
+| `exec("screencapture", …)` | the screen | yes, if the person ever grants Herdr Screen Recording (a child process runs under Herdr's grant); no code requests it today | R4 |
+| The element tree | none: no mod API reads another element's text, and a mod's own mouse events give only its own bounds | no | `herdr.d.ts` exports (14-611) |
+| `nativeView("address", id)` placed by any mod | nothing comes back: the canvas reports a rect and paints inside the header | no | `element.rs:103-121` |
+| Accessibility tree | gpui-pre publishes a `Label` with the text of an `id`'d `StyledText` (`vendor/gpui-pre/src/elements/text.rs:181-191`); a canvas has no a11y role (`grep -n a11y vendor/gpui-pre/src/elements/canvas.rs` finds nothing) | no: painted, not a text element | Q3 |
+| Feedback form images | only images the person pastes or picks (`src/feedback.rs:43-74`); no window capture | no | |
+| Herdr's log lines | `copy_url` logs the browser id; `spot` logs rects | no | Step 1 |
+| The mirrored tab tree; files on disk | the tab document's whole url (`save_browser_url`); the CEF person profile's History and session files and `cef.log` (`src/browser/runtime.rs:416-429`, written by CEF, not through `log_safe`); WebKit's data store | yes, unchanged: every mod may read the home (`src/mods.rs:1685-1700`, `readTextFile`) and `exec` anything | R1 |
+| Clipboard after a copy | `cx.read_from_clipboard()` (every mod: `clipboard_read(true)`, `src/mods.rs:1699`), `exec("pbpaste")`, `run("terminal.paste")` then `terminalRows` | yes, after a copy | R2 |
+
+## Residuals
+
+- **R1. Persisted state keeps the whole url.** The tab document (CAM-2398's R1, tracked as Linear CAM-2530), and, larger, the CEF person profile's History and session files and `cef.log`, and WebKit's data store: readable through `readTextFile`, `exec` and any process as the person. Unchanged. CAM-2530 should name the profile store as the larger copy (orchestrator).
+- **R2. The clipboard is readable after a copy.** Every mod has `clipboard_read` (`src/mods.rs:1699`, read by `crates/herdr-shell/src/engine/quickjs/host.rs:916`); a mod can `exec("pbpaste")` or paste into a terminal and read its rows; any agent in a terminal can run `pbpaste`; other apps read the pasteboard, and a clipboard-history manager keeps the url past the next copy. Terminal programs cannot read it through OSC 52: Herdr sets no read callback (`src/vt.rs:766`). The copy is the person's deliberate act (ruling); nothing here changes the clipboard.
+- **R3. A mod can trigger the copy.** `run("browser.copy_url")` counts as the person (a mod's `run()`, `src/mods.rs:1518-1531`, is `person = true` like a key or a menu), so a mod could copy the focused page's url and read the clipboard. It cannot pick another browser (no argument), and it overwrites the person's clipboard where they would notice. The socket refusal stops the accidental route (an agent's `do`). Q4.
+- **R4. The screen.** A screen share, an app with the macOS Screen Recording permission, the person's own screenshots, and, if the person ever grants Herdr Screen Recording, any mod's `exec("screencapture")` or a terminal child of Herdr, see the painted address and get around the shot rule.
+- **R5. An agent's synthesized key cannot run the copy.** `engine::agent_event(ev)` keeps an agent's CDP key in the page before routing (`src/browser/view.rs:264-267`); an agent with access already reads the url over CDP (`translate.rs:381`). Pinned by a test (§ Pinned tests).
+
+## Pending relay approvals: where they show, before and after
+
+This change moves and changes nothing that shows an approval. On `master` today the pane header carries no relay ask and no network pill: CAM-2393 deferred both until the relay publishes per-session posture (CAM-2393 plan § Scope). A terminal pane's header shows `sheet-pane`'s `Needs you` chip for an agent reporting `blocked` (`defaults/mods/sheet-pane/main.js:89`); the address appears only in a browser pane's header, which has no chip. Relay approvals show in the astrolabe needs-you surfaces and `astrolabe-status` (`docs/fork/CHANGES.md` § Astrolabe approvals), unchanged.
+
+For the follow-up that adds the pill and the relay ask to `sheet-pane/fork.js`: the address slot is the only bar child with `min_w(0)`, and it collapses to "paint nothing" at zero width, so it gives up its room first and never covers a `flex_none` chip or pill. The bar today already overflows a header narrower than about 280 px when hovered (red-team measure: header padding 28 px, four hover buttons 80 px, back/forward/reload/devtools 80 px, field floor 72 px); this change does not move that floor, because the field keeps `min_w(ADDRESS_MIN)`.
+
+## Folded item A: one authority parse
+
+`browser::url_authority(url) -> Option<(&str, &str)>` in `src/browser/mod.rs`: a valid scheme (`url_scheme`) followed by `//`, and the host per `url_host` (ends at `/`, `\`, `?`, `#`; userinfo to the last `@` goes). `browser::origin_authority(url)` unwraps one `blob:` prefix first, then calls `url_authority` (Chromium's origin for `blob:https://a.test/x` is `https://a.test`). The doc comment says that treating `\` as a delimiter for every scheme matches WHATWG for special schemes only, which is all the gate compares (every navigation target passes `allowed_url`). Each caller keeps its own output and fallback:
+
+- `public_url`: `url_authority` (no blob unwrap: CAM-2398 pinned `blob:` → `blob:`); output unchanged, all its tests stay as they are.
+- `agent::origin` (popup same-origin, `agent::site`): `origin_authority`, `scheme://host` lowercased; no authority → the whole url lowercased (today's fallback).
+- `translate::origin` (CDP `securityOrigin`): `origin_authority`, `scheme://host` as written; no authority → `://` (today's fallback).
+
+Inputs on which they disagree today, from running verbatim copies of the three functions at `2ab216d` (reproduced independently by the red-team seat):
+
+| Input | `public_url` | `agent::origin` today → after | `translate::origin` today → after |
+|---|---|---|---|
+| `https://a.test\@b.test/x` | `https://a.test` | `https://b.test` → `https://a.test` | `https://b.test` → `https://a.test` |
+| `https://a.test\x` | `https://a.test` | `https://a.test\x` → `https://a.test` | `https://a.test\x` → `https://a.test` |
+| `HTTPS://A.Test/x` | `HTTPS://A.Test` | `https://a.test` (same) | `HTTPS://A.Test` (same) |
+| `about:blank` | `about:blank` | `about:blank` (same) | `://` (same) |
+| `mailto:x@a.test` | `mailto:` | `mailto:x@a.test` (same) | `://` (same) |
+| `data:text/html,x://y` | `data:` | whole url (same) | whole url → `://` |
+| `blob:https://a.test/u` | `blob:` | `blob:https://a.test` → `https://a.test` | `blob:https://a.test` → `https://a.test` |
+| `javascript:alert(1)//x://y` | `javascript:` | whole url (same) | whole url → `://` |
+| `1nvalid://a.test/x` | empty | `1nvalid://a.test` → whole url | `1nvalid://a.test` → `://` |
+
+Popup same-origin (`popup_allowed`, frame vs main page, no gesture), before → after:
+
+| Frame | Main | Today | After |
+|---|---|---|---|
+| `https://ads.test\@a.test/f` | `https://a.test/` | same origin: **moves the page without a gesture** | different: needs a gesture |
+| `https://a.test\@evil.test/f` | `https://a.test/` | different | same (Chromium reads host `a.test`, path `/@evil.test`) |
+| `https://a.test\x` | `https://a.test/` | different | same (Chromium reads `\` as `/`) |
+| `blob:https://a.test/1` | `blob:https://a.test/2` | same | same |
+| `https://A.test/f`, `about:blank` pairs, `data:` pairs, `https://b.test#@a.test` | | unchanged | unchanged |
+
+This is a security change to the popup gate (the brief's condition): it gets its own test (`popups_compare_origins_as_chromium_reads_them`, every row above) and its own CHANGES line. One case narrows (`\@` into another host); two widen, both to what Chromium itself reads. Whether CEF or WebKit ever reports a frame url with a `\` is unconfirmed (both normalize special-scheme urls); the gate is pinned at the unit level either way. `agent::site` (the consent dialog, and its "the page went to another site" check at `native.rs:313`) follows `agent::origin`: a `blob:` page's site becomes its inner origin, not the blob url.
+
+## Folded item B: the load-error line
+
+`src/browser/runtime.rs:1004` logs CEF's `error_text` as `{text}`. The line's text moves into a pure `agent::load_error_line(id, url, code, text) -> String` in `src/browser/agent.rs`, which every build and every test run compiles (`runtime` is CEF-only, `src/browser/mod.rs:56-57`, and no verification command builds `browser`). It escapes the text with `log_safe`, as WebKit's line already does (`webkit.rs:1294`); `runtime.rs` calls it.
+
+## Done when → change → check
+
+| # | Done when (issue, plus rulings) | Change | Check |
+|-:|---|---|---|
+| 1 | A copy command copies the whole url in Rust, never through a mod | Step 1 | `browser::registry::tests::copy_url_takes_only_http_https_and_blank` and `copy_url_errors_carry_no_part_of_the_url` (pure, every build); window tests in `src/window/fork_browser.rs` via `alone()`: `copy_url_refuses_the_socket` (every build: an error, the clipboard untouched) and, under `--features browser-webkit` with a test-only `Browsers::seed_page`, `copy_url_puts_the_whole_url_on_the_clipboard` (a person's `run_as`; `read_from_clipboard` gives the whole url; the reply's keys are exactly `browser`, `copied`); `page_url_has_two_callers` (source) |
+| 2 | It has a key or a palette entry, and no button | Step 1 | `browser::keys::tests::copy_url_is_a_page_key` (reads the shipped `defaults/keys.macos.json` through `page_bindings`; `cmd-shift-c` → `browser.copy_url`); `commands::tests::copy_url_shows_in_the_palette` (the real command has no required argument and `defaults/frame/palette/main.js`'s `HIDDEN` does not name it); the sheet-pane allowlist keeps `browser.copy_url` out of the bar |
+| 3 | The pane header shows the page's whole address, painted in Rust | Step 2 | `browser::address::tests::address_text_is_the_whole_url_escaped_without_userinfo`; `browser::element::tests::an_address_slot_is_its_own_report` (its own key; zero width paints nothing and clears the held spot); render test `a_browser_pane_places_the_address_slot` (slot present while not editing, absent while editing); T6 by the operator |
+| 4 | No mod API, shared value, Herdr log line, `ls` or `status` returns it | Step 2; § Every way | sheet-pane allowlist test (`herdr-native` gives only `nativeView`, kind `"address"` only); render test `the_bar_holds_only_the_host_and_the_slot` (fixture `browsers()` and `panes()` give the host, as the host API does; the assert is that the mod's tree carries the host text and the `nativeView("address", …)` slot and no other address text; a fixture with a raw path in `p.url` would only test the fixture, since `browser.js:273` shows `p.url` when `browsers()` has no entry); CAM-2398's host-only tests stay green |
+| 5 | A shot shows the host only (Q1) | Step 2 shot | `browser::address::tests::a_shot_paints_the_host` (`painted_text` with the flag set and unset); `the_shot_flag_clears_on_error`; `save_shot_refuses_when_the_header_was_not_redrawn` (the counter); T6 staged break |
+| 6 | The relay ask and the pill never move or shrink out of view | slot `min_w(0)`, zero width paints nothing | structural: render test `the_address_slot_is_the_only_shrinkable_child` (the render harness has no layout: `crates/herdr-shell/src/plugin.rs:1257-1286`); zero width: `an_address_slot_is_its_own_report`; T6 screen at about 340 px |
+| 7 | A security review | T0 on the plan; before merge, an Opus review of the control's file set (§ Orchestrator) | orchestrator |
+| 8 | The load-error text is escaped | Folded B | `browser::agent::tests::a_load_error_line_escapes_its_text` |
+| 9 | One origin parse, with a popup test | Folded A | `browser::agent::tests::popups_compare_origins_as_chromium_reads_them`; `browser::translate::tests::security_origin_stops_at_a_backslash_and_unwraps_blob`; existing `public_url`, `site` and popup tests unchanged and green |
+| 10 | `docs/fork/CHANGES.md` records it | T7 | diff; `bun test scripts/changes.test.ts` |
+
+## Files this change edits
+
+Fork-only files:
+
+- `src/browser/mod.rs`: `url_authority`, `origin_authority`, `mod address`; tests.
+- `src/browser/address.rs` (new, every build): `address_text`, `painted_text`, `FOR_SHOT`, the counter, `save_shot`; tests.
+- `src/browser/agent.rs`: `origin` on `origin_authority`; `load_error_line`; tests.
+- `src/browser/translate.rs`: `origin` on `origin_authority`; a test.
+- `src/browser/runtime.rs`: line 1004 calls `agent::load_error_line`.
+- `src/browser/element.rs`: the `address` kind, `(kind, id)` keys, zero-width rule, documentation and error text; tests.
+- `src/browser/keys.rs`: the key test.
+- `src/browser/registry.rs`: `copy_url`; tests.
+- `src/browser/native.rs`: `Browsers::page_url`; `#[cfg(test)] Browsers::seed_page`.
+- `src/browser/off.rs`: `Browsers::page_url` returning `None`.
+- `src/browser/view.rs`: the agent-key test (R5), if `agent_event` has a pure seam there; else in `keys.rs`.
+- `src/window/fork_browser.rs`: the `browser.copy_url` arm, the comment on the shared arm, `fork_header_address`; window tests; `page_url_has_two_callers`.
+- `defaults/mods/sheet-pane/browser.js`: the slot, the field's widths; header comment.
+- `src/mods/render_tests/fork_pane_header.rs`: the slot, editing, host-and-slot-only and shrinkable-child tests.
+- `scripts/fork-mods.test.ts`: the sheet-pane allowlist.
+- `docs/browser-prototype.md` (§ Residuals: R1-R5), `docs/browser-dev.md` (the address, the key and its `"terminal"` opt-out, and that a shot of a browser header shows the host by design).
+- `docs/fork/CHANGES.md`.
+- This plan.
+
+Upstream files (marked lines only):
+
+- `src/window.rs`: one new marked line after line 5018 (`fork_header_address`); line 773's call renamed to `crate::browser::address::save_shot`, marked.
+- `src/commands.rs`: one `cmd(...)` line inside the existing `FORK(browser)` block (line 55); the palette test beside the existing AGENTS.md test.
+- `defaults/keys.macos.json`: one line in the `browser` section (CHANGES § Unmarked seams gains `cmd-shift-c`).
+- `defaults/AGENTS.md`: `browser.copy_url` inside the `FORK(browser)` command block (line 896; the `cargo test` at `src/commands.rs:206` requires it) and the `address` kind beside line 272's `nativeView`, both inside `FORK(browser)` text.
+- `defaults/herdr.d.ts`: one line in the `FORK(browser)` command comment (lines 89-93); `api/herdr.d.ts` regenerated with `just api-update`.
+- `docs/commands.md`: regenerated with `bun scripts/docs.ts`.
+
+Not touched: `src/fork/`, `sheet-pane/main.js`, `sheet-pane/fork.js`, the sidebar and tab-row mods (CAM-2380 and CAM-2381 are building there now), `src/mirror.rs`, `src/control.rs`.
+
+## Pinned tests this change touches
+
+- `scripts/fork-mods.test.ts` "sheet-pane: the browser bar and move button use only their allowed imports and commands" (line 1840): `SOURCES` gains `herdr-native`; added asserts that `herdr-native` gives only `nativeView` and every `nativeView(` call's first argument is the literal `"address"`. `COMMANDS` unchanged (the bar never runs `browser.copy_url`). Allows one more import and adds two asserts; deletes none.
+- `src/browser/agent.rs` `popups_pass_the_gate_and_cross_origin_frames_need_a_gesture`: unchanged; the new popup test sits beside it.
+- `src/browser/agent.rs` `the_dialog_names_the_browser_its_profile_and_only_the_site`: unchanged; asserts added for `https://a.test\@b.test/x` → `https://a.test` and `blob:https://a.test/u` → `https://a.test`.
+- `src/browser/mod.rs` `public_urls_go_out_as_scheme_and_host`, `a_title_that_is_the_url_goes_out_as_its_host`, `a_path_token_never_reaches_a_title`: unchanged, must stay green.
+- `src/browser/element.rs` tests: the `painted` helper takes a kind; every existing assert keeps its expectation for the `browser` kind.
+- `src/mods/render_tests/fork_pane_header.rs` `a_browser_pane_gets_the_browser_bar`: unchanged.
+- `src/commands.rs` AGENTS.md check: passes once `browser.copy_url` is named.
+
+Added: `copy_url_takes_only_http_https_and_blank`, `copy_url_errors_carry_no_part_of_the_url`, `copy_url_refuses_the_socket`, `copy_url_puts_the_whole_url_on_the_clipboard`, `page_url_has_two_callers`, `copy_url_is_a_page_key`, `copy_url_shows_in_the_palette`, `an_agent_key_never_runs_a_herdr_action`, `address_text_is_the_whole_url_escaped_without_userinfo`, `a_shot_paints_the_host`, `the_shot_flag_clears_on_error`, `save_shot_refuses_when_the_header_was_not_redrawn`, `an_address_slot_is_its_own_report`, `a_browser_pane_places_the_address_slot`, `the_bar_holds_only_the_host_and_the_slot`, `the_address_slot_is_the_only_shrinkable_child`, `popups_compare_origins_as_chromium_reads_them`, `security_origin_stops_at_a_backslash_and_unwraps_blob`, `a_load_error_line_escapes_its_text`.
+
+Deleted: none. No security assertion is removed or loosened.
+
+## Staged breaks (each restored with `cp` from `.cos-notes/`)
+
+- (a) the arm accepts `person = false` → `copy_url_refuses_the_socket` red.
+- (b) the success reply carries the url → `copy_url_puts_the_whole_url_on_the_clipboard` red (exact reply keys).
+- (c) `painted_text` ignores `FOR_SHOT` → `a_shot_paints_the_host` red.
+- (d) `address_text` drops the escape or keeps userinfo → `address_text_is_the_whole_url_escaped_without_userinfo` red.
+- (e) reports keyed by id alone → `an_address_slot_is_its_own_report` red.
+- (f) the bar imports `approvalCard` too, or calls `nativeView("browser", …)` → the allowlist test red.
+- (g) the slot without `min_w(0)` → `the_address_slot_is_the_only_shrinkable_child` red.
+- (h) `agent::origin` back to splitting on `/ ? #` only → `popups_compare_origins_as_chromium_reads_them` red.
+- (i) `load_error_line` without `log_safe` → `a_load_error_line_escapes_its_text` red.
+- (j) `url_authority` lowercases the host → `public_urls_go_out_as_scheme_and_host` red.
+- (k) the address kind keeps its held spot on a zero-width report → `an_address_slot_is_its_own_report` red.
+- (l) a `copy_url` error built with `format!("… {url}")` → `copy_url_errors_carry_no_part_of_the_url` red.
+- (m) a third `page_url(` caller → `page_url_has_two_callers` red.
+- (n) `save_shot` skips the counter check → `save_shot_refuses_when_the_header_was_not_redrawn` red.
+
+Each break is staged in the build its test runs in (`copy_url_puts_the_whole_url_on_the_clipboard` and (b) under `--features browser-webkit`). Skip declared: none at the unit level. The live window's repaint for a shot is also checked at T6 (staged break (c) on the dev build: the shot then shows `MADEUPPATHTOKEN0001`, the positive control).
+
+## Loop
+
+The work creates two states in use: the clipboard holding a whole url, and a shot in progress.
+
+| Closer | What happens | Pinned by |
+|---|---|---|
+| The person copies again, or anything else writes the clipboard | the url is replaced (a clipboard-history manager may keep it: R2) | none needed (the system clipboard) |
+| The person never copies | nothing on the clipboard | `copy_url_refuses_the_socket` (no socket route) |
+| A shot finishes | `FOR_SHOT` cleared, the window refreshed, the whole address painted again | `a_shot_paints_the_host` (both values of the flag); T6 |
+| A shot fails (no frame yet, size changed, header not redrawn) | the guard clears the flag; a failed capture's file is removed | `the_shot_flag_clears_on_error`; `save_shot_refuses_when_the_header_was_not_redrawn` |
+| The page moves | the next frame paints the new url (the canvas reads `page_url` at paint; `browser_event` notifies) | T6 (navigate, then look) |
+| The slot shrinks to zero | nothing painted, held spot cleared | `an_address_slot_is_its_own_report` |
+| The pane closes | `element::forget` drops both kinds' held spots | `an_address_slot_is_its_own_report` |
+| The browser moves to another pane or a layout block | the held spot is an offset relative to the new block, and `inside` drops it if it falls outside; the next report replaces it | limit recorded; not separately pinned |
+
+## Workarounds
+
+| Workaround | Impact | Risk | Kept until | Disposition |
+|---|---|---|---|---|
+| A shot paints the host only (Q1) | an agent's or a reviewer's screenshot of a browser header loses the path; no agent can check the painted address through `shot` | low | permanent unless ruled otherwise | operator confirms Q1 at the plan gate |
+| The shot rule repaints the live window for the capture (no capture-only render in gpui-pre, `vendor/gpui-pre/src/window.rs:8357-8414`) | the live header shows the host for the capture's frames | low | gpui-pre gains a capture-only render | ship; `debt:` marker on `address::save_shot` |
+| The address is not in the accessibility tree (Q3) | VoiceOver reads the field's host, not the whole address | medium for a VoiceOver user | a host-only a11y label follow-up (issue to be filed by the orchestrator) | operator rules Q3 |
+| A mod can trigger a copy of the focused page (R3) | a mod could copy then read the clipboard | low (deliberate code, ADR-0046) | Q4 | ship as is |
+| Field and painted address show the host twice (Q5) | the host shows twice | low | Q5 follow-up (to be filed by the orchestrator) | ship as is; operator rules Q5 |
+
+## Alternatives declined
+
+- **A `herdr-native` text component (`approvalCard`'s way) for the address**: gpui-shell caches a mod's view (`window.rs:5722`), so a component inside the mod would show a stale url until the mod redraws (a same-host path change does not change `browsers()`), and a shot would reuse the cached paint. A `StyledText` with an id is also published to the accessibility tree. The window-painted slot has neither problem.
+- **Painting only the path after the field (owner seat, N5)**: the person would read one address made of a mod's host and Rust's path; a buggy mod could pair a wrong host with the true path.
+- **A Rust-drawn second header row**: changes the one-row frame's height, which CAM-2354 and CAM-2393 fixed.
+- **Copy from a button in the bar**: design rule (key and palette, no button).
+- **A `browser` argument on `browser.copy_url`**: lets a mod copy any pane's url, background and agent-profile panes included, with no act by the person (red-team I5).
+- **`browser.copy_url` replying with the url**: the reply goes to whoever ran it, a mod's `hc()` included.
+- **Letting the socket run `browser.copy_url`**: an agent's `do` plus `pbpaste` is the accident CAM-2398 closed.
+- **Lowercasing `public_url` through the shared parse**: CAM-2398 pinned "case kept"; each caller keeps its own case.
+
+## Open questions (handed up, each with a recommendation)
+
+- **Q1. Does a shot show the whole address?** Without the shot rule, yes: `herdr-app shot` renders the window for any control client (`src/SKILL.md:248`, `src/control.rs:150`). Reason for the rule: agents take `herdr-app shot` images to check their UI work, and those images go into model transcripts; a path token in one is the same accident CAM-2398 closed. (A mod that wants the url on purpose can already copy and read the clipboard, R3; the rule is about the accident, not a deliberate mod.) Recommendation: a shot paints the host only, failing closed (built in Step 2). Cost: no agent can check the painted address through `shot`; T6's header check is the operator's.
+- **Q2. The key.** Recommendation: `cmd-shift-c` in the `browser` section (Arc and copy-url extensions use it; in Chrome it is DevTools' element picker and in Firefox the Inspector, neither of which a Herdr pane has). Cost: pages lose `cmd-shift-c` while they have the keyboard; a personal `"terminal"` mapping hands it back. Alternative: palette only.
+- **Q3. Accessibility.** The painted address is invisible to VoiceOver, and so to any app with the Accessibility permission. Recommendation: accept for this PR (the field's host is readable), and file a follow-up that gives the slot an a11y node labelled with the host only. Publishing the whole address there would hand it to every Accessibility client.
+- **Q4. Refuse `browser.copy_url` from a mod's `run()` too?** That would leave only keys, but the palette is a mod (`defaults/frame/palette/main.js`) whose `run()` the window cannot tell from another mod's. Recommendation: keep `person` as the gate, copy only the focused browser (built), and revisit if mods gain a provenance the window can check.
+- **Q5. Should the painted address replace the bar's field while the field is not being edited?** One address instead of host plus address; a click opens the field with the host. Recommendation: yes, as a follow-up after this PR (it changes the bar's click and focus behavior, which the CAM-2398 held-note tests pin); not built here, per the ruling.
+- **Q6. One PR or two?** The owner seat recommends landing the folded items (the popup gate change and the log escape) in their own small PR first, so either change can be reverted alone and T0 reviews one control at a time. Recommendation: one PR, as the brief folds them in; T1 lands them as their own commit, so a revert of that commit is still possible. Say "split" at the plan gate and T1 becomes its own PR off `master`.
+
+## Global constraints
+
+- Fork code in fork files; the upstream lines are the ones listed, each marked or listed in § Unmarked seams. No upstream signature, struct or enum widened.
+- Tests use made-up tokens (`MADEUPPATHTOKEN0001`); no real signed link is opened.
+- Cargo runs with `CARGO_BUILD_BUILD_DIR="$PWD/target/build"` from the worktree root (this Mac's `~/.cargo/config.toml:9` shares one build folder across checkouts, and another worktree's binaries can run instead).
+- Scratch builds run after `git merge origin/master` (CAM-2421's `browser-dev-run` clears `HC_*`), with `FRESH=1 scripts/browser-dev-run --background --webkit`; the root comes from the script's `home: <root>` line; stop with `HBD_ROOT=<root> scripts/browser-dev-run --stop` and confirm with the socket and the process list, never `hc server status`. Never stop or restart the running app or `herdr-core`.
+- Staged-break copies go to `.cos-notes/`; restore with `cp`, never destructive git.
+- Design rules: no key approves; a control with a key or palette entry gets no button; "pane", never "tile"; motion uses opacity, size and position only.
+
+## Live-state claims
+
+| # | Claim | Probe | Step | At pickup | At the acting step |
+|-:|---|---|---|---|---|
+| 1 | The control socket dispatches with `person = false` | `sed -n 4483,4487p src/window.rs` | T2 | holds (`run_as(name, args, false, …)`) | |
+| 2 | Keys in the `browser` section run with `person = true`, and a failure shows its error text in a toast a mod renders | `sed -n 268,280p src/browser/view.rs`; `sed -n 3290,3299p src/window.rs`; `sed -n 4285,4292p src/window.rs` | T2 | holds | |
+| 3 | The palette lists a command with no required argument that `HIDDEN` does not name | `sed -n 170,173p defaults/frame/palette/main.js` | T2 | holds | |
+| 4 | `cmd-shift-c` has no binding in Herdr | `grep -rn 'cmd-shift-c' defaults/ src/` | T2 | holds (no hits) | |
+| 5 | Every mod has `clipboard_read` | `sed -n 1693,1701p src/mods.rs` | R2 | holds | |
+| 6 | gpui-pre publishes an `id`'d `StyledText` to accessibility; a canvas has no role | `sed -n 181,191p vendor/gpui-pre/src/elements/text.rs`; `grep -n a11y vendor/gpui-pre/src/elements/canvas.rs` | Q3 | holds (no hits in canvas.rs) | |
+| 7 | `render_current_to_image` redraws only when the window is dirty | `sed -n 8387,8393p vendor/gpui-pre/src/window.rs` | T4 | holds | |
+| 8 | The header's mod slot is `render_slot("<pane>#frame")` at `window.rs:5018` | `git grep -n '#frame' -- src/window.rs` | T4 | holds | |
+| 9 | No relay ask or pill in the header on `master` | `git grep -n -i 'pill\\|relay' -- defaults/mods/sheet-pane` | § Pending relay approvals | holds (no hits) | |
+| 10 | The CEF load-error line logs `{text}` unescaped, in a CEF-only module | `sed -n 1001,1005p src/browser/runtime.rs`; `sed -n 56,57p src/browser/mod.rs` | T1 | holds | |
+| 11 | `popup_allowed` callers: CEF `runtime.rs:918`, WebKit `webkit.rs:1216` | `git grep -n popup_allowed -- src` | T1 | holds | |
+| 12 | A window test can run `run_as` with either `person` value in its own process | `sed -n 52,70p src/window/fork_arrange.rs` | T2 | holds | |
+| 13 | A zero-width report counts as outside the block, so today the held spot would be used | `sed -n 120,125p src/browser/element.rs`; `sed -n 157,160p` | T3 | holds | |
+| 14 | `master` has moved past the base | `git log --oneline 2ab216d..origin/master` | T1 | holds (4 commits, CAM-2421) | |
+
+## Verification
+
+Baseline at `2ab216d`, this worktree, `CARGO_BUILD_BUILD_DIR="$PWD/target/build"` set, sibling builds running on the same machine:
+
+| Command | Before |
+|---|---|
+| `bun run test:scripts` | 247 pass, 1 fail (`scripts/api-lock.test.ts` "fails when a rest parameter is dropped…" timed out at 60 s under load) |
+| `bun test scripts/fork-mods.test.ts` | 141 pass, 0 fail |
+| `bun test scripts/api-lock.test.ts` (alone) | 46 pass, 0 fail: the timeout above was load |
+| `cargo test --locked -p herdr-app --no-fail-fast` (herdr-app unit tests) | 1020 pass, 1 fail, 2 ignored |
+| `cargo test --locked -p herdr-shell --no-fail-fast` | lib 736 pass, 7 fail, 1 ignored; doctests 4 pass |
+| `cargo test --locked --features browser-webkit -p herdr-app --no-fail-fast` | unit tests 1031 pass, 1 fail, 2 ignored; other targets all pass |
+
+The failures at the base, none in a file this change touches:
+
+- `macos_check::tests::checker_job_waits_for_demand_and_runs_once` (both herdr-app runs): a launchd timing check (`state = xpcproxy; runs = 1; pid = …`); passes alone (`cargo test --locked -p herdr-app --bin herdr-app macos_check::tests::checker_job_waits_for_demand_and_runs_once`, 1 pass).
+- herdr-shell `dependencies::tests::a_tag_dependency_stays_at_the_tagged_commit` and `package_dependencies_resolve_branch_tag_commit_ish_and_remote_head`: `git tag v1 failed: fatal: no tag message?` (this Mac's git has `tag.gpgSign=true`, which makes a bare `git tag` annotated); three more git-dependency tests fail on a missing fixture entry (`omarchy-ui` has no `dist/public.js`); `tests::render::a_readonly_script_editor_remains_selectable` (`None` vs `Some("fn")`); `tests::template::what_automatic_templating_of_the_safe_helpers_would_buy` (a timing comparison).
+- The first combined run of `-p herdr-app -p herdr-shell` was killed by its 3600 s time limit after the herdr-app unit tests finished, so the two packages were measured separately.
+
+After the change: the same commands; each count up by the tests added, no new failure beyond the list above; `scripts/fork/seams upstream/master` reports the `src/window.rs` lines named in § Files; compiler warnings do not rise against the pre-change tip; every staged break goes red and back.
+
+## Orchestrator
+
+Driver: opus (the change is a security control: what mods can read, the popup gate).
+
+The pre-merge security review covers the control's file set, not only the diff: `src/browser/{mod,address,registry,agent,native,translate,element,view}.rs`, `src/window/fork_browser.rs` (`fork_dispatch`, `fork_header_address`), `src/window.rs` (`run`, `run_as`, `command_error`, `control`, the shot handler at 766-784, `open_overlay`'s toast props at 4289), `src/control.rs` (`save_shot`), `src/mods.rs` (`capabilities_at`, the `run` host function), `defaults/mods/sheet-pane/browser.js`. Before the ready flip.
+
+## Tasks
+
+### T0 — Security review of this plan (Opus, orchestrator's seat)
+
+The whole control: § Every way, the shot rule, the socket refusal, the focused-only copy, the popup table.
+
+### T1 — Merge and folded items
+
+`git merge origin/master`. `url_authority`, `origin_authority`; `agent::origin` and `translate::origin` on them; `load_error_line`; the popup, site and translate tests. One commit. Staged breaks (h), (i), (j).
+
+### T2 — `browser.copy_url`
+
+Command table, `registry::copy_url`, `Browsers::page_url` (and the `off.rs` `None`), `seed_page`, the dispatch arm with the socket refusal and the focused-only rule, the key, the key and palette tests, `defaults/AGENTS.md`, `defaults/herdr.d.ts`, `just api-update`, `bun scripts/docs.ts`. Claims 1-4, 12. Staged breaks (a), (b), (l), (m).
+
+### T3 — The address slot
+
+`element.rs` kind, `(kind, id)` keys, the zero-width rule, documentation; the bar's slot and field widths; the allowlist and render tests. Claim 13. Staged breaks (e), (f), (g), (k).
+
+### T4 — The window paints it
+
+`address.rs`; `fork_header_address` and its seam; `address::save_shot` and its seam. Claims 7-8. Staged breaks (c), (d), (n).
+
+### T5 — Checks
+
+§ Verification, the staged breaks, `scripts/fork/seams upstream/master`, the `set_shared` grep.
+
+### T6 — Dev-build checks
+
+Automated, in this session: `FRESH=1 scripts/browser-dev-run --background --webkit` (root from its `home:` line); open a browser pane at `http://127.0.0.1:<port>/login/MADEUPPATHTOKEN0001?code=MADEUPQ` on a local `python3 -m http.server` (the page is a 404; the url is what matters); that root's `herdr-app shot` shows no `MADEUP` (by eye: no OCR tool here); then the same with staged break (c) applied, whose shot must show `MADEUPPATHTOKEN0001` (the positive control: the canvas painted and the rule is what hid it); that root's `herdr-app do browser.copy_url` is refused; a test mod's `run("browser.copy_url")` in the scratch home copies the url (proves the arm, not the key; this overwrites the clipboard); stop with `HBD_ROOT=<root> scripts/browser-dev-run --stop` and confirm by socket and process list.
+
+For the operator (staged, one motion each; the session cannot see the live window, and a synthesized key would take focus): look at the header at a normal width and at about 340 px; press `cmd-shift-c` in the page and paste somewhere; run `browser.copy_url` from the palette with the palette open over the pane (whether `focused_browser()` still resolves then is unverified).
+
+### T7 — Docs and ledger
+
+`docs/browser-prototype.md` § Residuals (R1-R5), `docs/browser-dev.md`, `browser.js` header comment, `element.rs` and `AGENTS.md` kind docs, and `docs/fork/CHANGES.md` § Browser pane gets:
+
+> - The person sees and copies a browser pane's whole address; mods still get the host (Linear CAM-2531, 2026-12). `browser.copy_url` (`cmd-shift-c` while a browser pane has the keyboard, or the palette) copies the focused page's url from Herdr's own record in Rust; the control socket is refused, the command takes no browser argument, and neither its reply nor its errors carry the url. The bar places a `nativeView("address", id)` slot and the window paints the whole address into it after the mod, so no Herdr API or Herdr log line hands it out, and a `herdr-app shot` paints the host only (it fails rather than capture an unrepainted header). Not closed: a mod can trigger a copy of the focused page and read the clipboard; the clipboard is readable by every mod and process after a copy; the painted address is not in the accessibility tree; browser profiles and the tab document on disk keep whole urls. One authority parse (`url_authority`) now serves `public_url`, the popup same-origin check, the consent dialog's site and CDP's `securityOrigin`: a frame at `https://ads.test\@a.test/` is no longer same-origin with `https://a.test/`; `https://a.test\@evil.test/` and `https://a.test\x` now are, as Chromium reads them; a `blob:` url's origin is its inner url's. A CEF load-error line escapes its text. Seams: two marked lines in `src/window.rs`; one key in `defaults/keys.macos.json`.
+
+The § Unmarked seams entry for `defaults/keys.macos.json` gains `cmd-shift-c`.
+
+## Panel
+
+Panel: plan-reviewer, red-team-reviewer, security-posture-reviewer (Opus), cameron-review ran — 47 findings, 43 folded in, 4 declined (see Panel review — findings declined)
+
+Main corrections folded in: `browser.copy_url` takes no browser argument and copies only the focused page (red-team I5); errors are fixed strings, pinned, because a refusal becomes a mod's toast props (security I1); the success reply's keys pinned on the person path, and the command kept out of the shared navigate arm (security I2, plan-reviewer); the shot rule fails closed with a paint counter and `window.refresh()` (security I3), with `painted_text` as the flag's unit seam (plan-reviewer); the profile store and `cef.log` named in § Every way and R1, and the Goal and CHANGES wording narrowed (security I4, red-team I5); a zero-width address report paints nothing (red-team I1); the field keeps `min_w(ADDRESS_MIN)` with a `max_w` only while not editing, and the narrow-header check made structural plus T6 (red-team I2, plan-reviewer, owner I1); `load_error_line` moved to `agent.rs`, which every build compiles (red-team I3, plan-reviewer); `blob:` unwrapped so the consent dialog and CDP get its inner origin (red-team I6, plan-reviewer); the mirror flip added to the popup table (security N2); `(kind, id)` report keys (security N1, red-team N3); `Browsers::page_url` named as the one new getter with a caller-count test (plan-reviewer); test seams named (`seed_page`, `alone()`, which build each test runs in); key and palette checks read the shipped files; `screencapture` under Herdr's grant in § Every way and R4; T6 split into automated steps with a positive control and operator steps, and merged with `origin/master` first; Q1's reason rewritten as the transcript accident; Q2's precedent corrected and its cost named; the shot mechanism given its own Workarounds row and `debt:` marker; baselines measured.
+
+## Panel review — findings declined
+
+- **Split the folded items into their own PR (cameron-review I4)**: the brief folds them in; T1 makes them one revertible commit. Handed up as Q6.
+- **Paint only the path after the field (cameron-review N5)**: see § Alternatives declined (a mixed mod/Rust address can pair a wrong host with the true path).
+- **Pin the held spot across a browser moving to another block (plan-reviewer, Nit)**: `inside` already drops a spot outside the new block and the next report replaces it; recorded as a limit in § Loop.
+- **File the Q3 and Q5 follow-up issues now (plan-reviewer)**: this phase may not file issues; the orchestrator files them if the questions are ruled that way.
+
+Partly folded, noted here: the 200 px "every control still drawn" check (plan-reviewer, red-team I2) is dropped, since today's bar already overflows below about 280 px hovered and this change keeps that floor; row 6 checks what this change controls. Advisories taken: Q2's cost, R2's clipboard-history managers, the palette run staged for the operator in T6, the `set_shared` grep widened to `src/window.rs`.
+
+## Deviations
+
+## Learnings
