@@ -222,10 +222,25 @@ no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
   bash ~/.local/share/herdr-fork/daily-update check
 ```
 
-The same prefix works for `bootstrap-download-only`. It helps only a run from
-a shell that has the proxy set: the launchd agent gets no proxy settings, so
-on such a network it refuses every release as "did not verify"
-(herdr-app#87).
+The same prefix works for `bootstrap-download-only` and for `install`. launchd
+starts the agent with none of your shell's environment, so `install` (with or
+without `--download-only`) copies `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and
+their lowercase forms, each only when set and non-empty, from the shell that
+runs it into the plist's `EnvironmentVariables`, and nothing else from that
+environment. Without them the agent refuses every release as "did not verify"
+on such a network (herdr-app#87). Because the plist can then hold a proxy's
+user and password, `install` makes it readable by you only. `install` names
+the variables it copied, and `daily-update status` shows the ones the agent
+carries, with any `user:password@` shown as `***@`. The agent keeps the values
+from the last install: after changing your proxy settings, re-run `install`
+from a shell that has the new ones (with the `no_proxy` prefix above), or the
+agent goes on using the old ones.
+
+```sh
+NO_PROXY="${NO_PROXY:+$NO_PROXY,}release-assets.githubusercontent.com" \
+no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
+  bash ~/.local/share/herdr-fork/daily-update install --download-only
+```
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
