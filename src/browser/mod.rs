@@ -367,10 +367,17 @@ pub fn url_authority(url: &str) -> Option<(&str, &str)> {
 
 /// `url_authority` of a url's origin: a `blob:` url's origin is its inner
 /// url's (`blob:https://a.test/x` → `https`, `a.test`), as Chromium reads it.
-/// Only a lowercase `blob:` prefix, and only one, is unwrapped.
+/// Only a lowercase `blob:` prefix, and only one, is unwrapped. A `blob:`
+/// inside a `blob:` (any case) has no authority: Chromium gives such a url
+/// an opaque origin, so `blob:blob://a.test/1` and `blob:blob://a.test/2`
+/// never compare equal.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn origin_authority(url: &str) -> Option<(&str, &str)> {
-    url_authority(url.strip_prefix("blob:").unwrap_or(url))
+    match url.strip_prefix("blob:") {
+        Some(inner) if inner.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("blob:")) => None,
+        Some(inner) => url_authority(inner),
+        None => url_authority(url),
+    }
 }
 
 /// A url's scheme (`^[A-Za-z][A-Za-z0-9+.-]*`, before the first `:`) and

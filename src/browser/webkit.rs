@@ -1292,7 +1292,7 @@ impl Delegate {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
         } else {
             // The domain and code, never the description: it can quote the failing url.
-            tracing::warn!("browser: {} load error {} {}", super::log_safe(id), super::log_safe(&error.domain().to_string()), error.code());
+            tracing::warn!("{}", super::agent::webkit_load_error_line(id, &error.domain().to_string(), error.code()));
         }
         emit(id, &json!({ "method": "Page.frameStoppedLoading", "params": { "frameId": translate::FRAME } }));
         answer_navigations(id, *generation, None, Some(&text));

@@ -579,6 +579,8 @@ mod tests {
         assert_eq!(frame("https://a.test\\@b.test/x", 1)["securityOrigin"], "https://a.test");
         assert_eq!(frame("blob:https://a.test/u", 1)["securityOrigin"], "https://a.test");
         assert_eq!(frame("data:text/html,x://y", 1)["securityOrigin"], "://");
+        // A blob inside a blob is opaque.
+        assert_eq!(frame("blob:blob://a.test/1", 1)["securityOrigin"], "://");
     }
 
     #[test]
