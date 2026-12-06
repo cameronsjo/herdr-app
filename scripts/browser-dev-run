@@ -5,6 +5,7 @@
 #   browser-dev-run --background [...]  build, then run detached (log: <root>/app.log)
 #   browser-dev-run --relaunch [...]    rebuild, then quit the running one and run detached
 #   browser-dev-run --stop              quit the app and stop its core
+#   HBD_ROOT=<root> browser-dev-run --stop   the same for a scratch root (a FRESH=1 run's home line)
 #
 # Bundle args go to browser-dev-bundle; --webkit runs the WKWebView engine's
 # bundle (target/browser-dev-webkit) instead of CEF's.
@@ -13,10 +14,18 @@
 # and the browser profile survive rebuilds. A new home starts with the welcome
 # and the update toast marked seen, and a space holding a terminal and the
 # test page. FRESH=1 uses a
-# new scratch home instead. The test pages (scripts/) are served on
-# 127.0.0.1:8765 while the app runs, unless that port is already taken.
+# new scratch home instead, under $HBD_TMPDIR (default /tmp; not TMPDIR, which
+# is 49 bytes on macOS). A scratch root over 43 bytes warns: hc's socket path
+# inside it adds 60 bytes to a 103-byte limit. The test pages (scripts/) are
+# served on 127.0.0.1:8765 while the app runs, unless that port is already taken.
+#
+# The launching terminal's HC_* variables are cleared first: hc picks the core
+# it stops from them, and a terminal inside Herdr names the real one (CAM-2421).
+# To confirm a scratch core is gone, read its socket and the process list; never
+# `hc server status`, which restarts a stopped core (docs/browser-dev.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+unset HC_SOCKET HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE HC_SESSION
 
 mode=run
 case "${1:-}" in
@@ -25,8 +34,21 @@ case "${1:-}" in
   --stop) mode=stop; shift ;;
 esac
 
-# Short: hc's socket path inside it has a 103-byte limit.
-if [ "${FRESH:-}" = 1 ]; then root=$(mktemp -d /tmp/hbd.XXXXXX); else root=/tmp/hbd.dev; fi
+# Short: hc's socket path inside it (the root plus 60 bytes) has a 103-byte limit.
+if [ -n "${HBD_ROOT:-}" ]; then
+  [ "$mode" = stop ] || { echo "browser-dev-run: HBD_ROOT names a scratch root to stop; use it with --stop" >&2; exit 2; }
+  case $HBD_ROOT in /*) ;; *) echo "browser-dev-run: HBD_ROOT must be an absolute path: $HBD_ROOT" >&2; exit 2 ;; esac
+  root=${HBD_ROOT%/} # tab completion types a trailing slash
+  case ${root##*/} in hbd.?*) ;; *) echo "browser-dev-run: HBD_ROOT must be a folder named hbd.<suffix>: $HBD_ROOT" >&2; exit 2 ;; esac
+  [ -d "$root" ] || { echo "browser-dev-run: HBD_ROOT is not a folder: $HBD_ROOT" >&2; exit 2; }
+elif [ "${FRESH:-}" = 1 ]; then
+  case ${HBD_TMPDIR:-/tmp} in /*) ;; *) echo "browser-dev-run: HBD_TMPDIR must be an absolute path: $HBD_TMPDIR" >&2; exit 2 ;; esac
+  root=$(mktemp -d "${HBD_TMPDIR:-/tmp}/hbd.XXXXXX")
+  size=$(printf %s "$root" | wc -c | tr -d ' ') # bytes, not characters
+  [ "$size" -le 43 ] || echo "browser-dev-run: warning: $root is $size bytes; hc's socket path inside it needs 60 more within 103, so hc may fail to start (use a shorter HBD_TMPDIR)" >&2
+else
+  root=/tmp/hbd.dev
+fi
 export HERDR_APP_HOME=$root/home XDG_STATE_HOME=$root/state HC_SESSION=hbd-${root##*.}
 export HERDR_APP_ID=herdr-browser-dev HERDR_APP_NO_SOUND=1 HERDR_TELEMETRY=0
 bundle=browser-dev
@@ -64,9 +86,9 @@ quit_app() {
 
 if [ "$mode" = stop ]; then
   quit_app
-  hc server stop >/dev/null 2>&1 || true
-  echo "stopped the dev app and its core ($root)"
-  exit 0
+  if hc server stop; then echo "stopped the dev app and its core ($root)"; exit 0; fi
+  echo "browser-dev-run: hc server stop failed for $root; confirm the core is gone with the steps in docs/browser-dev.md" >&2
+  exit 1
 fi
 
 if [ "$mode" != relaunch ] && running; then
@@ -126,12 +148,17 @@ if [ "$new" = 1 ]; then
 fi
 
 stop_core=:
-[ "${FRESH:-}" = 1 ] && stop_core="hc server stop"
-run="bash -c \"\$1\" & server=\$!; bash -c \"\$2\" \"\$3\" & trap \"kill \$server 2>/dev/null; $stop_core >/dev/null 2>&1\" EXIT; \"\$4\""
+# shellcheck disable=SC2016 # \"\$5\" expands in the run string below, then again in the exit trap
+[ "${FRESH:-}" = 1 ] && stop_core='hc server stop >> \"\$5\" 2>&1'
+# The stop's output goes to the log, a failed stop leaves a line (CAM-2421). It is appended to
+# the file ($5), not sent down the pipe to tee: Ctrl-C can kill tee first, and a write to a
+# dead pipe would kill the stop that the trap exists to run.
+run="bash -c \"\$1\" & server=\$!; bash -c \"\$2\" \"\$3\" & trap \"kill \$server 2>/dev/null; $stop_core\" EXIT; \"\$4\""
 echo "home: $root (log: $root/app.log; drive it: $cli do …)"
+# shellcheck disable=SC2094 # the log is only an argument ($5) and tee's append target, nothing reads it
 if [ "$mode" = background ]; then
-  nohup bash -c "$run" _ "$serve" "$seed" "$cli" "$app" >> "$root/app.log" 2>&1 &
+  nohup bash -c "$run" _ "$serve" "$seed" "$cli" "$app" "$root/app.log" >> "$root/app.log" 2>&1 &
   echo "running in the background (pid $!)"
 else
-  bash -c "$run" _ "$serve" "$seed" "$cli" "$app" 2>&1 | tee -a "$root/app.log"
+  bash -c "$run" _ "$serve" "$seed" "$cli" "$app" "$root/app.log" 2>&1 | tee -a "$root/app.log"
 fi
