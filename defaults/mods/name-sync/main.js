@@ -38,9 +38,10 @@ const machineOf = (address) => (address.includes("/") ? address.slice(0, address
 
 // The tab.rename calls to make, and what each named terminal was called and
 // where. `all`: terminals(); `tabs`: id -> TabInfo; `last`: address ->
-// {name, tab} last decided on (tab null: kept from a build that stored bare
-// names, so it matches whatever tab the terminal is in); `where`: address ->
-// tab id, from tabsByTerminal.
+// {name, tab, asked?} last decided on (tab null: kept from a build that stored
+// bare names, so it matches whatever tab the terminal is in; `asked`: a rename
+// asked for and not yet seen on the tab, and `name` may be missing when there
+// was none before it); `where`: address -> tab id, from tabsByTerminal.
 function plan(all, tabs, last, where) {
   const tabOf = (t) => where.get(t.address);
   const named = all.filter((t) => t.state === "live" && typeof t.name === "string" && t.name.trim() && tabOf(t));
@@ -65,14 +66,18 @@ function plan(all, tabs, last, where) {
       continue;
     }
     // A terminal new to this tab counts as unseen.
-    const before = prev && (prev.tab === id || prev.tab === null) ? prev.name : undefined;
-    // New to us: only a tab nobody named. Renamed: a tab still called the old name too.
-    const follows = before !== name && (!tab.named || (before !== undefined && tab.name === before));
+    const mine = prev && (prev.tab === id || prev.tab === null) ? prev : undefined;
+    const before = mine?.name;
+    // New to us: only a tab nobody named. Renamed: a tab still called the old name too,
+    // or the name last asked for (it landed just as the terminal's name changed again).
+    const follows = (before !== name && (!tab.named || (before !== undefined && tab.name === before)))
+      || (typeof mine?.asked === "string" && tab.name === mine.asked);
     if (follows && tab.name !== name) {
       renames.push({ id, name });
-      // Record nothing new until the tab shows the name: run() doesn't report a
-      // failed rename, so the next look decides (and renames) again.
-      if (prev) seen[t.address] = prev;
+      // Record the name asked for, apart from the one decided on, until the tab
+      // shows it: run() doesn't report a failed rename, so the next look decides
+      // (and renames) again.
+      seen[t.address] = mine ? { ...mine, asked: name } : { tab: id, asked: name };
       continue;
     }
     seen[t.address] = { name, tab: id };
@@ -269,10 +274,10 @@ export default class NameSync extends View {
     if (checking()) return;
     try { this.last = JSON.parse(localStorage.getItem("names") ?? "{}"); } catch { this.last = {}; }
     if (!this.last || typeof this.last !== "object" || Array.isArray(this.last)) this.last = {};
-    // {name, tab} entries; the first build kept bare names, which match any tab once.
+    // {name, tab, asked?} entries; the first build kept bare names, which match any tab once.
     this.last = Object.fromEntries(Object.entries(this.last)
       .map(([k, v]) => [k, typeof v === "string" ? { name: v, tab: null } : v])
-      .filter(([, v]) => typeof v?.name === "string" && (typeof v?.tab === "string" || v?.tab === null)));
+      .filter(([, v]) => (typeof v?.name === "string" || typeof v?.asked === "string") && (typeof v?.tab === "string" || v?.tab === null)));
     this.tasks = {};
     try {
       const stored = JSON.parse(localStorage.getItem("tasks") ?? "{}");
