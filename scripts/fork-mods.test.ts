@@ -1666,6 +1666,10 @@ test("browser bar: Enter opens clear urls, searches plain words, holds the rest"
     ["[::1]:8080", { open: "http://[::1]:8080" }],
     ["nas:5000", { open: "http://nas:5000" }],
     ["m5:8080/status", { open: "http://m5:8080/status" }],
+    ["a.test:65535", { open: "https://a.test:65535" }],
+    // No port is past 65535: not an address.
+    ["a.test:99999", { held: ddg("a.test:99999") }],
+    ["nas:70000", { held: ddg("nas:70000") }],
     // Plain words.
     ["rust borrow checker", { search: ddg("rust borrow checker") }],
     ["what is rust?", { search: ddg("what is rust?") }],
@@ -1685,6 +1689,17 @@ test("browser bar: Enter opens clear urls, searches plain words, holds the rest"
     ["123456", { held: ddg("123456") }],
     // A code inside a sentence (a pasted text message), and a scheme no page opens.
     ["Your code is 482913", { held: ddg("Your code is 482913") }],
+    // A code or card number typed in groups: 6 or more digits across adjacent number words.
+    ["1234 5678 9012 3456", { held: ddg("1234 5678 9012 3456") }],
+    ["Your code is 482 913", { held: ddg("Your code is 482 913") }],
+    ["482-913", { held: ddg("482-913") }],
+    ["pin 48.29.13", { held: ddg("pin 48.29.13") }],
+    ["order abc1234567 status", { held: ddg("order abc1234567 status") }],
+    // Controls: numbers apart, or under 6 digits together, still search.
+    ["best films of 2024", { search: ddg("best films of 2024") }],
+    ["top 10 films 2024", { search: ddg("top 10 films 2024") }],
+    ["python 3.12", { search: ddg("python 3.12") }],
+    ["call 911", { search: ddg("call 911") }],
     ["madeupname:MADEUPVALUE0001", { held: ddg("madeupname:MADEUPVALUE0001") }],
     ["mailto:x@a.test", { held: ddg("mailto:x@a.test") }],
     // A JWT shape and a dotted secret: held, never opened as https://<token> (a DNS lookup).
@@ -1707,6 +1722,116 @@ test("browser bar: a held query's note lasts until the page moves off the addres
   expect(stillHeld(held, "https://example.test")).toBe(true);
   expect(stillHeld(held, "https://other.test")).toBe(false);
   expect(stillHeld(null, "https://example.test")).toBe(false);
+});
+
+// FORK(browser): the bar's wiring around decide() (CAM-2398), with the herdr and gpui imports
+// stubbed: the input's submit, the Search button, Esc, typing and follow(). Elements are a
+// chainable stand-in that keeps each id's handlers and children.
+async function barHarness() {
+  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  const runs: [string, any][] = [];
+  const byId: Record<string, any> = {};
+  const el = (): any => {
+    const node: any = { handlers: {}, children: [] };
+    const proxy: any = new Proxy(node, {
+      get(target, prop) {
+        if (prop === "id") return (id: string) => { byId[id] = target; return proxy; };
+        if (prop === "when") return (c: unknown, f: (e: any) => any) => (c ? f(proxy) : proxy);
+        if (prop === "child") return (c: unknown) => { target.children.push(c); return proxy; };
+        if (typeof prop === "string" && prop.startsWith("on_")) return (...a: any[]) => { target.handlers[prop] = a[a.length - 1]; return proxy; };
+        if (prop === "handlers" || prop === "children") return target[prop];
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+  class FakeInput {
+    v = "";
+    on_: Record<string, (e: unknown, cx: unknown) => void> = {};
+    static new() { return new FakeInput(); }
+    value() { return this.v; }
+    set_value(v: string) { this.v = v; } // no change event, as in the app
+    on(name: string, f: (e: unknown, cx: unknown) => void) { this.on_[name] = f; }
+    set_selected_range() {}
+  }
+  const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers",
+    `${source}; return BrowserBar;`)(
+    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page]);
+  const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
+  const theme = new Proxy({}, { get: () => "#000000" });
+  const bar = new BrowserBar();
+  const draw = () => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1" }, cx, false); };
+  const fire = (name: string) => bar.input.on_[name]({}, cx);
+  const navigates = () => runs.filter(([name]) => name === "browser.navigate");
+  const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
+  return { bar, runs, byId, cx, page, draw, fire, navigates, text };
+}
+
+test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
+  const h = await barHarness();
+  h.draw();
+  h.fire("focus");
+  const token = "madeupKey0000000000000000Q";
+  // The control: Enter on plain words navigates once.
+  h.bar.input.set_value("rust borrow checker");
+  h.fire("submit");
+  expect(h.navigates().length).toBe(1);
+  h.runs.length = 0;
+
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("submit"); // Enter again on the same text stays held
+  expect(h.navigates()).toEqual([]);
+  expect(h.bar.held?.text).toBe(token);
+  h.draw();
+  expect(h.text(h.byId["pb-held-p1"])).toContain("Held");
+  // The Search button: exactly one navigate, to the held search url.
+  h.byId["pb-held-search-p1"].handlers.on_click({}, h.cx);
+  expect(h.navigates()).toEqual([["browser.navigate", { browser: "b1", url: "https://duckduckgo.com/?q=" + token }]]);
+  expect(h.bar.held).toBe(null);
+
+  // Esc clears the hold and puts the page's address back.
+  h.runs.length = 0;
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.draw();
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.held).toBe(null);
+  expect(h.bar.input.value()).toBe("https://example.test");
+
+  // Typing clears it; a change back to the held text doesn't.
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("change");
+  expect(h.bar.held?.text).toBe(token);
+  h.bar.input.set_value(token + "x");
+  h.fire("change");
+  expect(h.bar.held).toBe(null);
+  expect(h.navigates()).toEqual([]);
+});
+
+test("browser bar: follow() leaves a held field alone until the page moves", async () => {
+  const h = await barHarness();
+  h.draw();
+  h.fire("focus");
+  const token = "madeupKey0000000000000000Q";
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("blur"); // nobody edits: follow() would put the address back
+  h.draw();
+  expect(h.bar.input.value()).toBe(token);
+  expect(h.bar.held?.text).toBe(token);
+  // The page moves off the address: the hold ends and the field follows.
+  h.page.url = "https://other.test";
+  h.draw();
+  expect(h.bar.held).toBe(null);
+  expect(h.bar.input.value()).toBe("https://other.test");
+  expect(h.navigates()).toEqual([]);
 });
 
 // FORK(browser): the pane header's fork code (sheet-pane's seams, fork.js, the browser bar) reaches

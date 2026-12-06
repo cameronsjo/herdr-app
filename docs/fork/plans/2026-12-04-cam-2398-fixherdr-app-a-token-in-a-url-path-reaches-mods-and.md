@@ -38,7 +38,7 @@ Every url the browser module hands to a mod, the CLI or a log is `scheme://host[
 - `src/browser/mod.rs:352-427` `public_title` (`url_title_cut` + `without_url_secrets`): the title rule this plan extends.
 - `src/browser/agent.rs:55` `loggable`: every url in a log line goes through `public_url`, then `log_safe`. It inherits host-only.
 - `defaults/mods/browser-prototype/main.js` `shownUrl`: a JS copy of the old rule over `panes()`' already-cut url. Left as is; comments corrected.
-- forgectl and the estate's CLI readers of `herdr-app ls` (forgectl `internal/surface/hcadapter/query.go:35`, cadence `ask-questions/scripts/serve-decisions.py:764,840`) read pane ids, not browser urls.
+- The estate's other CLI readers of `herdr-app ls` (forgectl and a decisions tool) read pane ids, not browser urls.
 
 ## The rule
 
@@ -73,11 +73,11 @@ Every url the browser module hands to a mod, the CLI or a log is `scheme://host[
 | Mod instance props (`mod_props`) | mods | no url | unchanged |
 | `browser.navigate`/`open` replies | the caller | the url the caller sent | unchanged |
 | CDP to an attached agent (`translate.rs`) | an agent with access on | whole url | unchanged |
-| The mirrored tab tree in herdr-core (`doc.get {"name":"herdr-app"}`) | anything holding the core socket: agents in Herdr terminals (`HC_SOCKET`), mods via `hc()`; remote machines' cores | whole url, query included, as saved by `save_browser_url` | unchanged: residual R1, Q1 |
+| The mirrored tab tree in herdr-core | anything that can already read the person's files or the core socket; it travels to remote machines' cores | whole url, query included, as saved by `save_browser_url` | unchanged: residual R1, Q1 |
 | `layout()` for a browser block in a layout file | every mod | the url the file was written with (never rewritten, `fork_browser.rs:658`) | unchanged: residual R2 |
 | Files on disk (the mirrored tab tree's local copy, layouts, browser history) | mods via `readTextFile` and `exec`, any process as the person | whole url | unchanged: residual R1 |
 
-What the host API gives a mod after this change: no browser url or title other than host only. What it does not stop: a deliberate read of persisted state (R1, R2). Under ADR-0046 (cadence-ecosystem `docs/adr/0046-guards-stop-accidents-not-adversaries.md`) this change stops the accident (an agent, script or mod echoing a token it was handed by `ls`, `browsers()` or a log); Q1 asks whether the mirrored copy, which also travels to other machines' cores, needs closing too.
+What the host API gives a mod after this change: no browser url or title other than host only. What it does not stop: a deliberate read of persisted state (R1, R2). Under ADR-0046 (guards stop accidents, not adversaries) this change stops the accident (an agent, script or mod echoing a token it was handed by `ls`, `browsers()` or a log); Q1 asks whether the mirrored copy, which also travels to other machines' cores, needs closing too.
 
 What each consumer loses:
 
@@ -104,7 +104,9 @@ Plain words (`plainWords`), an allowlist of what counts as a query:
 
 - Each word is letters, digits, `'`, `’`, `-`, with `.`, `+` and `#` inside it and `?`, `!`, `.`, `,` at its end allowed.
 - No word of 20 or more characters other than all-lowercase letters.
-- A single-word input of 8 or more characters must not mix letters and digits, and an all-digit single word must be under 6 digits.
+- A single-word input of 8 or more characters must not mix letters and digits.
+- No run of 6 or more digits in a word, and no 6 or more digits across adjacent number words (digits joined by `-` or `.` inside a word, or by spaces between words): `482 913`, `482-913`, `1234 5678 9012 3456` and `Your code is 482 913` hold. Ordinary queries that now hold too: two number words side by side totalling 6 digits (`iphone 15 2023`, `covid 19 2020`, `2023 2024`, a date typed `12 05 2024`), a phone number, and a word with a 6-digit run (`abc123456`). Numbers apart or under 6 digits together still search: `top 10 films 2024`, `python 3.12`, `best films of 2024`.
+- A port past 65535 is not an address (`a.test:99999` is held).
 - Passes: `rust borrow checker`, `what is rust?`, `node.js tutorial`, `c++ vs rust`, `hello, world`, `rust 1.75 release`, `E0502`, `internationalization`.
 - Held: `unwrap_or_default`, `madeupKey0000000000000000Q`, `Bearer MADEUPKEY0000000000000001`, `a+b/c`, `iPhone15x` (one click), a 6-digit code, `eyJMADEUP.eyJMADEUP.MADEUPSIG0001` (fails the strict host: last label not letters), `MADEUP.Value_x`.
 - Accepted limits (written into CHANGES): a short mixed word inside a multi-word query passes (`rust 1a2b3c`); a run-together lowercase passphrase passes; a single letters-only word of 8-19 characters in mixed case passes (`Kubernetes`, or a password shaped like it); a token carried in a hostname (per-session preview hosts) is a host.
@@ -113,7 +115,7 @@ Held, in the bar (T3): the field keeps the typed text; a note `pb-held-<pane>` s
 
 ## Residuals
 
-- **R1. Persisted state keeps the whole url.** `save_browser_url` (`fork_browser.rs:657-666`) writes the page's whole url into the browser block's props; the tab tree is mirrored to herdr-core with `doc.set {"name":"herdr-app"}` (`src/mirror_sync.rs:95`) and read back with `doc.get` (`:77`), and restore reads it. Anything holding the core socket reads it in one RPC: agents in Herdr terminals carry `HC_SOCKET`; a mod reaches it through `hc()` (`defaults/herdr.d.ts:17`); a browser pane in a remote machine's space puts it on that machine's core. Mods can also read any file with `readTextFile` (`herdr.d.ts:29`) or `exec`. `src/mirror.rs` and `src/mirror_sync.rs` are upstream files with no fork seam today. Not verified: whether herdr-core checks who calls `doc.get` (herdr-core is not in this repo). Q1.
+- **R1. Persisted state keeps the whole url.** `save_browser_url` (`fork_browser.rs:657-666`) writes the page's whole url into the browser block's props; the tab tree is mirrored to herdr-core and restore reads it, so it is readable by anything that can already read the person's files or the core socket, and a browser pane in a remote machine's space puts it on that machine's core. `src/mirror.rs` and `src/mirror_sync.rs` are upstream files with no fork seam today. Tracked as Linear CAM-2530. Q1.
 - **R2. `layout()` carries a layout-file block's url** as its author wrote it (`mods.rs:773-783`, fixture `fork_browser.rs:1132-1134`). Never rewritten by a navigation.
 - **R3. A token in the host** (a per-session subdomain) is not removed by a host-only rule.
 
@@ -129,7 +131,7 @@ This change moves and changes nothing that shows an approval. Before and after: 
 | 2 | A test with a token in the path pins the rule for `public_url` | T1 | `browser::tests::public_urls_go_out_as_scheme_and_host` |
 | 3 | …and for the title rule beside it | T1 | `browser::tests::a_title_that_is_the_url_goes_out_as_its_host`, `browser::tests::a_path_token_never_reaches_a_title` |
 | 4 | The host API gives no mod or CLI reader the whole url (ruling) | T1, T4 | `registry::tests::ls_and_mods_see_only_the_host_access_off_or_on` (`Entry::json`, which `browsers()`, `ls` and an open page in `panes()` use); `window::fork_browser::tests::browser_status_gives_only_the_host` (a closed page in `panes()` and `status` use `public_url`, pinned in Done-when 2). `fork_pane_json` needs an `AppWindow` and is covered through those two. Persisted state: R1-R3, Q1 |
-| 5 | The bar sends no token-shaped string out (search or DNS) unconfirmed, and says what it held | T2, T3 | `bun test scripts/fork-mods.test.ts -t "browser bar"` (`decide` table); render test `a_held_back_query_shows_its_note` |
+| 5 | The bar sends no token-shaped string out (search or DNS) unconfirmed, and says what it held | T2, T3 | `bun test scripts/fork-mods.test.ts -t "browser bar"` (`decide` table, the bar wiring tests: submit, Search, Esc, typing, `follow()`); render test `a_held_back_query_shows_its_note` (Enter through `go()`, no navigate queued, the note drawn) |
 | 6 | `docs/fork/CHANGES.md` records the change | T6 | diff; `bun test scripts/changes.test.ts` |
 | 7 | No security assertion deleted | T1, T4 | § Pinned tests; staged breaks |
 
@@ -180,11 +182,11 @@ The held note is the one state this work creates in use. Each row is a way it en
 
 | Closer | What happens | Pinned by |
 |---|---|---|
-| The person types | note clears; the next Enter decides afresh | `decide` table; T3 spike |
-| Esc | field shows the host again; note clears | render test |
-| `Search` clicked | search url opens; note clears | render test (button present, command `browser.navigate`) |
-| The page's url changes from `heldAt` | note clears | `decide`-side unit test of the clear rule |
-| The field blurs (a click elsewhere) | note and held text stay; `follow()` skips while held | T3 spike; press-then-click check |
+| The person types | note clears; the next Enter decides afresh | `fork-mods.test.ts` "Enter holds a token, only Search sends it, Esc and typing clear the hold" (a change event with other text clears; the held text again keeps) |
+| Esc | field shows the host again; note clears | same test (the field's `on_key_down` with Escape) |
+| `Search` clicked | search url opens; note clears | same test (the button's `on_click`: exactly one `browser.navigate`, to the held search url); render test `a_held_back_query_shows_its_note` (Enter's `go()` holds with no navigate; the note and button draw) |
+| The page's url changes from `heldAt` | note clears | `stillHeld` test; "follow() leaves a held field alone until the page moves" |
+| The field blurs (a click elsewhere) | note and held text stay; `follow()` skips while held | "follow() leaves a held field alone until the page moves" (after blur, a draw keeps the held text); the press-then-click order in a live window is not observed |
 | The pane closes | the bar and its state go | none needed |
 
 ## Workarounds
@@ -210,7 +212,7 @@ The held note is the one state this work creates in use. Each row is a way it en
 
 Panel: plan-reviewer, red-team-reviewer, security-posture-reviewer (Opus), cameron-review ran — 52 findings, 46 folded in, 6 declined (see Panel review — findings declined)
 
-Main corrections folded in: the mirrored tab tree in herdr-core (`doc.get`, `hc()`, remote cores) named as residual R1 and handed up as Q1 instead of a claimed proof; `readTextFile` and `layout()` added to the surface table; the scheme parse tightened (`data:`, `blob:`, invalid schemes); `url_title_cut` takes its path from the raw url so `has_path` stays alive; a cross-host stale-title detector; title cuts limited to the url's own pieces of 8 or more characters with controls for short paths; the bar's dotted-host branch gated by a strict host test (a pasted JWT is held, not resolved), dotless `name:port` opened, `plainWords` widened for real queries and tightened for short mixed secrets; a pure `decide()` so the unchanged-Enter break can turn a test red; the held note's blur and `follow()` behavior specified, with a Loop row per closer; the missed pinned tests (`fork_browser.rs:982`, the render fixture, the line 617-618 control) listed; `browser_status` runs `public_url` over an open page's url; full-gate rows and corrected after-counts; T0, a security review of the whole control before T1.
+Main corrections folded in: the mirrored tab tree in herdr-core named as residual R1 and handed up as Q1 instead of a claimed proof; `readTextFile` and `layout()` added to the surface table; the scheme parse tightened (`data:`, `blob:`, invalid schemes); `url_title_cut` takes its path from the raw url so `has_path` stays alive; a cross-host stale-title detector; title cuts limited to the url's own pieces of 8 or more characters with controls for short paths; the bar's dotted-host branch gated by a strict host test (a pasted JWT is held, not resolved), dotless `name:port` opened, `plainWords` widened for real queries and tightened for short mixed secrets; a pure `decide()` so the unchanged-Enter break can turn a test red; the held note's blur and `follow()` behavior specified, with a Loop row per closer; the missed pinned tests (`fork_browser.rs:982`, the render fixture, the line 617-618 control) listed; `browser_status` runs `public_url` over an open page's url; full-gate rows and corrected after-counts; T0, a security review of the whole control before T1.
 
 ## Panel review — findings declined
 
@@ -240,7 +242,7 @@ Main corrections folded in: the mirrored tab tree in herdr-core (`doc.get`, `hc(
 | 3 | `Entry::json` gives the whole url and raw title while agent access is on | `sed -n 88,96p src/browser/registry.rs` | T1 | holds | |
 | 4 | The bar's open-or-search decision is `address()` alone | `git grep -n -i duckduckgo -- defaults src` (two hits: `sheet-pane/browser.js:23` and a `src/links.rs:887` test string) | T2 | holds | |
 | 5 | No `bun` test loads `sheet-pane/browser.js` | `git grep -n 'sheet-pane/browser' -- scripts` (only the allowlist test reads its text) | T2 | holds | |
-| 6 | The tab tree, block props included, is mirrored to herdr-core | `sed -n 27,40p src/mirror.rs`; `git grep -n 'doc.set\|doc.get' -- src/mirror_sync.rs` | R1, Q1 | holds | |
+| 6 | The tab tree, block props included, is mirrored to herdr-core | `sed -n 27,40p src/mirror.rs` | R1, Q1 | holds | |
 | 7 | A navigation never rewrites a layout file's browser block | `sed -n 657,666p src/window/fork_browser.rs` | R2 | holds | |
 | 8 | Mods have `hc()`, `exec` and `readTextFile` | `grep -n 'export function \(hc\|exec\|readTextFile\)' defaults/herdr.d.ts` | R1 | holds | |
 | 9 | A button that stops `mouse_down` keeps the field from blurring, and `set_value` does not fire the input's change event | T3 spike | T3 | unknown | |
@@ -297,7 +299,7 @@ Spike first (claim 9): a button stopping `mouse_down` keeps the field focused an
 
 ### T4 — Render and status tests
 
-`src/mods/render_tests/fork_pane_header.rs`: fixture to host only; `a_held_back_query_shows_its_note` (`Staged::wrapper` sets `this.bar.held` and `heldAt`; asserts `pb-held-p1` with `Not searched` and `pb-held-search-p1`; then narrow, `Held`). `src/window/fork_browser.rs`: the renamed status test.
+`src/mods/render_tests/fork_pane_header.rs`: fixture to host only; `a_held_back_query_shows_its_note` (`Staged::wrapper` sets the field and calls `go()`, the submit handler's body; asserts no `browser.navigate` among the recorded host calls, with a clear url as the control that does navigate, then `pb-held-p1` with `Held` and `pb-held-search-p1`; wide, `Not searched`). `src/window/fork_browser.rs`: the renamed status test.
 
 ### T5 — Checks and one dev-build screen check
 
@@ -315,7 +317,7 @@ One marked seam in `src/mirror.rs` where `SharedTab` is built (line 113) calls a
 
 ## Open questions (handed up, each with a recommendation)
 
-- **Q1. The mirrored tab tree keeps the whole url (R1).** Any agent in a Herdr terminal, and any mod through `hc()`, can read it with `doc.get`, and it travels to remote machines' cores; restore reads it. Options: (A) mirror the saved url as `public_url` (host only): restore lands on the host's root, nothing in core carries a path; (B) mirror it without query and fragment, keeping the path (today's old rule, applied to the mirror): restore keeps the page, an OAuth code or a query token stops travelling, a path token still does; (C) accept as a residual. A local-only store does not help: mods can read any file with `readTextFile`. Recommendation: B as its own issue right after this one (it touches upstream `src/mirror.rs`, restore and multi-client behavior, and the query is where most codes ride), with this PR's CHANGES line naming R1 as open. Orchestrator files; this session files nothing. First probe for the orchestrator: whether herdr-core checks who calls `doc.get`.
+- **Q1. The mirrored tab tree keeps the whole url (R1).** Anything that can already read the person's files or the core socket can read it, and it travels to remote machines' cores; restore reads it. Options: (A) mirror the saved url as `public_url` (host only): restore lands on the host's root, nothing in core carries a path; (B) mirror it without query and fragment, keeping the path (today's old rule, applied to the mirror): restore keeps the page, an OAuth code or a query token stops travelling, a path token still does; (C) accept as a residual. A local-only store does not help: mods can read any file with `readTextFile`. Recommendation: B as its own issue right after this one (it touches upstream `src/mirror.rs`, restore and multi-client behavior, and the query is where most codes ride), with this PR's CHANGES line naming R1 as open. Orchestrator files; this session files nothing.
 - **Q2. The person's bar shows the host only, and copy gives the host.** The bar is a mod, so a whole address there is readable by every mod. Recommendation: accept in this PR; file a follow-up in two steps: a `browser.copy_url` command (Rust writes the whole url to the clipboard; the mod only triggers it; about 1 hour), then a Rust-drawn address element a mod places but cannot read (a second `herdr-native` kind beside `nativeView`, `src/browser/element.rs`; about 3 hours plus a security review).
 - **Q3. `plainWords` accepted limits.** A short mixed word inside a multi-word query a run-together lowercase passphrase, and a dotted string whose last label is letters only (opened as a host, so looked up in DNS; polish security N1) still leave unconfirmed. Recommendation: accept and record in CHANGES; tightening further holds common queries (`rust 1a2b`, `iphone15 review`).
 - **Q4. Unescaped load-error text in a log line** (`src/browser/runtime.rs:1004`, CEF `{text}` without `log_safe`; the WebKit path escapes, `webkit.rs:1294`). Recommendation: its own small issue (one call and a test); not in this PR.
@@ -337,5 +339,7 @@ One marked seam in `src/mirror.rs` where `SharedTab` is built (line 113) calls a
 - Staged break (q), a query kept by `public_url`, added to the plan's list to cover the brief's "query reaches a mod-readable surface"; (j), `prev_url` never set, added for I1.
 - Polish (security arm, Opus) at `4c1ea42`: I1, the browserless build's placeholder (`off.rs`) drew the saved url whole; it now shows `public_url` (`placeholder`, test `the_placeholder_shows_only_the_host`, which runs only in a build without `browser-pane`, i.e. `just test`'s cargo line), and the surface table row is corrected. N1, a letters-only dotted string opens as a host: recorded as an accepted limit (Q3, the bar comment, CHANGES, a `decide` row). Perf nit: `without_url_secrets` unescapes the title once. Lead not acted on: `webkit.rs:1294` logs `localizedDescription` (escaped, unchanged line), which carries a path only if WebKit puts the url in the text.
 - Polish (review arm, a PR-review agent at Opus) at `4c1ea42`: I1, the T0 I1 fold made the any-url detector cut `Node.js/Deno comparison` to `Node.js` (the title § Panel review protected); it now fires only when the first word is the whole title or a second `/`, a `?` or a `#` follows, with two control asserts. I2, a hash route's segment (`#/reset/<token>`) is now cut like a path segment (assert added). Not changed, recorded as limits: I3, `prev_url` holds one previous url, so a title kept across two url moves keeps the first url's pieces; N2, a held query stays across a same-host move (the bar sees host only; nothing is sent); N3, a path segment is matched whole (`;params`, a file extension); N4, the any-url detector has no bracketed-IPv6 case. N1 is the security arm's N1; N5, the bar's host comment now says `strict_host` has no IPv6 case.
+
+- Fix round 1 (the orchestrator's review at `2e4c5d8`): (1) `plainWords` also holds 6 or more digits across adjacent number words and any 6-digit run in a word (§ The bar lists what ordinary queries now hold), and a port past 65535 is no address; (2) `fork-mods.test.ts` drives the bar itself, with stubbed `run`, input and elements: submit, the Search button, Esc, typing and `follow()`; (3) the render test drives Enter through `go()` and reads the recorded host calls, with a navigating control (a mod cannot post GPUI's submit event, so the submit handler's wiring is pinned by the JS test); the Loop table's "Pinned by" cells now name what each test exercises; (4) `native.rs`'s placeholder text is two pure functions (`page_text`, `opening`) with a unit test; (5) sibling-repo paths and the ADR path are gone from this plan, and R1 no longer spells out how to read the mirrored url (ruling: one sentence on who can already read persisted state). `docs/browser-dev.md`'s log rule corrected. Recorded as limits, unchanged: an IDN host typed in Unicode (`bücher.de`) goes to search, since the strict host is ASCII only; a bare public IPv4 address opens over `http://`; `prev_url` holds one previous url; a host-prefixed title such as `example.test - Docs` on that host goes out as `example.test`.
 
 ## Learnings

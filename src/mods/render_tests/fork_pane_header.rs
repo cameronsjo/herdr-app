@@ -93,22 +93,67 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
-/// A query Enter held back (neither a clear url nor plain words) shows its note and
-/// the Search button, the only way it goes to the search engine (CAM-2398).
+/// [`head`], with the host calls the mod made (`run` and the rest), as
+/// `describe_with_values` records them.
+fn head_and_effects(cx: &mut TestAppContext, values: BTreeMap<String, Value>, setup: &str) -> (String, Vec<(String, Vec<Value>)>) {
+    static NEXT_STORE: AtomicU64 = AtomicU64::new(0);
+    let staged = Staged::new();
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    let policy = Policy::new()
+        .with_storage_path(staged.0.join(format!("store-header-{}.json", NEXT_STORE.fetch_add(1, Ordering::Relaxed))))
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone()))
+        .unwrap();
+    let runtime = ShellRuntime::new_isolated_with_components(crate::browser::element::components()).unwrap();
+    let root = staged.wrapper("mods/sheet-pane", setup);
+    let window = cx.add_window(|_, _| Empty);
+    let tree = window
+        .update(cx, |_, window, cx| {
+            let mut session = DescriptionSession::load(runtime, root, policy, window, cx)?;
+            session.describe(window, cx)?;
+            session.describe(window, cx)
+        })
+        .unwrap()
+        .unwrap();
+    window.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(calls.borrow().unexpected.is_empty(), "{:?}", calls.borrow().unexpected);
+    let effects = calls.borrow().effects.clone();
+    (tree, effects)
+}
+
+/// Enter on `text` in the bar, before the first draw. `go()` is the input's
+/// submit handler's body (a mod can't post GPUI's submit event;
+/// `scripts/fork-mods.test.ts` pins the handler calling it).
+fn enter(text: &str) -> String {
+    format!(r#"this.bar.browser = "b1"; this.bar.pane = "p1"; this.bar.url = "https://example.test"; this.bar.input.set_value({text:?}); this.bar.go();"#)
+}
+
+fn navigates(effects: &[(String, Vec<Value>)]) -> usize {
+    effects.iter().filter(|(name, args)| name == "run" && args.first() == Some(&json!("browser.navigate"))).count()
+}
+
+/// Enter on a token holds it: no navigate, and the note with the Search button,
+/// the only way it goes to the search engine (CAM-2398).
 #[gpui::test]
 fn a_held_back_query_shows_its_note(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = head(cx, browser_values(), None);
     assert!(!tree.contains("pb-held-p1"), "no note without a held query: {tree}");
-    let held = r#"this.bar.held = { search: "https://duckduckgo.com/?q=x", text: "x_y", at: "https://example.test" };"#;
-    let tree = head(cx, browser_values(), Some(held));
+    // The control: Enter on a clear url navigates, and the recorder sees it.
+    let (tree, effects) = head_and_effects(cx, browser_values(), &enter("docs.rs/serde"));
+    assert_eq!(navigates(&effects), 1, "{effects:?}");
+    assert!(!tree.contains("pb-held-p1"), "{tree}");
+    let token = enter("madeupKey0000000000000000Q");
+    let (tree, effects) = head_and_effects(cx, browser_values(), &token);
+    assert_eq!(navigates(&effects), 0, "a held query is sent nowhere: {effects:?}");
     assert!(tree.contains("pb-held-p1"), "{tree}");
     assert!(tree.contains("pb-held-search-p1"), "{tree}");
     // An unmeasured bar counts as narrow: the short label.
     assert!(tree.contains("\"Held\""), "{tree}");
     assert!(tree.contains("\"Search\""), "{tree}");
-    let wide = format!("{held} this.bar.narrow = false;");
-    let tree = head(cx, browser_values(), Some(&wide));
+    let wide = format!("this.bar.narrow = false; {token}");
+    let (tree, _) = head_and_effects(cx, browser_values(), &wide);
     assert!(tree.contains("\"Not searched\""), "{tree}");
 }
 

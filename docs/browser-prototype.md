@@ -257,10 +257,9 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   `browsers()`, `panes()`, `herdr-app ls`, `herdr-app status` and the logs
   give a page's address as scheme and host only, but three copies keep the
   whole url. (R1) The browser block's saved url is in the tab tree Herdr
-  mirrors to herdr-core, where anything holding the core socket (an agent
-  in a Herdr terminal, a mod through `hc()`) can read it, and it travels
-  to a remote machine's core with the space; restore reads it (CAM-2530).
-  Mods can also read files on disk (`readTextFile`, `exec`). (R2) A layout
+  mirrors to herdr-core and restores from, readable by anything that can
+  already read the person's files or the core socket, and it travels to a
+  remote machine's core with the space (CAM-2530). (R2) A layout
   file's browser block carries its url as written, and `layout()` gives it
   to mods. (R3) A token in the host itself (a per-session subdomain) is
   not removed by a host-only rule.
