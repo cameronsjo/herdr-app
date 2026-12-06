@@ -355,7 +355,7 @@ into the agent's console. It writes your answers to a results file.
 - One URL gate covers `browser.open`, `browser.navigate`, a restored
   block's url, popups and an agent's `Page.navigate`: `http`, `https` and
   `about:blank` only. A popup from a frame of another origin needs a click.
-  Logs keep a url's scheme, host and path only.
+  Logs keep a url's scheme and host only.
 
 ## Agents drive a page (agent access)
 

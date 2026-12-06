@@ -332,21 +332,76 @@ pub fn dev_switch() -> bool {
     false
 }
 
-/// The url without its userinfo, query and fragment, wherever a url leaves
-/// the app for a browser agents can't drive (`herdr-app ls`, mods'
-/// `browsers()`, the status of a block whose browser isn't open), and in
-/// logs: OAuth codes, magic links and passwords stay out of reach. The tab
-/// document keeps the whole url (restore needs it).
+/// The url as scheme and host only (`scheme://host[:port]`), wherever a url
+/// leaves the browser module: mods' `browsers()` and `panes()`,
+/// `herdr-app ls` and `status`, and logs, agent access on or off. No path,
+/// query, fragment or userinfo: OAuth codes, magic links, signed download
+/// paths and passwords stay out of reach (CAM-2398). A url with no
+/// authority goes out as its scheme (`mailto:`, `data:`), `about:blank` as
+/// itself, and text with no valid scheme as nothing. The tab document keeps
+/// the whole url (restore needs it; CAM-2530 tracks that copy).
 pub fn public_url(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            format!("{scheme}://{host}{path}")
-        }
-        None => url.to_owned(),
+    if url == "about:blank" {
+        return url.to_owned();
     }
+    match url_scheme(url) {
+        Some((scheme, rest)) => match rest.strip_prefix("//") {
+            Some(after) => format!("{scheme}://{}", url_host(after)),
+            None => format!("{scheme}:"),
+        },
+        None => String::new(),
+    }
+}
+
+/// A url's scheme (`^[A-Za-z][A-Za-z0-9+.-]*`, before the first `:`) and
+/// what follows the `:`; None when the text before the first `:` is no scheme.
+fn url_scheme(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    valid.then_some((scheme, rest))
+}
+
+/// The host (and port) of what follows a url's `//`: the authority ends at
+/// the first `/`, `\` (Chromium reads it as `/`), `?` or `#`; userinfo up to
+/// its last `@` goes.
+fn url_host(after_slashes: &str) -> &str {
+    let authority = after_slashes.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    authority.rsplit_once('@').map_or(authority, |(_, host)| host)
+}
+
+/// A url's path as it is: after the authority, before `?` or `#`. Empty for
+/// a url with no authority.
+fn url_path(url: &str) -> &str {
+    let Some(after) = url_scheme(url).and_then(|(_, rest)| rest.strip_prefix("//")) else { return "" };
+    let tail = &after[after.find(['/', '\\', '?', '#']).unwrap_or(after.len())..];
+    tail.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// Whether `text` is a hostname by the strict rule the browser bar also
+/// uses: `localhost`, an IPv4 address, or labels of ASCII letters, digits
+/// and `-` (1-63 each, none starting or ending with `-`, 253 in all) whose
+/// last is letters only, at least 2.
+fn strict_host(text: &str) -> bool {
+    let host = text.to_ascii_lowercase();
+    if host == "localhost" || host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| (1..=63).contains(&l.len()) && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels.last().is_some_and(|l| l.len() >= 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// [`strict_host`], or the same shape in Unicode (Chromium shows an IDN
+/// host as `bücher.localhost`): for reading a title, never for opening.
+fn title_host(text: &str) -> bool {
+    let labels: Vec<&str> = text.split('.').collect();
+    strict_host(text)
+        || (labels.len() >= 2
+            && labels.iter().all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+            && labels.last().is_some_and(|l| l.chars().count() >= 2 && l.chars().all(char::is_alphabetic)))
 }
 
 /// A page's title wherever its url goes out as `public_url`. Chromium titles
@@ -354,26 +409,40 @@ pub fn public_url(url: &str) -> String {
 /// or userinfo, maybe unescaped, the host maybe in Unicode), so a title
 /// that starts with the page's host, ends its head with the page's path
 /// (as is or unescaped), or reads as a url (a host with a `.` or `:`, then
-/// `/`, then `?` or `#`, and no space before those) is cut the same way.
-/// Then, whatever the title looks like, the url's query, fragment and
-/// userinfo come out of it, matched as they are and unescaped: the shape
-/// tests miss a Unicode host with a space in the path.
+/// `/`, then `?` or `#`, and no space before those) goes out as its host,
+/// as the url does. So does a title whose first word is a hostname (ASCII
+/// or Unicode) and a `/`, whatever the page's url (an untitled page's
+/// title can trail its url after a redirect to another host; see also
+/// [`public_title_after`]).
+/// Then, whatever the title looks like, the url's query, fragment,
+/// userinfo, and its path, path segments and query values of
+/// [`TITLE_PIECE`] or more characters come out of it, matched as they are
+/// and unescaped: the shape tests miss a Unicode host with a space in the
+/// path, and a page may write a piece of its url into its own title.
 /// Other titles pass.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn public_title(title: &str, url: &str) -> String {
     without_url_secrets(&url_title_cut(title, url), url)
 }
 
+/// [`public_title`] for a page that moved from `previous`: an engine can
+/// report the old page's title with the new url (WebKit's url changes when
+/// a navigation starts), so the old url's pieces come out too.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn public_title_after(title: &str, url: &str, previous: &str) -> String {
+    let title = if previous.is_empty() || previous == url { title.to_owned() } else { public_title(title, previous) };
+    public_title(&title, url)
+}
+
+/// The least length of a url piece (its path, a path segment, a query
+/// value) cut from any title: shorter ones (`/a`, `/en`, `docs`) are
+/// ordinary words in ordinary titles.
+const TITLE_PIECE: usize = 8;
+
 fn url_title_cut(title: &str, url: &str) -> String {
-    let (before, query) = url.split_once('?').map_or((url, ""), |(b, q)| (b, q.split('#').next().unwrap_or_default()));
-    let public = public_url(before);
-    let (host, path) = public
-        .split_once("://")
-        .map(|(_, rest)| {
-            let (host, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
-            (host.to_ascii_lowercase(), path)
-        })
-        .unwrap_or_default();
+    let query = url.split_once('?').map_or("", |(_, q)| q.split('#').next().unwrap_or_default());
+    let host = public_url(url).split_once("://").map(|(_, h)| h.to_ascii_lowercase()).unwrap_or_default();
+    let path = url_path(url);
     let shown = title.trim_start();
     let shown = shown.split_once("://").filter(|(scheme, _)| !scheme.contains([' ', '/'])).map_or(shown, |(_, rest)| rest);
     let shown = shown.split_once('@').filter(|(user, _)| !user.contains(['/', ' '])).map_or(shown, |(_, rest)| rest).to_ascii_lowercase();
@@ -385,10 +454,25 @@ fn url_title_cut(title: &str, url: &str) -> String {
     // The page's path after a host-shaped head, as Chromium shows it (a
     // Unicode host, `%20` as a space): the url, whatever its host looks like.
     let has_path = path.len() > 1 && hostish && [path.to_ascii_lowercase(), unescape(path).to_lowercase()].iter().any(|p| head.ends_with(p.as_str()));
-    if !carries_query && !reads_as_url && !has_path && !hosts.iter().any(|h| !h.is_empty() && shown.starts_with(h)) {
+    let starts_with_host = hosts.iter().any(|h| !h.is_empty() && shown.starts_with(h));
+    // Any url, not only this page's (a title left from a page on another
+    // host): the title's first word is a hostname (and port), ASCII or
+    // Unicode, followed by `/`, and either that word is the whole title or
+    // a second `/`, a `?` or a `#` follows. `Node.js/Deno comparison` stays.
+    let first_word = shown.split(char::is_whitespace).next().unwrap_or_default();
+    let more_url = first_word == shown.trim_end() || shown.split_once('/').is_some_and(|(_, rest)| rest.contains(['/', '?', '#']));
+    let any_url = more_url
+        && first_word.split_once('/').is_some_and(|(authority, _)| {
+            let host = authority.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).map_or(authority, |(h, _)| h);
+            title_host(host)
+        });
+    if reads_as_url || has_path || starts_with_host || any_url {
+        return title_authority(title);
+    }
+    if !carries_query {
         return title.to_owned();
     }
-    let title = if carries_query { title.replace(query, "") } else { title.to_owned() };
+    let title = title.replace(query, "");
     let cut = title.split(['?', '#']).next().unwrap_or_default();
     match cut.split_once('@') {
         Some((user, rest)) if !user.contains(['/', ' ']) => rest.to_owned(),
@@ -396,17 +480,48 @@ fn url_title_cut(title: &str, url: &str) -> String {
     }
 }
 
+/// A url-shaped title as its authority: leading whitespace and a
+/// `scheme://` kept, `userinfo@` dropped, cut at the first `/`, `\`, `?`,
+/// `#` or whitespace (`127.0.0.1:18766/notitle.html?code=…` →
+/// `127.0.0.1:18766`).
+fn title_authority(title: &str) -> String {
+    let shown = title.trim_start();
+    let lead = &title[..title.len() - shown.len()];
+    let (scheme, rest) = match shown.split_once("://") {
+        Some((scheme, rest)) if !scheme.contains([' ', '/']) => (Some(scheme), rest),
+        _ => (None, shown),
+    };
+    let authority = rest.split(|c: char| matches!(c, '/' | '\\' | '?' | '#') || c.is_whitespace()).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    match scheme {
+        Some(scheme) => format!("{lead}{scheme}://{host}"),
+        None => format!("{lead}{host}"),
+    }
+}
+
 /// `title` with the url's query, fragment, `userinfo@` and password taken
-/// out, each matched as it is in the url and unescaped (Chromium shows a
-/// url's `%20` as a space), then any `?`, `#`, `&` or `=` left dangling
-/// at its end. A title that carries none of them passes as it is.
+/// out, and its path, path segments, query and fragment values and
+/// hash-route segments of [`TITLE_PIECE`] or more characters, each matched as it is in the url,
+/// unescaped (Chromium shows a url's `%20` as a space) and with `+` read as
+/// a space, longest first, then any `?`,
+/// `#`, `&` or `=` left dangling at its end. A title that carries none of
+/// them passes as it is.
 fn without_url_secrets(title: &str, url: &str) -> String {
     let (pre, fragment) = url.split_once('#').unwrap_or((url, ""));
     let query = pre.split_once('?').map_or("", |(_, q)| q);
     let authority = pre.split_once("://").map_or("", |(_, rest)| rest.split(['/', '\\', '?']).next().unwrap_or_default());
     let userinfo = authority.rsplit_once('@').map_or(String::new(), |(u, _)| format!("{u}@"));
     let password = userinfo.trim_end_matches('@').split_once(':').map_or("", |(_, p)| p);
-    let secrets: Vec<&str> = [query, fragment, userinfo.as_str(), password].into_iter().filter(|s| !s.is_empty()).collect();
+    let path = url_path(url);
+    let long = |s: &&str| s.chars().count() >= TITLE_PIECE;
+    // Query values, and fragment ones (`#access_token=…`, an implicit grant).
+    let values = query.split('&').chain(fragment.split('&')).map(|pair| pair.split_once('=').map_or(pair, |(_, value)| value));
+    // A hash route's segments too (`#/reset/<token>`, a single-page app's link).
+    let routes = fragment.split(['/', '\\', '?', '&', '=']);
+    let pieces = std::iter::once(path).chain(path.split(['/', '\\'])).chain(values).chain(routes).filter(long);
+    let mut secrets: Vec<&str> = [query, fragment, userinfo.as_str(), password].into_iter().chain(pieces).filter(|s| !s.is_empty()).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.dedup();
     let mut out = title.to_owned();
     let mut found = false;
     for s in &secrets {
@@ -415,9 +530,13 @@ fn without_url_secrets(title: &str, url: &str) -> String {
             found = true;
         }
     }
-    let unescaped: Vec<String> = secrets.iter().map(|s| unescape(s)).filter(|s| !s.is_empty()).collect();
-    if unescaped.iter().any(|s| unescape(&out).contains(s.as_str())) {
-        out = unescape(&out);
+    // Unescaped, and with `+` read as a space (a form's query: `q=Bearer+KEY`).
+    let mut unescaped: Vec<String> = secrets.iter().flat_map(|s| [unescape(s), unescape(&s.replace('+', " "))]).filter(|s| !s.is_empty()).collect();
+    unescaped.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    unescaped.dedup();
+    let plain = unescape(&out);
+    if unescaped.iter().any(|s| plain.contains(s.as_str())) {
+        out = plain;
         for s in &unescaped {
             out = out.replace(s.as_str(), "");
         }
@@ -571,51 +690,110 @@ pub const AVAILABLE: bool = cfg!(all(target_os = "macos", feature = "browser-pan
 
 #[cfg(test)]
 mod tests {
-    use super::{Hand, Responder, Source, access_line, hand, keyboard_page, log_escaped, log_safe, may_focus, public_title, public_url};
+    use super::{Hand, Responder, Source, access_line, hand, keyboard_page, log_escaped, log_safe, may_focus, public_title, public_title_after, public_url, url_title_cut};
 
     #[test]
-    fn public_urls_have_no_userinfo_query_or_fragment() {
-        assert_eq!(public_url("https://user:pw@example.test/cb?code=SECRET#frag"), "https://example.test/cb");
-        assert_eq!(public_url("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765/x");
-        assert_eq!(public_url("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765/x.html");
-        assert_eq!(public_url("https://a.test/p@q?x=1"), "https://a.test/p@q");
+    fn public_urls_go_out_as_scheme_and_host() {
+        assert_eq!(public_url("https://user:pw@example.test/cb?code=SECRET#frag"), "https://example.test");
+        assert_eq!(public_url("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765");
+        assert_eq!(public_url("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765");
+        assert_eq!(public_url("https://a.test/p@q?x=1"), "https://a.test");
         assert_eq!(public_url("about:blank"), "about:blank");
+        // A token in the path (a magic link, a signed download) stays in.
+        assert_eq!(public_url("https://a.test/login/MADEUPPATHTOKEN0001"), "https://a.test");
+        assert_eq!(public_url("https://a.test/dl/MADEUPPATHTOKEN0001?sig=MADEUPSIG"), "https://a.test");
+        // Chromium reads `\` as `/`; an `@` after it is in the path, not userinfo.
+        assert_eq!(public_url(r"https://a.test\@b.test/x"), "https://a.test");
+        assert_eq!(public_url("https://b.test#@a.test"), "https://b.test");
+        assert_eq!(public_url("http://[::1]:8080/MADEUPPATHTOKEN0001"), "http://[::1]:8080");
+        // No authority: the scheme alone, whatever follows (a later `://` too).
+        assert_eq!(public_url("mailto:x@a.test"), "mailto:");
+        assert_eq!(public_url("data:text/plain,MADEUPPATHTOKEN0001 x://y"), "data:");
+        assert_eq!(public_url("blob:https://a.test/MADEUP"), "blob:");
+        // No valid scheme: nothing.
+        assert_eq!(public_url("1nvalid://a.test/MADEUPPATHTOKEN0001"), "");
+        assert_eq!(public_url("a.test/MADEUPPATHTOKEN0001"), "");
+        assert_eq!(public_url(""), "");
     }
 
     #[test]
-    fn a_title_that_is_the_url_goes_out_as_the_url_does() {
+    fn a_path_token_never_reaches_a_title() {
+        // An untitled page: Chromium titles it with its url.
+        assert_eq!(public_title("a.test/login/MADEUPPATHTOKEN0001", "https://a.test/login/MADEUPPATHTOKEN0001"), "a.test");
+        // A page that writes its path, or one segment, into its own title.
+        let dl = "https://a.test/dl/MADEUPPATHTOKEN0001";
+        assert_eq!(public_title("Download /dl/MADEUPPATHTOKEN0001", dl), "Download ");
+        assert_eq!(public_title("MADEUPPATHTOKEN0001 (800×600)", dl), " (800×600)");
+        // A query value alone, without its name.
+        assert_eq!(public_title("Code MADEUPQUERYVALUE01 sent", "https://a.test/cb?code=MADEUPQUERYVALUE01"), "Code  sent");
+        // A stale title from before a redirect to another host: bare, with
+        // its scheme, with a Unicode host, with a space in the path.
+        assert_eq!(public_title("login.a.test/magic/MADEUPPATHTOKEN0001", "https://app.b.test/"), "login.a.test");
+        assert_eq!(public_title("https://login.a.test/magic/MADEUPPATHTOKEN0001", "https://app.b.test/"), "https://login.a.test");
+        assert_eq!(public_title("bücher.test/magic/MADEUPPATHTOKEN0001", "https://app.b.test/"), "bücher.test");
+        assert_eq!(public_title("login.a.test/my magic/MADEUPPATHTOKEN0001", "https://app.b.test/"), "login.a.test");
+        // The old page's own title with the new page's url (WebKit's url moves first).
+        let dl = "https://a.test/dl/MADEUPPATHTOKEN0001";
+        assert_eq!(public_title_after("Download MADEUPPATHTOKEN0001", "https://b.test/", dl), "Download ");
+        assert_eq!(public_title_after("Rust docs", "https://b.test/", dl), "Rust docs");
+        // A form's query reads `+` as a space; an implicit grant's token rides the fragment.
+        assert_eq!(public_title("Bearer MADEUPKEY0001 at Search", "https://s.test/?q=Bearer+MADEUPKEY0001"), " at Search");
+        assert_eq!(public_title("Signed in MADEUPFRAGTOKEN01", "https://a.test/cb#access_token=MADEUPFRAGTOKEN01&x=1"), "Signed in ");
+        // A hash route's segment.
+        assert_eq!(public_title("Reset password MADEUPTOKEN0001", "https://app.test/#/reset/MADEUPTOKEN0001"), "Reset password ");
+        // Controls: short pieces are ordinary words and stay.
+        assert_eq!(public_title("Data/analytics", "https://docs.test/a"), "Data/analytics");
+        assert_eq!(public_title("Learn Rust en ligne", "https://docs.test/en"), "Learn Rust en ligne");
+        assert_eq!(public_title("Rust docs", "https://docs.test/docs/std"), "Rust docs");
+        // A dotted name and one `/` followed by words is a title, not a url.
+        assert_eq!(public_title("Node.js/Deno comparison", "https://blog.test/a"), "Node.js/Deno comparison");
+        assert_eq!(public_title("Next.js/React: what to pick", "https://blog.test/a"), "Next.js/React: what to pick");
+    }
+
+    #[test]
+    fn a_title_ending_in_the_pages_path_is_cut_by_has_path() {
+        // A one-label Unicode host Chromium shows in Unicode, with a space in
+        // the path: not the url's host as written, not a hostname to the
+        // any-url test (one label), so only the path match (`has_path`) sees
+        // this title as the url.
+        let url = "http://xn--bcher-kva:18795/no%20title.html";
+        assert_eq!(url_title_cut("bücher:18795/no title.html", url), "bücher:18795");
+    }
+
+    #[test]
+    fn a_title_that_is_the_url_goes_out_as_its_host() {
         // Chromium's title for a page with no <title>: the url with no scheme.
         let url = "http://127.0.0.1:18766/notitle.html?code=SECRETQ2#frag";
-        assert_eq!(public_title("127.0.0.1:18766/notitle.html?code=SECRETQ2", url), "127.0.0.1:18766/notitle.html");
-        assert_eq!(public_title("http://127.0.0.1:18766/notitle.html?code=SECRETQ2", url), "http://127.0.0.1:18766/notitle.html");
-        assert_eq!(public_title("user:pw@127.0.0.1:18766/notitle.html?code=SECRETQ2", "http://user:pw@127.0.0.1:18766/notitle.html?code=SECRETQ2"), "127.0.0.1:18766/notitle.html");
-        assert_eq!(public_title("example.test/cb?code=1", "https://www.example.test/cb?code=1"), "example.test/cb");
-        assert_eq!(public_title("EXAMPLE.test/cb#t=1", "https://example.test/cb#t=1"), "EXAMPLE.test/cb");
+        assert_eq!(public_title("127.0.0.1:18766/notitle.html?code=SECRETQ2", url), "127.0.0.1:18766");
+        assert_eq!(public_title("http://127.0.0.1:18766/notitle.html?code=SECRETQ2", url), "http://127.0.0.1:18766");
+        assert_eq!(public_title("user:pw@127.0.0.1:18766/notitle.html?code=SECRETQ2", "http://user:pw@127.0.0.1:18766/notitle.html?code=SECRETQ2"), "127.0.0.1:18766");
+        assert_eq!(public_title("example.test/cb?code=1", "https://www.example.test/cb?code=1"), "example.test");
+        assert_eq!(public_title("EXAMPLE.test/cb#t=1", "https://example.test/cb#t=1"), "EXAMPLE.test");
         // A title that carries the query, however it starts.
         assert_eq!(public_title("Signed in: code=SECRETQ3", "https://a.test/cb?code=SECRETQ3"), "Signed in: ");
         assert!(!public_title("x ?code=SECRETQ3", "https://a.test/cb?code=SECRETQ3").contains("SECRET"));
         // A Unicode host and an unescaped query: the host and query differ
         // from the url's, but the title still reads as a url.
         let idn = "http://xn--bcher-kva.localhost:18791/notitle.html?code=SECRET%20C1#fragSECRET";
-        assert_eq!(public_title("bücher.localhost:18791/notitle.html?code=SECRET C1", idn), "bücher.localhost:18791/notitle.html");
-        assert_eq!(public_title(" bücher.localhost:18791/notitle.html?code=SECRETH1é", idn), " bücher.localhost:18791/notitle.html");
-        assert_eq!(public_title("bücher.localhost:18791/notitle.html#fragSECRET", idn), "bücher.localhost:18791/notitle.html");
+        assert_eq!(public_title("bücher.localhost:18791/notitle.html?code=SECRET C1", idn), "bücher.localhost:18791");
+        assert_eq!(public_title(" bücher.localhost:18791/notitle.html?code=SECRETH1é", idn), " bücher.localhost:18791");
+        assert_eq!(public_title("bücher.localhost:18791/notitle.html#fragSECRET", idn), "bücher.localhost:18791");
         // Seen live: a Unicode host and a space in the path.
         // The host prefix (punycode), the raw query (`%20`) and the
         // no-whitespace url shape all missed at once.
         let b4 = concat!("http://me:", "p", "w", "@xn--bcher-kva.localhost:18795/no%20title.html?code=SECRET%20Q3#fragSECRET");
-        assert_eq!(public_title("bücher.localhost:18795/no title.html?code=SECRET Q3#fragSECRET", b4), "bücher.localhost:18795/no title.html");
-        assert_eq!(public_title("bücher.localhost:18795/no title.html#fragSECRET", b4), "bücher.localhost:18795/no title.html");
+        assert_eq!(public_title("bücher.localhost:18795/no title.html?code=SECRET Q3#fragSECRET", b4), "bücher.localhost:18795");
+        assert_eq!(public_title("bücher.localhost:18795/no title.html#fragSECRET", b4), "bücher.localhost:18795");
         // A title cut short (Chromium caps titles): the head still reads as the url.
-        assert_eq!(public_title("bücher.localhost:18795/no title.html?code=SEC", b4), "bücher.localhost:18795/no title.html");
+        assert_eq!(public_title("bücher.localhost:18795/no title.html?code=SEC", b4), "bücher.localhost:18795");
         // Whatever the title looks like, the query, fragment and userinfo come out.
         for t in ["Done: code=SECRET Q3", "Done: code=SECRET%20Q3", "x fragSECRET y", "as me:pw@ here", "pw"] {
             let out = public_title(t, b4);
             assert!(!out.contains("SECRET") && !out.contains("pw"), "{t:?} → {out:?}");
         }
-        // Control: a Unicode host with no space and no query passes as the url it is.
+        // Control: a Unicode host with no space and no query goes out as its host, as the url does.
         let plain = "http://xn--bcher-kva.localhost:18795/notitle.html";
-        assert_eq!(public_title("bücher.localhost:18795/notitle.html", plain), "bücher.localhost:18795/notitle.html");
+        assert_eq!(public_title("bücher.localhost:18795/notitle.html", plain), "bücher.localhost:18795");
         // A page's own title passes, question marks and all.
         assert_eq!(public_title("What is a pane? · Docs", "https://docs.test/panes?x=1"), "What is a pane? · Docs");
         assert_eq!(public_title("Herdr fixture", "http://127.0.0.1:8765/browser-fixture.html"), "Herdr fixture");
