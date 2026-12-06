@@ -1230,7 +1230,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
-  welcome screen's panel list or added to `workspace.panels`), `outside-agents` (see below),
+  welcome screen's panel list or added to `workspace.panels`;
+  `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
+  and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
+  since a release (`src/keys.rs` upgrades only those), focuses
+  the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
+  approves nothing, but on a terminal showing a permission prompt the next Enter answers that
+  prompt), `outside-agents` (see below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
   astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>` starts that
   project's harness in its space, or makes one, where `<grant>` is the digest the palette's
@@ -1612,6 +1618,7 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
+- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). The shown space is open; another folds to one row but keeps a row for each blocked or pinned agent in it. The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this
