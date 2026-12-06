@@ -163,6 +163,34 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
     });
 }
 
+/// Paints `url` as the header shows it (`address::painted_text`) in `spot`:
+/// the host in the foreground color, the rest dimmed, cut at the end with
+/// `…` and clipped to the spot. Records the paint for the shot check.
+fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let text = crate::browser::address::painted_text(url);
+    if text.is_empty() {
+        return;
+    }
+    let host = crate::browser::public_url(url);
+    let host_len = if text.starts_with(&host) { host.len() } else { 0 };
+    let font = window.text_style().font();
+    let size = settings::z(12.0);
+    let run = |len: usize, color: Hsla| gpui::TextRun { len, font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+    let runs: Vec<gpui::TextRun> = [(host_len, c("foreground")), (text.len() - host_len, c("dim"))]
+        .into_iter()
+        .filter(|(len, _)| *len > 0)
+        .map(|(len, color)| run(len, color))
+        .collect();
+    let (text, runs) = window.text_system().line_wrapper(font.clone(), size).truncate_line(text.into(), spot.size.width, "…", &runs, gpui::TruncateFrom::End);
+    let line = window.text_system().shape_line(text, size, &runs, None);
+    window.with_content_mask(Some(gpui::ContentMask { bounds: spot }), |window| {
+        if let Err(e) = line.paint(spot.origin, spot.size.height, gpui::TextAlign::Left, None, window, cx) {
+            tracing::debug!("browser: {}'s address did not paint: {e}", crate::browser::log_safe(browser));
+        }
+    });
+    crate::browser::address::painted(browser);
+}
+
 /// A browser block in `herdr-app status`: the open browser's url and title
 /// (`info`, already scheme and host only; `public_url` runs again here so
 /// status never depends on `info` alone), or, when it isn't open, the tab
@@ -809,6 +837,31 @@ impl AppWindow {
         if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
     }
 
+    /// The page's whole address in a browser pane's header (CAM-2531),
+    /// painted by the window after the bar's mod, into the spot the bar's
+    /// `nativeView("address", id)` reports (`element::spot`, inside this
+    /// header). The text comes from Herdr's own record (`page_url`) and goes
+    /// only to the screen: `address::painted_text` gives the host while a
+    /// shot renders. None for a pane whose block isn't this window's browser.
+    pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
+        let b = n.content().and_then(block::block)?;
+        if !self.fork.browsers.owns(&n.id, &b.browser) {
+            return None;
+        }
+        let url = self.fork.browsers.page_url(&b.browser).filter(|u| !u.is_empty())?;
+        let browser = b.browser;
+        Some(
+            canvas(|_, _, _| {}, move |header, _, window, cx| {
+                if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                    paint_address(&browser, &url, spot, window, cx);
+                }
+            })
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     /// Slim native Herdr header strip for an approved chromeless trusted
     /// loopback pane. Replaces the browser URL bar + toolbar with a 24px
     /// native strip above the webview that hosts `pane_grip` (drag-to-move)
@@ -1227,7 +1280,7 @@ mod window_tests {
     }
 
     /// `Browsers::page_url` hands out a page's whole url, so its callers are
-    /// pinned: the `browser.copy_url` arm (and, from T4, the painted address).
+    /// pinned: the `browser.copy_url` arm and `fork_header_address`.
     #[test]
     fn page_url_has_two_callers() {
         fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1254,7 +1307,7 @@ mod window_tests {
             .collect();
         callers.sort();
         assert!(files.len() > 50, "read the real tree: {} files", files.len());
-        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 1)], "a new caller of the whole-url getter");
+        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 2)], "a new caller of the whole-url getter");
     }
 
     /// The body of `fn <name>(` in `source`: up to the next item at the same

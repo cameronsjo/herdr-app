@@ -379,9 +379,18 @@ impl Browsers {
     }
 
     /// Painted after everything else: drops this frame's `nativeView`
-    /// reports no block took.
+    /// reports no block took, and records which page addresses the frame
+    /// painted (`address::end_frame`, which the shot check reads).
     pub fn frame_end(&self) -> Option<AnyElement> {
-        Some(canvas(|_, _, _| {}, |_, _, _, _| super::element::end_frame()).absolute().size_0().into_any_element())
+        Some(
+            canvas(|_, _, _| {}, |_, _, _, _| {
+                super::element::end_frame();
+                super::address::end_frame();
+            })
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
     }
 }
 

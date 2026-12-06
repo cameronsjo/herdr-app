@@ -770,7 +770,7 @@ impl AppWindow {
                                 break;
                             }
                             (**cx).update(crate::terminal::flush_output_clock);
-                            let body = match crate::control::save_shot(
+                            let body = match crate::browser::address::save_shot( // FORK(browser): a shot paints browser addresses as their host
                                 cx.window_handle(),
                                 cx,
                                 std::path::Path::new(path),
@@ -5016,6 +5016,7 @@ impl AppWindow {
             }
         }
         let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
+        let head = head.children(self.fork_header_address(n)); // FORK(browser): the page's whole address, painted by the window after the bar
         if fork_browser::header_over(h.hover(), n.content()) { // FORK(browser): never over a page
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };
