@@ -1959,7 +1959,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 
 // FORK(astrolabe): the sidebar tree (CAM-2380), drawn by the real main.js with tree.js and fork.js
 // inlined, against a stubbed element chain. `opts.width` sets the sidebar's width (under 160: the rail).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -1994,6 +1994,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     { address: "z1", state: "live", status: null, program: null },
     ...(opts.helpers ?? []),
   ];
+  if (opts.reversed) list.reverse();
   const orders: string[][] = [];
   const written: Record<string, unknown> = {};
   const store = new Map<string, string>();
@@ -2059,6 +2060,12 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(written["space.colors"]).toEqual({ s1: "ansi6", s2: "ansi3" });
   // No outside agents: no Elsewhere header.
   expect(ids).not.toContain("outside-agents");
+});
+
+test("astrolabe-agents: the keyboard walk follows the tree, not the order agents() lists them in", async () => {
+  // Reversed, agents() lists p1 first; the tree still puts Work's tabs first, and each tab's agents in list order.
+  const { orders } = await treeScene({ reversed: true });
+  expect(orders.at(-1)).toEqual(["x1", "c1", "d1", "o2", "o1", "p1"]);
 });
 
 test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and its own in a folded project", async () => {
