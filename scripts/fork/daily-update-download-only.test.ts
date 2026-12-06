@@ -7,7 +7,7 @@
 // ditto for zip and copy. Nothing here touches the network or the real agent.
 // On macOS the script runs under /bin/bash (3.2), as launchd runs it.
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, copyFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -807,4 +807,78 @@ test.skipIf(skip)("status without an installed agent says there is no interval",
 test.skipIf(skip)("status says when the plist's interval is not running yet", () => {
   expect(run(["install", "--download-only"]).code).toBe(0);
   expect(run(["status"], { STUB_NOT_LOADED: "1" }).out).toContain("interval:       every 15 min (900 s) once the agent is loaded");
+});
+
+// herdr-app#87: install copies the proxy variables, and only those, from its
+// shell into the plist, because launchd gives the agent none of them.
+const PROXY = "http://agent:p&<s>\"w'd@proxy.corp:8080";
+const envDict = () => read(plistPath()).match(/<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/)?.[1] ?? "";
+const envKeys = () => [...envDict().matchAll(/<key>([^<]*)<\/key>/g)].map((m) => m[1]);
+
+test.skipIf(skip)("install carries the shell's proxy variables into the plist, XML-escaped", () => {
+  const r = run(["install", "--download-only"], {
+    HTTPS_PROXY: PROXY,
+    http_proxy: "http://proxy.corp:3128",
+    NO_PROXY: "localhost,release-assets.githubusercontent.com",
+    no_proxy: "release-assets.githubusercontent.com",
+  });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("the agent carries HTTPS_PROXY, http_proxy, NO_PROXY, no_proxy from this shell");
+  expect(envKeys()).toEqual(["HTTPS_PROXY", "http_proxy", "NO_PROXY", "no_proxy"]);
+  expect(envDict()).toContain("<key>HTTPS_PROXY</key><string>http://agent:p&amp;&lt;s&gt;&quot;w&apos;d@proxy.corp:8080</string>");
+  expect(envDict()).toContain("<key>http_proxy</key><string>http://proxy.corp:3128</string>");
+  expect(envDict()).toContain("<key>NO_PROXY</key><string>localhost,release-assets.githubusercontent.com</string>");
+  expect(envDict()).toContain("<key>no_proxy</key><string>release-assets.githubusercontent.com</string>");
+  // The raw value never lands unescaped.
+  expect(read(plistPath())).not.toContain(PROXY);
+  // It can hold a proxy password: owner-only.
+  expect(statSync(plistPath()).mode & 0o777).toBe(0o600);
+});
+
+test.skipIf(skip)("no other environment variable leaks into the plist", () => {
+  const r = run(["install", "--download-only"], {
+    HTTPS_PROXY: "http://proxy.corp:8080",
+    HTTP_PROXY: "",
+    ALL_PROXY: "socks5://leak.example:1080",
+    SECRET_SENTINEL: "sentinel-value-87",
+    HERDR_DAILY_INTERVAL: "600",
+  });
+  expect(r.code).toBe(0);
+  expect(envKeys()).toEqual(["HTTPS_PROXY"]);
+  const plist = read(plistPath());
+  for (const leaked of ["test-token", "GH_TOKEN", "sentinel-value-87", "SECRET_SENTINEL", "ALL_PROXY", "leak.example", "HTTP_PROXY</key>"]) {
+    expect(plist).not.toContain(leaked);
+  }
+  // Every key the plist holds: the fixed ones, then the one variable.
+  expect([...plist.matchAll(/<key>([^<]*)<\/key>/g)].map((m) => m[1])).toEqual([
+    "Label", "ProgramArguments", "WorkingDirectory", "StartInterval", "StandardOutPath",
+    "StandardErrorPath", "LowPriorityIO", "Nice", "EnvironmentVariables", "HTTPS_PROXY",
+  ]);
+});
+
+test.skipIf(skip)("with no proxy set the plist has no EnvironmentVariables, and both commands say so", () => {
+  const r = run(["install", "--download-only"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("proxy:          none set in this shell, so the agent gets none");
+  expect(read(plistPath())).not.toContain("EnvironmentVariables");
+  expect(run(["status"]).out).toContain("proxy:          none (the agent runs with no proxy; re-run install from a shell that has it set)");
+});
+
+test.skipIf(skip)("status names the agent's proxy variables and masks their credentials", () => {
+  expect(run(["install", "--download-only"], { HTTPS_PROXY: PROXY, no_proxy: "localhost" }).code).toBe(0);
+  const out = run(["status"]).out;
+  expect(out).toContain("proxy:          HTTPS_PROXY=http://***@proxy.corp:8080; no_proxy=localhost");
+  expect(out).not.toContain("agent:p");
+  expect(out).not.toContain("w'd");
+});
+
+test.skipIf(skip)("status without an installed agent says there is no proxy to show", () => {
+  expect(run(["status"]).out).toContain("proxy:          none (no agent plist)");
+});
+
+test.skipIf(skip)("a proxy value with a control character is refused, and no plist is written", () => {
+  const r = run(["install", "--download-only"], { HTTPS_PROXY: "http://proxy\n.corp:8080" });
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("HTTPS_PROXY holds a control character");
+  expect(existsSync(plistPath())).toBe(false);
 });
