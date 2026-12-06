@@ -1950,6 +1950,11 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   expect(toggleAction("files", unfocused, [], space, "t1")?.args.pane).toBe("p1");
   // A target with no folder of its own (a mod pane): the space's folder.
   expect(toggleAction("files", [tp("m1", "t3", { mod: "markdown", focused: true })], [], space, "t3")?.args.props.folder).toBe("/space");
+  // The pane the first toggle opened took focus: the second still pins the terminal's folder.
+  const afterFiles = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("f1", "t1", { mod: "files", focused: true })];
+  expect(toggleAction("diff", afterFiles, [], space, "t1")?.args).toMatchObject({ pane: "f1", props: { folder: "/a" } });
+  // A terminal whose folder is not known yet (""): the space's folder, never "".
+  expect(toggleAction("files", [tp("p1", "t1", { terminal: "1", cwd: "", focused: true })], [], space, "t1")?.args.props.folder).toBe("/space");
   // No shown tab (the first-open view) or an unknown toggle: nothing to do.
   expect(toggleAction("files", panes, [], space, undefined)).toBeNull();
   expect(toggleAction("doc", panes, [], space, "t1")).toBeNull();

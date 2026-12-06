@@ -40,7 +40,9 @@ export function toggleAction(key, panes, browsers, space, tab) {
   const target = inTab.find((p) => p.focused) ?? inTab.find((p) => p.terminal) ?? inTab[0];
   if (!target) return null;
   if (toggle.kind === "browser") return { command: "browser.open", args: { url: "about:blank", place: "right", pane: target.pane } };
-  // A new pane takes focus, and a focused mod pane has no folder: pin the one it was opened for.
-  const props = { bare: true, folder: target.cwd ?? space?.folder ?? null, on: space?.machine ?? null };
+  // A new pane takes focus, and a mod or browser pane has no folder: pin the tab's terminal's
+  // folder (the focused terminal, else the first), else the space's.
+  const terminal = inTab.find((p) => p.focused && p.terminal) ?? inTab.find((p) => p.terminal);
+  const props = { bare: true, folder: terminal?.cwd || space?.folder || null, on: space?.machine ?? null };
   return { command: "pane.split", args: { direction: "right", pane: target.pane, mod: toggle.mod, props } };
 }

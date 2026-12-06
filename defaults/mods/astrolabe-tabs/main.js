@@ -6,7 +6,7 @@ import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { ICON_WIDTH, lonePane, litToggles, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, litToggles, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
 
 
@@ -174,10 +174,10 @@ export default class Tabs extends View {
     // pane can't close it (that would close the tab): it stays lit, dimmed, with no click, and says why.
     const toggleChip = toggle => {
       const on = lit.includes(toggle.key);
-      const last = on && lonePane(allPanes, selected);
-      const tip = last ? `${toggle.label}: the last pane in this tab, close the tab instead` : toggle.label;
+      const last = on && onSheet.length <= 1;
+      const tip = last ? `${toggle.label}: the last pane in this tab; right-click the tab to close it` : toggle.label;
       return h_flex().id(`toggle-${toggle.key}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
-        .accessibility_label(tip).when(!toggleLabels || last, el => el.tooltip(tip))
+        .accessibility_label(last ? tip : on ? `${toggle.label}, open` : toggle.label).when(!toggleLabels || last, el => el.tooltip(tip))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
         .when(!on, el => el.hover(s => s.bg(t.hover))).on_mouse_down("left", stop)
@@ -206,7 +206,7 @@ export default class Tabs extends View {
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .child(div().flex_1())
-      .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center().gap(2)
+      .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))
       // The cost chip's place (CAM-2386): empty until a cost feed exists. Hidden, not a dead control.
       .child(div().id("cost-slot").flex_none())
