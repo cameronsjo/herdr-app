@@ -1939,12 +1939,15 @@ test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", 
 
 // A stubbed element chain for render-level checks: keeps ids, children, text and the sizes the
 // height check reads; runs `when` branches but no input callbacks.
+// Records ids, children, numeric css, any motion (`loop`, `spin`, `frames`) and click handlers.
 function element() {
-  const node: any = { id: "", children: [] as any[], css: {} as Record<string, number> };
+  const node: any = { id: "", children: [] as any[], css: {} as Record<string, number>, motion: [] as string[], handlers: {} as Record<string, Function> };
   const el: any = new Proxy(node, { get: (_, method) => {
     if (method === "node") return node;
     return (...args: any[]) => {
       if (method === "id") node.id = args[0];
+      else if (method === "loop" || method === "spin" || method === "frames") node.motion.push(String(method));
+      else if (typeof method === "string" && /^on_(click|mouse_down)$/.test(method)) node.handlers[method] = args[args.length - 1];
       else if (method === "child") node.children.push(args[0]?.node ?? args[0]);
       else if (method === "children") node.children.push(...args[0].map((c: any) => c?.node ?? c));
       else if (method === "when" && args[0]) args[1](el);
@@ -1996,12 +1999,13 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   ];
   if (opts.reversed) list.reverse();
   const orders: string[][] = [];
+  const runs: [string, unknown][] = [];
   const written: Record<string, unknown> = {};
   const store = new Map<string, string>();
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
-    props: () => ({}), run: () => null, agents: () => list, terminals: () => terminals,
+    props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, theme: () => ({}),
     shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : written[k]),
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
@@ -2016,7 +2020,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const nodes = nodesOf(view.render({}).node);
   const ids = nodes.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list");
   const row = (id: string) => textOf(nodes.find((n) => n.id === id));
-  return { nodes, ids, row, orders, written };
+  return { nodes, ids, row, orders, written, runs };
 }
 
 test("astrolabe-agents: the tree draws project, tab group and agents; folded projects keep blocked and pinned rows", async () => {
@@ -2214,12 +2218,44 @@ test("needs-you: the jump has a palette entry and the same key in both key files
   }
 });
 
-test("astrolabe-agents: the Needs you chip is the one thing that moves", async () => {
+// A blocked agent, a blocked helper and a blocked Elsewhere row, wide and on the rail.
+const busyScene = (width?: number) => treeScene({
+  width,
+  outside: [{ id: "cm1", name: "cmux-agent", status: "blocked" }, { id: "cm2", name: "cmux-two", status: "working" }],
+  helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+});
+
+// Any loop wakes the whole agents view about 30 times a second while it is drawn, and a blocked
+// agent can wait for hours, so nothing in this list moves: not the Needs you chip, not a helper's
+// or an Elsewhere row's status, not the working dot.
+test("astrolabe-agents: nothing in the tree moves, blocked rows included", async () => {
+  for (const scene of [await busyScene(), await busyScene(60)]) {
+    expect(scene.nodes.some((n) => n.id?.startsWith("needs-") || textOf(n) === "!")).toBe(true);
+    expect(scene.nodes.filter((n) => n.motion?.length).map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
+  }
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  const code = (await Promise.all(["main.js", "tree.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
-  const loops = [...code.matchAll(/\.loop\(([^)]*)\)/g)].map((m) => m[1]);
-  expect(loops).toEqual(['"opacity", { from: 0.55, to: 1, period: 3200 }']);
-  expect(code).not.toMatch(/\.spin\(|\.frames\(/);
+  const code = (await Promise.all(["main.js", "tree.js", "fork.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
+  expect(code).not.toMatch(/\.(loop|spin|frames)\s*\(/);
+});
+
+// What run() is really called with, whatever spelling builds the name: every click and mouse-down
+// handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
+test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize"]);
+  const seen = new Set<string>();
+  for (const scene of [await busyScene(), await busyScene(60)]) {
+    const cx = { stop_propagation() {}, notify() {} };
+    for (const n of scene.nodes) for (const h of Object.values(n.handlers ?? {})) (h as Function)({ button: "left" }, cx);
+    for (const [command] of scene.runs) seen.add(command);
+  }
+  expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
+  // The fired handlers reach every row kind's command, so the check above is not empty.
+  for (const c of ["space.select", "tab.select", "pane.focus", "mod.open"]) expect(seen.has(c)).toBe(true);
+  const { clickFor } = await treeJs();
+  for (const kind of ["project", "group", "agent", "chip", "parked", "sub", "other", ""]) {
+    const c = clickFor({ kind, id: "x", pane: "p", space: { id: "s" }, tab: { id: "t" } });
+    if (c) expect(allowed.has(c.command)).toBe(true);
+  }
 });
 
 // FORK(astrolabe): what each astrolabe-agents file may reach (CAM-2380). The tree sits next to an

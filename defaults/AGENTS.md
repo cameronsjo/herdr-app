@@ -1232,7 +1232,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
   `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
-  and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a fresh install's `keys.json`, focuses
+  and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
+  since a release (`src/keys.rs` upgrades only those), focuses
   the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below),
