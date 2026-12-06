@@ -2035,16 +2035,23 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     "marks.js": [],
   };
   const HERDR: Record<string, string[]> = {
-    "main.js": ["spaces", "panes", "browsers", "run", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings"],
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings"],
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
     "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next",
     "layout.show", "layout.hide", "layout.resize",
     "window.minimize", "window.maximize", "window.close",
-    "pane.split", "pane.close", "browser.open", "browser.close",
   ];
+  // The four toggle commands are written only in toggles.js: main.js reaches them through the one
+  // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
+  // an agent's terminal) fails here.
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const allowed = (f: string, c: string) => f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width");
   for (const [f, src] of Object.entries(files)) {
+    // run is never bound to another name (an alias would slip past the run( scans below).
+    const body = src.replace(/^\s*import\b[^;]*;/gm, "");
+    expect(`${f}: ${body.match(/[=:(,]\s*run\b(?!\s*\()/)?.[0] ?? "none"}`).toBe(`${f}: none`);
     expect(`${f}: ${src.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe(`${f}: none`);
     const imports = src.match(/^\s*import\b[^;]*;/gm) ?? [];
     for (const i of imports) expect(i).toMatch(/^\s*import\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+"[^"]+";$/);
@@ -2054,7 +2061,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     expect(`${f}: ${herdr.join(", ")}`).toBe(`${f}: ${(HERDR[f] ?? []).join(", ")}`);
     // Every command-shaped string, in any quotes, is an allowed command (layout.select is not), or
     // the old shared sidebar width sidebar.js reads.
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width") ? c : "<not allowed>"}`);
+    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
     // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
     for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
       const ok = /^"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
@@ -2072,6 +2079,123 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"menu"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
+});
+
+// The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
+// and the handlers it is given, and run() records each call with the element whose handler made it.
+async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number }) {
+  const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
+  const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
+  const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
+  const el = (): any => {
+    const node = { id: null as string | null, handlers: [] as [string, Function][] };
+    nodes.push(node);
+    const p: any = new Proxy(() => {}, {
+      get: (_t, k) => {
+        if (k === "id") return (v: string) => ((node.id = v), p);
+        if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(p) : p);
+        if (typeof k === "string" && k.startsWith("on_")) return (...a: any[]) => (node.handlers.push([k, a[a.length - 1]]), p);
+        return () => p;
+      },
+    });
+    return p;
+  };
+  const calls: { from: string; command: string; args: any }[] = [];
+  let from = "render";
+  const notes: any[] = [];
+  const herdr = {
+    spaces: () => [{ id: "s1", active: true, folder: "/s", machine: null, tabs: [{ id: "t1", name: "Work", active: true, status: "working" }, { id: "t2", name: "Other", active: false, status: "blocked" }] }],
+    panes: () => scene.panes,
+    browsers: () => scene.browsers ?? [],
+    run: (command: string, args: any) => {
+      if (command === scene.fail) throw new Error("refused");
+      calls.push({ from, command, args });
+      return null;
+    },
+    notify: (n: any) => notes.push(n),
+    openOverlay: () => "o1",
+    theme: () => new Proxy({}, { get: () => "#202020" }),
+    window: () => ({ platform: scene.platform ?? "macos", titlebar: "none", buttons: true, fullscreen: false }),
+    shared: () => null,
+    setShared: () => null,
+    layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
+    layoutOptions: () => ({}),
+    settings: () => ({ zoom: 1 }),
+  };
+  const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
+  const sidebar = new Function(...Object.keys(herdr), `${strip(await read("sidebar.js"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
+  const toggles = await tabsModule("toggles.js");
+  const marks = await tabsModule("marks.js");
+  const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: el } };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, agentMarks: marks.agentMarks };
+  const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
+  const row = new Tabs();
+  row.init();
+  row.rowWidth = scene.rowWidth ?? 1400;
+  row.render({ notify() {} });
+  const cx = { stop_propagation() {}, notify() {} };
+  const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400 };
+  for (const node of nodes.slice()) for (const [, handler] of node.handlers) {
+    from = node.id ?? "<no id>";
+    handler(event, cx);
+  }
+  return { calls, notes, ids: nodes.map((n) => n.id), clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")) };
+}
+
+test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const MOD = { files: "files", diff: "changes" } as Record<string, string>;
+  const agent = { agent: true, key: "claude" };
+  const scenes = [
+    // Every toggle off; the focused pane is an agent's terminal (what a bare close would take).
+    { name: "off", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("p9", "t2", { terminal: "9", program: agent })],
+      want: { "toggle-web": ["browser.open", "p1"], "toggle-diff": ["pane.split", "p1"], "toggle-files": ["pane.split", "p1"] } },
+    // Every toggle on, beside an agent's terminal and an agent's browser.
+    { name: "on", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("f1", "t1", { mod: "files" }), tp("c1", "t1", { mod: "changes" }), tp("w1", "t1", { browser: "b1" }), tp("w2", "t1", { browser: "b2" })],
+      browsers: [person("b1"), { browser: "b2", profile: "agent", chrome: "full" }],
+      want: { "toggle-web": ["browser.close", "b1"], "toggle-diff": ["pane.close", "c1"], "toggle-files": ["pane.close", "f1"] } },
+    // The tab's only pane is a Files pane: its toggle has no click; the others still open.
+    { name: "lone", panes: [tp("f1", "t1", { mod: "files", focused: true })],
+      want: { "toggle-web": ["browser.open", "f1"], "toggle-diff": ["pane.split", "f1"], "toggle-files": null } },
+  ];
+  for (const scene of scenes) {
+    const { calls, clicks } = await tabRowScene(scene);
+    for (const [id, want] of Object.entries(scene.want)) {
+      expect(`${scene.name} ${id}: ${clicks(id).length}`).toBe(`${scene.name} ${id}: ${want ? 1 : 0}`);
+      const sent = calls.filter((c) => c.from === id);
+      expect(`${scene.name} ${id}: ${sent.map((c) => `${c.command} ${c.args?.pane ?? c.args?.browser}`).join("; ")}`).toBe(`${scene.name} ${id}: ${want ? want.join(" ") : ""}`);
+      for (const c of sent) {
+        if (c.command === "pane.close") expect(`${id} closes ${scene.panes.find((p: any) => p.pane === c.args.pane)?.mod}`).toBe(`${id} closes ${MOD[id.slice(7)]}`);
+        if (c.command === "browser.close") expect((scene.browsers ?? []).find((b) => b.browser === c.args.browser)).toMatchObject({ profile: "person", chrome: "full" });
+        if (c.command === "pane.split") expect(c.args.mod).toBe(MOD[id.slice(7)]);
+      }
+    }
+    // Nothing else (render, tabs, caption buttons, the sidebar, the wheel) sends a toggle command.
+    for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${scene.name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${scene.name} ${c.from}: ok`);
+    expect(calls.filter((c) => c.from === "render").length).toBeLessThan(3);
+  }
+});
+
+test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a double click) send no toggle command outside a toggle", async () => {
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: { agent: true, key: "claude" } }), tp("f1", "t1", { mod: "files" })];
+  for (const state of [
+    { sidebarHidden: true, platform: "windows" },
+    { sidebarHidden: true, platform: "linux", rowWidth: 300 },
+    { platform: "macos", clickCount: 2 },
+  ]) {
+    const { calls, ids } = await tabRowScene({ panes, ...state });
+    const name = JSON.stringify(state);
+    if (state.sidebarHidden) expect(`${name}: ${ids.includes("restore-sidebar")}`).toBe(`${name}: true`);
+    if (state.clickCount === 2) expect(calls.some((c) => c.command === "tab.rename")).toBe(true);
+    for (const c of calls.filter((c) => !c.from.startsWith("toggle-"))) expect(`${name} ${c.from}: ${TOGGLE_COMMANDS.includes(c.command) ? c.command : "ok"}`).toBe(`${name} ${c.from}: ok`);
+  }
+});
+
+test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
+  const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
+  expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {

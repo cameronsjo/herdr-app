@@ -57,6 +57,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
+    // FORK(astrolabe-tabs): the trailing `() => ({})` is the props stand-in named above.
     () => ({ active: at.active }), vm, { now: () => now }, () => ({}),
   );
   const Changes = define(source), view = new Changes();

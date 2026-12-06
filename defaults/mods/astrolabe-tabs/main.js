@@ -1,12 +1,12 @@
 // FORK(astrolabe-tabs): the astrolabe layout's tab row (CAM-2381). A whole clone of upstream's
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
-// squares and its name) and extended with pane toggles at the right. No +, close, status dot,
-// panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
+// squares, a still dot while it holds a blocked agent, and its name) and extended with pane toggles at
+// the right. No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { ICON_WIDTH, litToggles, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
 
 
@@ -83,10 +83,16 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The toggle's one command; the only run() whose command is not a literal in this file.
-  toggle(key, space, tab) {
-    const action = toggleAction(key, panes(), browsers(), space, tab);
-    if (action) run(action.command, action.args);
+  // The toggle's one command; the only run() whose command is not a literal in this file. run()
+  // throws only when the host refuses the arguments' shape: say so. A command that fails later shows nothing here.
+  toggle(toggle, space, tab) {
+    const action = toggleAction(toggle.key, panes(), browsers(), space, tab);
+    if (!action) return;
+    try {
+      run(action.command, action.args);
+    } catch (error) {
+      notify({ title: `${toggle.label}: the pane did not change`, body: String(error?.message ?? error), level: "error" });
+    }
   }
 
   render(cx) {
@@ -161,10 +167,14 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(3).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(2).bg(mark.color)))))
-        .child(div().min_w(0).max_w(170).truncate().child(name));
+        .child(div().min_w(0).max_w(170).truncate().child(name))
+        // A tab holding a blocked agent says which tab, even with the sidebar hidden: a still dot, never
+        // squeezed out. Done has no dot: it asks nothing of anyone.
+        .when(c.status === "blocked", el => el.child(div().id(`tab-blocked-${c.id}`).size(6).rounded(3).flex_none().bg(t.blocked)
+          .accessibility_label(`${name}: an agent here needs you`)));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
-        // A rename on this or an earlier tab can push the active one out.
+        // A rename or blocked dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
@@ -174,14 +184,14 @@ export default class Tabs extends View {
     // pane can't close it (that would close the tab): it stays lit, dimmed, with no click, and says why.
     const toggleChip = toggle => {
       const on = lit.includes(toggle.key);
-      const last = on && onSheet.length <= 1;
+      const last = on && lonePane(onSheet, selected);
       const tip = last ? `${toggle.label}: the last pane in this tab; right-click the tab to close it` : toggle.label;
       return h_flex().id(`toggle-${toggle.key}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
         .accessibility_label(last ? tip : on ? `${toggle.label}, open` : toggle.label).when(!toggleLabels || last, el => el.tooltip(tip))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
         .when(!on, el => el.hover(s => s.bg(t.hover))).on_mouse_down("left", stop)
-        .when(!last, el => el.on_click(() => this.toggle(toggle.key, space, selected)))
+        .when(!last, el => el.on_click(() => this.toggle(toggle, space, selected)))
         .child(svg(toggle.icon).size(14)).when(toggleLabels, el => el.child(toggle.label));
     };
     const windowIcon = name => svg(`mods/tabs/win-${name}.svg`).size(windows && !compact ? 16 : 14);

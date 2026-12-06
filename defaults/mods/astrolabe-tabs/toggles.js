@@ -33,7 +33,7 @@ export function toggleAction(key, panes, browsers, space, tab) {
   const inTab = panes.filter((p) => p.tab === tab);
   const open = openPanes(toggle, panes, browsers, tab);
   if (open.length) {
-    if (inTab.length <= 1) return null;
+    if (lonePane(panes, tab)) return null;
     const pane = open.find((p) => p.focused) ?? open[open.length - 1];
     return toggle.kind === "mod" ? { command: "pane.close", args: { pane: pane.pane } } : { command: "browser.close", args: { browser: pane.browser } };
   }

@@ -1,6 +1,7 @@
 //! FORK(astrolabe-tabs): the astrolabe layout's tab row (`defaults/mods/astrolabe-tabs`, Linear
 //! CAM-2381): tabs show the group's agent squares and its name, the right end holds the pane
-//! toggles that exist, and nothing else (no +, close, status dot, panel buttons or cost number).
+//! toggles that exist, a still dot on a tab holding a blocked agent, and nothing else (no +, close,
+//! done dot, spinner, panel buttons or cost number).
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
@@ -41,8 +42,10 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
         assert!(tab.contains(want), "missing {want}: {tab}");
     }
     assert!(!tab.contains("tab-sq-tab1-2"), "one square per agent pane: {tab}");
-    // No program icon, spinner, unzoom mark, status dot or close on the tab; no + after the tabs.
-    for gone in ["spinner.svg", "unzoom.svg", "close.svg", "close-tab1", "Close tab", ".size[Number(6.0)]"] {
+    // tab1 holds a blocked agent: its dot is there. No program icon, spinner, unzoom mark or close on
+    // the tab; no + after the tabs.
+    assert!(tab.contains("tab-blocked-tab1"), "a blocked tab keeps its dot: {tab}");
+    for gone in ["spinner.svg", "unzoom.svg", "close.svg", "close-tab1", "Close tab"] {
         assert!(!tab.contains(gone), "{gone} is on the tab: {tab}");
     }
     for gone in ["tab-new", "New tab", "plus.svg", "panel-files", "panel-changes", "panel-needs-you"] {
@@ -108,4 +111,31 @@ fn astrolabe_tabs_hold_an_empty_place_for_the_cost_chip(cx: &mut TestAppContext)
         assert!(!slot.join("\n").contains(gone), "{gone}: {slot:#?}");
     }
     assert!(!tree.contains("cost-chip"), "{tree}");
+}
+
+/// With the sidebar hidden, the row is what says which tab holds a blocked agent: a tab in the
+/// background keeps a still dot in the blocked color. Done and working tabs have none.
+#[gpui::test]
+fn astrolabe_tabs_mark_a_background_tab_that_holds_a_blocked_agent(cx: &mut TestAppContext) {
+    let tree = tab_row(cx, "macos", json!([]), |values| {
+        values.get_mut("spaces").unwrap()[0]["tabs"] = json!([
+            {"id":"tab1","index":1,"name":"Build","active":true,"status":"working","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null},
+            {"id":"tabB","index":2,"name":"Waiting","active":false,"status":"blocked","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null},
+            {"id":"tabD","index":3,"name":"Finished","active":false,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null}
+        ]);
+        let panes = values.get_mut("panes").unwrap().as_array_mut().unwrap();
+        for p in panes.iter_mut().filter(|p| p["pane"] == "p3") {
+            p["tab"] = json!("tabB");
+        }
+    });
+    let blocked = crate::settings::theme().get("blocked").cloned().expect("the theme names a blocked color");
+    let waiting = subtree(&tree, "tab-tabB");
+    let dot = subtree(&tree, "tab-blocked-tabB");
+    assert!(waiting.join("\n").contains("tab-blocked-tabB"), "the background tab is marked: {waiting:#?}");
+    assert!(dot.iter().any(|l| l.contains(".bg[") && l.to_lowercase().contains(&blocked.to_lowercase())), "in the blocked color ({blocked}): {dot:#?}");
+    assert!(!dot.iter().any(|l| l.contains("spin") || l.contains("anim")), "a still mark, no motion: {dot:#?}");
+    for quiet in ["tab-tab1", "tab-tabD"] {
+        let tab = subtree(&tree, quiet).join("\n");
+        assert!(!tab.contains("tab-blocked-"), "{quiet} holds no blocked agent: {tab}");
+    }
 }
