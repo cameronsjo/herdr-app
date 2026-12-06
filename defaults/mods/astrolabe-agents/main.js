@@ -9,7 +9,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark } from "./tree.js";
+import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped } from "./tree.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -72,13 +72,15 @@ function liveTitle(l) {
 
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
-// A name of digits doesn't count: a row reads it as a tab number.
+// A name of digits doesn't count: a row reads it as a tab number. Nor does the program's own name
+// ("Claude Code"): it names the harness, and the agent's title says what the session is.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
 // named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
 function paneLabel(a, tab, named, alone) {
-  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) ? tab.name : "";
+  const harness = tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
+  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
   return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -168,7 +170,8 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
   tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+    // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
@@ -241,39 +244,53 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.panes = new Map(list.map((a) => [a.address, a.pane]));
     const all = terminals();
+    this.looped = looped(all);
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
-    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
-    // it, it gets no row of its own, unless it's pinned.
+    // A kept sub-agent (one with a pane) is in agents() too: it draws under its parent, not in
+    // its own tab, when both are in one project and it isn't pinned (CAM-2577). Pinned, it stays
+    // at the top of its tab; in another project, it stays in its tab, so a fold there hides nothing.
+    const byAddress = new Map(list.map((a) => [a.address, a]));
+    const under = (a, s) => {
+      const own = byAddress.get(s.t.address);
+      return !own || (!own.pinned && own.space === a.space);
+    };
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address).filter((s) => under(a, s))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
-    list = list.filter((a) => a.pinned || !nested.has(a.address));
+    // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
+    const away = new Set(list.filter((a) => nested.has(a.address)).map((a) => a.tab));
+    // Whether an agent is alone in its tab counts the nested ones too: one left beside a worker
+    // that moved under its parent names its own pane, not the worker's tab.
+    const tabCounts = new Map();
+    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
+    list = list.filter((a) => !nested.has(a.address));
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
 
     const sp = spaces();
     const colors = this.keepColors(sp);
-    const tree = buildTree(sp, list, urgent);
+    const tree = buildTree(sp, list, urgent, away);
     setAgentOrder(treeOrder(tree));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
-    const tabCounts = new Map();
-    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     // FORK(agents): tabmates always pair, so a member reads its harness unless two run the same one.
     const sec = fork.pairs(list, true, (a) => RANK[a.status] ?? 0, (a) => this.since(a));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
 
-    // Helpers fold into a count; a blocked one always keeps its own row.
+    // A helper with its own pane draws under its parent; a blocked one always keeps its own row;
+    // the rest (no pane) fold into a count the chevron unfolds.
     const subsOf = (a) => (collapsed ? [] : kids.get(a.address) ?? []);
-    const helpers = (a) => (collapsed ? [] : this.opened.has(a.address) ? subsOf(a) : blockedKids(a));
-    const count = (a, subs) => {
-      const hidden = subs.length - helpers(a).length;
+    const shownKid = (s) => this.listed.has(s.t.address) || kidStatus(s.t, this.listed) === "blocked";
+    // folded: in a folded project only the blocked ones draw, as that project keeps only those rows.
+    const helpers = (a, folded = false) => (collapsed ? [] : folded ? blockedKids(a) : this.opened.has(a.address) ? subsOf(a) : subsOf(a).filter(shownKid));
+    const count = (a, subs, folded) => {
+      const hidden = subs.length - helpers(a, folded).length;
       if (!hidden && !this.opened.has(a.address)) return null;
       const open = this.opened.has(a.address);
       return div()
@@ -300,7 +317,7 @@ export default class Agents extends View {
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and gold edge; indent: it sits under its tab's group row.
-    const agentRow = (a, { edge = false, indent = false } = {}) => {
+    const agentRow = (a, { edge = false, indent = false, folded = false } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
@@ -309,7 +326,7 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
-      const fold = subs.length > 0 ? count(a, subs) : null;
+      const fold = subs.length > 0 ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -356,7 +373,7 @@ export default class Agents extends View {
         .when(this.hovered === a.address, (el) => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
         .child(this.status(t, a));
-      return [fork.withTask(row, a, all, t, false), ...helpers(a).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
+      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
@@ -431,7 +448,7 @@ export default class Agents extends View {
           if (r.kind === "group") rows.push(groupRow(r.group));
           else {
             const lone = r.group?.members.length === 1;
-            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone }));
+            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone, folded: !p.open }));
           }
         }
       }
