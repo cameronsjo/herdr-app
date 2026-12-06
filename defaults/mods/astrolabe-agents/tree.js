@@ -1,0 +1,133 @@
+// FORK(astrolabe): the sidebar as one tree (Linear CAM-2380): each space is a project, each
+// tab a group, each agent a row. Pure: no herdr import, so scripts/fork-mods.test.ts runs every
+// function here on plain fixtures. main.js draws what these return and passes clicks to run().
+//
+// A relay ask is not on its agent's row yet: nothing joins a relay session to a pane until
+// CAM-2395 (the follow-up is CAM-2541). A blocked agent's own ask is.
+
+// The space palette and its default, copied from sheet-side/spaces.js (a mod can't import
+// another mod's code); scripts/fork-mods.test.ts pins the copies equal.
+export const PALETTE = [
+  ["ansi6", "Cyan"], ["ansi3", "Yellow"], ["ansi4", "Blue"],
+  ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
+];
+export const DEFAULT_COLOR = PALETTE[0][0];
+// One strong color per hue under a letter mark (spaces.js `STRONG`, pinned equal too).
+export const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+
+const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+
+// A folded project still shows the agents that must not hide in a count.
+const keptWhenFolded = (a) => a.status === "blocked" || a.pinned === true;
+
+// The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
+// order), each space's tabs in tab order, each tab's agents pinned first, then in `agents` order.
+// `agents`: what the list shows (sub-agents nested under a parent already dropped).
+// → [{ space, open, top, needs, kept, groups: [{ tab, shown, members }] }]
+//   open: the shown space; kept: a folded project's blocked and pinned agents;
+//   top: its most urgent status; needs: how many of its agents are blocked.
+export function buildTree(spaces, agents) {
+  const list = Array.isArray(agents) ? agents : [];
+  return (Array.isArray(spaces) ? spaces : []).map((space) => {
+    const mine = list.filter((a) => a.space === space.id);
+    const groups = (space.tabs ?? []).map((tab) => {
+      const here = mine.filter((a) => a.tab === tab.id);
+      const members = [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)];
+      return { tab, shown: space.active === true && tab.active === true, members };
+    });
+    // An agent whose tab the space doesn't list yet still gets a place: a group of its own.
+    const placed = new Set(groups.flatMap((g) => g.members.map((a) => a.address)));
+    for (const a of mine) if (!placed.has(a.address)) groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
+    const members = groups.flatMap((g) => g.members);
+    const top = members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
+    return {
+      space,
+      open: space.active === true,
+      top,
+      needs: members.filter((a) => a.status === "blocked").length,
+      kept: members.filter(keptWhenFolded),
+      groups,
+    };
+  });
+}
+
+// The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent }].
+// Open: a group row per tab with two or more agents (its agents under it), the lone agent's row
+// for a one-agent tab, the group row alone for a tab with none. Folded: its kept agents only.
+export function projectRows(project) {
+  if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
+  return project.groups.flatMap((group) => {
+    if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
+    return [{ kind: "group", group }, ...group.members.map((agent) => ({ kind: "agent", agent, group }))];
+  });
+}
+
+// agent.next / agent.prev walk the tree: every agent, folded projects' included, in tree order.
+export function treeOrder(tree) {
+  return tree.flatMap((p) => p.groups.flatMap((g) => g.members.map((a) => a.address)));
+}
+
+// What a click on a row runs: { command, args }, or null for a row that opens nothing.
+// The Needs you chip focuses the agent's pane like the row does; it opens no review (CAM-2541).
+export function clickFor(node) {
+  switch (node?.kind) {
+    case "project": return node.id ? { command: "space.select", args: { id: node.id } } : null;
+    case "group": return node.id ? { command: "tab.select", args: { id: node.id } } : null;
+    case "agent":
+    case "chip": return node.pane ? { command: "pane.focus", args: { pane: node.pane } } : null;
+    case "parked": return { command: "mod.open", args: { name: "parked" } };
+    default: return null;
+  }
+}
+
+// How many terminals the `parked` list holds: parked/main.js `parked()`'s own test, copied
+// (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
+const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
+const local = (id) => !String(id).includes("/");
+export function parkedCount(terminals, panes) {
+  const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
+  return (Array.isArray(terminals) ? terminals : [])
+    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t))).length;
+}
+
+// spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color
+// (home, "~", gets none); a gone space's entry is dropped only once `ready` (every machine's
+// layout has loaded), since an absent space may be on a machine still loading.
+// → { colors, changed }
+export function assignColors(spaces, colors, ready) {
+  const sp = Array.isArray(spaces) ? spaces : [];
+  const out = { ...(colors && typeof colors === "object" ? colors : {}) };
+  let changed = false;
+  if (sp.length && ready) {
+    const ids = new Set(sp.map((p) => p.id));
+    for (const id of Object.keys(out)) {
+      if (ids.has(id)) continue;
+      delete out[id];
+      changed = true;
+    }
+  }
+  const counts = new Map(PALETTE.map(([token]) => [token, 0]));
+  for (const color of Object.values(out)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
+  for (const p of sp) {
+    if (out[p.id] || p.name === "~") continue;
+    let color = DEFAULT_COLOR;
+    for (const [token, count] of counts) if (count < counts.get(color)) color = token;
+    out[p.id] = color;
+    counts.set(color, counts.get(color) + 1);
+    changed = true;
+  }
+  return { colors: out, changed };
+}
+
+// A project's mark: its color (a theme token or a #rrggbb someone picked) and, with
+// `letters` (the layout's `space_marks: "letter"`), the first letter of its name.
+// → { color, letter, strong } — strong: the hex to draw under a letter, else null.
+export function projectMark(space, letters, colors) {
+  const color = (colors && colors[space?.id]) || DEFAULT_COLOR;
+  const first = [...String(space?.name ?? "")][0];
+  return {
+    color,
+    letter: letters ? (first ? first.toUpperCase() : "?") : null,
+    strong: letters ? STRONG[color] ?? null : null,
+  };
+}

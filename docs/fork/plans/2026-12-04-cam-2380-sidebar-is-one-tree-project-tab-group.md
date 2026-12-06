@@ -1,10 +1,10 @@
 ---
-status: proposed
-next: "operator rules Q1-Q5 -> build T1-T6 on this branch -> polish -> Opus security review of the file set -> merge by the operator"
+status: in-review
+next: "Opus security review of the file set -> CI green -> merge by the operator -> operator runs the staged handoff script"
 branch: cam-2380-featherdr-app-sidebar-is-one-tree-project-tab-group
-pr: none yet
+pr: "#177"
 updated: 2026-12-06
-approved_session_id: none (plan phase; the orchestrator's plan gate decides)
+approved_session_id: none (the orchestrator's plan gate passed at 8542bda, with Q1-Q5 accepted and corrections folded in below)
 date: 2026-12-04
 session_id: 4aab658d-ab2f-4dd0-be78-2db6ac13d1f3
 model: claude-opus-5-5
@@ -76,6 +76,7 @@ On the astrolabe layout the sidebar is one tree (project, tab group, agents) dra
    - Parts: `sidebar-top` with `part: "top"` and `sidebar-footer` with `part: "foot"` stay.
    - Root options: `sidebar_button` stays absent (rail mode; `sidebar.js` L7; pinned by the frame test). `space_marks` was read only by `spaces.js` (L70); the tree reads it for project marks, so it stays live.
    - Shared keys: `space.colors` (the tree reads and maintains it, § The tree), `sidebar.width` and `["sidebar.width", <layout>]` (top part).
+   - `sheet-tabs` reads `sidebar`, `sheet-left-margin`, `panel` and `panel-body` by id, the `sidebar_button` option and the `sidebar.width` keys (`sheet-tabs/main.js` L161-165, L244; `sidebar.js` L7-8; `fork-needs-you.js` L23); `sheet-pane` reads no layout node. All are kept.
    - No code looks the block up by id: the hits for a quoted `spaces` are `sheet-side/main.js` L15 (the `part` default), `src/mods.rs` L91, `src/layout.rs` L1182 and `src/layout_sync.rs` (the `spaces` mod name and node kinds), none of them this block (claim 7).
 5. **Project order.** The tree's top level is `spaces()` in order. Where the projects file names a space, `astrolabe-projects`' background copy has already moved it into file order; where the file gives nothing (no file, no match, a parse error with no last good list), `spaces()` order stands. A project row's name is the space's name. The tree reads no projects state of its own and issues no `space.move`.
 6. **Parked is defined.** `parked/main.js` L35-46: terminals on this computer, `state` live, with no pane in `panes()`, including a sub-agent nobody gave a pane. The tree counts with the same predicate, copied into `tree.js` (a mod cannot import another mod's code, `scripts/fork-mods.test.ts` L1882) and pinned equal by T5. The row opens the list with `run("mod.open", { name: "parked" })`.
@@ -143,6 +144,7 @@ A command on `astrolabe-agents` would reach only a shown sidebar copy, so it fai
 |---|---|
 | "Spaces" header with a + New space button | gone (no + buttons); `cmd-n` / `ctrl-shift-n` and the palette's New space remain |
 | A row per space; click shows it | project row, same `space.select` |
+| Per-space attention mark (`spaces.js` `glyph`: `●` in the status color when a space has a blocked or done agent) | a folded project row's blocked count and most-urgent `!` mark, plus a row per blocked agent (§ Pending approvals) |
 | Space menu (rename, color, close) | project row's right click opens the same `sheet-side` menu |
 | New spaces get a color; gone ones are pruned | the tree keeps `space.colors` the same way (§ The tree) |
 | Drag to reorder spaces | gone; order comes from the projects file; a space it does not name is moved by adding it there (Q3) |
@@ -154,19 +156,27 @@ A command on `astrolabe-agents` would reach only a shown sidebar copy, so it fai
 
 ## Pending approvals: where they show, before and after
 
-| Surface | Before | After this PR |
-|---|---|---|
-| Sidebar `astrolabe-needs-you` block (native `approvalCard`; Review opens the Rust review window, the only Approve) | relay asks and blocked agents | unchanged; same block, now directly under the tree |
-| Needs-you pane and panel (`agents` copies, `approvalGroup` + `approvalRow`) | shows them | unchanged |
-| `astrolabe-status` row, "N need you" | count | unchanged |
-| Rail count, Dock badge (background `astrolabe-needs-you` copy) | count | unchanged |
-| `sheet-tabs` Needs you button (`fork-needs-you.js`) | count | unchanged (CAM-2381 may move it; not this PR) |
-| Pane header (`sheet-pane`) | blocked agent only | unchanged |
-| Sidebar agents list, blocked agent | Priority sort (the default): every blocked agent from every space in a top "Needs you" section, each with its reason chip; a blocked helper as its own row | each blocked agent keeps a row with its reason and the Needs you chip, in the shown project's tree or under its folded project's row; a blocked helper keeps its own row. No longer gathered in one top section (D1) |
-| Sidebar agents list, relay ask | not shown | not shown; follows CAM-2395 (Q1) |
-| An `astrolabe-agents` copy with `view: "needs-you"` | relay approvals as native cards | the branch is removed; no shipped layout opens such a copy (D1) |
+On the astrolabe layout. "Sidebar hidden" is `cmd-b` / `ctrl-shift-b` (`layout.toggle:sidebar`): everything under the `sidebar` node hides, and what is outside it stays (layout tree: `sidebar` holds `sidebar-top`, `agents`, `needs-you`, `sidebar-footer`; `work` holds `tabs`, the sheet and `status`).
 
-No shipped surface that shows a relay approval changes or goes away. `tree.js` and `main.js` import nothing from `herdr-native` and read neither `astrolabe.state` nor the relay's files; `fork.js`, unchanged, still imports `approvalCard` for the `agents` copies' needs-you view, which the tree never calls. T5's per-file allowlist pins all of it.
+| Surface | Before | After this PR | Sidebar hidden (after) |
+|---|---|---|---|
+| Sidebar `astrolabe-needs-you` block (native `approvalCard`; Review opens the Rust review window, the only Approve) | relay asks and blocked agents | unchanged; same block, now directly under the tree | hidden |
+| Sidebar `sheet-side` `spaces` block, per-space attention mark (`spaces.js` `glyph`/`tone`, a `●` in the status color for a blocked or done space) | a space with a blocked agent shows the mark | removed with the block. Replaced by: a folded project row shows how many of its agents are blocked and a `!` mark for its most urgent status, and keeps a row with the Needs you chip for each blocked agent; the open project shows each agent's row (T5 render test "folded projects keep blocked and pinned rows", T4 `ag-o1` under `proj-s2`) | hidden |
+| Sidebar agents list, blocked agent | Priority sort (the default): every blocked agent from every space in a top "Needs you" section, each with its reason chip; a blocked helper as its own row | each blocked agent keeps a row with its reason and the Needs you chip, in the shown project's tree or under its folded project's row; a blocked helper keeps its own row. No longer gathered in one top section (D1) | hidden |
+| Sidebar agents list, relay ask | not shown | not shown; follows CAM-2395 (Q1, CAM-2541) | n/a |
+| `astrolabe-status` row, "N need you" (`work` → `status`) | count | unchanged | shown |
+| Dock badge (background `astrolabe-needs-you` copy) | count | unchanged | shown |
+| `sheet-tabs` per-tab status dot (`sheet-tabs/main.js` L232, a 6 px dot in `t.blocked` for a tab whose status is blocked) | shown | unchanged (CAM-2381 replaces the tab row's contents; its table covers it) | shown |
+| Pane header (`sheet-pane` L89, "Needs you" chip on a blocked agent's pane) | blocked agent only | unchanged | shown |
+| Palette "Astrolabe: Open Needs You in a pane" (`astrolabe-needs-you.open`) | opens the needs-you pane | unchanged | works (background copy) |
+| Needs-you pane (`agents` copy, `approvalGroup` + `approvalRow`), once opened | shows them | unchanged | shown |
+| `new-menu` "Needs you" row (`new-menu/main.js` L117, opens the pane), reached from `sheet-tabs`' + | shown | unchanged here; CAM-2381 removes the + on this layout | shown until CAM-2381 |
+| Palette "Astrolabe: Jump to the oldest ask" and `cmd-shift-j` / `ctrl-shift-j` (new) | none | focuses the blocked agent waiting longest; relay asks wait on CAM-2395 | works (background copy) |
+| Needs-you panel in `panel-body` | not on this layout: `panel-body` holds only `files` and `changes` (`fork_needs_you.rs` asserts no such panel) | not on this layout | n/a |
+| `sheet-tabs` Needs you panel button (`fork-needs-you.js`, drawn only when `panel-body` has a `needs-you` child, L23) | not on this layout | not on this layout | n/a |
+| An `astrolabe-agents` copy with `view: "needs-you"` | relay approvals as native cards; no shipped layout opens one | the branch is removed (D1) | n/a |
+
+No shipped surface that shows a relay approval changes or goes away. The one surface removed is the spaces block's per-space mark, and the tree's folded project row and kept rows replace it. CAM-2381 (#178) removes the tab row's + (and with it the `new-menu` row) and the right-edge panel on this layout; its own table carries those rows. `tree.js` and `main.js` import nothing from `herdr-native` and read neither `astrolabe.state` nor the relay's files; `fork.js`, unchanged, still imports `approvalCard` for the `agents` copies' needs-you view, which the tree never calls. T5's per-file allowlist pins all of it.
 
 ## Done when → change → check
 
@@ -241,7 +251,7 @@ Loop: none. The tree creates no queue item, message, claim or flag. The one clos
 | The parked predicate and the space palette are copied into `tree.js` | a mod cannot import another mod's code (`scripts/fork-mods.test.ts` L1882) | herdr mod runtime | reliability 1×2 = 2: drift caught by T5's equality tests | n/a | kept |
 | A relay ask is not on its agent's row yet | no relay session to pane join (claims 1-3) | relay (`cameronsjo/astrolabe`, CAM-2395) | visibility 1×1 = 1: every relay ask still shows in the needs-you block, pane, panel, status row and badge | CAM-2395, then the follow-up (Q1) | handed up as Q1 |
 | The operator adds the jump key to his own `keys.json` by hand | `load_text` replaces only byte-equal shipped originals (`src/keys.rs` L230-244) | owned (this fork) | friction 1×1 = 1; the palette entry works meanwhile | add the fork's past shipped key files to `src/keys/shipped/` (Q4) | kept; Q4 |
-| The operator replaces his installed `astrolabe.json` by hand | edited layouts are never replaced; shipped mods are (`src/mods.rs` L78), so until then his old layout shows its old `spaces` mod above the new tree | owned (this fork) | correctness 2×2 = 4: two space lists until he does | a layout upgrade path for edited copies (out of scope) | kept; staged script in § Handoff |
+| The operator replaces his installed `astrolabe.json` by hand | edited layouts are never replaced; shipped mods are (`src/mods.rs` L78), so until then his old layout shows its old `spaces` mod above the new tree | owned (this fork) | correctness 2×2 = 4: two space lists until he does | a layout upgrade path for edited copies (out of scope) | mitigated by Task 6 (staged handoff script) |
 
 ## Alternatives declined
 
@@ -391,7 +401,17 @@ And in § Unmarked seams: `defaults/keys.json` and `defaults/keys.macos.json` (J
 
 ## Deviations
 
-None yet.
+Rulings at the plan gate (the orchestrator's, under the operator's standing word): Q1-Q5 accepted as recommended. The relay items are CAM-2541 (blocked by CAM-2395); the other spinners and the footer's machines menu are CAM-2542. The gate's corrections, folded in: the approvals table gained the spaces block's per-space mark, the tab dot, the palette and `new-menu` entries and a sidebar-hidden column, and marks the Needs-you panel and tab-row button "not on this layout"; T5 pins that `main.js` and `tree.js` reach none of `fork.approvalRow`, `fork.approvalGroup`, `fork.needsPane`, `fork.needsPanel`, `approvalCard` or `astrolabe.state`, with a staged break; the handoff workaround row reads "mitigated by Task 6"; `sheet-tabs`' and `sheet-pane`'s layout reads are listed as kept; a test shows the jump only focuses; T6 adds one full `cargo test --locked --features browser-webkit` run with this worktree's own `CARGO_BUILD_BUILD_DIR`.
+
+Build:
+
+- `buildTree(spaces, agents)` takes the shown list, with sub-agents nested under a parent already dropped by `main.js` (as before), instead of one options object; `projectRows(project)` is added to tree.js so the drawn rows are pure too. An agent whose tab its space does not list yet gets a group of its own instead of vanishing.
+- `projectMark(space, letters, colors)` returns `{ color, letter, strong }`. `spaces.js`' `STRONG` letter colors are copied into tree.js and pinned equal too. A letter mark is the name's first character, upper-cased; `spaces.js`' leading-emoji mark is not carried over.
+- Color pruning waits for every `machines()` layout to read `ready`. `spaces.js` also checked each machine's connection with `hc machine ls`; the tree may not `exec`, and `machines()` reads `unavailable` for an offline core, so an offline machine's spaces are still never pruned.
+- The tree has no "Agents" header (it held only the sort button), the Parked row hides on the rail, and the rail's » falls back to the global `sidebar.width`, then 268, when this layout's key is unset. A group row shows its agent count.
+- `fork_agents.rs`: the second scene's two agents run different harnesses (Claude Code and Antigravity), so each member row reads its harness, not "Settle the bucket layout" as § Pinned tests said. The assertions are now: the group row reads "Shared tab", and the member rows read "Claude Code" and "Antigravity".
+- T4 cannot record the `setAgentOrder` call: the Rust harness returns the description, not the call log. `scripts/fork-mods.test.ts` gained a render test (`treeScene`) that runs the real `main.js` with `tree.js` and `fork.js` inlined against a stubbed element chain and records `setAgentOrder`; staged break (i) is run against it. That file's "Priority, by repo" render test is replaced by it.
+- One more staged break than planned, (l): `fork.approvalRow(...)` added to `main.js` (gate correction 2).
 
 ## Learnings
 
