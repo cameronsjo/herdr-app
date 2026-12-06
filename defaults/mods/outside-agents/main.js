@@ -249,24 +249,28 @@ export default class OutsideAgents extends View {
       const id = fileId(path);
       const text = await readTextFile(path).catch(() => null);
       if (relisting && text != null && (this.agents.get(id)?.text === text || this.dropped.get(id) === text)) continue;
-      this.dropped.delete(id);
       const agent = parse(id, text, now);
-      if (!agent) { this.agents.delete(id); continue; }
-      if (!this.agents.has(id) && this.agents.size >= MAX * 2 && !this.makeRoom(agent, now)) continue;
+      if (!agent) { this.agents.delete(id); this.dropped.delete(id); continue; }
+      // Refused for room: its latest text is kept as dropped, so a relist that
+      // reads it again unchanged doesn't count it as a heartbeat.
+      if (!this.agents.has(id) && this.agents.size >= MAX * 2 && !this.makeRoom(agent, now)) { this.drop(id, text); continue; }
+      this.dropped.delete(id);
       this.agents.set(id, { ...agent, text });
     }
+  }
+
+  // Forgets record `id` (if held) and keeps `text` as its dropped text.
+  drop(id, text) {
+    this.agents.delete(id);
+    this.dropped.delete(id);
+    this.dropped.set(id, text);
+    while (this.dropped.size > MAX_DROPPED) this.dropped.delete(this.dropped.keys().next().value);
   }
 
   // Room for `agent` in a full map: the expired records go, else the one that
   // expires soonest, if it goes before `agent` does. False when none can go.
   makeRoom(agent, now) {
-    const drop = (id) => {
-      const a = this.agents.get(id);
-      this.agents.delete(id);
-      this.dropped.delete(id);
-      this.dropped.set(id, a.text);
-      while (this.dropped.size > MAX_DROPPED) this.dropped.delete(this.dropped.keys().next().value);
-    };
+    const drop = (id) => this.drop(id, this.agents.get(id).text);
     for (const [id, a] of [...this.agents]) if (a.until <= now) drop(id);
     if (this.agents.size < MAX * 2) return true;
     let soonest = null;

@@ -174,21 +174,25 @@ export function withPicked(recent) {
   try { seen = Number(localStorage.getItem("fork.picked")) || 0; } catch {}
   if (p.at <= seen) return recent;
   const out = [p.id, ...recent.filter((r) => r !== p.id && r !== p.family)].slice(0, 20);
+  // Recent first: if its write fails, the pick isn't marked seen and the next open retries it.
   try {
-    localStorage.setItem("fork.picked", String(p.at));
     localStorage.setItem("recent", JSON.stringify(out));
+    localStorage.setItem("fork.picked", String(p.at));
   } catch {}
   return out;
 }
 
 // The palette's entries with the mods' commands added and, with nothing typed,
 // each direction family as one row in place of its first member. A direction
-// row among the first five `recent` ids stays too, so Recent can show it; Recent
-// shows those five, so it never also lands in its group.
+// row among the first five available `recent` ids stays too, so Recent can show
+// it; Recent shows those five (main.js rows() skips ids with no entry), so it
+// never also lands in its group.
 export function entries(list, query, recent = []) {
   const all = [...list, ...listed.filter((m) => !list.some((e) => e.name === m.name)), ...projectStarts(shared("astrolabe.projects"), shared("layout"))];
   if (query.trim()) return all;
-  const shown = recent.slice(0, 5);
+  // An id is available when an entry has it, or it is a family row with a member listed.
+  const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));
+  const shown = recent.filter(available).slice(0, 5);
   const out = [];
   for (const e of all) {
     const f = FAMILIES.find((f) => f.name === e.name && e.args?.direction);
