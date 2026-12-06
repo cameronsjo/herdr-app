@@ -776,7 +776,7 @@ test("browser-prototype's placeholder never shows a saved address's query or sig
   expect(shownUrl(undefined)).toBe("");
   // Not open yet: the saved address, bare.
   expect(placeholder(undefined, "https://example.test/cb?code=42")).toEqual({ title: null, note: "Opening https://example.test/cb" });
-  // Open: what browsers() says (already without a query unless agent access is on).
+  // Open: what browsers() says (already scheme and host only).
   expect(placeholder({ loading: true, url: "https://example.test/", title: "" }, "x")).toEqual({ title: null, note: "Opening https://example.test/" });
   expect(placeholder({ loading: false, url: "https://example.test/", title: "Example" }, "x")).toEqual({ title: "Example", note: "https://example.test/" });
   expect(placeholder({ loading: false, url: "https://example.test/", title: "" }, "x")).toEqual({ title: null, note: "https://example.test/" });
@@ -1635,6 +1635,76 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the needs-you block) and no helpers.
   expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
   expect(doc.preview).toBeUndefined();
+});
+
+// FORK(browser): the browser bar's pure parts, its imports and its class removed.
+async function loadBar() {
+  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld };`)();
+}
+
+// FORK(browser): what Enter in the browser bar does with typed or pasted text (CAM-2398). A
+// string that is neither a clear url nor plain words is held: never searched, never looked up as
+// a host, until the person clicks Search. Tokens here are made up and match no real key format.
+test("browser bar: Enter opens clear urls, searches plain words, holds the rest", async () => {
+  const { decide } = await loadBar();
+  const ddg = (s: string) => "https://duckduckgo.com/?q=" + encodeURIComponent(s);
+  const shown = "https://example.test";
+  const cases: [string, Record<string, unknown>][] = [
+    // Nothing to do: empty, or the address the field already shows.
+    ["", { leave: true }],
+    ["  ", { leave: true }],
+    [shown, { leave: true }],
+    // Clear urls.
+    ["https://a.test/x?y=1", { open: "https://a.test/x?y=1" }],
+    ["about:blank", { open: "about:blank" }],
+    ["example.com", { open: "https://example.com" }],
+    ["docs.rs/serde", { open: "https://docs.rs/serde" }],
+    ["localhost:3000", { open: "http://localhost:3000" }],
+    ["127.0.0.1:8765/x.html", { open: "http://127.0.0.1:8765/x.html" }],
+    ["[::1]:8080", { open: "http://[::1]:8080" }],
+    ["nas:5000", { open: "http://nas:5000" }],
+    ["m5:8080/status", { open: "http://m5:8080/status" }],
+    // Plain words.
+    ["rust borrow checker", { search: ddg("rust borrow checker") }],
+    ["what is rust?", { search: ddg("what is rust?") }],
+    ["node.js tutorial", { search: ddg("node.js tutorial") }],
+    ["c++ vs rust", { search: ddg("c++ vs rust") }],
+    ["hello, world", { search: ddg("hello, world") }],
+    ["rust 1.75 release", { search: ddg("rust 1.75 release") }],
+    ["E0502", { search: ddg("E0502") }],
+    ["internationalization", { search: ddg("internationalization") }],
+    ["nas", { search: ddg("nas") }],
+    // Held: not clearly a url, not plain words.
+    ["unwrap_or_default", { held: ddg("unwrap_or_default") }],
+    ["madeupKey0000000000000000Q", { held: ddg("madeupKey0000000000000000Q") }],
+    ["Bearer MADEUPKEY0000000000000001", { held: ddg("Bearer MADEUPKEY0000000000000001") }],
+    ["a+b/c", { held: ddg("a+b/c") }],
+    ["iPhone15x", { held: ddg("iPhone15x") }],
+    ["123456", { held: ddg("123456") }],
+    // A code inside a sentence (a pasted text message), and a scheme no page opens.
+    ["Your code is 482913", { held: ddg("Your code is 482913") }],
+    ["madeupname:MADEUPVALUE0001", { held: ddg("madeupname:MADEUPVALUE0001") }],
+    ["mailto:x@a.test", { held: ddg("mailto:x@a.test") }],
+    // A JWT shape and a dotted secret: held, never opened as https://<token> (a DNS lookup).
+    ["eyJMADEUP.eyJMADEUP.MADEUPSIG0001", { held: ddg("eyJMADEUP.eyJMADEUP.MADEUPSIG0001") }],
+    ["MADEUP.Value_x", { held: ddg("MADEUP.Value_x") }],
+    // Accepted limits (plan Q3): a short mixed word inside a longer query, a run-together
+    // lowercase passphrase, and one letters-only word under 20 characters still search.
+    ["rust 1a2b3c", { search: ddg("rust 1a2b3c") }],
+    ["correcthorsebatterystaple", { search: ddg("correcthorsebatterystaple") }],
+    ["MadeUpWordPass", { search: ddg("MadeUpWordPass") }],
+  ];
+  for (const [text, want] of cases) expect([text, decide(text, shown)]).toEqual([text, want]);
+});
+
+test("browser bar: a held query's note lasts until the page moves off the address it was held on", async () => {
+  const { stillHeld } = await loadBar();
+  const held = { search: "https://duckduckgo.com/?q=x", text: "x_y", at: "https://example.test" };
+  expect(stillHeld(held, "https://example.test")).toBe(true);
+  expect(stillHeld(held, "https://other.test")).toBe(false);
+  expect(stillHeld(null, "https://example.test")).toBe(false);
 });
 
 // FORK(browser): the pane header's fork code (sheet-pane's seams, fork.js, the browser bar) reaches

@@ -164,12 +164,13 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
 }
 
 /// A browser block in `herdr-app status`: the open browser's url and title
-/// (`info`, which keeps the query only while agent access is on), or, when
-/// it isn't open, the tab document's url without query or fragment (codes
-/// and magic links stay in the tab document; restore needs them).
+/// (`info`, already scheme and host only; `public_url` runs again here so
+/// status never depends on `info` alone), or, when it isn't open, the tab
+/// document's url as scheme and host (codes and magic links stay in the tab
+/// document; restore needs them; CAM-2530 tracks that copy).
 fn browser_status(info: Option<Value>, browser: &str, pane: &str, saved_url: &str) -> Value {
     match info {
-        Some(i) => json!({ "browser": browser, "pane": pane, "url": i["url"], "title": i["title"] }),
+        Some(i) => json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(i["url"].as_str().unwrap_or_default()), "title": i["title"] }),
         None => json!({ "browser": browser, "pane": pane, "url": crate::browser::public_url(saved_url) }),
     }
 }
@@ -858,9 +859,9 @@ impl AppWindow {
         let b = p.content().and_then(block::block)?;
         let chromeless = should_hide_chrome(&b, self.fork.browsers.is_chromeless(&b.browser));
         let (browser, url) = (&b.browser, &b.url);
-        // A browser that isn't open: its saved url, without query or fragment
-        // (codes and magic links stay in the tab document only; an open one's
-        // comes from `info`).
+        // A browser that isn't open: its saved url as scheme and host (codes
+        // and magic links stay in the tab document only; an open one's comes
+        // from `info`, which is scheme and host too).
         let url = &crate::browser::public_url(url);
         let info = self.fork.browsers.info(browser, focused);
         let field = |k: &str| info.as_ref().and_then(|i| i.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
@@ -979,13 +980,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_browser_block_that_isnt_open_shows_its_url_without_query() {
+    fn browser_status_gives_only_the_host() {
         let saved = "https://example.test/cb?step=2&id=42#top";
-        assert_eq!(browser_status(None, "b1", "p1", saved), serde_json::json!({ "browser": "b1", "pane": "p1", "url": "https://example.test/cb" }));
+        assert_eq!(browser_status(None, "b1", "p1", saved), serde_json::json!({ "browser": "b1", "pane": "p1", "url": "https://example.test" }));
         let with_user = "https://me:pw@example.test/cb?step=2";
-        assert_eq!(browser_status(None, "b1", "p1", with_user)["url"], "https://example.test/cb");
+        assert_eq!(browser_status(None, "b1", "p1", with_user)["url"], "https://example.test");
+        let magic = "https://example.test/login/MADEUPPATHTOKEN0001?x=1";
+        assert_eq!(browser_status(None, "b1", "p1", magic)["url"], "https://example.test");
+        // An open page: `info` is already host only; status cuts it again.
         let open = serde_json::json!({ "url": "https://example.test/cb?step=2", "title": "T" });
-        assert_eq!(browser_status(Some(open), "b1", "p1", saved)["url"], "https://example.test/cb?step=2");
+        assert_eq!(browser_status(Some(open), "b1", "p1", saved)["url"], "https://example.test");
     }
 
     #[test]

@@ -253,6 +253,17 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   a pane with access on; `AGENT_BROWSER_PROVIDER=` opts a terminal out. The
   pane header and bottom strip are information, not the control: a mod or
   theme can cover or recolor them.
+- **Whole addresses that still leave the browser module** (CAM-2398).
+  `browsers()`, `panes()`, `herdr-app ls`, `herdr-app status` and the logs
+  give a page's address as scheme and host only, but three copies keep the
+  whole url. (R1) The browser block's saved url is in the tab tree Herdr
+  mirrors to herdr-core, where anything holding the core socket (an agent
+  in a Herdr terminal, a mod through `hc()`) can read it, and it travels
+  to a remote machine's core with the space; restore reads it (CAM-2530).
+  Mods can also read files on disk (`readTextFile`, `exec`). (R2) A layout
+  file's browser block carries its url as written, and `layout()` gives it
+  to mods. (R3) A token in the host itself (a per-session subdomain) is
+  not removed by a host-only rule.
 
 ## Known gaps
 

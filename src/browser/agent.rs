@@ -47,8 +47,8 @@ pub fn allowed_url(url: &str) -> bool {
     (lower.starts_with("http://") || lower.starts_with("https://")) && url.len() > lower.find("//").unwrap_or(0) + 2
 }
 
-/// What the logs may say about a url: scheme, host and path (no userinfo,
-/// query or fragment, where tokens and codes ride), with control characters
+/// What the logs may say about a url: scheme and host (`public_url`: no
+/// path, query, fragment or userinfo, where tokens and codes ride), with control characters
 /// escaped (`super::log_safe`: a url an agent sends can't forge a log line),
 /// at most 80 characters before escaping. It is cut first, then escaped, so
 /// the cut never splits an escape (`\u{202e}` into `\u{20`).
@@ -1334,19 +1334,28 @@ mod tests {
     }
 
     #[test]
-    fn logged_urls_keep_scheme_host_and_path_only() {
-        assert_eq!(loggable("https://user:pw@example.com/a/b?code=SECRET#frag"), "https://example.com/a/b");
-        assert_eq!(loggable("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765/x.html");
+    fn logged_urls_keep_scheme_and_host_only() {
+        assert_eq!(loggable("https://me:pw@example.com/a/MADEUPPATHTOKEN0001?code=SECRET#frag"), "https://example.com");
+        assert_eq!(loggable("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765");
         assert_eq!(loggable("about:blank"), "about:blank");
-        assert_eq!(loggable("http://a/x\nFORGED-LINE browser: agent access off"), "http://a/x\\nFORGED-LINE browser: agent access off");
+        // Pasted `name:value` text a navigate refuses: its error logs the scheme only.
+        assert_eq!(loggable("madeupname:MADEUPVALUE0001"), "madeupname:");
+        // The escaping cases carry their payload in the host, which
+        // `public_url` keeps; each guard proves the payload still reaches
+        // `log_safe`, so a stricter parse can't make them pass on nothing.
+        let forged = "http://a\nFORGED-LINE browser: agent access off/x";
+        assert!(public_url(forged).contains('\n'));
+        assert_eq!(loggable(forged), "http://a\\nFORGED-LINE browser: agent access off");
         // Cut before escaping: an escape is never split at the cut.
-        let long = format!("http://a.test/{}\u{202e}\u{202e}", "x".repeat(61));
+        let long = format!("http://{}\u{202e}\u{202e}", "x".repeat(68));
         assert_eq!(long.chars().count(), 77);
-        assert_eq!(loggable(&format!("{long}tail")), format!("http://a.test/{}\\u{{202e}}\\u{{202e}}…", "x".repeat(61)));
-        let short = format!("http://a.test/{}\n", "x".repeat(60));
-        assert_eq!(loggable(&short), format!("http://a.test/{}\\n", "x".repeat(60)));
-        assert_eq!(public_url("https://a/b?token=1#x"), "https://a/b");
-        assert_eq!(public_url("https://a/b"), "https://a/b");
+        assert!(public_url(&format!("{long}tail")).contains('\u{202e}'));
+        assert_eq!(loggable(&format!("{long}tail")), format!("http://{}\\u{{202e}}\\u{{202e}}…", "x".repeat(68)));
+        let short = format!("http://{}\n", "x".repeat(67));
+        assert!(public_url(&short).contains('\n'));
+        assert_eq!(loggable(&short), format!("http://{}\\n", "x".repeat(67)));
+        assert_eq!(public_url("https://a/b?token=MADEUPQUERYVALUE01"), "https://a");
+        assert_eq!(public_url("https://a/b"), "https://a");
     }
 
     #[test]

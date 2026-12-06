@@ -15,7 +15,7 @@ fn with_p1(edit: impl FnOnce(&mut Value)) -> BTreeMap<String, Value> {
 }
 
 /// p1 as a browser pane (no terminal), with one page open in it. The address the bar
-/// shows is whatever browsers() gives; stripping the query, fragment and userinfo is
+/// shows is whatever browsers() gives; cutting it to scheme and host is
 /// the host's job (`browser::public_url`), not the mod's.
 fn browser_values() -> BTreeMap<String, Value> {
     let mut p = props();
@@ -24,11 +24,11 @@ fn browser_values() -> BTreeMap<String, Value> {
     let pane = &mut values.get_mut("panes").unwrap()[0];
     pane["terminal"] = Value::Null;
     pane["browser"] = json!("b1");
-    pane["url"] = json!("https://example.test/docs");
+    pane["url"] = json!("https://example.test");
     pane["status"] = Value::Null;
     values.insert(
         "browsers".into(),
-        json!([{"browser":"b1","url":"https://example.test/docs","title":"Docs","profile":"person","chrome":"full",
+        json!([{"browser":"b1","url":"https://example.test","title":"Docs","profile":"person","chrome":"full",
                 "last_agent":null,"loading":false,"can_go_back":true,"can_go_forward":false,"space":"s1","pane":"p1",
                 "agent_access":false,"focused":true,"zoom":100,"viewport":null}]),
     );
@@ -91,6 +91,25 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
     assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
     assert!(!tree.contains("ph-r-p1"), "{tree}");
+}
+
+/// A query Enter held back (neither a clear url nor plain words) shows its note and
+/// the Search button, the only way it goes to the search engine (CAM-2398).
+#[gpui::test]
+fn a_held_back_query_shows_its_note(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let tree = head(cx, browser_values(), None);
+    assert!(!tree.contains("pb-held-p1"), "no note without a held query: {tree}");
+    let held = r#"this.bar.held = { search: "https://duckduckgo.com/?q=x", text: "x_y", at: "https://example.test" };"#;
+    let tree = head(cx, browser_values(), Some(held));
+    assert!(tree.contains("pb-held-p1"), "{tree}");
+    assert!(tree.contains("pb-held-search-p1"), "{tree}");
+    // An unmeasured bar counts as narrow: the short label.
+    assert!(tree.contains("\"Held\""), "{tree}");
+    assert!(tree.contains("\"Search\""), "{tree}");
+    let wide = format!("{held} this.bar.narrow = false;");
+    let tree = head(cx, browser_values(), Some(&wide));
+    assert!(tree.contains("\"Not searched\""), "{tree}");
 }
 
 /// A mod pane has no terminal and no browser: it takes `sheet-pane`'s own header,

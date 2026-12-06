@@ -1,9 +1,12 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
 // back, forward, reload, the address, zoom, the viewport, open in the default
 // browser, DevTools. Only commands any mod may run. The address is what
-// browsers() gives (no query or fragment unless agent access is on). Enter
-// goes there and hands the keyboard back to the page; Esc puts the page's
-// address back. Zoom (- NN% +, the percent resets it) and the viewport button
+// browsers() gives: scheme and host only, so the field shows and copies the
+// host, never a page's path or query (CAM-2398; a copy-url command and a
+// Rust-drawn address are CAM-2531). Enter opens a clear url, searches plain
+// words, and holds anything else with a "Not searched" note and a Search
+// button (decide()); Enter on the unchanged field only hands the keyboard
+// back to the page; Esc puts the page's address back. Zoom (- NN% +, the percent resets it) and the viewport button
 // (Fit, Phone, Tablet in turn) show while the header is hovered, or while they
 // aren't at their defaults; open in the default browser shows on hover.
 // A narrow bar keeps the address's room: no - and +, the zoom as a bare
@@ -15,18 +18,73 @@ import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
 import { browsers, run } from "herdr";
 
-/** What the person typed, as a url: with a scheme as is; a host gets https://
- *  (http:// for localhost and 127.0.0.1); anything else is a search. */
-export function address(text) {
+/** Whether `text` is a hostname by the strict rule (the host's `strict_host`
+ *  too): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
+ *  ASCII letters, digits and - (1-63 each, none starting or ending with -,
+ *  253 in all) whose last is letters only, at least 2. A pasted JWT or a
+ *  dotted secret fails, so it is never looked up as a host. */
+export function strictHost(text) {
+  const h = text.toLowerCase();
+  if (h === "localhost" || /^\[[0-9a-f:.]+\]$/.test(h)) return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return h.split(".").every((n) => Number(n) <= 255);
+  const labels = h.split(".");
+  return h.length <= 253
+    && labels.length >= 2
+    && labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l))
+    && /^[a-z]{2,}$/.test(labels[labels.length - 1]);
+}
+
+/** One word of a plain query: letters and digits, with ' ’ . + # - inside and
+ *  ? ! , . at its end (what is rust?, node.js, c++, hello,). */
+const WORD = /^[\p{L}\p{N}][\p{L}\p{N}'’.+#-]*[?!,]?$/u;
+
+/** Whether `text` reads as a plain-words query, safe to send to a search
+ *  engine unasked: every word is a WORD; no word of 20 or more characters
+ *  but all-lowercase letters; no word of 6 or more digits (a code); and a
+ *  one-word query of 8 or more characters doesn't mix letters and digits.
+ *  An allowlist of what a query looks like, not a list of key formats.
+ *  Accepted limits (CAM-2398 plan, Q3): a short mixed word inside a longer
+ *  query ("rust 1a2b3c"), a run-together lowercase passphrase, and one
+ *  letters-only word under 20 characters ("Kubernetes", or a password
+ *  like it) still pass. */
+export function plainWords(text) {
+  const words = text.trim().split(/\s+/);
+  if (!words.every((w) => WORD.test(w))) return false;
+  if (words.some((w) => w.length >= 20 && !/^[\p{Ll}'’-]+[?!,.]?$/u.test(w))) return false;
+  if (words.some((w) => /^\d{6,}[?!,.]?$/.test(w))) return false;
+  const w = words[0];
+  if (words.length === 1 && w.length >= 8 && /\p{L}/u.test(w) && /\p{N}/u.test(w)) return false;
+  return true;
+}
+
+/** What Enter does with the field's text, given the address it shows:
+ *  { leave } (empty or unchanged), { open: url } (an http, https or
+ *  about:blank url as typed, the only ones a page opens; another scheme is
+ *  held, so pasted "name:value" text never reaches the navigate error; a
+ *  strict host, then a port or path, with https://, or http:// for
+ *  localhost and IP literals; a dotless name:port with http://),
+ *  { search: url } (plain words), or { held: url } (anything else, with the
+ *  search url the person may still choose). */
+export function decide(text, shown) {
   const s = text.trim();
-  if (!s) return null;
-  const search = () => "https://duckduckgo.com/?q=" + encodeURIComponent(s);
-  if (/\s/.test(s)) return search();
-  if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return s;
-  const host = s.split(/[/?#]/)[0].replace(/:\d+$/, "").toLowerCase();
-  if (host === "localhost" || host === "127.0.0.1") return "http://" + s;
-  if (host.includes(".")) return "https://" + s;
-  return search();
+  if (!s || s === shown) return { leave: true };
+  const search = "https://duckduckgo.com/?q=" + encodeURIComponent(s);
+  const words = () => (plainWords(s) ? { search } : { held: search });
+  if (/\s/.test(s)) return words();
+  if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(s)) return /^(https?:\/\/|about:blank$)/i.test(s) ? { open: s } : { held: search };
+  const m = /^([^/?#]+?)(?::\d{1,5})?(?:[/?#].*)?$/.exec(s);
+  if (m && strictHost(m[1])) {
+    const local = m[1].toLowerCase() === "localhost" || m[1].startsWith("[") || /^[\d.]+$/.test(m[1]);
+    return { open: (local ? "http://" : "https://") + s };
+  }
+  if (/^[a-z0-9-]+:\d{1,5}(?:[/?#].*)?$/i.test(s)) return { open: "http://" + s };
+  return words();
+}
+
+/** Whether a held query's note stays: until the page moves off the address
+ *  it was held on. */
+export function stillHeld(held, url) {
+  return Boolean(held) && held.at === url;
 }
 
 /** Below this bar width (px) the bar is narrow: no - and +, no "%", no viewport name. */
@@ -65,11 +123,31 @@ export default class BrowserBar {
       cx.notify();
     });
     this.input.on("blur", (_e, cx) => { this.editing = false; this.shown = null; cx.notify(); });
-    this.input.on("submit", () => this.go());
+    this.input.on("submit", (_e, cx) => { this.go(); cx.notify(); });
+    // The person's typing ends a hold; a value set back to the held text doesn't.
+    this.input.on("change", (_e, cx) => {
+      if (this.held && this.input.value() !== this.held.text) { this.held = null; cx.notify(); }
+    });
+    this.held = null; // { search, text, at }: a query held back, its search url, and the address it was held on
   }
 
   go() {
-    const url = address(this.input.value());
+    const d = decide(this.input.value(), this.url);
+    if (d.held) {
+      // Not sent anywhere: the field keeps the text and the keyboard; the note says so.
+      this.held = { search: d.held, text: this.input.value(), at: this.url };
+      return;
+    }
+    this.held = null;
+    const url = d.open ?? d.search;
+    if (url) run("browser.navigate", { browser: this.browser, url });
+    this.leave();
+  }
+
+  // The Search button: the person chose to send the held text to the search engine.
+  searchHeld() {
+    const url = this.held?.search;
+    this.held = null;
     if (url) run("browser.navigate", { browser: this.browser, url });
     this.leave();
   }
@@ -83,13 +161,16 @@ export default class BrowserBar {
   key(e, cx) {
     if (e.key !== "escape" || !this.editing) return;
     cx.stop_propagation();
+    this.held = null;
     this.input.set_value(this.url);
     this.leave();
   }
 
   // The field follows the page while nobody edits it (set after render: state can't change during it).
+  // A held query keeps the field until the page moves off the address it was held on.
   follow(url, cx) {
-    if (this.editing || this.shown === url) return;
+    if (this.held && !stillHeld(this.held, url)) this.held = null;
+    if (this.held || this.editing || this.shown === url) return;
     this.shown = url;
     cx.timer.after(0, () => { if (!this.editing && this.shown === url) this.input.set_value(url); });
   }
@@ -105,6 +186,35 @@ export default class BrowserBar {
         run(command, { browser: this.browser, ...args });
       })
       .child(svg(`mods/pane/${icon}.svg`).size(14));
+  }
+
+  // What a held query shows: "Not searched" ("Held" in a narrow bar) and a Search
+  // button, the only way the held text goes to the search engine (no key does).
+  // The button keeps the press from the header, as the field does, so the field
+  // isn't blurred first.
+  heldNote(t, pane) {
+    return h_flex()
+      .id(`pb-held-${pane}`)
+      .flex_none()
+      .gap(4)
+      .items_center()
+      .child(div().text_size(11).text_color(t.dim).child(this.narrow ? "Held" : "Not searched"))
+      .child(div()
+        .id(`pb-held-search-${pane}`)
+        .px(6)
+        .rounded(4)
+        .text_size(11)
+        .text_color(t.foreground)
+        .border_1()
+        .border_color(t.border)
+        .hover((s) => s.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.searchHeld();
+          cx.notify();
+        })
+        .child("Search"));
   }
 
   // The percent (click: back to 100%); a narrow bar drops the "%".
@@ -186,6 +296,7 @@ export default class BrowserBar {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_key_down((e, cx) => this.key(e, cx))
         .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground)))
+      .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       .when(Boolean(b?.loading), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zout-${pane}`, "zoom-out", "browser.zoom", zoom > 25, { step: "out" })))
       .when(Boolean(b) && (this.narrow ? zoom !== 100 : hovered || zoom !== 100), (el) => el.child(this.percent(t, pane, zoom)))

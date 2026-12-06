@@ -342,17 +342,18 @@ impl Browsers {
 
     /// What a browser block shows when the mod doesn't draw it
     /// ([`Self::drawn_by_mod`]): why the page isn't there, on the theme's
-    /// `surface`. The page itself never shows here.
+    /// `surface`. The page itself never shows here, and its address shows as
+    /// scheme and host: `herdr-app shot` gives this to any control client.
     pub fn element(&self, node: &str, browser: &str, url: &str, look: Look) -> AnyElement {
         let owner = self.registry.owned_by(node).filter(|e| e.browser == browser);
         let (title, note) = match (&self.error, owner) {
             (Some(e), _) => (None, format!("The browser can't start: {e}")),
-            (None, Some(e)) if e.page.loading => (None, format!("Opening {}", e.page.url)),
-            (None, Some(e)) => (Some(e.page.title.clone()).filter(|t| !t.is_empty()), e.page.url.clone()),
+            (None, Some(e)) if e.page.loading => (None, format!("Opening {}", super::public_url(&e.page.url))),
+            (None, Some(e)) => (Some(super::public_title_after(&e.page.title, &e.page.url, &e.prev_url)).filter(|t| !t.is_empty()), super::public_url(&e.page.url)),
             (None, None) if self.registry.get(browser).is_some() => (None, format!("Browser {browser} shows in another block.")),
             // An agent-profile block whose id isn't shaped like Herdr's (`registry::blocks`).
             (None, None) if !registry::herdr_id(browser) => (None, "This browser doesn't open: an agent-profile browser needs an id shaped like Herdr's (b and 1-9 digits: b1, b2, …).".to_owned()),
-            (None, None) => (None, format!("Opening {url}")),
+            (None, None) => (None, format!("Opening {}", super::public_url(url))),
         };
         div()
             .size_full()

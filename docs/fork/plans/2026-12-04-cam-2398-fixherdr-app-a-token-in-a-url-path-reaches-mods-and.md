@@ -1,10 +1,10 @@
 ---
-status: proposed
-next: "Plan gate (orchestrator): rule Q1-Q5 (Q1 blocks the CHANGES wording) -> T0 whole-control security review -> T1-T6 on this branch -> polish -> Opus security review of the diff (orchestrator) -> merge by the operator"
+status: built
+next: "Orchestrator: fresh Opus security review of the diff at the PR head -> merge by the operator"
 branch: cam-2398-fixherdr-app-a-token-in-a-url-path-reaches-mods-and
-pr: pending
+pr: "#175"
 updated: 2026-12-05
-approved_session_id: pending (plan gate)
+approved_session_id: 461c228d-f3d8-4655-913c-85e50bf349e8 (plan gate passed at a3ddc58)
 date: 2026-12-04
 session_id: 461c228d-f3d8-4655-913c-85e50bf349e8
 model: claude-opus-5-5
@@ -55,7 +55,7 @@ Every url the browser module hands to a mod, the CLI or a log is `scheme://host[
 - A title judged url-shaped by the three shape detectors (starts with the host, ends its head with the path, reads as a url) goes out as its authority: the text up to the first `/`, `\`, `?`, `#` or whitespace, a leading `scheme://` kept, `userinfo@` dropped. `127.0.0.1:18766/notitle.html?code=…` → `127.0.0.1:18766`.
 - New detector, any url: a title with no whitespace whose text before its first `/` is a strict hostname (§ The bar's host test) with an optional port is cut to that authority. It catches an untitled page's stale title after a redirect to another host, which the three detectors miss because they compare with the current url.
 - The `carries_query` detector keeps today's behavior (the query comes out; the rest of the title stays).
-- `without_url_secrets` also takes out, wherever they appear, matched as they are and unescaped: the url's path when it is 8 or more characters, each path segment of 8 or more characters, and each query value of 8 or more characters. These are the url's own pieces, not a guess at what a token looks like; the length floor keeps short segments (`/a`, `/en`, `docs`) from mangling ordinary titles.
+- `without_url_secrets` also takes out, wherever they appear, matched as they are and unescaped: the url's path when it is 8 or more characters, each path segment of 8 or more characters, and each query value of 8 or more characters. These are the url's own pieces, not a guess at what a token looks like; the length floor keeps short segments (`/a`, `/en`, `docs`) out of ordinary titles. Two limits follow from it: an 8-or-more-character lowercase segment (`/settings`, `/dashboard`) is cut from a title that contains it in the same case, which damages the title but leaks nothing; a path code of 6 or 7 characters stays in a title.
 - Other titles pass as they are.
 
 ## What each surface gets
@@ -68,7 +68,7 @@ Every url the browser module hands to a mod, the CLI or a log is `scheme://host[
 | Log lines (`agent::loggable`) | the log file | path kept | host only |
 | Browser bar address field (`sheet-pane/browser.js`, a mod) | the person; the mod | `browsers()`' url | host only |
 | `browser-prototype` placeholder (a mod) | the person; the mod | `browsers()`/`panes()`' | host only |
-| Fallback placeholders drawn in Rust (`native.rs:350-355`, `off.rs:110`) | the person only | whole url, raw title | unchanged |
+| Fallback placeholders drawn in Rust (`native.rs:350-355`, `off.rs:110`) | the person; `herdr-app shot` renders them for any control-socket client | whole url, raw title | `native.rs`: host and `public_title_after` (T0 N5); `off.rs` draws no url |
 | Consent dialog (`agent::site`) | the person | origin | unchanged |
 | Mod instance props (`mod_props`) | mods | no url | unchanged |
 | `browser.navigate`/`open` replies | the caller | the url the caller sent | unchanged |
@@ -107,7 +107,7 @@ Plain words (`plainWords`), an allowlist of what counts as a query:
 - A single-word input of 8 or more characters must not mix letters and digits, and an all-digit single word must be under 6 digits.
 - Passes: `rust borrow checker`, `what is rust?`, `node.js tutorial`, `c++ vs rust`, `hello, world`, `rust 1.75 release`, `E0502`, `internationalization`.
 - Held: `unwrap_or_default`, `madeupKey0000000000000000Q`, `Bearer MADEUPKEY0000000000000001`, `a+b/c`, `iPhone15x` (one click), a 6-digit code, `eyJMADEUP.eyJMADEUP.MADEUPSIG0001` (fails the strict host: last label not letters), `MADEUP.Value_x`.
-- Accepted limits (written into CHANGES): a short mixed word inside a multi-word query passes (`rust 1a2b3c`); a run-together lowercase passphrase passes; a token carried in a hostname (per-session preview hosts) is a host.
+- Accepted limits (written into CHANGES): a short mixed word inside a multi-word query passes (`rust 1a2b3c`); a run-together lowercase passphrase passes; a single letters-only word of 8-19 characters in mixed case passes (`Kubernetes`, or a password shaped like it); a token carried in a hostname (per-session preview hosts) is a host.
 
 Held, in the bar (T3): the field keeps the typed text; a note `pb-held-<pane>` says `Not searched`, with a `Search` button `pb-held-search-<pane>` that runs the existing `browser.navigate` with the held search url. In a narrow bar the note shortens to `Held` beside the button. No key confirms (Enter on the same text stays held). The button stops `mouse_down` the way the address field does (`browser.js:186`), so the press does not blur the field first. While text is held, `follow()` does not overwrite the field. The note clears when the person types (the input's change event, not `set_value`), on Esc (which puts the host back), when `Search` runs, or when the page's url changes from the one recorded at hold time (`heldAt`). Pane close drops the bar and its state.
 
@@ -322,5 +322,18 @@ One marked seam in `src/mirror.rs` where `SharedTab` is built (line 113) calls a
 - **Q5. One origin parser.** `public_url`, `agent::origin` (popup same-origin check; misses `\`) and `translate::origin` (CDP) each parse an authority. Recommendation: a follow-up that gives `agent::origin` the `\` stop with a popup test and shares the parse with `public_url`; not here, since it changes the popup control.
 
 ## Deviations
+
+- T0 (the whole-control security review, Opus) reported 1 Important and 5 Nits at `a3ddc58`; folded in during the build:
+  - I1, a title left from the previous page: `Entry` keeps `prev_url` (set in `Registry::page` when the url moves), and `public_title_after` cuts the old url's pieces as well as the new one's. The any-url detector reads the title's first word (it may be followed by whitespace) and accepts a Unicode host (`title_host`). Tests: `a_path_token_never_reaches_a_title` (scheme, Unicode host, space in path, old title with new url) and the moved-page assert in `ls_and_mods_see_only_the_host_access_off_or_on`.
+  - N1: query and fragment values are also matched with `+` read as a space, and fragment `k=v` values are cut like query values.
+  - N3: `decide` opens only `http://`, `https://` and `about:blank`; any other scheme is held (pasted `name:value` text never reaches the navigate error). `loggable` pins that such text logs as `name:` only.
+  - N4: the 6-or-more-digit rule applies to every word (`Your code is 482913` is held); a single letters-only word under 20 characters is named as an accepted limit.
+  - N5: the Rust placeholder (`native.rs`) shows `public_url` and `public_title_after`, since `herdr-app shot` renders it for any control client. The surface table row is corrected.
+  - N2: the 8-character floor's two limits are written into § The rule.
+  - Not folded: page titles can carry C1 control and bidi characters to `herdr-app ls` output (`serde_json` escapes only U+0000-001F); unconfirmed whether the terminal acts on them. Left for the orchestrator.
+- `defaults/AGENTS.md` unchanged: its browser block does not describe `ls`' url (T6's condition not met).
+- T3 spike (claim 9) not run as a separate step: the held-note behavior is pinned by the render test and the `decide` and clear-rule tests; the blur and `set_value` behavior in a live window was not observed (no screen check, see the build report).
+- Staged break (h) stayed green on the first run: after I1's fold, the any-url detector accepts a Unicode host, so it cut the `bücher.localhost:18795/no title.html` title by itself and the `has_path` test no longer reached `has_path`. The test now uses a one-label Unicode host (`bücher:18795/no title.html` for `http://xn--bcher-kva:18795/no%20title.html`), which only `has_path` sees; (h) then went red.
+- Staged break (q), a query kept by `public_url`, added to the plan's list to cover the brief's "query reaches a mod-readable surface"; (j), `prev_url` never set, added for I1.
 
 ## Learnings
