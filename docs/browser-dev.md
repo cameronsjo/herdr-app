@@ -222,10 +222,25 @@ no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
   bash ~/.local/share/herdr-fork/daily-update check
 ```
 
-The same prefix works for `bootstrap-download-only`. It helps only a run from
-a shell that has the proxy set: the launchd agent gets no proxy settings, so
-on such a network it refuses every release as "did not verify"
-(herdr-app#87).
+The same prefix works for `bootstrap-download-only` and for `install`. launchd
+starts the agent with none of your shell's environment, so `install` (with or
+without `--download-only`) copies `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` and
+their lowercase forms, each only when set and non-empty, from the shell that
+runs it into the plist's `EnvironmentVariables`, and nothing else from that
+environment. Without them the agent refuses every release as "did not verify"
+on such a network (herdr-app#87). Because the plist can then hold a proxy's
+user and password, `install` makes it readable by you only. `install` names
+the variables it copied, and `daily-update status` shows the ones the agent
+carries, with any `user:password@` shown as `***@`. The agent keeps the values
+from the last install: after changing your proxy settings, re-run `install`
+from a shell that has the new ones (with the `no_proxy` prefix above), or the
+agent goes on using the old ones.
+
+```sh
+NO_PROXY="${NO_PROXY:+$NO_PROXY,}release-assets.githubusercontent.com" \
+no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
+  bash ~/.local/share/herdr-fork/daily-update install --download-only
+```
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
@@ -263,6 +278,60 @@ walks the agent checks that need a person at the window: the consent
 dialog's keys, an agent's drag, right-click and typing (the keyboard must
 stay where you left it), Stop agent, and that an iframe can't post lines
 into the agent's console. It writes your answers to a results file.
+
+### Scratch homes: starting, stopping, confirming they are gone
+
+`scripts/browser-dev-run` clears `HC_SOCKET`, `HC_TERMINAL_ID`,
+`HC_TERMINAL_SOCKET`, `HC_SCOPE` and `HC_SESSION` before it builds, starts or
+stops anything. A terminal inside Herdr carries the real core's, and `hc`
+picks the core it stops from them, so a scratch run's exit step (`hc server
+stop`) could otherwise stop the core every pane runs in. After the clearing,
+the stop names only the scratch session (`hbd-` plus the root's suffix) and the
+scratch state folder. `scripts/sandbox` and `scripts/default-layout-upgrade.ts`
+clear the first four too. A `socket` key in `herdr-core/config.toml` (under
+`$XDG_CONFIG_HOME`, or `~/.config` when that is unset) can also point `hc` at a
+core; the script leaves `XDG_CONFIG_HOME` alone (the app's settings live under
+it), so keep that key out of the file while you run a scratch home. Both
+paths must be absolute.
+
+A `FRESH=1` root is made under `HBD_TMPDIR` (default `/tmp`), not `TMPDIR`:
+`hc`'s socket path inside a root is the root plus 60 bytes
+(`/state/herdr-core/hbd-XXXXXX/hbd-XXXXXX.holder.<8 hex>.sock`) and the limit
+is 103 bytes, so a root over 43 bytes (a parent folder over 32 bytes) may keep
+`hc` from starting. macOS's `TMPDIR` is already 49 bytes. The script warns and
+carries on when the root is too long. `/var/tmp` fits; a worktree path does
+not.
+
+Stop a scratch root with `<root>/herdr-app do app.quit` (the exit step of a
+`FRESH=1` run then stops the core and appends the stop's output to
+`<root>/app.log`; confirm with the steps below, since no live scratch core has
+been run against this yet), or from any terminal with
+`HBD_ROOT=<root> bash scripts/browser-dev-run --stop`. `--stop` alone stops
+only the kept `/tmp/hbd.dev` home, and it exits 1 when `hc server stop`
+fails. Do not type `hc server stop` or `hc kill` yourself: `hc` picks its core
+from your terminal's variables.
+
+Confirm the core is gone with its socket and the process list, never with
+`hc server status`, which restarts a stopped core. `<suffix>` is the root's
+`hbd.<suffix>`:
+
+```sh
+cat <root>/state/herdr-core/hbd-<suffix>/core.lock   # must exist; names the core's socket
+lsof -t "$(cat <root>/state/herdr-core/hbd-<suffix>/core.lock)"   # the core's pid while it runs; nothing once stopped
+pgrep -f -- "<root>/"   # the app, and a core's terminal holder; ignore your own shell
+```
+
+A stopped core removes its socket and keeps `core.lock`, so a missing
+`core.lock` means a wrong root, not a stopped core. WebKit's helper processes
+and the test-page server on port 8765 carry no root in their command line:
+`lsof -iTCP:8765 -sTCP:LISTEN` shows the server. Terminals' holders outlive
+`server stop`, so kill the terminals first, from the scratch environment
+(assuming `hc kill` picks its core the way `hc server stop` does):
+
+```sh
+env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+  HC_SESSION=hbd-<suffix> XDG_STATE_HOME=<root>/state hc kill <terminal>
+```
 
 ## How it behaves
 
