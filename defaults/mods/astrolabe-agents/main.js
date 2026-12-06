@@ -72,13 +72,15 @@ function liveTitle(l) {
 
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
-// A name of digits doesn't count: a row reads it as a tab number.
+// A name of digits doesn't count: a row reads it as a tab number. Nor does the program's own name
+// ("Claude Code"): it names the harness, and the agent's title says what the session is.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
 // named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
 function paneLabel(a, tab, named, alone) {
-  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) ? tab.name : "";
+  const harness = tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
+  const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
   return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -259,6 +261,10 @@ export default class Agents extends View {
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
     const away = new Set(list.filter((a) => nested.has(a.address)).map((a) => a.tab));
+    // Whether an agent is alone in its tab counts the nested ones too: one left beside a worker
+    // that moved under its parent names its own pane, not the worker's tab.
+    const tabCounts = new Map();
+    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
@@ -270,8 +276,6 @@ export default class Agents extends View {
     setAgentOrder(treeOrder(tree));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
-    const tabCounts = new Map();
-    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     // FORK(agents): tabmates always pair, so a member reads its harness unless two run the same one.
     const sec = fork.pairs(list, true, (a) => RANK[a.status] ?? 0, (a) => this.since(a));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
