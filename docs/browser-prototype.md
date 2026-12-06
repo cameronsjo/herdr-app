@@ -263,6 +263,33 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   file's browser block carries its url as written, and `layout()` gives it
   to mods. (R3) A token in the host itself (a per-session subdomain) is
   not removed by a host-only rule.
+- **Where the whole address shows and copies** (CAM-2531). The pane header
+  paints the whole address, drawn by the window after the bar mod, and
+  `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. What
+  that leaves:
+  - (R1) Persisted state keeps the whole url: the tab document (CAM-2530)
+    and, larger, the CEF profile's History and session files, `cef.log`
+    (written by CEF, not through Herdr's log filter) and WebKit's data
+    store. Every mod can read the app home and `exec` anything, and so can
+    any process running as you. Unchanged by this change.
+  - (R2) After a copy the clipboard holds the url: every mod can read the
+    clipboard, `exec("pbpaste")` or paste into a terminal and read its rows;
+    any process or app can read the pasteboard; a clipboard-history manager
+    keeps it past the next copy; Universal Clipboard carries it to your
+    other Apple devices (GPUI cannot mark the item concealed or transient).
+    Terminal programs can't read it through OSC 52: Herdr sets no read
+    callback. The copy is the person's own act.
+  - (R3) A mod's `run()` counts as the person, so the `run` host function
+    refuses `browser.copy_url` unless the calling mod is exactly the shipped
+    palette, `frame-palette`. The palette itself (Herdr's own code) can
+    still copy. A name-prefix gate would not hold, and is not used.
+  - (R4) The screen: a screen share, any app with Screen Recording, your own
+    screenshots, and, if you ever grant Herdr Screen Recording, a mod's
+    `exec("screencapture")` or a terminal child of Herdr see the painted
+    address. `herdr-app shot` paints the host only, and writes no file
+    unless every address on screen repainted for it.
+  - (R5) An agent's synthesized key cannot run the copy: agent keys stay in
+    the page. An agent with access already reads the url over CDP.
 
 ## Known gaps
 
