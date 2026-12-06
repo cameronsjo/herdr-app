@@ -283,18 +283,32 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   - (R3) A mod's `run()` counts as the person, so the `run` host function
     refuses `browser.copy_url` unless the calling copy is the shipped
     palette: named `frame-palette`, loaded from the frame folder, every file
-    byte-equal to the binary's copy, checked at every open. Closed: user mods
-    under any name, a user folder named `frame-palette`, and an edit to the
-    palette's files while the app runs (the edited copy loses the grant; the
-    script cache never serves edited code to a granted load; the palette
-    never reloads in place). The palette drops a `browser.copy_url` row that
-    another mod's `mod.json` offers. Left: the palette itself (Herdr's own
-    code); a race, where a process swapping the files back and forth during
-    a load can win between Herdr's check and the engine's read, which only
-    loading the palette from the binary would close; and two key routes: a
-    mod can rebind a key the person presses often to the copy in
-    `keys.json`, and an app with the Accessibility permission can post
-    `cmd-shift-c`, which the window takes as the person's key.
+    byte-equal to the binary's copy, checked at every open. The gate stops a
+    cooperative agent's mod, or the socket, from copying the address by a
+    plain call. Closed against a plain call: a mod under any name, a user
+    folder named `frame-palette`, and the socket are refused. Closed against
+    an edited palette file: an edit while the app runs loses the grant at
+    the next open, the palette never reloads in place, and code compiled
+    from an edited palette under a refused load is not served to a later
+    granted one. The palette drops a `browser.copy_url` row that another
+    mod's `mod.json` offers.
+  - (R3, open) **A mod that replaces a shared builtin and opens the
+    palette.** Every mod in a window shares one script context, and only the
+    core prototypes are frozen, so a mod that replaces a builtin the palette
+    calls and runs `app.palette` (no person needed) runs its own
+    `run("browser.copy_url")` inside the palette's frame, granted, without
+    touching the palette's files. Such a mod can already read the address
+    through R1. Tracked as a follow-up: the palette in its own runtime. A
+    test pins today's behavior
+    (`known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
+  - (R3, also left) The palette itself (Herdr's own code). A race: a
+    process swapping the files during a load can win between Herdr's check
+    and the engine's read, and because the engine stamps only a file's size,
+    permissions and mtime, one won race keeps serving the edited code to
+    later opens until the mods' runtime restarts. Two key routes: a mod can
+    rebind a key the person presses often to the copy in `keys.json`, and an
+    app with the Accessibility permission can post `cmd-shift-c`, which the
+    window takes as the person's key.
   - (R4) The screen: a screen share, any app with Screen Recording, your own
     screenshots, and, if you ever grant Herdr Screen Recording, a mod's
     `exec("screencapture")` or a terminal child of Herdr see the painted

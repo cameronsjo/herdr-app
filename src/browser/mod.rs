@@ -601,38 +601,79 @@ fn unescape(text: &str) -> String {
 /// shipped palette. A key runs it too; nothing else does.
 pub const COPY_URL_MOD: &str = "frame-palette";
 
-thread_local! {
-    /// The folder the window is loading a mod copy from, set just before
-    /// `mods::prepare_load` (`loading_from`). The grant reads it, so it binds
-    /// to the folder the engine reads, not to the name the scan gave it.
-    static LOADING: std::cell::RefCell<Option<(String, std::path::PathBuf)>> = const { std::cell::RefCell::new(None) };
+/// The copy being loaded: its name, the folder the window loads it from, and,
+/// once asked, whether it is the shipped palette. One answer per load.
+struct Loading {
+    name: String,
+    dir: std::path::PathBuf,
+    shipped_palette: Option<bool>,
 }
 
-/// Records the folder of the copy about to load (`window.rs`, before `mods::prepare_load`).
-pub fn loading_from(name: &str, dir: &std::path::Path) {
-    LOADING.with_borrow_mut(|slot| *slot = Some((name.to_owned(), dir.to_path_buf())));
+thread_local! {
+    /// The copy the window is loading, set by `loading_from` just before
+    /// `mods::prepare_load` and cleared when the load returns. The grant reads
+    /// it, so it binds to the folder the engine reads, not to the name the scan
+    /// gave it, and nothing outside a window load (a link handler) is granted.
+    static LOADING: std::cell::RefCell<Option<Loading>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the last `RunCaller` for the palette was granted (window tests).
+    static LAST_PALETTE_GRANT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// What the last palette copy's `run()` was granted, for tests; reading it clears it.
+#[cfg(test)]
+pub fn last_palette_grant() -> Option<bool> {
+    LAST_PALETTE_GRANT.take()
+}
+
+/// Clears the copy being loaded when the window's load returns.
+#[must_use = "the load is named only while this lives"]
+pub struct LoadingGuard(());
+
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        LOADING.with_borrow_mut(|slot| *slot = None);
+    }
+}
+
+/// Names the copy about to load (`window.rs` `load`, before `mods::prepare_load`),
+/// until the returned guard drops at the end of that load.
+pub fn loading_from(name: &str, dir: &std::path::Path) -> LoadingGuard {
+    LOADING.with_borrow_mut(|slot| *slot = Some(Loading { name: name.to_owned(), dir: dir.to_path_buf(), shipped_palette: None }));
+    LoadingGuard(())
 }
 
 /// Whether the copy of `name` being loaded is the shipped palette: its name is
 /// `frame-palette`, the window loads it from the frame directory, and every
-/// file there is byte-equal to the copy compiled into the binary. Asked at
-/// every load (each palette open is a new load), so an edit after start loses
-/// the grant at the next open. The two callers in `mods::mod_policy` (the
-/// capabilities and `run()`) each ask; the capabilities differ with the answer,
-/// and they are part of the script cache's key, so code compiled from an edited
-/// palette is never served to a granted load.
+/// file there is byte-equal to the copy compiled into the binary. Decided once
+/// per load (each palette open is a new load), so an edit after start loses the
+/// grant at the next open. Both callers in `mods::mod_policy` (the capabilities
+/// and `run()`) get that one answer; the capabilities differ with it, and they
+/// are part of the script cache's key.
 pub fn loads_shipped_palette(name: &str) -> bool {
     if name != COPY_URL_MOD {
         return false;
     }
     let palette = crate::mods::frame_dir().join("palette");
-    let from_frame = LOADING.with_borrow(|slot| slot.as_ref().is_some_and(|(n, dir)| n == name && *dir == palette));
-    let shipped: Vec<(&str, &[u8])> = crate::mods::FRAME_MODS.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("palette/")?, *bytes))).collect();
-    let ok = from_frame && palette_matches(&palette, &shipped);
-    if !ok {
-        tracing::warn!("the palette being loaded is not the shipped one (edited, replaced, or loaded from another folder): browser.copy_url is not granted to it");
-    }
-    ok
+    LOADING.with_borrow_mut(|slot| {
+        let Some(loading) = slot.as_mut().filter(|l| l.name == name) else {
+            tracing::warn!("{COPY_URL_MOD} loaded outside a window load: browser.copy_url is not granted to it");
+            return false;
+        };
+        if let Some(known) = loading.shipped_palette {
+            return known;
+        }
+        let shipped: Vec<(&str, &[u8])> = crate::mods::FRAME_MODS.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("palette/")?, *bytes))).collect();
+        let mismatch = if loading.dir == palette { palette_mismatch(&palette, &shipped) } else { Some("it loads from another folder".to_owned()) };
+        if let Some(why) = &mismatch {
+            tracing::warn!("the palette being loaded is not the shipped one ({why}): browser.copy_url is not granted to it");
+        }
+        loading.shipped_palette = Some(mismatch.is_none());
+        mismatch.is_none()
+    })
 }
 
 /// The files the script engine writes beside every application it loads, for
@@ -643,40 +684,56 @@ const ENGINE_EDITOR_FILES: [&str; 2] = ["gpui-kit.d.ts", "jsconfig.json"];
 /// Whether `dir` holds exactly the `shipped` files (paths relative to `dir`,
 /// `/`-separated), each byte-equal, and nothing else: no extra file but the
 /// engine's two editor files at the top, no symlink, no other kind of entry.
-/// The sizes are compared before any read.
 pub fn palette_matches(dir: &std::path::Path, shipped: &[(&str, &[u8])]) -> bool {
-    fn walk(root: &std::path::Path, dir: &std::path::Path, shipped: &[(&str, &[u8])], seen: &mut usize) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    palette_mismatch(dir, shipped).is_none()
+}
+
+/// The first way `dir` differs from `shipped`, for the log (a file's name,
+/// escaped, never its contents), or `None` when it matches. Sizes are compared
+/// before any read.
+fn palette_mismatch(dir: &std::path::Path, shipped: &[(&str, &[u8])]) -> Option<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, shipped: &[(&str, &[u8])], seen: &mut usize) -> Option<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Some("a folder can't be read".to_owned()) };
         for entry in entries {
-            let Ok(entry) = entry else { return false };
+            let Ok(entry) = entry else { return Some("a folder can't be read".to_owned()) };
             let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { return false };
+            let rel = path.strip_prefix(root).ok().and_then(|r| r.to_str()).map(|r| r.replace(std::path::MAIN_SEPARATOR, "/"));
+            let named = |what: &str| format!("{what}: {}", log_safe(rel.as_deref().unwrap_or("?")));
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { return Some(named("can't be read")) };
             if meta.is_dir() {
-                if !walk(root, &path, shipped, seen) {
-                    return false;
+                if let Some(why) = walk(root, &path, shipped, seen) {
+                    return Some(why);
                 }
                 continue;
             }
             if !meta.is_file() {
-                return false;
+                return Some(named("a symlink or special file"));
             }
-            let Some(rel) = path.strip_prefix(root).ok().and_then(|r| r.to_str()).map(|r| r.replace(std::path::MAIN_SEPARATOR, "/")) else { return false };
+            let Some(rel) = rel.as_deref() else { return Some(named("a name that isn't text")) };
             let Some((_, bytes)) = shipped.iter().find(|(p, _)| *p == rel) else {
-                if ENGINE_EDITOR_FILES.contains(&rel.as_str()) {
+                if ENGINE_EDITOR_FILES.contains(&rel) {
                     continue;
                 }
-                return false;
+                return Some(named("an extra file"));
             };
             if meta.len() != bytes.len() as u64 || std::fs::read(&path).ok().as_deref() != Some(*bytes) {
-                return false;
+                return Some(named("an edited file"));
             }
             *seen += 1;
         }
-        true
+        None
     }
-    let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Some("its folder is missing or not a folder".to_owned());
+    }
+    if shipped.is_empty() {
+        return Some("no shipped files to compare".to_owned());
+    }
     let mut seen = 0;
-    is_dir && !shipped.is_empty() && walk(dir, dir, shipped, &mut seen) && seen == shipped.len()
+    if let Some(why) = walk(dir, dir, shipped, &mut seen) {
+        return Some(why);
+    }
+    (seen != shipped.len()).then(|| format!("{} shipped file(s) missing", shipped.len() - seen))
 }
 
 /// Who calls `run()`: the mod copy's name, and whether that copy loaded as
@@ -689,19 +746,27 @@ pub struct RunCaller {
 
 impl RunCaller {
     pub fn of(name: &str) -> Self {
-        RunCaller { name: name.to_owned(), shipped_palette: loads_shipped_palette(name) }
+        let shipped_palette = loads_shipped_palette(name);
+        #[cfg(test)]
+        if name == COPY_URL_MOD {
+            LAST_PALETTE_GRANT.set(Some(shipped_palette));
+        }
+        RunCaller { name: name.to_owned(), shipped_palette }
     }
 }
 
 /// Whether `caller` may `run()` `command`. `browser.copy_url` puts a page's
-/// whole url on the clipboard, which every mod can read, so a mod runs it only
-/// if it is the shipped palette: an agent refused on the control socket could
-/// otherwise write a mod that copies and reads the address. An exact name, not
-/// the `frame-` prefix: `mods::scan` names a user mod after its directory, so a
-/// user mod can take any other `frame-` name. The name alone is not enough
-/// either: the frame directory is in the app home, which any mod or process
-/// of the person's can write while the app runs, so the copy must also have
-/// loaded from the shipped bytes (`RunCaller::of`).
+/// whole url on the clipboard, which every mod can read, so a mod's plain call
+/// is refused unless it is the shipped palette: an agent refused on the control
+/// socket could otherwise write a mod that copies and reads the address. An
+/// exact name, not the `frame-` prefix: `mods::scan` names a user mod after its
+/// directory, so a user mod can take any other `frame-` name. The name alone is
+/// not enough either: the frame directory is in the app home, which any mod or
+/// process of the person's can write while the app runs, so the copy must also
+/// have loaded from the shipped bytes (`RunCaller::of`). Not closed: every mod
+/// shares one script context, so a mod that replaces a builtin the palette
+/// calls runs its own code in the palette's frame, with this grant (the
+/// isolation follow-up; `known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
 pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str> {
     if command == "browser.copy_url" && !(caller.name == COPY_URL_MOD && caller.shipped_palette) {
         return Err("browser.copy_url runs only from its key or the palette");
@@ -1119,11 +1184,17 @@ mod tests {
         let extra = fresh("extra");
         std::fs::write(extra.join("lib/y.js"), b"y").unwrap();
         assert!(!palette_matches(&extra, shipped), "an extra file");
+        // The log says which file, escaped, never its contents.
+        assert_eq!(super::palette_mismatch(&extra, shipped).as_deref(), Some("an extra file: lib/y.js"));
+        let odd = fresh("odd");
+        std::fs::write(odd.join("x\u{1b}[2J.js"), b"MADEUP").unwrap();
+        let why = super::palette_mismatch(&odd, shipped).unwrap();
+        assert!(why.starts_with("an extra file: x") && !why.contains('\u{1b}') && !why.contains("MADEUP"), "{why:?}");
         // The engine's editor files, which it writes at each load, are not the palette's code.
         let editor = fresh("editor");
         std::fs::write(editor.join("gpui-kit.d.ts"), b"declare module").unwrap();
         std::fs::write(editor.join("jsconfig.json"), b"{}").unwrap();
-        assert!(palette_matches(&editor, shipped), "the engine's editor files fail the shipped palette");
+        assert!(palette_matches(&editor, shipped), "the engine's editor files at the top are tolerated");
         std::fs::write(editor.join("lib/jsconfig.json"), b"{}").unwrap();
         assert!(!palette_matches(&editor, shipped), "an editor file's name below the top");
         let imported = fresh("imported");
@@ -1225,26 +1296,42 @@ mod tests {
         assert_eq!(shipped, include_str!("../../defaults/frame/palette/main.js"));
         // A user mod can take another `frame-` name; the gate refuses it.
         assert_eq!(found["frame-x"].dir, crate::mods::mods_dir().join("frame-x"));
-        super::loading_from("frame-x", &found["frame-x"].dir);
-        assert!(mod_may_run(&super::RunCaller::of("frame-x"), "browser.copy_url").is_err());
-        // The shipped palette, loaded from the frame folder, is granted.
-        super::loading_from("frame-palette", &crate::mods::frame_dir().join("palette"));
-        assert!(super::loads_shipped_palette("frame-palette"));
-        assert_eq!(mod_may_run(&super::RunCaller::of("frame-palette"), "browser.copy_url"), Ok(()));
+        let palette = crate::mods::frame_dir().join("palette");
+        {
+            let _load = super::loading_from("frame-x", &found["frame-x"].dir);
+            assert!(mod_may_run(&super::RunCaller::of("frame-x"), "browser.copy_url").is_err());
+        }
+        // The shipped palette, loaded from the frame folder, is granted, and both
+        // callers in one load get the one answer.
+        {
+            let _load = super::loading_from("frame-palette", &palette);
+            assert!(super::loads_shipped_palette("frame-palette"));
+            assert_eq!(mod_may_run(&super::RunCaller::of("frame-palette"), "browser.copy_url"), Ok(()));
+        }
+        // Outside a load (a link handler's policy), nothing is granted.
+        assert!(!super::loads_shipped_palette("frame-palette"), "a grant outside a window load");
+        assert!(mod_may_run(&super::RunCaller::of("frame-palette"), "browser.copy_url").is_err());
         // The user's `frame-palette` folder, loaded under the name, is not, though
         // the frame folder beside it is intact.
-        super::loading_from("frame-palette", &crate::mods::mods_dir().join("frame-palette"));
-        assert!(!super::loads_shipped_palette("frame-palette"));
-        assert!(mod_may_run(&super::RunCaller::of("frame-palette"), "browser.copy_url").is_err());
+        {
+            let _load = super::loading_from("frame-palette", &crate::mods::mods_dir().join("frame-palette"));
+            assert!(!super::loads_shipped_palette("frame-palette"));
+            assert!(mod_may_run(&super::RunCaller::of("frame-palette"), "browser.copy_url").is_err());
+        }
         // An edit to the frame folder after start loses the grant at the next load,
-        // and putting the shipped bytes back restores it.
-        super::loading_from("frame-palette", &crate::mods::frame_dir().join("palette"));
-        std::fs::write(crate::mods::frame_dir().join("palette/main.js"), planted).unwrap();
-        assert!(!super::loads_shipped_palette("frame-palette"), "an edited palette kept the grant");
-        std::fs::write(crate::mods::frame_dir().join("palette/main.js"), include_str!("../../defaults/frame/palette/main.js")).unwrap();
-        assert!(super::loads_shipped_palette("frame-palette"));
-        // Another name loading clears nothing it shouldn't: the grant is for the name loaded.
-        super::loading_from("frame-x", &crate::mods::frame_dir().join("palette"));
+        // and putting the shipped bytes back restores it at the load after.
+        std::fs::write(palette.join("main.js"), planted).unwrap();
+        {
+            let _load = super::loading_from("frame-palette", &palette);
+            assert!(!super::loads_shipped_palette("frame-palette"), "an edited palette kept the grant");
+        }
+        std::fs::write(palette.join("main.js"), include_str!("../../defaults/frame/palette/main.js")).unwrap();
+        {
+            let _load = super::loading_from("frame-palette", &palette);
+            assert!(super::loads_shipped_palette("frame-palette"));
+        }
+        // The grant is for the copy being loaded: another name loading from the frame folder.
+        let _load = super::loading_from("frame-x", &palette);
         assert!(!super::loads_shipped_palette("frame-palette"), "the grant follows the copy being loaded");
     }
 
@@ -1273,7 +1360,7 @@ mod tests {
         assert!(policy.contains(".with_capabilities(capabilities_at(home(), app_dir(), crate::browser::loads_shipped_palette(&inst.name)))"), "the capabilities differ with the grant");
         let window = include_str!("../window.rs");
         let load = &window[window.find("    fn load(&self, inst: Instance").unwrap()..];
-        let named = load.find("crate::browser::loading_from(&copy.inst.name, &folder.dir);").expect("the window names the folder it loads");
+        let named = load.find("let _loading = crate::browser::loading_from(&copy.inst.name, &folder.dir);").expect("the window names the folder it loads");
         let prepared = load.find("copy.id = mods::prepare_load(&copy.inst);").unwrap();
         assert!(named < prepared, "the folder is named before the load is prepared");
         assert!(load.contains("if self.file_events.is_none() && copy.inst.name != crate::browser::COPY_URL_MOD {"), "no hot-reload watcher for the palette");

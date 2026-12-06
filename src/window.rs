@@ -2078,7 +2078,7 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
         };
-        crate::browser::loading_from(&copy.inst.name, &folder.dir); // FORK(browser): the copy grant binds to the folder loaded
+        let _loading = crate::browser::loading_from(&copy.inst.name, &folder.dir); // FORK(browser): the copy grant binds to this load and its folder
         copy.id = mods::prepare_load(&copy.inst);
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {

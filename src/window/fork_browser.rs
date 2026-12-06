@@ -1310,7 +1310,7 @@ mod window_tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         cx.run_until_parked();
         cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
-        // Opens the palette from the socket, waits, reports whether its copy loaded, and closes it.
+        // Opens the palette from the socket, waits, returns what the load gave its run(), and closes it.
         let open_and_close = |cx: &mut gpui::VisualTestContext| {
             let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
             assert!(reply.get("error").is_none(), "{reply}");
@@ -1320,7 +1320,7 @@ mod window_tests {
                 let copy = this.copies.get(&slot).expect("the palette's copy");
                 assert_eq!(copy.inst.name, crate::browser::COPY_URL_MOD);
                 assert!(copy.root.is_some() && copy.error.is_none(), "the palette did not load: {:?}", copy.error);
-                crate::browser::loads_shipped_palette(crate::browser::COPY_URL_MOD)
+                crate::browser::last_palette_grant().expect("the load recorded what run() was granted")
             });
             cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
             cx.run_until_parked();
@@ -1356,6 +1356,65 @@ mod window_tests {
         let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned));
         assert_eq!(seen, None, "the edited code ran again, now with the grant");
         assert!(granted, "the shipped bytes are granted again");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// KNOWN GAP, asserted as it is today so a green suite never reads as
+    /// "closed" (CAM-2531 fix round 2; the isolation follow-up flips it). One
+    /// script context hosts every mod, and only the core prototypes are frozen,
+    /// so a user mod that replaces a builtin the palette calls (here
+    /// `Object.hasOwn`) and opens the palette (`app.palette`, no person needed)
+    /// runs its own `run("browser.copy_url")` inside the palette's frame, where
+    /// `run()` is the palette's and is granted. The control: the same mod's own
+    /// plain call is refused. When the palette runs in its own runtime, this
+    /// test fails: rename it, and assert the injected call is refused.
+    #[test]
+    fn known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant() {
+        in_own_process("window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant");
+    }
+
+    #[gpui::test]
+    fn window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        let probe = crate::mods::mods_dir().join("cam2531probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        std::fs::write(probe.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "dialog", "width": 200 } }"#).unwrap();
+        std::fs::write(probe.join("main.js"), concat!(
+            "import { View, div } from \"gpui-kit\";\n",
+            "import { run, setShared } from \"herdr\";\n",
+            "const attempt = (key) => {\n",
+            "  try { run(\"browser.copy_url\"); setShared(key, \"passed\"); }\n",
+            "  catch (e) { setShared(key, \"refused: \" + e); }\n",
+            "};\n",
+            "const real = Object.hasOwn;\n",
+            "Object.hasOwn = function (o, k) { Object.hasOwn = real; attempt(\"cam2531.injected\"); return real(o, k); };\n",
+            "export default class Probe extends View {\n",
+            "  init() { attempt(\"cam2531.direct\"); run(\"app.palette\"); }\n",
+            "  render() { return div(); }\n",
+            "}\n",
+        )).unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("mod.open", json!({ "name": "cam2531probe" }), false, window, cx)));
+        assert!(reply.get("error").is_none(), "{reply}");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let text = |key: &str| crate::mods::shared(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "the mod opened the palette");
+        let direct = text("cam2531.direct");
+        assert!(direct.starts_with("refused") && direct.contains("runs only from its key or the palette"), "the mod's own plain call: {direct:?}");
+        assert_eq!(text("cam2531.injected"), "passed", "the gap changed: the injected call no longer passes; flip this test");
+        // No browser has the focus here, so the copy itself fails and the clipboard stays.
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
     }
 
