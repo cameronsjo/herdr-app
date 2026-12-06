@@ -342,17 +342,17 @@ impl Browsers {
 
     /// What a browser block shows when the mod doesn't draw it
     /// ([`Self::drawn_by_mod`]): why the page isn't there, on the theme's
-    /// `surface`. The page itself never shows here.
+    /// `surface`. The page itself never shows here, and its address shows as
+    /// scheme and host: `herdr-app shot` gives this to any control client.
     pub fn element(&self, node: &str, browser: &str, url: &str, look: Look) -> AnyElement {
         let owner = self.registry.owned_by(node).filter(|e| e.browser == browser);
         let (title, note) = match (&self.error, owner) {
             (Some(e), _) => (None, format!("The browser can't start: {e}")),
-            (None, Some(e)) if e.page.loading => (None, format!("Opening {}", e.page.url)),
-            (None, Some(e)) => (Some(e.page.title.clone()).filter(|t| !t.is_empty()), e.page.url.clone()),
+            (None, Some(e)) => page_text(&e.page.url, &e.page.title, &e.prev_url, e.page.loading),
             (None, None) if self.registry.get(browser).is_some() => (None, format!("Browser {browser} shows in another block.")),
             // An agent-profile block whose id isn't shaped like Herdr's (`registry::blocks`).
             (None, None) if !registry::herdr_id(browser) => (None, "This browser doesn't open: an agent-profile browser needs an id shaped like Herdr's (b and 1-9 digits: b1, b2, …).".to_owned()),
-            (None, None) => (None, format!("Opening {url}")),
+            (None, None) => (None, opening(url)),
         };
         div()
             .size_full()
@@ -374,6 +374,38 @@ impl Browsers {
     /// reports no block took.
     pub fn frame_end(&self) -> Option<AnyElement> {
         Some(canvas(|_, _, _| {}, |_, _, _, _| super::element::end_frame()).absolute().size_0().into_any_element())
+    }
+}
+
+/// The placeholder's title and note for the page a block owns: the address
+/// as scheme and host, the title cut of url pieces, the previous page's too
+/// (`herdr-app shot` renders this for any control client; CAM-2398).
+fn page_text(url: &str, title: &str, previous: &str, loading: bool) -> (Option<String>, String) {
+    if loading {
+        return (None, opening(url));
+    }
+    (Some(super::public_title_after(title, url, previous)).filter(|t| !t.is_empty()), super::public_url(url))
+}
+
+/// The placeholder's note for a page still opening: its address as scheme and host.
+fn opening(url: &str) -> String {
+    format!("Opening {}", super::public_url(url))
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::{opening, page_text};
+
+    #[test]
+    fn the_placeholder_shows_only_the_host_and_a_cut_title() {
+        let url = "https://a.test/dl/MADEUPPATHTOKEN0001?code=MADEUPQUERYVALUE01";
+        assert_eq!(opening(url), "Opening https://a.test");
+        assert_eq!(page_text(url, "", "", true), (None, "Opening https://a.test".to_owned()));
+        assert_eq!(page_text(url, "Download MADEUPPATHTOKEN0001", "", false), (Some("Download ".to_owned()), "https://a.test".to_owned()));
+        // A stale title from the page before the move.
+        assert_eq!(page_text("https://b.test/", "Sign in MADEUPPATHTOKEN0001", url, false), (Some("Sign in ".to_owned()), "https://b.test".to_owned()));
+        // An untitled page, titled with its url: the host.
+        assert_eq!(page_text(url, "a.test/dl/MADEUPPATHTOKEN0001", "", false), (Some("a.test".to_owned()), "https://a.test".to_owned()));
     }
 }
 

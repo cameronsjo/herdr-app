@@ -241,7 +241,7 @@ export interface PaneInfo {
   terminal: string | null;
   mod?: string;
   browser?: string; // FORK(browser)
-  url?: string; // FORK(browser)
+  url?: string; // FORK(browser): a browser pane's page, scheme and host only
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
@@ -273,7 +273,7 @@ export function panes(): PaneInfo[];
 export interface BrowserInfo {
   /** Its id (`b1`), for browser.navigate, browser.close, ... */
   browser: string;
-  /** Without its query and fragment unless agent access is on. */
+  /** Scheme and host only (`https://example.test`): no path, query or fragment. */
   url: string;
   title: string;
   /** "agent": a separate test profile, the only kind agents can drive. */

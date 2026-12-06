@@ -200,6 +200,37 @@ test("space-groups tells a worktree from a submodule and stops when git can't an
   expect(calls.filter((c) => c === "/r/a").length).toBe(1);
 });
 
+test("space-groups keeps the space it was asked to move, and looks again where a space's folder changed", async () => {
+  let list = [
+    { id: "a", machine: null, active: true, folder: "/r/a", tabs: [{ id: "ta" }] },
+    { id: "b", machine: null, active: false, folder: "/r/b", tabs: [{ id: "tb" }] },
+    { id: "c", machine: null, active: false, folder: "/r/c", tabs: [{ id: "tc" }] },
+  ];
+  let ps = [{ tab: "tc", cwd: "/r/c" }];
+  const calls: string[] = [];
+  const moved: unknown[] = [];
+  const exec = async (_c: string, a: string[]) => {
+    const cwd = a[1];
+    calls.push(cwd);
+    if (calls.length === 1) {
+      // While git answers: focus moves to b, a new space appears (so another round
+      // runs), and c's terminal goes into a worktree of a.
+      list = [...list.map((s) => ({ ...s, active: s.id === "b" })), { id: "d", machine: null, active: false, folder: "/r/d", tabs: [] }];
+      ps = [{ tab: "tc", cwd: "/r/a-wt" }];
+    }
+    const git = cwd === "/r/a-wt" ? "/r/a/.git/worktrees/a-wt\n/r/a/.git\n" : `${cwd}/.git\n${cwd}/.git\n`;
+    return { code: 0, stdout: git, stderr: "" };
+  };
+  const { SpaceGroups } = await load("space-groups", ["SpaceGroups"], {
+    exec, spaces: () => list, panes: () => ps, run: (name: string, args: unknown) => moved.push([name, args]),
+  });
+  await SpaceGroups.prototype.move.call({}, 1);
+  // c was looked at in /r/c, then again in a's worktree: it now moves with a.
+  expect(calls.filter((c) => c.startsWith("/r/c") || c === "/r/a-wt")).toEqual(["/r/c", "/r/a-wt"]);
+  // a (asked for, though b is now shown) and c, its worktree, go down past b as one block.
+  expect(moved).toEqual([["space.move", { id: "b", index: 1 }]]);
+});
+
 test("space-groups looks again when a space appears while git answers, and once per folder", async () => {
   const lists = [
     [{ id: "a", machine: null, active: true, folder: "/r/a", tabs: [] }, { id: "b", machine: null, active: false, folder: "/r/b", tabs: [] }],
@@ -243,8 +274,8 @@ test("name-sync names an unnamed tab after its one named terminal", async () => 
   // Two named terminals in c3: neither name wins, and neither is decided yet.
   // A remote tab carries its machine prefix.
   expect(renames).toEqual([{ id: "c1", name: "fix-login" }, { id: "vps/c2", name: "deploy" }]);
-  // Nothing is recorded until the tabs show the names (see the retry test).
-  expect(seen).toEqual({});
+  // Only the names asked for are recorded until the tabs show them (see the retry test).
+  expect(seen).toEqual({ t1: { tab: "c1", asked: "fix-login" }, "vps/t7": { tab: "vps/c2", asked: "deploy" } });
   // Once t4 ends, t3 is c3's only named terminal: c3 takes its name.
   expect(plan([all[2], term("t4", "b", "c3", "finished")], tabs, seen).renames).toEqual([{ id: "c3", name: "a" }]);
 });
@@ -294,15 +325,35 @@ test("name-sync retries a rename that hasn't shown on the tab", async () => {
   const { plan } = await loadPlan();
   const all = [term("t1", "fix-login-2", "c1")];
   const was = { t1: { name: "fix-login", tab: "c1" } };
-  // Asked to rename: what it knew stays, so a rejected rename is asked for again.
+  // Asked to rename: what it knew stays, next to the name asked for, so a rejected
+  // rename is asked for again.
   const first = plan(all, tabsOf({ id: "c1", name: "fix-login", named: true }), was);
-  expect(first).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: was });
+  expect(first).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: { t1: { ...was.t1, asked: "fix-login-2" } } });
   expect(plan(all, tabsOf({ id: "c1", name: "fix-login", named: true }), first.seen).renames).toEqual([{ id: "c1", name: "fix-login-2" }]);
   // Once the tab shows the new name, it's recorded and nothing more is asked.
   expect(plan(all, tabsOf({ id: "c1", name: "fix-login-2", named: true }), first.seen)).toEqual({ renames: [], seen: { t1: { name: "fix-login-2", tab: "c1" } } });
-  // A new terminal on an unnamed tab: nothing recorded until the name lands.
+  // A new terminal on an unnamed tab: only the name asked for is recorded until it lands.
   const fresh = plan(all, tabsOf({ id: "c1", name: "1", named: false }), {});
-  expect(fresh).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: {} });
+  expect(fresh).toEqual({ renames: [{ id: "c1", name: "fix-login-2" }], seen: { t1: { tab: "c1", asked: "fix-login-2" } } });
+});
+
+test("name-sync follows a rename that lands just as the terminal's name changes again", async () => {
+  const { plan } = await loadPlan();
+  const was = { t1: { name: "a", tab: "c1" } };
+  // Renamed a -> b: the tab is asked for b.
+  const first = plan([term("t1", "b", "c1")], tabsOf({ id: "c1", name: "a", named: true }), was);
+  expect(first.renames).toEqual([{ id: "c1", name: "b" }]);
+  // Then b -> c, and the tab shows b by the next look: it still follows, to c.
+  const second = plan([term("t1", "c", "c1")], tabsOf({ id: "c1", name: "b", named: true }), first.seen);
+  expect(second.renames).toEqual([{ id: "c1", name: "c" }]);
+  // Even back to a: the tab shows the b it was asked for, not the a it had.
+  expect(plan([term("t1", "a", "c1")], tabsOf({ id: "c1", name: "b", named: true }), first.seen).renames).toEqual([{ id: "c1", name: "a" }]);
+  // A new terminal's tab, named as asked, follows the next change too.
+  const fresh = plan([term("t1", "x", "c1")], tabsOf({ id: "c1", name: "1", named: false }), {});
+  expect(plan([term("t1", "y", "c1")], tabsOf({ id: "c1", name: "x", named: true }), fresh.seen).renames).toEqual([{ id: "c1", name: "y" }]);
+  // The person named the tab something else meanwhile: left alone, and the ask forgotten.
+  const mine = plan([term("t1", "c", "c1")], tabsOf({ id: "c1", name: "mine", named: true }), first.seen);
+  expect(mine).toEqual({ renames: [], seen: { t1: { name: "c", tab: "c1" } } });
 });
 
 test("name-sync keeps the record of a live terminal shown in no pane right now", async () => {
@@ -725,14 +776,17 @@ test("browser-prototype's placeholder never shows a saved address's query or sig
   expect(shownUrl(undefined)).toBe("");
   // Not open yet: the saved address, bare.
   expect(placeholder(undefined, "https://example.test/cb?code=42")).toEqual({ title: null, note: "Opening https://example.test/cb" });
-  // Open: what browsers() says (already without a query unless agent access is on).
+  // Open: what browsers() says (already scheme and host only).
   expect(placeholder({ loading: true, url: "https://example.test/", title: "" }, "x")).toEqual({ title: null, note: "Opening https://example.test/" });
   expect(placeholder({ loading: false, url: "https://example.test/", title: "Example" }, "x")).toEqual({ title: "Example", note: "https://example.test/" });
   expect(placeholder({ loading: false, url: "https://example.test/", title: "" }, "x")).toEqual({ title: null, note: "https://example.test/" });
 });
 
 // `intl`: undefined stands in for QuickJS, which has no Intl.Segmenter.
-async function loadFork(intl: unknown = Intl) {
+// An explicit `undefined` reaches the module as its Intl (no default parameter,
+// which would swap it for the real one), so a run without Intl tests the fallback.
+async function loadFork(...given: [intl?: unknown]) {
+  const intl = given.length ? given[0] : Intl;
   const source = (await readFile(new URL("../defaults/mods/agents/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "");
   return new Function("div", "Intl", `${source}; return { order, groups, nameOf, taskOf, detailOf, empty, FORK_SORTS, menuHeight, soleSpace, pairs, pairName, cacheLeft };`)(() => ({}), intl);
@@ -1093,6 +1147,26 @@ test("outside-agents makes room for a new agent, and a dropped record doesn't co
   expect(mod.agents.has("a000")).toBe(false);
 });
 
+test("outside-agents: a record refused for room isn't read as a heartbeat again until it changes", async () => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 128; i++) files[`a${String(i).padStart(3, "0")}.json`] = JSON.stringify({ status: "working", ttl: 86400 });
+  const { mod } = await outsideMod(files);
+  await mod.relist();
+  // Full of records that outlive it: yy is refused.
+  files["yy.json"] = JSON.stringify({ status: "blocked", ttl: 60 });
+  await mod.changed([`${mod.dir}/yy.json`]);
+  expect(mod.agents.has("yy")).toBe(false);
+  // Room frees up, but yy's file is unchanged: a relist doesn't renew it.
+  delete files["a127.json"];
+  await mod.relist();
+  expect(mod.agents.has("yy")).toBe(false);
+  // Its agent writes again: now it is admitted, and no longer marked dropped.
+  files["yy.json"] = JSON.stringify({ status: "blocked", ttl: 61 });
+  await mod.relist();
+  expect(mod.agents.has("yy")).toBe(true);
+  expect(mod.dropped.has("yy")).toBe(false);
+});
+
 test("outside-agents leaves a linked folder without a README", async () => {
   const written: string[] = [];
   const { mod } = await outsideMod({}, {
@@ -1116,8 +1190,8 @@ test("agents: outside agents and the empty message", async () => {
 async function loadPalette(listed: any[] = [], env: Record<string, unknown> = {}) {
   const source = (await readFile(new URL("../defaults/frame/palette/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "").replace("let listed = [];", "let listed = __listed;");
-  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, ...env };
-  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, PROJECT_WORDS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
+  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], focused: () => null, ...env };
+  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, PROJECT_WORDS, agentRows, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
 }
 const opened: any[] = [];
 const entry = (name: string, args: any = {}, group = "Pane") => ({ name, args, group, title: name, words: "", id: `${name}:${JSON.stringify(args)}` });
@@ -1252,6 +1326,14 @@ test("palette: a direction run from the chooser joins Recent once, in place of i
   expect(withPicked(["app.quit:{}", 'pane.split:{"direction":"right"}'])).toEqual(["app.quit:{}", 'pane.split:{"direction":"right"}']);
   picked = { id: 7 };
   expect(withPicked(["x"])).toEqual(["x"]);
+  // A failed Recent write leaves the pick unseen, so the next open adds it again.
+  picked = { id: 'pane.go:{"direction":"up"}', family: "pane.go:family", at: 9 };
+  const failing = { getItem: localStorage.getItem, setItem: (k: string, v: string) => { if (k === "recent") throw new Error("full"); store[k] = v; } };
+  const flaky = await loadPalette([], { localStorage: failing, shared: () => picked });
+  expect(flaky.withPicked(["x"])).toEqual(['pane.go:{"direction":"up"}', "x"]);
+  expect(store["fork.picked"]).toBe("5");
+  expect(withPicked(["x"])).toEqual(['pane.go:{"direction":"up"}', "x"]);
+  expect(store["fork.picked"]).toBe("9");
 });
 
 test("palette: a folder named like the app's commands lists none", async () => {
@@ -1275,10 +1357,151 @@ test("palette: direction families are one row until you type", async () => {
   const withRecent = entries(list, "", [picked]).map((e: any) => e.id);
   expect(withRecent).toContain(picked);
   expect(withRecent).toContain("pane.split:family");
-  expect(entries(list, "", ["a", "b", "c", "d", "e", picked]).map((e: any) => e.id)).not.toContain(picked);
+  // Recent shows its first five available ids: past them a picked direction folds back
+  // into its family; ids with no entry don't count toward the five.
+  const five = ["tab.new:{}", "pane.close:{}", "pane.go:family", 'pane.split:{"direction":"right"}', 'pane.go:{"direction":"left"}'];
+  expect(entries(list, "", [...five, picked]).map((e: any) => e.id)).not.toContain(picked);
+  expect(entries(list, "", ["a", "b", "c", "d", "e", picked]).map((e: any) => e.id)).toContain(picked);
+  expect(entries(list, "", ["tab.new:{}", "a", "b", "c", "d", picked]).map((e: any) => e.id)).toContain(picked);
   expect(go(list[0])).toBe(false);
   expect(go(empty[1])).toBe(true);
   expect(opened.at(-1)).toMatchObject({ mod: "pick-direction", props: { command: "pane.split", title: "Split pane", dirs: ["right", "down"] } });
+});
+
+// FORK(astrolabe-palette): the palette's agent rows and ranking (Linear CAM-2384).
+async function agentPalette() {
+  const P = await loadPalette();
+  const startable = (() => {
+    const r = { startable: true, name: "app", harness: "claude", mode: "plan", model: "opus", folder: "~/app", machine: null };
+    return { ...r, grant: P.projectGrant(r) };
+  })();
+  const base = {
+    layoutName: "astrolabe",
+    typed: false,
+    platform: "macos",
+    projects: { projects: [startable] },
+    agents: [
+      { address: "t1", pane: "p1", tab: "a", tab_name: "build", title: "claude", pane_name: null, status: "working" },
+      { address: "t2", pane: "p2", tab: "a", tab_name: "build", title: "codex run", pane_name: "reviewer", status: "idle" },
+      { address: "t3", pane: "p3", tab: "b", tab_name: "docs", title: "pi", pane_name: null, status: "idle" },
+      { address: "m5/t4", pane: "p4", tab: "c", tab_name: "remote", title: "claude", pane_name: null, status: "idle" },
+    ],
+    spaces: [{ id: "s1", tabs: [{ id: "a", panes: 2 }, { id: "b", panes: 1 }, { id: "c", panes: 1 }] }],
+    terminals: [{ address: "t1", labels: { task: "fix the flaky sync test", topic: "please look at the sync" } }],
+    focused: { space: "s1", tab: "a", pane: "p1", terminal: "t1" },
+  };
+  return { ...P, base };
+}
+
+test("palette: no new rows off the astrolabe layout", async () => {
+  const { agentRows, base } = await agentPalette();
+  for (const layoutName of ["main", "astrolabe-copy", undefined]) {
+    expect(agentRows({ ...base, layoutName })).toEqual([]);
+    expect(agentRows({ ...base, layoutName, typed: true })).toEqual([]);
+  }
+  // entries() reads no agent function off the layout: upstream's palette test gives it none.
+  const boom = () => { throw new Error("read off the astrolabe layout"); };
+  const off = await loadPalette([], { shared: (k: string) => (k === "layout" ? "main" : null), agents: boom, spaces: boom, terminals: boom, focused: boom });
+  expect(off.entries([entry("pane.close")], "x", []).map((e: any) => e.id)).toEqual(["pane.close:{}"]);
+});
+
+test("palette: Sessions rows only while typing, one per agent, capped, with task and topic in their words", async () => {
+  const { agentRows, base, MAX_SESSIONS } = await agentPalette();
+  expect(agentRows(base).filter((r: any) => r.group === "Sessions")).toEqual([]);
+  const typed = agentRows({ ...base, typed: true }).filter((r: any) => r.group === "Sessions");
+  // A pane name first; a tab name when the agent is alone in its tab; else the title.
+  expect(typed.map((r: any) => r.title)).toEqual(["claude", "reviewer", "docs", "remote"]);
+  expect(typed[0]).toMatchObject({ name: "agent.focus", args: { terminal: "t1" }, id: 'agent.focus:{"terminal":"t1"}' });
+  expect(typed[0].words).toContain("fix the flaky sync test");
+  expect(typed[0].words).toContain("please look at the sync");
+  const many = Array.from({ length: MAX_SESSIONS + 5 }, (_, i) => ({ address: `t${i}`, pane: `p${i}`, tab: "b", tab_name: "", title: `agent ${i}`, pane_name: null, status: "idle" }));
+  expect(agentRows({ ...base, typed: true, agents: many }).filter((r: any) => r.group === "Sessions")).toHaveLength(MAX_SESSIONS);
+  // The cap never drops the focused agent: past it, its rows still show.
+  const last = `t${MAX_SESSIONS + 4}`;
+  const tail = agentRows({ ...base, agents: many, focused: { terminal: last, tab: "b" }, spaces: [{ tabs: [{ id: "b", panes: 2 }] }] });
+  expect(tail.some((r: any) => r.terminal === last && r.group === "This agent")).toBe(true);
+  // A label's control and bidi characters never reach the row.
+  const odd = agentRows({ ...base, typed: true, terminals: [{ address: "t1", labels: { task: "a‮b\nc" } }] })[0];
+  expect(odd.words).not.toMatch(/[‮\n]/);
+});
+
+test("palette: This agent holds only the focused agent's Hand and Move rows with nothing typed", async () => {
+  const { agentRows, base } = await agentPalette();
+  const rows = agentRows(base);
+  expect(rows.map((r: any) => [r.group, r.title])).toEqual([
+    ["This agent", "Hand claude to another agent…"],
+    ["This agent", "Move claude to its own tab"],
+    ["Pane", "Arrange panes: side by side"],
+  ]);
+  // No focused agent (a mod pane, a layout block): no This agent group.
+  expect(agentRows({ ...base, focused: { tab: "a", terminal: null } }).filter((r: any) => r.group === "This agent")).toEqual([]);
+  // While typing, every agent's rows are in Agent.
+  const typed = agentRows({ ...base, typed: true }).filter((r: any) => r.group === "Agent").map((r: any) => r.title);
+  expect(typed).toContain("Hand reviewer to another agent…");
+  expect(typed).toContain("Hand docs to another agent…");
+});
+
+test("palette: Hand only for a local agent, off Windows, when a project can start", async () => {
+  const { agentRows, base } = await agentPalette();
+  const hands = (s: any) => agentRows({ ...s, typed: true }).filter((r: any) => r.fork === "handoff").map((r: any) => r.terminal);
+  expect(hands(base)).toEqual(["t1", "t2", "t3"]);
+  expect(hands({ ...base, platform: "windows" })).toEqual([]);
+  expect(hands({ ...base, projects: { projects: [] } })).toEqual([]);
+  expect(hands({ ...base, projects: { projects: [{ ...base.projects.projects[0], grant: "00000000" }] } })).toEqual([]);
+  expect(hands({ ...base, projects: null })).toEqual([]);
+});
+
+test("palette: Move row only for an agent whose tab has two or more panes by spaces()", async () => {
+  const { agentRows, base } = await agentPalette();
+  const moves = (s: any) => agentRows({ ...s, typed: true }).filter((r: any) => r.fork === "move").map((r: any) => r.terminal);
+  expect(moves(base)).toEqual(["t1", "t2"]);
+  expect(moves({ ...base, spaces: [{ id: "s1", tabs: [{ id: "a", panes: 1 }] }] })).toEqual([]);
+  expect(moves({ ...base, spaces: [] })).toEqual([]);
+});
+
+test("palette: Arrange row only with two or more panes in the focused tab", async () => {
+  const { agentRows, base } = await agentPalette();
+  const arrange = (s: any) => agentRows(s).filter((r: any) => r.name === "tab.arrange");
+  expect(arrange(base)).toEqual([{ name: "tab.arrange", args: { how: "side-by-side" }, group: "Pane", title: "Arrange panes: side by side", words: expect.any(String), id: 'tab.arrange:{"how":"side-by-side"}' }]);
+  expect(arrange({ ...base, focused: { tab: "b", terminal: "t3" } })).toEqual([]);
+  expect(arrange({ ...base, focused: null })).toEqual([]);
+});
+
+test("palette: Hand opens the astrolabe-projects dialog and Move opens move-pane moving to a new tab", async () => {
+  const { agentRows, base, go } = await agentPalette();
+  const rows = agentRows(base);
+  expect(go(rows.find((r: any) => r.fork === "handoff"))).toBe(true);
+  expect(opened.at(-1)).toEqual({ mod: "astrolabe-projects", kind: "dialog", width: 560, height: 480, props: { part: "handoff", terminal: "t1" } });
+  expect(go(rows.find((r: any) => r.fork === "move"))).toBe(true);
+  expect(opened.at(-1)).toEqual({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { target: { pane: "p1", terminal: "t1" }, go: { kind: "new-tab" } } });
+  // Arrange is an app command the palette runs itself.
+  expect(go(rows.find((r: any) => r.name === "tab.arrange"))).toBe(false);
+});
+
+test("palette: byTier puts a title-matched session first and is stable within a tier", async () => {
+  const { byTier } = await loadPalette();
+  const r = (title: string, group: string, score: number, hits: number[]) => ({ e: { title, group }, score, hits });
+  // Upstream's order: by score. A session matched only through its words (no hits) stays where it was.
+  const ranked = [r("Close tab", "Tab", 30, [0, 1]), r("closer", "Sessions", 20, [0, 1]), r("Close pane", "Pane", 18, [0]), r("sync", "Sessions", 10, [])];
+  expect([...ranked].sort(byTier).map((x) => x.e.title)).toEqual(["closer", "Close tab", "Close pane", "sync"]);
+  // Typing "close": an agent whose task merely contains those letters stays below Close tab.
+  const byWords = [r("Close tab", "Tab", 30, [0]), r("app", "Sessions", 26, [])];
+  expect([...byWords].sort(byTier).map((x) => x.e.title)).toEqual(["Close tab", "app"]);
+});
+
+test("palette: typing a task label finds its session, and there is no recap row", async () => {
+  const { agentRows, base } = await agentPalette();
+  const rows = agentRows({ ...base, typed: true });
+  expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
+  // "What happened while I was away" waits on CAM-2359: no row, no stub.
+  expect(rows.some((r: any) => /away|recap/i.test(`${r.title} ${r.words}`))).toBe(false);
+});
+
+test("palette: This agent and Projects follow Recent with nothing typed, and typed results sort by tier", async () => {
+  const main = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
+  const groups = main.match(/^const GROUPS = (\[[^\]]*\]);.*FORK\(astrolabe-palette\)/m);
+  expect(JSON.parse(groups![1]).slice(0, 4)).toEqual(["Recent", "This agent", "Projects", "Tab"]);
+  expect(main).toMatch(/\n\s*\.sort\(fork\.byTier\); \/\/ FORK\(astrolabe-palette\)/);
 });
 
 // FORK(markdown): the markdown pane's path rule (defaults/mods/markdown).
@@ -1414,6 +1637,203 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(doc.preview).toBeUndefined();
 });
 
+// FORK(browser): the browser bar's pure parts, its imports and its class removed.
+async function loadBar() {
+  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  return new Function(`${source}; return { decide, plainWords, strictHost, stillHeld };`)();
+}
+
+// FORK(browser): what Enter in the browser bar does with typed or pasted text (CAM-2398). A
+// string that is neither a clear url nor plain words is held: never searched, never looked up as
+// a host, until the person clicks Search. Tokens here are made up and match no real key format.
+test("browser bar: Enter opens clear urls, searches plain words, holds the rest", async () => {
+  const { decide } = await loadBar();
+  const ddg = (s: string) => "https://duckduckgo.com/?q=" + encodeURIComponent(s);
+  const shown = "https://example.test";
+  const cases: [string, Record<string, unknown>][] = [
+    // Nothing to do: empty, or the address the field already shows.
+    ["", { leave: true }],
+    ["  ", { leave: true }],
+    [shown, { leave: true }],
+    // Clear urls.
+    ["https://a.test/x?y=1", { open: "https://a.test/x?y=1" }],
+    ["about:blank", { open: "about:blank" }],
+    ["example.com", { open: "https://example.com" }],
+    ["docs.rs/serde", { open: "https://docs.rs/serde" }],
+    ["localhost:3000", { open: "http://localhost:3000" }],
+    ["127.0.0.1:8765/x.html", { open: "http://127.0.0.1:8765/x.html" }],
+    ["[::1]:8080", { open: "http://[::1]:8080" }],
+    ["nas:5000", { open: "http://nas:5000" }],
+    ["m5:8080/status", { open: "http://m5:8080/status" }],
+    ["a.test:65535", { open: "https://a.test:65535" }],
+    // No port is past 65535: not an address.
+    ["a.test:99999", { held: ddg("a.test:99999") }],
+    ["nas:70000", { held: ddg("nas:70000") }],
+    // Plain words.
+    ["rust borrow checker", { search: ddg("rust borrow checker") }],
+    ["what is rust?", { search: ddg("what is rust?") }],
+    ["node.js tutorial", { search: ddg("node.js tutorial") }],
+    ["c++ vs rust", { search: ddg("c++ vs rust") }],
+    ["hello, world", { search: ddg("hello, world") }],
+    ["rust 1.75 release", { search: ddg("rust 1.75 release") }],
+    ["E0502", { search: ddg("E0502") }],
+    ["internationalization", { search: ddg("internationalization") }],
+    ["nas", { search: ddg("nas") }],
+    // Held: not clearly a url, not plain words.
+    ["unwrap_or_default", { held: ddg("unwrap_or_default") }],
+    ["madeupKey0000000000000000Q", { held: ddg("madeupKey0000000000000000Q") }],
+    ["Bearer MADEUPKEY0000000000000001", { held: ddg("Bearer MADEUPKEY0000000000000001") }],
+    ["a+b/c", { held: ddg("a+b/c") }],
+    ["iPhone15x", { held: ddg("iPhone15x") }],
+    ["123456", { held: ddg("123456") }],
+    // A code inside a sentence (a pasted text message), and a scheme no page opens.
+    ["Your code is 482913", { held: ddg("Your code is 482913") }],
+    // A code or card number typed in groups: 6 or more digits across adjacent number words.
+    ["1234 5678 9012 3456", { held: ddg("1234 5678 9012 3456") }],
+    ["Your code is 482 913", { held: ddg("Your code is 482 913") }],
+    ["482-913", { held: ddg("482-913") }],
+    ["pin 48.29.13", { held: ddg("pin 48.29.13") }],
+    ["order abc1234567 status", { held: ddg("order abc1234567 status") }],
+    // Controls: numbers apart, or under 6 digits together, still search.
+    ["best films of 2024", { search: ddg("best films of 2024") }],
+    ["top 10 films 2024", { search: ddg("top 10 films 2024") }],
+    ["python 3.12", { search: ddg("python 3.12") }],
+    ["call 911", { search: ddg("call 911") }],
+    ["madeupname:MADEUPVALUE0001", { held: ddg("madeupname:MADEUPVALUE0001") }],
+    ["mailto:x@a.test", { held: ddg("mailto:x@a.test") }],
+    // A JWT shape and a dotted secret: held, never opened as https://<token> (a DNS lookup).
+    ["eyJMADEUP.eyJMADEUP.MADEUPSIG0001", { held: ddg("eyJMADEUP.eyJMADEUP.MADEUPSIG0001") }],
+    ["MADEUP.Value_x", { held: ddg("MADEUP.Value_x") }],
+    // Accepted limits (plan Q3): a short mixed word inside a longer query, a run-together
+    // lowercase passphrase, and one letters-only word under 20 characters still search;
+    // a dotted string whose last label is letters only opens as a host (a DNS lookup).
+    ["rust 1a2b3c", { search: ddg("rust 1a2b3c") }],
+    ["correcthorsebatterystaple", { search: ddg("correcthorsebatterystaple") }],
+    ["MadeUpWordPass", { search: ddg("MadeUpWordPass") }],
+    ["MadeUp.Secretword", { open: "https://MadeUp.Secretword" }],
+  ];
+  for (const [text, want] of cases) expect([text, decide(text, shown)]).toEqual([text, want]);
+});
+
+test("browser bar: a held query's note lasts until the page moves off the address it was held on", async () => {
+  const { stillHeld } = await loadBar();
+  const held = { search: "https://duckduckgo.com/?q=x", text: "x_y", at: "https://example.test" };
+  expect(stillHeld(held, "https://example.test")).toBe(true);
+  expect(stillHeld(held, "https://other.test")).toBe(false);
+  expect(stillHeld(null, "https://example.test")).toBe(false);
+});
+
+// FORK(browser): the bar's wiring around decide() (CAM-2398), with the herdr and gpui imports
+// stubbed: the input's submit, the Search button, Esc, typing and follow(). Elements are a
+// chainable stand-in that keeps each id's handlers and children.
+async function barHarness() {
+  const source = (await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  const runs: [string, any][] = [];
+  const byId: Record<string, any> = {};
+  const el = (): any => {
+    const node: any = { handlers: {}, children: [] };
+    const proxy: any = new Proxy(node, {
+      get(target, prop) {
+        if (prop === "id") return (id: string) => { byId[id] = target; return proxy; };
+        if (prop === "when") return (c: unknown, f: (e: any) => any) => (c ? f(proxy) : proxy);
+        if (prop === "child") return (c: unknown) => { target.children.push(c); return proxy; };
+        if (typeof prop === "string" && prop.startsWith("on_")) return (...a: any[]) => { target.handlers[prop] = a[a.length - 1]; return proxy; };
+        if (prop === "handlers" || prop === "children") return target[prop];
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+  class FakeInput {
+    v = "";
+    on_: Record<string, (e: unknown, cx: unknown) => void> = {};
+    static new() { return new FakeInput(); }
+    value() { return this.v; }
+    set_value(v: string) { this.v = v; } // no change event, as in the app
+    on(name: string, f: (e: unknown, cx: unknown) => void) { this.on_[name] = f; }
+    set_selected_range() {}
+  }
+  const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers",
+    `${source}; return BrowserBar;`)(
+    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page]);
+  const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
+  const theme = new Proxy({}, { get: () => "#000000" });
+  const bar = new BrowserBar();
+  const draw = () => { for (const k of Object.keys(byId)) delete byId[k]; bar.render(theme, { browser: "b1", pane: "p1" }, cx, false); };
+  const fire = (name: string) => bar.input.on_[name]({}, cx);
+  const navigates = () => runs.filter(([name]) => name === "browser.navigate");
+  const text = (n: any): string[] => n.children.flatMap((c: any) => (typeof c === "string" ? [c] : c?.children ? text(c) : []));
+  return { bar, runs, byId, cx, page, draw, fire, navigates, text };
+}
+
+test("browser bar: Enter holds a token, only Search sends it, Esc and typing clear the hold", async () => {
+  const h = await barHarness();
+  h.draw();
+  h.fire("focus");
+  const token = "madeupKey0000000000000000Q";
+  // The control: Enter on plain words navigates once.
+  h.bar.input.set_value("rust borrow checker");
+  h.fire("submit");
+  expect(h.navigates().length).toBe(1);
+  h.runs.length = 0;
+
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("submit"); // Enter again on the same text stays held
+  expect(h.navigates()).toEqual([]);
+  expect(h.bar.held?.text).toBe(token);
+  h.draw();
+  expect(h.text(h.byId["pb-held-p1"])).toContain("Held");
+  // The Search button: exactly one navigate, to the held search url.
+  h.byId["pb-held-search-p1"].handlers.on_click({}, h.cx);
+  expect(h.navigates()).toEqual([["browser.navigate", { browser: "b1", url: "https://duckduckgo.com/?q=" + token }]]);
+  expect(h.bar.held).toBe(null);
+
+  // Esc clears the hold and puts the page's address back.
+  h.runs.length = 0;
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.draw();
+  h.byId["pb-url-p1"].handlers.on_key_down({ key: "escape" }, h.cx);
+  expect(h.bar.held).toBe(null);
+  expect(h.bar.input.value()).toBe("https://example.test");
+
+  // Typing clears it; a change back to the held text doesn't.
+  h.fire("focus");
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("change");
+  expect(h.bar.held?.text).toBe(token);
+  h.bar.input.set_value(token + "x");
+  h.fire("change");
+  expect(h.bar.held).toBe(null);
+  expect(h.navigates()).toEqual([]);
+});
+
+test("browser bar: follow() leaves a held field alone until the page moves", async () => {
+  const h = await barHarness();
+  h.draw();
+  h.fire("focus");
+  const token = "madeupKey0000000000000000Q";
+  h.bar.input.set_value(token);
+  h.fire("submit");
+  h.fire("blur"); // nobody edits: follow() would put the address back
+  h.draw();
+  expect(h.bar.input.value()).toBe(token);
+  expect(h.bar.held?.text).toBe(token);
+  // The page moves off the address: the hold ends and the field follows.
+  h.page.url = "https://other.test";
+  h.draw();
+  expect(h.bar.held).toBe(null);
+  expect(h.bar.input.value()).toBe("https://other.test");
+  expect(h.navigates()).toEqual([]);
+});
+
 // FORK(browser): the pane header's fork code (sheet-pane's seams, fork.js, the browser bar) reaches
 // the app through a fixed set of imports and commands (CAM-2393). An allowlist, so a new power
 // added to any of the three files turns this red rather than slipping past a list of bad words.
@@ -1518,6 +1938,24 @@ test("astrolabe-agents: sorting by repo keeps a tab's pair together", async () =
   const c = { address: "c", tab: "V", seq: 0, repo: "zz" };
   const sec2 = pairs([b, c], true, (x: { address: string }) => (x.address === "c" ? 4 : 2), () => 0);
   expect([b, c].sort(byRepoThenPriority(sec2, (x: { repo: string }) => x.repo)).map((x) => x.address)).toEqual(["c", "b"]);
+});
+
+test("astrolabe-agents: a repo's lone rows go before its pairs only where they get a sub-header", async () => {
+  const { byRepoThenPriority } = await astrolabeAgents(["byRepoThenPriority"]);
+  const { pairs } = await forkJs();
+  // A pair in tab T (newer) and one lone agent, all in repo "a" and in the same section.
+  const p1 = { address: "p1", tab: "T", seq: 3, repo: "a", since: 9 };
+  const p2 = { address: "p2", tab: "T", seq: 2, repo: "a", since: 8 };
+  const b = { address: "b", tab: "U", seq: 1, repo: "a", since: 1 };
+  const list = [b, p2, p1];
+  const sec = pairs(list, true, () => 2, (x: { since: number }) => x.since);
+  const key = (x: { repo: string }) => x.repo;
+  const order = (clusters?: (rank: number, repo: string) => boolean) =>
+    [...list].sort(byRepoThenPriority(sec, key, clusters)).map((x) => x.address);
+  // One lone row draws no sub-header, so upstream's order stands: the newer pair first.
+  expect(order(() => false)).toEqual(["p1", "p2", "b"]);
+  // Where the lone rows cluster, they go first so the pair can't split their run.
+  expect(order((rank, repo) => rank === 2 && repo === "a")).toEqual(["b", "p1", "p2"]);
 });
 
 test("astrolabe-agents: a repo sub-header starts each run of clustered rows", async () => {
@@ -1638,7 +2076,7 @@ test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pa
   expect(upstream.items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null).map((i: unknown[]) => i[1])).not.toContain("move-pane");
 });
 
-// FORK(astrolabe): the popup's fixed height fits the longest menu, measured from what render() draws
+// FORK(astrolabe): the popup's fixed height fits the tallest menu, measured from what render() draws
 // (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
 test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
   const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
@@ -1674,10 +2112,15 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu is the longest: Rename, two splits, Zoom, right-click, Move to, Send back, Close.
+  // The pane menu: Rename, two splits, Zoom, right-click, Move to, Send back, Close (one rule).
   expect(drawn[0].items).toBe(8);
   expect(drawn[0].px).toBe(8 * 31 + 9 + 10);
-  for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height }).toEqual({ tab: d.tab, fits: true });
+  // The global menu has eight items too, and two rules: it is the tallest.
+  expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[3].px);
+  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
+  // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
+  // its content gets height - 2.
+  for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });
 });
 
 // FORK(astrolabe): the clone leaves out upstream's checkout entries (CAM-2383).
@@ -2324,6 +2767,12 @@ test("move-pane's close() doesn't switch space while the move's own keep is pend
   await expect(m.move(cx, m.rows().find((r: any) => r.tab === "vps/tb10"), "right")).rejects.toThrow("cancelled");
   const after = w.calls.slice(w.calls.indexOf("terminal.keep") + 1);
   expect(after).toEqual(["terminal.keep"]); // a backup keep, refused while the first is pending
+  // Focus is on another machine, and the mod can't tell a pending keep from a refused
+  // one, so close() gives the hedged recovery hint, even though this keep then lands.
+  expect(w.notes.map((x) => x.level)).toEqual(["warning"]);
+  expect(w.notes[0].body).toBe(
+    "Stopped mid-move. If vps/t9 stays paneless (running), recover: herdr-app do terminal.keep --terminal vps/t9 --place tab",
+  );
   await w.cx.sleep();
   expect(w.st.panes.find((p) => p.terminal === "vps/t9")?.tab).toBe("vps/tb10");
   expect(w.st.focus.space).toBe("s1");

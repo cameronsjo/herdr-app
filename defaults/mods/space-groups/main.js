@@ -88,20 +88,26 @@ export default class SpaceGroups extends View {
   }
 
   async move(by) {
-    const git = {};
+    const found = {}; // space id -> { key, git }: its lookup, and the JSON [machine, folder] it was for
     const looked = new Map(); // JSON [machine, folder] -> its lookup, shared by spaces in one folder
+    const keyOf = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
+    // The space the command was for: the one shown when it came, even if focus moves while git answers.
+    let id = null;
     // The list may change while git answers (a worktree space made meanwhile has
-    // no lookup and would land out of its group): plan only once every space on
-    // the machine has one, looking again for the new ones a few times.
+    // no lookup and would land out of its group, and a space whose terminal moved
+    // to another folder has a stale one): plan only once every space on the
+    // machine has a lookup for where it is now, looking again a few times.
     for (let round = 0; round <= 3; round++) {
       const all = spaces();
-      const shown = all.find((s) => s.active);
+      const shown = id === null ? all.find((s) => s.active) : all.find((s) => s.id === id);
       if (!shown) return;
+      id = shown.id;
       const ps = panes();
       const mine = all.filter((s) => (s.machine ?? null) === (shown.machine ?? null));
-      const missing = mine.filter((s) => !(s.id in git));
+      const missing = mine.filter((s) => found[s.id]?.key !== keyOf(s, ps));
       if (!missing.length) {
-        for (const call of moves(all, git, shown.id, by)) run("space.move", call);
+        const git = Object.fromEntries(mine.map((s) => [s.id, found[s.id].git]));
+        for (const call of moves(all, git, id, by)) run("space.move", call);
         return;
       }
       if (round === 3) break; // three rounds of lookups, each checked
@@ -110,9 +116,9 @@ export default class SpaceGroups extends View {
       for (let i = 0; i < missing.length; i += AT_ONCE) {
         await Promise.all(missing.slice(i, i + AT_ONCE).map(async (s) => {
           const where = place(s, ps);
-          const k = JSON.stringify([s.machine ?? null, where]);
-          if (!looked.has(k)) looked.set(k, repo(where, s.machine));
-          git[s.id] = await looked.get(k);
+          const key = keyOf(s, ps);
+          if (!looked.has(key)) looked.set(key, repo(where, s.machine));
+          found[s.id] = { key, git: await looked.get(key) };
         }));
       }
     }
