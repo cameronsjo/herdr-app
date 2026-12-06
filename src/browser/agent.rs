@@ -64,16 +64,21 @@ pub fn popup_allowed(target: &str, frame_url: &str, main_url: &str, is_main_fram
     allowed_url(target) && (is_main_frame || user_gesture || origin(frame_url) == origin(main_url))
 }
 
-/// `scheme://host[:port]`, lowercased.
+/// `scheme://host[:port]` of a url's origin (`super::origin_authority`),
+/// lowercased; a url with no authority is its own origin, lowercased.
 fn origin(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            format!("{scheme}://{host}").to_ascii_lowercase()
-        }
+    match super::origin_authority(url) {
+        Some((scheme, host)) => format!("{scheme}://{host}").to_ascii_lowercase(),
         None => url.to_ascii_lowercase(),
     }
+}
+
+/// The log line for a main frame's load error: the browser id, the page's
+/// host and the engine's error code. Never the engine's error text: it can
+/// quote the failing url, path and query included.
+#[cfg_attr(not(feature = "browser"), allow(dead_code))] // CEF only
+pub fn load_error_line(id: &str, url: &str, code: &str) -> String {
+    format!("browser: {} load error {} {}", super::log_safe(id), loggable(url), super::log_safe(code))
 }
 
 /// Chromium switches that would open a DevTools port or let pages reach one.
@@ -1371,6 +1376,44 @@ mod tests {
         assert!(popup_allowed("https://b.example/", "https://a.example/frame", page, false, false));
     }
 
+    /// A frame moves the page with no gesture only when its origin is the
+    /// page's, as Chromium reads both urls (CAM-2531): `\` ends the
+    /// authority, userinfo goes, and a `blob:` url's origin is its inner url's.
+    #[test]
+    fn popups_compare_origins_as_chromium_reads_them() {
+        let moves = |frame: &str, main: &str| popup_allowed("https://b.test/", frame, main, false, false);
+        let main = "https://a.test/";
+        // Narrowed: Chromium reads host `ads.test` here (before the `\`).
+        assert!(!moves("https://ads.test\\@a.test/f", main));
+        // Widened, as Chromium reads them: host `a.test`, path `/@evil.test/f`
+        // or `/x`; a blob frame whose inner url is the page's origin.
+        assert!(moves("https://a.test\\@evil.test/f", main));
+        assert!(moves("https://a.test\\x", main));
+        assert!(moves("blob:https://a.test/1", main));
+        assert!(moves("blob:https://a.test/1", "blob:https://a.test/2"));
+        // Only one lowercase `blob:` is unwrapped.
+        assert!(!moves("blob:blob:https://a.test/1", main));
+        assert!(!moves("BLOB:https://a.test/1", main));
+        assert!(!moves("blob:https://evil.test/1", main));
+        // Unchanged.
+        assert!(moves("https://A.test/f", main));
+        assert!(moves("about:blank", "about:blank"));
+        assert!(!moves("about:blank", main));
+        assert!(!moves("data:text/html,x", main));
+        assert!(!moves("https://b.test#@a.test", main));
+        assert!(!moves("https://evil.test/@a.test", main));
+    }
+
+    /// The engine's error text can quote the failing url, path and query
+    /// included; the log line carries only the id, the host and the code.
+    #[test]
+    fn a_load_error_line_carries_no_engine_text() {
+        let line = load_error_line("b1\nforged", "https://a.test/login/MADEUPPATHTOKEN0001?code=MADEUPQ", "ERR_NAME_NOT_RESOLVED");
+        assert_eq!(line, "browser: b1\\nforged load error https://a.test ERR_NAME_NOT_RESOLVED");
+        assert!(!line.contains("MADEUP"), "{line}");
+        assert!(load_error_line("b1", "https://a.test/", "X\u{202e}").ends_with("X\\u{202e}"));
+    }
+
     #[test]
     fn remote_debugging_switches_are_found_in_any_spelling() {
         assert_eq!(forbidden_switch(["herdr-app", "--remote-debugging-port=9222"]), Some("remote-debugging-port"));
@@ -1440,6 +1483,9 @@ mod tests {
     fn the_dialog_names_the_browser_its_profile_and_only_the_site() {
         assert_eq!(site("http://me:pw@127.0.0.1:8765/browser-fixture.html?code=SECRET#f"), "http://127.0.0.1:8765");
         assert_eq!(site("https://Example.TEST/a"), "https://example.test");
+        // CAM-2531: the authority ends at `\`, and a blob url's site is its inner url's.
+        assert_eq!(site("https://a.test\\@b.test/x"), "https://a.test");
+        assert_eq!(site("blob:https://a.test/u"), "https://a.test");
         let (title, body) = consent_text("b3", &site("https://example.test/x?y=1")).unwrap();
         assert_eq!(title, "Let agents drive this browser?");
         assert!(body.starts_with("Browser b3, agent profile, at https://example.test."), "{body}");

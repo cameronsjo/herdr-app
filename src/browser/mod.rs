@@ -344,13 +344,32 @@ pub fn public_url(url: &str) -> String {
     if url == "about:blank" {
         return url.to_owned();
     }
-    match url_scheme(url) {
-        Some((scheme, rest)) => match rest.strip_prefix("//") {
-            Some(after) => format!("{scheme}://{}", url_host(after)),
-            None => format!("{scheme}:"),
-        },
-        None => String::new(),
+    match (url_authority(url), url_scheme(url)) {
+        (Some((scheme, host)), _) => format!("{scheme}://{host}"),
+        (None, Some((scheme, _))) => format!("{scheme}:"),
+        (None, None) => String::new(),
     }
+}
+
+/// A url's scheme and host (`host[:port]`), as written: a valid scheme
+/// followed by `//`, the authority ending at the first `/`, `\`, `?` or `#`,
+/// userinfo up to its last `@` dropped. None when the url has no valid
+/// scheme or no authority. The one authority parse for `public_url`, the
+/// popup same-origin check, the consent dialog's site and CDP's
+/// `securityOrigin`. Reading `\` as a delimiter matches WHATWG for the
+/// special schemes (http, https and the like) only; the callers that compare
+/// origins see only urls that passed `agent::allowed_url`.
+pub fn url_authority(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url_scheme(url)?;
+    rest.strip_prefix("//").map(|after| (scheme, url_host(after)))
+}
+
+/// `url_authority` of a url's origin: a `blob:` url's origin is its inner
+/// url's (`blob:https://a.test/x` → `https`, `a.test`), as Chromium reads it.
+/// Only a lowercase `blob:` prefix, and only one, is unwrapped.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+pub fn origin_authority(url: &str) -> Option<(&str, &str)> {
+    url_authority(url.strip_prefix("blob:").unwrap_or(url))
 }
 
 /// A url's scheme (`^[A-Za-z][A-Za-z0-9+.-]*`, before the first `:`) and
@@ -698,6 +717,8 @@ mod tests {
         assert_eq!(public_url("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765");
         assert_eq!(public_url("http://127.0.0.1:8765/x.html"), "http://127.0.0.1:8765");
         assert_eq!(public_url("https://a.test/p@q?x=1"), "https://a.test");
+        // As written: case is kept (the origin checks lowercase their own copy).
+        assert_eq!(public_url("HTTPS://A.Test/x"), "HTTPS://A.Test");
         assert_eq!(public_url("about:blank"), "about:blank");
         // A token in the path (a magic link, a signed download) stays in.
         assert_eq!(public_url("https://a.test/login/MADEUPPATHTOKEN0001"), "https://a.test");
