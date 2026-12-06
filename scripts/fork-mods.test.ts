@@ -1190,8 +1190,8 @@ test("agents: outside agents and the empty message", async () => {
 async function loadPalette(listed: any[] = [], env: Record<string, unknown> = {}) {
   const source = (await readFile(new URL("../defaults/frame/palette/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "").replace("let listed = [];", "let listed = __listed;");
-  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, ...env };
-  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, PROJECT_WORDS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
+  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], focused: () => null, ...env };
+  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, PROJECT_WORDS, agentRows, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
 }
 const opened: any[] = [];
 const entry = (name: string, args: any = {}, group = "Pane") => ({ name, args, group, title: name, words: "", id: `${name}:${JSON.stringify(args)}` });
@@ -1366,6 +1366,142 @@ test("palette: direction families are one row until you type", async () => {
   expect(go(list[0])).toBe(false);
   expect(go(empty[1])).toBe(true);
   expect(opened.at(-1)).toMatchObject({ mod: "pick-direction", props: { command: "pane.split", title: "Split pane", dirs: ["right", "down"] } });
+});
+
+// FORK(astrolabe-palette): the palette's agent rows and ranking (Linear CAM-2384).
+async function agentPalette() {
+  const P = await loadPalette();
+  const startable = (() => {
+    const r = { startable: true, name: "app", harness: "claude", mode: "plan", model: "opus", folder: "~/app", machine: null };
+    return { ...r, grant: P.projectGrant(r) };
+  })();
+  const base = {
+    layoutName: "astrolabe",
+    typed: false,
+    platform: "macos",
+    projects: { projects: [startable] },
+    agents: [
+      { address: "t1", pane: "p1", tab: "a", tab_name: "build", title: "claude", pane_name: null, status: "working" },
+      { address: "t2", pane: "p2", tab: "a", tab_name: "build", title: "codex run", pane_name: "reviewer", status: "idle" },
+      { address: "t3", pane: "p3", tab: "b", tab_name: "docs", title: "pi", pane_name: null, status: "idle" },
+      { address: "m5/t4", pane: "p4", tab: "c", tab_name: "remote", title: "claude", pane_name: null, status: "idle" },
+    ],
+    spaces: [{ id: "s1", tabs: [{ id: "a", panes: 2 }, { id: "b", panes: 1 }, { id: "c", panes: 1 }] }],
+    terminals: [{ address: "t1", labels: { task: "fix the flaky sync test", topic: "please look at the sync" } }],
+    focused: { space: "s1", tab: "a", pane: "p1", terminal: "t1" },
+  };
+  return { ...P, base };
+}
+
+test("palette: no new rows off the astrolabe layout", async () => {
+  const { agentRows, base } = await agentPalette();
+  for (const layoutName of ["main", "astrolabe-copy", undefined]) {
+    expect(agentRows({ ...base, layoutName })).toEqual([]);
+    expect(agentRows({ ...base, layoutName, typed: true })).toEqual([]);
+  }
+  // entries() reads no agent function off the layout: upstream's palette test gives it none.
+  const boom = () => { throw new Error("read off the astrolabe layout"); };
+  const off = await loadPalette([], { shared: (k: string) => (k === "layout" ? "main" : null), agents: boom, spaces: boom, terminals: boom, focused: boom });
+  expect(off.entries([entry("pane.close")], "x", []).map((e: any) => e.id)).toEqual(["pane.close:{}"]);
+});
+
+test("palette: Sessions rows only while typing, one per agent, capped, with task and topic in their words", async () => {
+  const { agentRows, base, MAX_SESSIONS } = await agentPalette();
+  expect(agentRows(base).filter((r: any) => r.group === "Sessions")).toEqual([]);
+  const typed = agentRows({ ...base, typed: true }).filter((r: any) => r.group === "Sessions");
+  // A pane name first; a tab name when the agent is alone in its tab; else the title.
+  expect(typed.map((r: any) => r.title)).toEqual(["claude", "reviewer", "docs", "remote"]);
+  expect(typed[0]).toMatchObject({ name: "agent.focus", args: { terminal: "t1" }, id: 'agent.focus:{"terminal":"t1"}' });
+  expect(typed[0].words).toContain("fix the flaky sync test");
+  expect(typed[0].words).toContain("please look at the sync");
+  const many = Array.from({ length: MAX_SESSIONS + 5 }, (_, i) => ({ address: `t${i}`, pane: `p${i}`, tab: "b", tab_name: "", title: `agent ${i}`, pane_name: null, status: "idle" }));
+  expect(agentRows({ ...base, typed: true, agents: many }).filter((r: any) => r.group === "Sessions")).toHaveLength(MAX_SESSIONS);
+  // The cap never drops the focused agent: past it, its rows still show.
+  const last = `t${MAX_SESSIONS + 4}`;
+  const tail = agentRows({ ...base, agents: many, focused: { terminal: last, tab: "b" }, spaces: [{ tabs: [{ id: "b", panes: 2 }] }] });
+  expect(tail.some((r: any) => r.terminal === last && r.group === "This agent")).toBe(true);
+  // A label's control and bidi characters never reach the row.
+  const odd = agentRows({ ...base, typed: true, terminals: [{ address: "t1", labels: { task: "a‮b\nc" } }] })[0];
+  expect(odd.words).not.toMatch(/[‮\n]/);
+});
+
+test("palette: This agent holds only the focused agent's Hand and Move rows with nothing typed", async () => {
+  const { agentRows, base } = await agentPalette();
+  const rows = agentRows(base);
+  expect(rows.map((r: any) => [r.group, r.title])).toEqual([
+    ["This agent", "Hand claude to another agent…"],
+    ["This agent", "Move claude to its own tab"],
+    ["Pane", "Arrange panes: side by side"],
+  ]);
+  // No focused agent (a mod pane, a layout block): no This agent group.
+  expect(agentRows({ ...base, focused: { tab: "a", terminal: null } }).filter((r: any) => r.group === "This agent")).toEqual([]);
+  // While typing, every agent's rows are in Agent.
+  const typed = agentRows({ ...base, typed: true }).filter((r: any) => r.group === "Agent").map((r: any) => r.title);
+  expect(typed).toContain("Hand reviewer to another agent…");
+  expect(typed).toContain("Hand docs to another agent…");
+});
+
+test("palette: Hand only for a local agent, off Windows, when a project can start", async () => {
+  const { agentRows, base } = await agentPalette();
+  const hands = (s: any) => agentRows({ ...s, typed: true }).filter((r: any) => r.fork === "handoff").map((r: any) => r.terminal);
+  expect(hands(base)).toEqual(["t1", "t2", "t3"]);
+  expect(hands({ ...base, platform: "windows" })).toEqual([]);
+  expect(hands({ ...base, projects: { projects: [] } })).toEqual([]);
+  expect(hands({ ...base, projects: { projects: [{ ...base.projects.projects[0], grant: "00000000" }] } })).toEqual([]);
+  expect(hands({ ...base, projects: null })).toEqual([]);
+});
+
+test("palette: Move row only for an agent whose tab has two or more panes by spaces()", async () => {
+  const { agentRows, base } = await agentPalette();
+  const moves = (s: any) => agentRows({ ...s, typed: true }).filter((r: any) => r.fork === "move").map((r: any) => r.terminal);
+  expect(moves(base)).toEqual(["t1", "t2"]);
+  expect(moves({ ...base, spaces: [{ id: "s1", tabs: [{ id: "a", panes: 1 }] }] })).toEqual([]);
+  expect(moves({ ...base, spaces: [] })).toEqual([]);
+});
+
+test("palette: Arrange row only with two or more panes in the focused tab", async () => {
+  const { agentRows, base } = await agentPalette();
+  const arrange = (s: any) => agentRows(s).filter((r: any) => r.name === "tab.arrange");
+  expect(arrange(base)).toEqual([{ name: "tab.arrange", args: { how: "side-by-side" }, group: "Pane", title: "Arrange panes: side by side", words: expect.any(String), id: 'tab.arrange:{"how":"side-by-side"}' }]);
+  expect(arrange({ ...base, focused: { tab: "b", terminal: "t3" } })).toEqual([]);
+  expect(arrange({ ...base, focused: null })).toEqual([]);
+});
+
+test("palette: Hand opens the astrolabe-projects dialog and Move opens move-pane moving to a new tab", async () => {
+  const { agentRows, base, go } = await agentPalette();
+  const rows = agentRows(base);
+  expect(go(rows.find((r: any) => r.fork === "handoff"))).toBe(true);
+  expect(opened.at(-1)).toEqual({ mod: "astrolabe-projects", kind: "dialog", width: 560, height: 480, props: { part: "handoff", terminal: "t1" } });
+  expect(go(rows.find((r: any) => r.fork === "move"))).toBe(true);
+  expect(opened.at(-1)).toEqual({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { target: { pane: "p1", terminal: "t1" }, go: { kind: "new-tab" } } });
+  // Arrange is an app command the palette runs itself.
+  expect(go(rows.find((r: any) => r.name === "tab.arrange"))).toBe(false);
+});
+
+test("palette: byTier puts a title-matched session first and is stable within a tier", async () => {
+  const { byTier } = await loadPalette();
+  const r = (title: string, group: string, score: number, hits: number[]) => ({ e: { title, group }, score, hits });
+  // Upstream's order: by score. A session matched only through its words (no hits) stays where it was.
+  const ranked = [r("Close tab", "Tab", 30, [0, 1]), r("closer", "Sessions", 20, [0, 1]), r("Close pane", "Pane", 18, [0]), r("sync", "Sessions", 10, [])];
+  expect([...ranked].sort(byTier).map((x) => x.e.title)).toEqual(["closer", "Close tab", "Close pane", "sync"]);
+  // Typing "close": an agent whose task merely contains those letters stays below Close tab.
+  const byWords = [r("Close tab", "Tab", 30, [0]), r("app", "Sessions", 26, [])];
+  expect([...byWords].sort(byTier).map((x) => x.e.title)).toEqual(["Close tab", "app"]);
+});
+
+test("palette: typing a task label finds its session, and there is no recap row", async () => {
+  const { agentRows, base } = await agentPalette();
+  const rows = agentRows({ ...base, typed: true });
+  expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
+  // "What happened while I was away" waits on CAM-2359: no row, no stub.
+  expect(rows.some((r: any) => /away|recap/i.test(`${r.title} ${r.words}`))).toBe(false);
+});
+
+test("palette: This agent and Projects follow Recent with nothing typed, and typed results sort by tier", async () => {
+  const main = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
+  const groups = main.match(/^const GROUPS = (\[[^\]]*\]);.*FORK\(astrolabe-palette\)/m);
+  expect(JSON.parse(groups![1]).slice(0, 4)).toEqual(["Recent", "This agent", "Projects", "Tab"]);
+  expect(main).toMatch(/\n\s*\.sort\(fork\.byTier\); \/\/ FORK\(astrolabe-palette\)/);
 });
 
 // FORK(markdown): the markdown pane's path rule (defaults/mods/markdown).
