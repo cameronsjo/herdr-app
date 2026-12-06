@@ -32,7 +32,8 @@ pub mod socket;
 pub mod block;
 /// The page's whole address, painted by the window in its header (every build).
 pub mod address;
-/// `nativeView`: the mod element a browser block's page sits in (every build).
+/// `nativeView`: the mod element a browser block's page, and its header's
+/// painted address, sit in (every build).
 pub mod element;
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 pub mod prefs;

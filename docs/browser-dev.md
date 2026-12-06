@@ -705,7 +705,8 @@ Smaller ones:
 - **A frame of lag while resizing.** The view follows its block every frame;
   GPUI has no layout-change event or hosted native view.
 - **`herdr-app shot` can't see pages.** It renders GPUI only, so a shot shows
-  the placeholder where a page is; a demo needs a screen recording. While the
+  the placeholder where a page is, and a header's whole address as its host
+  (see The whole address); a demo needs a screen recording. While the
   window isn't frontmost, `shot` can return a stale frame (the same image
   across changes); raise the window first (`{"raise": true}` on the socket).
 - **The bar's width is known only after the pointer crosses it.** Mods get

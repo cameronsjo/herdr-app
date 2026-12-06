@@ -34,8 +34,11 @@ pub fn address_text(url: &str) -> String {
 fn without_userinfo(url: &str) -> String {
     let Some((scheme, host)) = super::url_authority(url) else { return url.to_owned() };
     let Some(after) = url.get(scheme.len()..).and_then(|r| r.strip_prefix("://")) else { return url.to_owned() };
-    match after.find(host) {
-        Some(at) if at > 0 && after[..at].ends_with('@') => format!("{scheme}://{}", &after[at..]),
+    // `host` is a slice of `after`, so its offset finds it; a text search could
+    // match inside userinfo that repeats the host (`http://x:y@x/`).
+    let at = (host.as_ptr() as usize).wrapping_sub(after.as_ptr() as usize);
+    match after.get(..at) {
+        Some(userinfo) if userinfo.ends_with('@') => format!("{scheme}://{}", &after[at..]),
         _ => url.to_owned(),
     }
 }
@@ -55,6 +58,7 @@ pub fn painted(browser: &str) {
 }
 
 /// After a frame: what it painted is what is on screen.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))] // called from native.rs; a build without pages paints no address
 pub fn end_frame() {
     let painted = PAINTING.with_borrow_mut(std::mem::take);
     SHOWN.with_borrow_mut(|s| *s = painted);
@@ -157,6 +161,10 @@ mod tests {
         assert_eq!(address_text(url), url, "the whole address");
         assert_eq!(address_text("https://me:MADEUPPASS@a.test/x?y=1"), "https://a.test/x?y=1");
         assert_eq!(address_text("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765/x");
+        // Userinfo that repeats the host's text still goes.
+        assert_eq!(address_text("http://x:y@x/"), "http://x/");
+        assert_eq!(address_text("https://a.test@a.test/p"), "https://a.test/p");
+        assert_eq!(address_text("http://localhost:pw@localhost/"), "http://localhost/");
         // An `@` in the path is not userinfo.
         assert_eq!(address_text("https://a.test/p@q"), "https://a.test/p@q");
         // A forged line, a bidi flip and an invisible character are shown escaped.

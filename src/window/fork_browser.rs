@@ -169,6 +169,8 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
 fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let text = crate::browser::address::painted_text(url);
     if text.is_empty() {
+        // Nothing to show is a handled spot: a shot must not wait for it.
+        crate::browser::address::painted(browser);
         return;
     }
     let host = crate::browser::public_url(url);
@@ -183,12 +185,14 @@ fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &
         .collect();
     let (text, runs) = window.text_system().line_wrapper(font.clone(), size).truncate_line(text.into(), spot.size.width, "…", &runs, gpui::TruncateFrom::End);
     let line = window.text_system().shape_line(text, size, &runs, None);
-    window.with_content_mask(Some(gpui::ContentMask { bounds: spot }), |window| {
-        if let Err(e) = line.paint(spot.origin, spot.size.height, gpui::TextAlign::Left, None, window, cx) {
-            tracing::debug!("browser: {}'s address did not paint: {e}", crate::browser::log_safe(browser));
-        }
+    let painted = window.with_content_mask(Some(gpui::ContentMask { bounds: spot }), |window| {
+        line.paint(spot.origin, spot.size.height, gpui::TextAlign::Left, None, window, cx)
     });
-    crate::browser::address::painted(browser);
+    match painted {
+        // Only a real paint counts for the shot check.
+        Ok(()) => crate::browser::address::painted(browser),
+        Err(e) => tracing::debug!("browser: {}'s address did not paint: {e}", crate::browser::log_safe(browser)),
+    }
 }
 
 /// A browser block in `herdr-app status`: the open browser's url and title

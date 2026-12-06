@@ -321,8 +321,11 @@ export default class BrowserBar {
         .on_key_down((e, cx) => this.key(e, cx))
         .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground)))
       // The window paints the page's whole address here (nativeView "address"); min_w(0): it gives up its width first.
-      .when(!this.editing, (el) => el.child(div().id(`pb-addr-${pane}`).flex_1().min_w(0).h(22).relative()
-        .child(nativeView("address", p.browser).absolute().inset_0())))
+      // While editing the slot stays at zero width: an empty report tells the window to paint nothing
+      // (a missing one would leave it painting the last spot over the field).
+      .child(div().id(`pb-addr-${pane}`).when(this.editing, (el) => el.w(0).flex_none()).when(!this.editing, (el) => el.flex_1())
+        .min_w(0).h(22).relative()
+        .child(nativeView("address", p.browser).absolute().inset_0()))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       .when(Boolean(b?.loading), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zout-${pane}`, "zoom-out", "browser.zoom", zoom > 25, { step: "out" })))

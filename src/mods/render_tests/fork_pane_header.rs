@@ -103,7 +103,10 @@ fn a_browser_pane_places_the_address_slot(cx: &mut TestAppContext) {
     assert!(slot.contains(".flex_1") && slot.contains(".h[Number(22.0)]"), "{slot}");
     assert!(line_of(&tree, "pb-url-p1").contains(".max_w[Number(168.0)]"), "the field keeps room for a host only: {tree}");
     let tree = head(cx, browser_values(), Some("this.bar.editing = true;"));
-    assert!(!tree.contains("pb-addr-p1") && !tree.contains("NativeView"), "no slot while editing: {tree}");
+    // The slot stays at zero width, so the window gets an empty report and paints
+    // nothing; a missing slot would leave it painting the last spot over the field.
+    let slot = line_of(&tree, "pb-addr-p1");
+    assert!(slot.contains(".w[Number(0.0)]") && !slot.contains(".flex_1"), "a zero-width slot while editing: {slot}");
     assert!(!line_of(&tree, "pb-url-p1").contains(".max_w"), "a typed url gets the whole bar: {tree}");
 }
 

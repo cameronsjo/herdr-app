@@ -1825,6 +1825,19 @@ test("browser bar: Enter holds a token, only Search sends it, Esc and typing cle
   expect(h.navigates()).toEqual([]);
 });
 
+// CAM-2531: while the field is edited the address slot stays in the bar at zero width, so the
+// window gets an empty report and paints nothing over the field. A missing slot would leave
+// the window painting the last spot it was given.
+test("browser bar: the address slot stays, at zero width, while the field is edited", async () => {
+  const h = await barHarness();
+  h.draw();
+  expect(h.byId["pb-addr-p1"]).toBeDefined();
+  h.fire("focus");
+  h.draw();
+  expect(h.bar.editing).toBe(true);
+  expect(h.byId["pb-addr-p1"]).toBeDefined();
+});
+
 test("browser bar: follow() leaves a held field alone until the page moves", async () => {
   const h = await barHarness();
   h.draw();
