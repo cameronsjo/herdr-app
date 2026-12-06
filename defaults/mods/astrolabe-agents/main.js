@@ -245,20 +245,28 @@ export default class Agents extends View {
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
-    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
-    // it, it gets no row of its own, unless it's pinned.
+    // A kept sub-agent (one with a pane) is in agents() too: it draws under its parent, not in
+    // its own tab, when both are in one project and it isn't pinned (CAM-2577). Pinned, it stays
+    // at the top of its tab; in another project, it stays in its tab, so a fold there hides nothing.
+    const byAddress = new Map(list.map((a) => [a.address, a]));
+    const under = (a, s) => {
+      const own = byAddress.get(s.t.address);
+      return !own || (!own.pinned && own.space === a.space);
+    };
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address).filter((s) => under(a, s))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
-    list = list.filter((a) => a.pinned || !nested.has(a.address));
+    // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
+    const away = new Set(list.filter((a) => nested.has(a.address)).map((a) => a.tab));
+    list = list.filter((a) => !nested.has(a.address));
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
 
     const sp = spaces();
     const colors = this.keepColors(sp);
-    const tree = buildTree(sp, list, urgent);
+    const tree = buildTree(sp, list, urgent, away);
     setAgentOrder(treeOrder(tree));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
@@ -269,9 +277,11 @@ export default class Agents extends View {
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
 
-    // Helpers fold into a count; a blocked one always keeps its own row.
+    // A helper with its own pane draws under its parent; a blocked one always keeps its own row;
+    // the rest (no pane) fold into a count the chevron unfolds.
     const subsOf = (a) => (collapsed ? [] : kids.get(a.address) ?? []);
-    const helpers = (a) => (collapsed ? [] : this.opened.has(a.address) ? subsOf(a) : blockedKids(a));
+    const shownKid = (s) => this.listed.has(s.t.address) || kidStatus(s.t, this.listed) === "blocked";
+    const helpers = (a) => (collapsed ? [] : this.opened.has(a.address) ? subsOf(a) : subsOf(a).filter(shownKid));
     const count = (a, subs) => {
       const hidden = subs.length - helpers(a).length;
       if (!hidden && !this.opened.has(a.address)) return null;

@@ -26,10 +26,11 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 // order), each space's tabs in tab order, each tab's agents pinned first, then in `agents` order.
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
 // `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
-// → [{ space, open, top, needs, kept, groups: [{ tab, shown, members }] }]
+// `away`: ids of tabs holding an agent that draws under its parent elsewhere (CAM-2577).
+// → [{ space, open, top, needs, kept, groups: [{ tab, shown, members, away }] }]
 //   open: the shown space; kept: a folded project's blocked and pinned agents;
 //   top: its most urgent status; needs: how many of its agents are blocked.
-export function buildTree(spaces, agents, urgent = new Set()) {
+export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   const listed = Array.isArray(spaces) ? spaces : [];
@@ -42,7 +43,7 @@ export function buildTree(spaces, agents, urgent = new Set()) {
     const groups = (space.tabs ?? []).map((tab) => {
       const here = mine.filter((a) => a.tab === tab.id);
       const members = [...here.filter((a) => a.pinned), ...here.filter((a) => !a.pinned)];
-      return { tab, shown: space.active === true && tab.active === true, members };
+      return { tab, shown: space.active === true && tab.active === true, members, away: away.has(tab.id) };
     });
     // Agents whose tab the space doesn't list yet still get a place: one group per such tab.
     const tabbed = new Set(groups.map((g) => g.tab.id));
@@ -67,10 +68,12 @@ export function buildTree(spaces, agents, urgent = new Set()) {
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent }].
 // Open: a group row per tab with two or more agents (its agents under it), the lone agent's row
-// for a one-agent tab, the group row alone for a tab with none. Folded: its kept agents only.
+// for a one-agent tab, the group row alone for a tab with none, and nothing for a tab whose
+// agents all draw under a parent elsewhere (`away`). Folded: its kept agents only.
 export function projectRows(project) {
   if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
   return project.groups.flatMap((group) => {
+    if (group.members.length === 0 && group.away) return [];
     if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
     return [{ kind: "group", group }, ...group.members.map((agent) => ({ kind: "agent", agent, group }))];
   });
