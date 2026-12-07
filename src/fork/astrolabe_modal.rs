@@ -601,6 +601,15 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
 /// The Deny button's click: sends the Deny with what the reason field holds.
 fn deny_clicked(denied: &Card, window: &mut Window, cx: &mut App) {
     let reason = with_open(|m| m.reason.clone()).flatten().map(|(r, _)| r.read(cx).value().to_string());
+    // A reason the app refuses (too long) keeps the modal open with the reason
+    // and says why, rather than closing on a Deny that was never sent.
+    if let Some(Err(e)) = reason.as_deref().filter(|_| card::takes_reason(denied)).map(|r| super::astrolabe::deny_line(&denied.id, Some(r))) {
+        with_open(|m| {
+            m.status = Some(Err(format!("Deny is not sent: {e}")));
+            m.local_refusal = true;
+        });
+        return window.refresh();
+    }
     close();
     card::deny_with(denied, reason.as_deref(), window, cx);
 }
@@ -1509,15 +1518,30 @@ mod tests {
         }
         let (field, focus) = with_open(|m| m.reason.clone()).flatten().expect("a reason field");
         cx.update(|window, cx| window.focus(&focus, cx));
+        // A frame with the field focused registers its text input.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let here = cx.update(|window, _| window.window_handle().window_id());
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), None, "typing in the field reaches no page");
         cx.simulate_keystrokes("u s e enter");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| field.read(cx).value().to_string()), "use");
         assert!(card::SENT.with_borrow(Vec::is_empty), "a key sent {:?}", card::SENT.with_borrow(Clone::clone));
         assert!(with_open(|_| ()).is_some(), "still open");
-        cx.update(|window, cx| {
-            let denied = with_open(|m| m.card.clone()).unwrap();
-            deny_clicked(&denied, window, cx);
-        });
+        // Too long a reason: nothing sent, the modal stays open and says why.
+        let long = "x".repeat(super::super::astrolabe::DENY_REASON_MAX + 1);
+        cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(long.clone(), window, cx)));
+        let deny = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let denied = with_open(|m| m.card.clone()).unwrap();
+                deny_clicked(&denied, window, cx);
+            })
+        };
+        deny(cx);
+        assert!(card::SENT.with_borrow(Vec::is_empty));
+        assert!(with_open(|m| matches!(&m.status, Some(Err(e)) if e.contains("2000"))).unwrap_or(false), "the modal says why");
+        cx.update(|window, cx| field.update(cx, |f, cx| f.set_value("use", window, cx)));
+        deny(cx);
         cx.run_until_parked();
         let sent = card::SENT.with_borrow(Clone::clone);
         assert_eq!(sent, ["{\"op\":\"deny\",\"id\":\"apr_1\",\"reason\":\"use\"}\n"]);
