@@ -595,6 +595,8 @@ test("astrolabe-projects: a session's record names its pane or tab, never the te
   expect(F.sessionOf({ address: "t2", program: null, app: null, tab_name: "", title: "x" }, null)).toBeNull();
   // A tab named from the title is the title.
   expect(F.sessionOf({ ...a, tab_name: "fix https://x.test", title: "fix https://x.test" }, null)?.name).toBe("Codex");
+  // An unnamed tab is named by its position, which names nothing.
+  expect(F.sessionOf({ ...a, tab_name: "2" }, null)?.name).toBe("Codex");
 });
 
 test("astrolabe-projects: the newest finished session is an agent that left, or one done or idle at its since", () => {
@@ -1178,4 +1180,25 @@ test("projects: the dialog copy reads no commands and starts nothing at init", a
     expect(vv.problem).toContain(text);
     expect(w.shells).toEqual([]);
   }
+});
+
+test("astrolabe-projects: an agent that left while the write failed is written on a later tick", async () => {
+  let list: any[] = [{ address: "t1", status: "working", since: 1, program: { key: "claude", name: "Claude Code" }, tab_name: "auth-fix" }];
+  let broken = true;
+  const h = await harness({
+    agents: () => list,
+    readTextFile: async () => null,
+    writeTextFile: async (path: string, text: string, expected: any) => { if (broken) throw new Error("denied"); h.writes.push({ path, text, expected }); },
+  });
+  const v = Object.assign(h.background(), { seen: null, last: null, lastFileText: null });
+  await v.sessionTick();
+  list = [];
+  await v.sessionTick();
+  expect(h.writes).toEqual([]);
+  broken = false;
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(JSON.parse(h.writes[0].text).name).toBe("auth-fix");
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
 });

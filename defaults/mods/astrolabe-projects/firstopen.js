@@ -28,9 +28,11 @@ const clip = (v, n) => {
 // `cwd`: its pane's folder, or null. → {name, program, key, folder} or null.
 export function sessionOf(a, cwd) {
   const program = clip(a?.program?.name, 40) || clip(a?.app, 40);
-  // A tab named from the title (name-sync does that for Claude Code) counts as the title.
+  // A tab named from the title (name-sync does that for Claude Code) counts as the title, and an
+  // unnamed tab's name is its position ("1", "2"), which names nothing.
   const tab = clip(a?.tab_name, 40);
-  const name = clip(a?.pane_name, 40) || (tab && tab !== clip(a?.title, 40) ? tab : "") || program;
+  const named = tab && !/^\d+$/.test(tab) && tab !== clip(a?.title, 40);
+  const name = clip(a?.pane_name, 40) || (named ? tab : "") || program;
   if (!name) return null;
   return { name, program, key: clip(a?.program?.key ?? a?.app, 20), folder: typeof cwd === "string" && cwd.startsWith("/") ? clip(cwd, 400) : null };
 }
@@ -86,9 +88,9 @@ export const STARS = [
   [66, 8, 2, 0.7], [72, 44, 3, 0.3], [81, 16, 3, 0.6], [88, 34, 2, 0.4], [94, 11, 3, 0.5],
 ];
 
-// Sploot the corgi asleep in a space helmet: three layers drawn on one grid, 26 px rows of a
+// The mascot, a corgi asleep in a space helmet: three layers drawn on one grid, 26 px rows of a
 // 20 px monospace font. `body` in the accent color, `snore` and `helmet` muted.
-export const SPLOOT = {
+export const MASCOT = {
   body: ["", "", "         ▗▙▗▙", " ▟███████████▙", "▄████████████▙"],
   snore: ["", "              z", "                z"],
   helmet: ["        ╭──────╮", "        │      │", "        │      │", "        ╰──────╯"],

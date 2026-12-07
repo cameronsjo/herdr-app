@@ -21,7 +21,7 @@
 import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { SPLOOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
+import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, tildeHome } from "./projects.js";
 
 const KEY = "astrolabe.projects";
@@ -326,8 +326,12 @@ export default class Projects extends View {
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
       .map((a) => ({ a, s: sessionOf(a, ps.find((p) => p.terminal === a.address)?.cwd ?? null) }));
-    const { seen, latest } = lookAt(this.seen, now, Date.now());
-    this.seen = seen;
+    const look = lookAt(this.seen, now, Date.now());
+    this.seen = look.seen;
+    // An agent that left is seen leaving once, so a record whose write failed waits here.
+    const p = this.pendingLast;
+    const latest = p && (!look.latest || p.at > look.latest.at) ? p : look.latest;
+    this.pendingLast = null;
     if (!latest || (this.last && latest.at <= this.last.at)) return;
     this.writingLast = true;
     try {
@@ -345,6 +349,7 @@ export default class Projects extends View {
           if (theirs && theirs.at >= latest.at) { this.last = theirs; break; }
         }
       }
+      if (this.last !== latest && !(this.last && this.last.at >= latest.at)) this.pendingLast = latest;
     } finally {
       this.writingLast = false;
     }
@@ -679,26 +684,27 @@ export default class Projects extends View {
       while (row.length < 4) row.push(div().flex_1().flex_basis(0));
       rows.push(h_flex().id(`projects-row-${i / 4}`).gap(16).children(row));
     }
-    // The band: a night sky over the sheet, the wordmark and Sploot asleep in his helmet.
+    // The band: a night sky over the sheet, the wordmark and the mascot asleep in its helmet.
     const art = (lines, color, bold) =>
       v_flex().absolute().top(0).left(0).children(lines.map((l) => div().h(26).whitespace_nowrap().text_color(color).when(bold, (el) => el.font_weight(700)).child(l || " ")));
-    const sploot = div()
-      .id("first-open-sploot")
+    const mascot = div()
+      .id("first-open-mascot")
       .relative()
       .w(16 * 12.1)
       .h(5 * 26)
       .font_family(mono)
       .text_size(20)
       .line_height("26px")
-      .child(art(SPLOOT.body, t.accent, true))
-      .child(art(SPLOOT.snore, t.muted, false))
-      .child(art(SPLOOT.helmet, t.muted, false));
+      .child(art(MASCOT.body, t.accent, true))
+      .child(art(MASCOT.snore, t.muted, false))
+      .child(art(MASCOT.helmet, t.muted, false));
     const band = div()
       .id("first-open-band")
       .relative()
       .h(310)
       .flex_none()
       .overflow_hidden()
+      // `window` here is herdr's `window()` import; the painter is the global one.
       .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, NIGHT, t.canvas)).absolute().top(0).left(0).size_full())
       .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(size).bg(t.foreground).opacity(o)))
       .child(
@@ -711,7 +717,7 @@ export default class Projects extends View {
           .items_end()
           .justify_between()
           .child(div().id("first-open-wordmark").pb(48).font_family(mono).font_weight(700).text_size(64).line_height("70px").text_color(t.accent).child("astrolabe."))
-          .child(sploot),
+          .child(mascot),
       );
     const lastRow = last?.name
       ? (() => {

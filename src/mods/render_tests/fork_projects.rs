@@ -18,9 +18,9 @@ setShared("astrolabe.lastSession", { name: "docs-pass", program: "Codex", key: "
 fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, LIST, astrolabe_layout);
-    // Screen 2: the band (wordmark, Sploot), the projects heading, one pane per project and
+    // Screen 2: the band (wordmark, mascot), the projects heading, one pane per project and
     // Other…, and the last session with Reopen (Linear CAM-2612).
-    for text in ["astrolabe.", "first-open-band", "first-open-sploot", "PROJECTS", "app", "~/app", "Other…", "Any folder", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
+    for text in ["astrolabe.", "first-open-band", "first-open-mascot", "PROJECTS", "app", "~/app", "Other…", "Any folder", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
         assert!(tree.contains(text), "the view shows {text:?}: {tree}");
     }
     // The design's panes carry a name and a place only: no start line, no shell line.
