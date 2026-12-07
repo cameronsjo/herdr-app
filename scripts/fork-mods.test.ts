@@ -2100,7 +2100,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number }) {
+async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
@@ -2151,7 +2151,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   row.rowWidth = scene.rowWidth ?? 1400;
   row.render({ notify() {} });
   const cx = { stop_propagation() {}, notify() {} };
-  const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400 };
+  const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400, ...(scene.event ?? {}) };
   for (const node of nodes.slice()) for (const [, handler] of node.handlers) {
     from = node.id ?? "<no id>";
     handler(event, cx);
@@ -2198,6 +2198,24 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
   }
   expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
   for (const c of [...TOGGLE_COMMANDS, "tab.select", "window.close"]) expect(seen.has(c)).toBe(true);
+});
+
+// CAM-2591: the scene's default wheel event has a zero delta and returns early; these reach run().
+test("astrolabe-tabs: a real wheel turn sends only tab.prev or tab.next", async () => {
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: { agent: true, key: "claude" } })];
+  for (const [event, want] of [
+    [{ delta_lines: { y: 1 } }, "tab.prev"],
+    [{ delta_lines: { y: -1 } }, "tab.next"],
+    [{ delta: { y: 40 }, touch_phase: "started" }, "tab.prev"],
+    [{ delta: { y: -40 }, touch_phase: "started" }, "tab.next"],
+  ] as const) {
+    const { calls } = await tabRowScene({ panes, event });
+    const wheel = calls.filter((c) => c.command === "tab.prev" || c.command === "tab.next");
+    expect(`${JSON.stringify(event)}: ${wheel.map((c) => c.command).join(",")}`).toBe(`${JSON.stringify(event)}: ${want}`);
+    // Nothing else the wheel's node sends.
+    const from = wheel[0]?.from;
+    expect(calls.filter((c) => c.from === from).map((c) => c.command)).toEqual([want]);
+  }
 });
 
 test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a double click) send no toggle command outside a toggle", async () => {
@@ -2391,8 +2409,30 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     const again = nodesOf(view.render({}).node);
     return { nodes: again, ids: again.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list") };
   };
-  return { nodes, ids, row, orders, written, runs, redraw };
+  return { nodes, ids, row, orders, written, runs, redraw, view };
 }
+
+// FORK(astrolabe): CAM-2573 leftovers. The pin button draws only on a hovered row, so a scene that
+// never hovers never fires it: hover a row, draw again, then click its pin.
+test("astrolabe-agents: a hovered row's pin button pins exactly that terminal; a pane-less helper's row peeks", async () => {
+  const scene = await treeScene();
+  const cx = { stop_propagation() {}, notify() {} };
+  expect(scene.nodes.some((n) => n.id === "pin-c1")).toBe(false);
+  // The stand-in keeps only click handlers, so set what the row's hover handler sets.
+  scene.view.hovered = "c1";
+  scene.redraw().nodes.find((n) => n.id === "pin-c1").handlers.on_click({}, cx);
+  expect(scene.runs.at(-1)).toEqual(["terminal.pin", { terminal: "c1", pinned: true }]);
+  // The click clears the hover: the row moves away and no hover-out comes.
+  expect(scene.view.hovered).toBeNull();
+  // A pinned row's button unpins.
+  const kept = await treeScene();
+  kept.view.hovered = "p1";
+  kept.redraw().nodes.find((n) => n.id === "pin-p1").handlers.on_click({}, cx);
+  expect(kept.runs.at(-1)).toEqual(["terminal.pin", { terminal: "p1", pinned: false }]);
+  // h1 has no pane: its row can't focus one, so it peeks at the terminal.
+  scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
+  expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
+});
 
 // FORK(astrolabe): worker sessions under their parent (CAM-2577). d1 (Work, "Docs") started w1 and
 // w2, each in a tab of its own in Work; w3 is pinned in its own tab; w4 is blocked in Other's tab.
