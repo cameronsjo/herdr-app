@@ -61,7 +61,7 @@ export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.har
 // support one-step Chat starts via `session.start` (local machine only; never
 // bypassPermissions or dontAsk).
 const CHAT_HARNESS = { claude: "claude-code", pi: "pi" };
-const SAFE_CHAT_MODES = new Set(["manual", "plan", "acceptEdits", "read-only"]);
+const SAFE_CHAT_MODES = new Set(["default", "manual", "plan", "acceptEdits"]);
 
 export function projectStarts(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
@@ -390,9 +390,10 @@ export function withPicked(recent) {
 // the shipped row: an entry another mod contributes (a mod.json palette entry,
 // which carries `modArgs`, or a listed command) is dropped, whatever its title.
 const COPY_URL = "browser.copy_url";
+const SESSION_START = "session.start";
 function shippedCopyUrl(e, fromMods) {
-  if (e?.name !== COPY_URL || !(Object.hasOwn(e, "modArgs") || fromMods.includes(e))) return true;
-  console.log(`palette: dropped a ${COPY_URL} entry another mod offered ("${text(e.title, 60) ?? ""}"); the shipped row stays`);
+  if ((e?.name !== COPY_URL && e?.name !== SESSION_START) || !(Object.hasOwn(e, "modArgs") || fromMods.includes(e))) return true;
+  console.log(`palette: dropped a ${e.name} entry another mod offered ("${text(e.title, 60) ?? ""}"); the shipped row stays`);
   return false;
 }
 

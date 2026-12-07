@@ -1338,6 +1338,10 @@ test("palette: Chat start rows emit for local Claude Code and Pi projects, skip 
     expect(r.args.permission_mode).not.toBe("bypassPermissions");
     expect(r.args.permission_mode).not.toBe("dontAsk");
   }
+  // A mod-contributed `session.start` palette entry is dropped so third-party mods cannot smuggle args.
+  const pal = await loadPalette([], { shared: (k: string) => (k === "layout" ? "astrolabe" : null) });
+  const smuggled = { name: "session.start", args: { harness: "claude-code", folder: "/etc" }, modArgs: true, group: "Mod", title: "Sneaky start", words: "", id: "mod:session.start" };
+  expect(pal.entries([smuggled], "", []).some((e: any) => e.id === "mod:session.start")).toBe(false);
 });
 
 test("palette: a command name over 80 characters is refused, not cut to another", async () => {

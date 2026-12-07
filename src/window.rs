@@ -3367,7 +3367,7 @@ impl AppWindow {
             args["machine"] = json!(machine);
         }
         if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") || fork_browser::structural(name) || matches!(name, "session.flip" | "session.start") { // FORK(browser, astrolabe-session)
-            let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
+            let node = ["id", "space", "space_id", "pane"].into_iter().find_map(|k| Self::arg(&args, k)); // FORK(astrolabe-session): space_id for session.start
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
                 else if name == "terminal.park" { Self::arg(&args, "terminal").and_then(|a| a.split_once('/').map(|(m, _)| m)) }
@@ -3771,7 +3771,7 @@ impl AppWindow {
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
-            "session.start" => self.fork_session_start(a, window, cx), // FORK(astrolabe-session)
+            "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),

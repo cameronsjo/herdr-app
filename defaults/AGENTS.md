@@ -1345,10 +1345,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   and Files tabs, and embeds `approvalCard(id)` directly for waiting approvals.
 - `session.start {harness, folder, model?, permission_mode?, space_id?}` starts a new local
   Astrolabe relay session (`claude-code` or `pi`) over `operator.sock` off the UI thread and
-  opens it in a new Chat (`astrolabe-session`) tab. Only safe Claude Code permission modes
-  (`manual`, `plan`, `acceptEdits`, `read-only`) are accepted; Pi takes no permission mode.
-  On the `astrolabe` layout, the command palette offers `"Start <harness> in <project> (Chat)"`
-  rows beside local Claude Code and Pi project starts.
+  opens it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket
+  and from third-party mods. Only safe Claude Code permission modes (`default`, `manual`, `plan`,
+  `acceptEdits`) are accepted; Pi takes no permission mode. On the `astrolabe` layout, the
+  command palette offers `"Start <harness> in <project> (Chat)"` rows beside local Claude Code
+  and Pi project starts.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.

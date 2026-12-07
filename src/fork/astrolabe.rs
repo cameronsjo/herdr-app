@@ -34,6 +34,10 @@ pub const DETAIL_MAX: usize = 64 << 10;
 #[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Read timeout for `session_new`, which spawns a harness child process.
+#[cfg(unix)]
+const START_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The relay answers with one short JSON line; anything longer is cut here.
 #[cfg(unix)]
 const REPLY_MAX: u64 = 64 << 10;
@@ -269,12 +273,22 @@ pub fn peer_allowed(got: &Path, want: &Path) -> Result<(), String> {
 /// anything is written. Blocking: call it off the UI thread.
 #[cfg(unix)]
 pub fn send(sock: &Path, line: &str, relay: Option<&Path>) -> Result<Value, String> {
+    send_with_timeout(sock, line, relay, IO_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn send_with_timeout(
+    sock: &Path,
+    line: &str,
+    relay: Option<&Path>,
+    read_timeout: Duration,
+) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Read, Write};
     let stream = connect(sock)?;
     if let Some(want) = relay {
         peer_allowed(&peer_exe(&stream)?, want)?;
     }
-    stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(read_timeout)).map_err(|e| e.to_string())?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
     (&stream).write_all(line.as_bytes()).map_err(|e| format!("writing to the Astrolabe relay failed: {e}"))?;
     let mut reply = String::new();
@@ -290,6 +304,16 @@ pub fn send(_sock: &Path, _line: &str, _relay: Option<&Path>) -> Result<Value, S
     Err("Astrolabe approvals need a Unix socket (macOS or Linux)".into())
 }
 
+#[cfg(not(unix))]
+fn send_with_timeout(
+    sock: &Path,
+    line: &str,
+    relay: Option<&Path>,
+    _read_timeout: std::time::Duration,
+) -> Result<Value, String> {
+    send(sock, line, relay)
+}
+
 /// Sends `line` to this account's relay. Blocking: call it off the UI thread.
 /// Tests never call it: the card records its lines instead.
 #[cfg_attr(test, allow(dead_code))]
@@ -301,8 +325,9 @@ pub fn send_to_relay(line: &str) -> Result<Value, String> {
 }
 
 /// Safe Claude Code `--permission-mode` values `session.start` may request.
-/// Permission-skipping modes (`bypassPermissions`, `dontAsk`) are never allowed.
-pub const SAFE_PERMISSION_MODES: &[&str] = &["manual", "plan", "acceptEdits", "read-only"];
+/// Matches `astrolabe-relay`'s safe subset; permission-skipping modes
+/// (`bypassPermissions`, `dontAsk`) are never allowed.
+pub const SAFE_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "acceptEdits"];
 
 /// Longest model name `session.start` accepts, in bytes (matches relay `MODEL_MAX_LEN`).
 const MODEL_MAX_LEN: usize = 128;
@@ -429,6 +454,7 @@ pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
 }
 
 /// Sends `session_new` to `sock` (verifying `relay` when given) and parses the reply.
+/// Uses a longer read timeout because `session_new` spawns a harness child process.
 /// Blocking: call it off the UI thread.
 pub fn start_session_on(
     sock: &Path,
@@ -436,7 +462,10 @@ pub fn start_session_on(
     relay: Option<&Path>,
 ) -> Result<StartedSession, String> {
     let line = start_session_line(req)?;
-    let reply = send(sock, &line, relay)?;
+    #[cfg(unix)]
+    let reply = send_with_timeout(sock, &line, relay, START_IO_TIMEOUT)?;
+    #[cfg(not(unix))]
+    let reply = send_with_timeout(sock, &line, relay, std::time::Duration::from_secs(10))?;
     parse_start_response(&reply)
 }
 
@@ -650,11 +679,11 @@ mod tests {
             model: None,
             permission_mode: mode.map(str::to_owned),
         };
-        for ok_mode in ["manual", "plan", "acceptEdits", "read-only"] {
+        for ok_mode in ["default", "manual", "plan", "acceptEdits"] {
             assert!(is_safe_permission_mode(ok_mode));
             assert!(start_session_line(&base("claude-code", "/tmp/a", Some(ok_mode))).is_ok());
         }
-        for bad_mode in ["bypassPermissions", "dontAsk", "auto", "default", ""] {
+        for bad_mode in ["bypassPermissions", "dontAsk", "auto", "read-only", ""] {
             assert!(!is_safe_permission_mode(bad_mode));
             let err = start_session_line(&base("claude-code", "/tmp/a", Some(bad_mode))).unwrap_err();
             assert!(err.contains("permission_mode"), "{err}");
