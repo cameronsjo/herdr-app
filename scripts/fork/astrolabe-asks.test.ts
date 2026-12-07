@@ -22,9 +22,9 @@ const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok"
 
 test("astrolabe-asks: a ready PR opens its pull request, built only from a well-formed tag", () => {
   const a = R.toAsk(pr(212, { worker: "auth-fix" }));
-  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Ready to merge · auth-fix", open: { kind: "url", url: "https://github.com/cameronsjo/herdr-app/pull/212" } });
-  // No worker: the repository names it.
-  expect(R.toAsk(pr(208))?.title).toBe("Ready to merge · herdr-app");
+  // The repository is always named: a sweep entry is a claim any session can write.
+  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Review marked clean · cameronsjo/herdr-app", detail: "from auth-fix", open: { kind: "url", url: "https://github.com/cameronsjo/herdr-app/pull/212" } });
+  expect(R.toAsk(pr(208))?.detail).toBe("");
   for (const tag of ["cameronsjo/herdr-app#0", "cameronsjo/../x#1", "cameronsjo/..#1", "a b/c#1", "cameronsjo/herdr-app#1/../../x", "-x/y#1", "https://evil/x#1", "x/y#1?a=b", "x/y#12345678901"]) {
     expect(R.toAsk(pr(1, { tag }))).toBeNull();
   }
@@ -43,9 +43,9 @@ test("astrolabe-asks: a staged script names its file, who staged it, and opens a
 
 test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only", () => {
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
+  // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
-  expect(ask).toMatchObject({ group: "other", label: "Ask", title: "Approve the deploy key", detail: "now", open: { kind: "pane", pane: "p3" } });
-  expect(R.toAsk({ key: key(7), kind: "ask", text: "Log in", pane: "bad pane!" })?.open).toBeNull();
+  expect(ask).toMatchObject({ group: "other", label: "Ask", title: "Approve the deploy key", detail: "now", open: null });
   expect(R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" })).toMatchObject({ group: "other", open: null });
   // Unknown kinds and bad keys give no row.
   expect(R.toAsk({ key: key(9), kind: "factory" })).toBeNull();
@@ -54,7 +54,12 @@ test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held
 
 test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anything else is no answer", () => {
   const parsed = R.parseAttention(answer([pr(212), pr(212), desk(17), { junk: true }]));
-  expect(parsed?.rows.map((r) => r.label)).toEqual(["PR 212", "Script"]);
+  // Shared state keeps forgectl's own rows; every reader derives panel rows from them.
+  expect(parsed?.raw.length).toBe(3);
+  expect(R.asksFrom(parsed!.raw).map((r) => r.label)).toEqual(["PR 212", "Script"]);
+  // A forged panel row in shared state is not a forgectl row: no link comes out of it.
+  expect(R.asksFrom([{ key: key(1), kind: "pr", tag: "x", open: { kind: "url", url: "https://evil.example" } }])).toEqual([]);
+  expect(R.asksFrom(undefined)).toEqual([]);
   expect(parsed?.sources).toMatchObject({ desk: "ok", sweep: "ok" });
   expect(R.parseAttention("not json")).toBeNull();
   expect(R.parseAttention(JSON.stringify({ rows: "x" }))).toBeNull();
@@ -62,7 +67,7 @@ test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anythin
 });
 
 test("astrolabe-asks: every chip counts the rows it shows, and the button's count is All's", () => {
-  const rows = R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.rows;
+  const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
   expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
   for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
   expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "PRs", "Factory", "Scripts"]);
@@ -87,10 +92,25 @@ test("astrolabe-asks: a source that is down gets one quiet note; the others stil
   ]);
 });
 
+test("astrolabe-asks: only a full read may say all clear", () => {
+  const ok = { desk: "ok", asks: "ok", sweep: "ok", sweepGeneratedAt: "" };
+  expect(R.complete({ raw: [], sources: ok, failure: null })).toBe(true);
+  expect(R.complete({ raw: [], sources: null, failure: "it exited 1" })).toBe(false);
+  expect(R.complete({ raw: [], sources: { ...ok, desk: "error" }, failure: null })).toBe(false);
+  expect(R.complete({ raw: [], sources: { ...ok, sweep: "malformed" }, failure: null })).toBe(false);
+  expect(R.complete({ raw: [], sources: { ...ok, asks: "unavailable" }, failure: null })).toBe(false);
+  // Nothing there yet (no sweep run) is a full read of nothing.
+  expect(R.complete({ raw: [], sources: { ...ok, sweep: "absent" }, failure: null })).toBe(true);
+  expect(R.complete(undefined)).toBe(false);
+});
+
 test("astrolabe-asks: text from forgectl is one clean line", () => {
   expect(R.clean("a‮bc​\nd\te")).toBe("a bc d e");
   expect(R.clean("x".repeat(300)).length).toBe(200);
   expect(R.clean(null)).toBe("");
+  for (const c of ["\u061c", "\u00ad", "\u034f", "\u3164", "\ufff9", "\u{e0041}", "\u2066"]) expect(R.clean(`a${c}b`)).toBe("a b");
+  // Cut by character, never inside a surrogate pair.
+  expect(R.clean("\u{1f600}".repeat(5), 3)).toBe("\u{1f600}\u{1f600}…");
 });
 
 test("astrolabe-asks: Since you left lists each agent that changed, blocked first, and none that didn't", () => {
@@ -107,6 +127,8 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
   expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
   expect(R.AWAY_MS).toBe(15 * 60000);
+  // A recap line from shared state is cleaned again and its pane checked.
+  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", text: "x", wait: "", go: "Open" });
 });
 
 test("astrolabe-asks: three copies, two commands, and the panel opens at the sheet's top left", async () => {
@@ -144,9 +166,13 @@ test("astrolabe-needs-you: the sidebar block hides while nothing waits and shows
   const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
   expect(blockVisibility(doc, 0)).toBe("layout.hide");
   expect(blockVisibility(doc, 2)).toBeNull();
+  // Before a read that parsed, never hide.
+  expect(blockVisibility(doc, 0, false)).toBeNull();
   find(doc, "needs-you").hidden = true;
   expect(blockVisibility(doc, 0)).toBeNull();
   expect(blockVisibility(doc, 1)).toBe("layout.show");
+  // Hidden with no good read (a missing or half-written state file): show it.
+  expect(blockVisibility(doc, 0, false)).toBe("layout.show");
   // It keeps its floor, so the card's buttons show when it returns.
   expect(find(doc, "needs-you").min).toBeGreaterThanOrEqual(180);
   // The main layout's needs-you block is an agents copy: left alone.

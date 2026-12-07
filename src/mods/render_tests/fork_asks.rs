@@ -6,11 +6,12 @@
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
 
+// forgectl's own rows, as the background copy publishes them; the panel derives its rows.
 const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
-    sources: { desk: 'error', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, rows: [\
-    { key: '00000000000000d4', kind: 'pr', group: 'pr', label: 'PR 212', title: 'Ready to merge · auth-fix', detail: 'review marked clean', at: null, open: { kind: 'url', url: 'https://github.com/o/r/pull/212' } },\
-    { key: '00000000000003f1', kind: 'desk', group: 'script', label: 'Script', title: 'rotate-token.sh', detail: 'from docs-pass', at: null, open: { kind: 'script', name: '17-rotate-token.sh' } },\
-    { key: '00000000000003f2', kind: 'drain', group: 'other', label: 'Workers', title: 'held', detail: '', at: null, open: null }] });";
+    sources: { desk: 'error', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
+    { key: '00000000000000d4', kind: 'pr', tag: 'o/r#212', n: 212, worker: 'auth-fix', text: 'clean', at: '2026-12-06T10:00:00Z' },\
+    { key: '00000000000003f1', kind: 'desk', tag: '17-rotate-token.sh', worker: 'docs-pass', text: 'Rotate', at: '2026-12-06T10:00:00Z' },\
+    { key: '00000000000003f2', kind: 'drain', tag: 'slots-hold', text: 'held', at: '2026-12-06T10:00:00Z' }] });";
 
 /// The panel: the count, the four chips with their counts, a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
@@ -18,7 +19,7 @@ const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
 fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, ROWS, astrolabe_layout);
-    for want in ["Asks · 3", "All 3", "PRs 1", "Factory 0", "Scripts 1", "PR 212", "rotate-token.sh", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read.", "Factory orders are not connected yet."] {
+    for want in ["Asks · 3", "All 3", "PRs 1", "Factory 0", "Scripts 1", "PR 212", "Review marked clean · o/r", "from auth-fix", "rotate-token.sh", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read.", "Factory orders are not connected yet."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("asks-open-00000000000003f2"), "a held drain has nowhere to open: {tree}");
@@ -26,15 +27,19 @@ fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
 }
 
-/// Nothing waiting: Sploot and the all-clear words, and still the Factory's note.
+/// Nothing waiting after a full read: Sploot and the all-clear words, and still the Factory's note.
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let empty = "setShared('astrolabe.asks', { at: 1, failure: null, sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, rows: [] });";
+    let empty = "setShared('astrolabe.asks', { at: 1, failure: null, sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [] });";
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, empty, astrolabe_layout);
     for want in ["ASKS · 0", "all clear.", "Nothing is waiting on you.", "Factory orders are not connected yet."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    // forgectl not answering is not all clear.
+    let failed = "setShared('astrolabe.asks', { at: 1, failure: 'forgectl is not installed or did not answer', sources: null, raw: [] });";
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, failed, astrolabe_layout);
+    assert!(!tree.contains("all clear.") && tree.contains("The asks could not be read.") && tree.contains("PRs and scripts are not listed"), "{tree}");
 }
 
 /// After an absence the panel opens with Since you left above the rows.
@@ -57,9 +62,15 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, ROWS, astrolabe_layout);
     assert!(row.contains("asks-row") && row.contains("\"Asks\"") && row.contains("\"3\""), "{row}");
-    let empty = "setShared('astrolabe.asks', { at: 1, rows: [], sources: null, failure: 'x' });";
+    // The desk could not be read: the count shows, and the row says the list is partial.
+    assert!(row.contains("· partly read"), "{row}");
+    let empty = "setShared('astrolabe.asks', { at: 1, raw: [], sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, failure: null });";
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, empty, astrolabe_layout);
     assert!(row.contains("· all clear"), "{row}");
+    // forgectl not answering is not all clear.
+    let failed = "setShared('astrolabe.asks', { at: 1, raw: [], sources: null, failure: 'x' });";
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, failed, astrolabe_layout);
+    assert!(row.contains("· could not read") && !row.contains("all clear"), "{row}");
     let away = format!("{ROWS} setShared('astrolabe.recap', {{ leftAt: 0, backAt: 1, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }});");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &away, astrolabe_layout);
     assert!(row.contains("· 3 changes while away"), "{row}");

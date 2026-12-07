@@ -86,13 +86,20 @@ function oldestAsk(list) {
 // approval card is drawn in that layout.
 const BLOCK_ID = "needs-you";
 
+// While hidden, the background copy reads state.json again every this many badge ticks.
+const REREAD_TICKS = 5;
+// A layout command that did not take is sent again at most this often.
+const FIT_RETRY_MS = 30000;
+
 // The command that makes the block match `count` ("layout.hide" with nothing waiting,
 // "layout.show" with something), or null when it already does or the layout on screen has no
-// such block of this mod (the main layout's needs-you block is an agents copy).
-function blockVisibility(tree, count) {
+// such block of this mod (the main layout's needs-you block is an agents copy). `read`: the
+// state file was read and parsed (or exists and won't parse, counted as waiting); before that
+// the block may show but never hide.
+function blockVisibility(tree, count, read = true) {
   const node = find(tree, BLOCK_ID);
   if (!node || node.content?.mod !== "astrolabe-needs-you") return null;
-  const hide = !(count > 0);
+  const hide = read && !(count > 0);
   if (Boolean(node.hidden) === hide) return null;
   return hide ? "layout.hide" : "layout.show";
 }
@@ -252,7 +259,11 @@ export default class NeedsYou extends View {
           else if (action === "oldest-ask") this.jumpToOldest();
         }
       });
-      cx.timer.every(BADGE_TICK_MS, () => { this.publish(); this.fitBlock(); });
+      // fitBlock first and on its own: a throw in publish never leaves the block hidden.
+      cx.timer.every(BADGE_TICK_MS, () => {
+        try { this.fitBlock(); } catch { /* the next tick tries again */ }
+        this.publish();
+      });
     }
 
     cx.spawn(async (cx) => {
@@ -314,9 +325,26 @@ export default class NeedsYou extends View {
   // comes back at its floor, cards and buttons showing, when something does. Only the
   // background copy does this: it runs on every layout, so the block's own copy, hidden,
   // still has someone to show it again.
+  //
+  // It fails open: the block hides only after a read that parsed. A state file that exists and
+  // won't parse (a half-written file, say) counts as something waiting. While hidden it reads
+  // the file again every REREAD_TICKS ticks, so a missed folder event can't keep it hidden.
+  // A command that keeps failing (an option in Settings binds the block) is not resent more
+  // than once per FIT_RETRY_MS.
   fitBlock() {
-    const want = blockVisibility(layout(), dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents()).length);
-    if (want) run(want, { id: BLOCK_ID });
+    const parsed = this.snapshot !== null;
+    const unreadable = this.raw !== undefined && this.raw !== null && !parsed;
+    const count = unreadable ? 1 : dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents()).length;
+    const want = blockVisibility(layout(), count, parsed || unreadable);
+    if (want === "layout.hide" || find(layout(), BLOCK_ID)?.hidden) {
+      this.fitTicks = ((this.fitTicks ?? 0) + 1) % REREAD_TICKS;
+      if (this.fitTicks === 0) void this.reload();
+    }
+    if (!want) return;
+    const now = Date.now();
+    if (this.lastFit?.want === want && now - this.lastFit.at < FIT_RETRY_MS) return;
+    this.lastFit = { want, at: now };
+    run(want, { id: BLOCK_ID });
   }
 
   // Focuses the visible tab's needs-you pane, else splits one and names it once it lands.

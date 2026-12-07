@@ -14,7 +14,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, parseAttention, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, awayLabel, clean } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel } from "./rows.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -132,19 +132,19 @@ export default class Asks extends View {
     if (this.polling) return;
     if (!force && (!find(layout(), ROW_NODE) || window()?.visible === false)) return;
     this.polling = true;
+    const was = shared(ASKS);
+    // A failed poll keeps the rows it last read and says why; it never empties the list.
+    const failed = (failure) => ({ at: Date.now(), raw: Array.isArray(was?.raw) ? was.raw : [], sources: null, failure });
     let next;
     try {
       const r = await exec("forgectl", ["attention", "list", "--json"], { timeout: FORGECTL_TIMEOUT_MS });
       const parsed = r.code === 0 ? parseAttention(r.stdout) : null;
-      next = parsed
-        ? { at: Date.now(), rows: parsed.rows, sources: parsed.sources, failure: null }
-        : { at: Date.now(), rows: [], sources: null, failure: r.code === 0 ? "its answer could not be read" : `it exited ${r.code}` };
+      next = parsed ? { at: Date.now(), raw: parsed.raw, sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
     } catch {
-      next = { at: Date.now(), rows: [], sources: null, failure: "forgectl is not installed or did not answer" };
+      next = failed("forgectl is not installed or did not answer");
     } finally {
       this.polling = false;
     }
-    const was = shared(ASKS);
     if (JSON.stringify({ ...was, at: 0 }) !== JSON.stringify({ ...next, at: 0 })) setShared(ASKS, next);
   }
 
@@ -154,6 +154,8 @@ export default class Asks extends View {
   away() {
     const w = window();
     if (!w) return;
+    const recap = shared(RECAP);
+    if (recap && !(Date.now() - (recap.backAt ?? 0) < RECAP_TTL_MS)) setShared(RECAP, null);
     const gone = w.active === false || w.visible === false;
     if (gone && this.leftAt === null) {
       this.leftAt = Date.now();
@@ -161,8 +163,9 @@ export default class Asks extends View {
     } else if (!gone && this.leftAt !== null) {
       const now = Date.now();
       if (now - this.leftAt >= AWAY_MS) {
+        // Each absence replaces the last one's recap, even with nothing to say.
         const lines = recapLines(this.before, agents(), now);
-        if (lines.length > 0) setShared(RECAP, { leftAt: this.leftAt, backAt: now, lines, spend: null });
+        setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend: null } : null);
       }
       this.leftAt = null;
       this.before = null;
@@ -180,7 +183,8 @@ export default class Asks extends View {
   row(t) {
     const data = shared(ASKS);
     const recap = shared(RECAP);
-    const n = Array.isArray(data?.rows) ? data.rows.length : 0;
+    const n = asksFrom(data?.raw).length;
+    const known = complete(data);
     const changes = Array.isArray(recap?.lines) ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
     const narrow = (side?.size?.px ?? Infinity) < 160;
@@ -206,9 +210,13 @@ export default class Asks extends View {
       styled = count(row.bg(t.selected ?? t.hover).border_1().border_color(t.accent)
         .child(div().font_medium().text_color(t.foreground).child("Asks"))
         .child(div().flex_1().min_w(0).truncate().text_color(t.ansi11 ?? t.accent).child(`· ${changes} ${changes === 1 ? "change" : "changes"} while away`)));
-    } else if (n > 0) {
-      styled = count(row.bg(open ? t.selected ?? t.hover : t.hover)
-        .child(div().flex_1().font_medium().text_color(t.foreground).child("Asks")));
+    } else if (n > 0 || !known) {
+      // Rows read before a failed poll still count; with none and no full read, the row says
+      // it could not read rather than "all clear".
+      const base = row.bg(open ? t.selected ?? t.hover : t.hover).child(div().font_medium().text_color(t.foreground).child("Asks"));
+      styled = n > 0
+        ? count(base.when(!known, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child("· partly read"))).when(known, (el) => el.child(div().flex_1())))
+        : base.child(div().flex_1().text_color(t.dim).child(data ? "· could not read" : "· reading…"));
     } else {
       styled = row.when(open, (el) => el.bg(t.hover))
         .child(div().font_medium().text_color(t.muted).child("Asks"))
@@ -229,8 +237,9 @@ export default class Asks extends View {
   panel(t) {
     const data = shared(ASKS);
     const recap = shared(RECAP);
-    const rows = Array.isArray(data?.rows) ? data.rows : [];
-    const lines = Array.isArray(recap?.lines) ? recap.lines : [];
+    const rows = asksFrom(data?.raw);
+    const lines = Array.isArray(recap?.lines) ? recap.lines.map(recapLine) : [];
+    const known = complete(data);
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
     const mono = settings()?.font ?? "JetBrains Mono";
 
@@ -242,7 +251,7 @@ export default class Asks extends View {
     const close = this.button(t, "asks-close", "Close", () => this.closePanel());
     const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).child(close);
 
-    if (rows.length === 0 && lines.length === 0) {
+    if (rows.length === 0 && lines.length === 0 && known) {
       return frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -253,14 +262,17 @@ export default class Asks extends View {
     }
 
     const shown = filterRows(rows, this.chip);
-    const first = this.all ? shown : shown.slice(0, FIRST_ROWS);
-    const hidden = this.all ? [] : shown.slice(FIRST_ROWS);
+    // With the recap above them, one row fewer fits before "N more".
+    const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
+    const first = this.all ? shown : shown.slice(0, firstRows);
+    const hidden = this.all ? [] : shown.slice(firstRows);
     const counts = chipCounts(rows);
 
     return frame
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length}`)))
-      .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).child(this.eyebrow(t, "Waiting on you")))
-      .child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id]))))
+      .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
+      .when(rows.length === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
+      .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children(first.map((r) => this.rowEl(t, r)))
         .when(hidden.length > 0, (el) => el.child(
@@ -305,7 +317,7 @@ export default class Asks extends View {
         .child(div().flex_1().text_size(11).font_medium().text_color(t.muted).child(label.toUpperCase()))
         .child(div().id("asks-read").text_size(12).text_color(t.accent).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
       .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(8).items_center()
-        .child(div().w(80).flex_none().font_semibold().truncate().child(clean(l.name, 40)))
+        .child(div().w(80).flex_none().font_semibold().truncate().child(l.name))
         .child(h_flex().flex_1().min_w(0).gap(4).child(div().child(l.text)).when(Boolean(l.wait), (el) => el.child(div().text_color(t.dim).child(l.wait))))
         .when(Boolean(l.pane), (el) => el.child(div().id(`asks-go-${l.address}`).text_color(t.accent).cursor_pointer()
           .on_click(() => { this.closePanel(); run("pane.focus", { pane: l.pane }); }).child(l.go)))))

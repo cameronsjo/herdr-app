@@ -36,14 +36,14 @@ const PR_TAG = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})#([
 const DESK_NAME = /^[0-9]{2,}-[A-Za-z0-9._-]{1,120}$/;
 const PANE = /^[A-Za-z0-9_-]{1,64}$/;
 
-// One line, no control, bidi or zero-width characters, at most `max` characters. forgectl
-// already cleans its text; this keeps a bad or older forgectl from drawing raw bytes.
+// One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
+// characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
+// value another mod wrote to shared state, from drawing raw bytes.
+const UNSAFE = /[\p{Cc}\p{Cf}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 export function clean(text, max = 200) {
-  const s = String(text ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(s);
+  return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : s;
 }
 
 // A PR tag as { owner, repo, n, url }, or null when it isn't one.
@@ -94,26 +94,32 @@ export function toAsk(row) {
   if (!group || !KEY.test(String(row.key ?? ""))) return null;
   const at = Date.parse(row.at ?? "");
   const base = { key: row.key, kind: row.kind, group, at: Number.isFinite(at) ? at : null };
-  const pane = PANE.test(String(row.pane ?? "")) ? row.pane : null;
   if (row.kind === "pr") {
     const pr = prTarget(row.tag);
     if (!pr) return null;
-    const by = clean(row.worker, 40) || pr.repo;
-    return { ...base, label: `PR ${pr.n}`, title: `Ready to merge · ${by}`, detail: "review marked clean", open: { kind: "url", url: pr.url } };
+    // The repository is always named: a sweep entry is a claim any session can write, so the
+    // person sees which repository the link goes to before opening it.
+    const by = clean(row.worker, 40);
+    return { ...base, label: `PR ${pr.n}`, title: `Review marked clean · ${pr.owner}/${pr.repo}`, detail: by ? `from ${by}` : "", open: { kind: "url", url: pr.url } };
   }
   if (row.kind === "desk") {
     if (!DESK_NAME.test(String(row.tag ?? ""))) return null;
     const from = clean(row.worker, 40);
     return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), open: { kind: "script", name: row.tag } };
   }
+  // An ask has nowhere to open here: forgectl names no pane for one, and its text is
+  // whatever the asker wrote, so it never moves focus (a focused permission prompt takes the
+  // next Enter).
   if (row.kind === "ask") {
-    return { ...base, label: "Ask", title: clean(row.text, 120) || "An ask", detail: clean(row.bucket, 12), open: pane ? { kind: "pane", pane } : null };
+    return { ...base, label: "Ask", title: clean(row.text, 120) || "An ask", detail: clean(row.bucket, 12), open: null };
   }
   // drain: forgectl's text is fixed, so nothing a process wrote reaches it.
   return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "", open: null };
 }
 
-// forgectl's stdout as { rows, sources }, or null when it isn't the JSON forgectl prints.
+// forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
+// `raw`: forgectl's own rows, kept as they came (shared state holds these, and every reader
+// derives panel rows with asksFrom, so a link is always rebuilt from its tag).
 export function parseAttention(stdout) {
   let parsed;
   try {
@@ -122,18 +128,31 @@ export function parseAttention(stdout) {
     return null;
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rows)) return null;
+  const raw = parsed.rows.filter((r) => toAsk(r) !== null);
+  const s = parsed.sources && typeof parsed.sources === "object" ? parsed.sources : {};
+  const word = (v) => (typeof v === "string" ? v : "");
+  const sources = { desk: word(s.desk), asks: word(s.asks), sweep: word(s.sweep), sweepGeneratedAt: word(s.sweepGeneratedAt) };
+  return { raw, sources };
+}
+
+// forgectl rows as panel rows, one per key.
+export function asksFrom(raw) {
   const seen = new Set();
   const rows = [];
-  for (const r of parsed.rows) {
+  for (const r of Array.isArray(raw) ? raw : []) {
     const a = toAsk(r);
     if (!a || seen.has(a.key)) continue;
     seen.add(a.key);
     rows.push(a);
   }
-  const s = parsed.sources && typeof parsed.sources === "object" ? parsed.sources : {};
-  const word = (v) => (typeof v === "string" ? v : "");
-  const sources = { desk: word(s.desk), asks: word(s.asks), sweep: word(s.sweep), sweepGeneratedAt: word(s.sweepGeneratedAt) };
-  return { rows, sources };
+  return rows;
+}
+
+// Whether the rows are the whole story: forgectl answered and every source it lists PRs and
+// scripts from was read. Only then may an empty list say "all clear".
+export function complete(data) {
+  if (!data || data.failure || !data.sources) return false;
+  return !DOWN.has(data.sources.desk) && !DOWN.has(data.sources.sweep) && !DOWN.has(data.sources.asks);
 }
 
 // The rows a chip shows.
@@ -206,6 +225,21 @@ export function recapLines(before, agents, now = Date.now()) {
   lines.sort((x, y) => (rank[x.status] ?? 3) - (rank[y.status] ?? 3));
   return lines;
 }
+
+// A recap line as drawn: every field cleaned again, since shared state is writable by any mod.
+export function recapLine(l) {
+  return {
+    address: clean(l?.address, 64),
+    pane: PANE.test(String(l?.pane ?? "")) ? l.pane : null,
+    name: clean(l?.name, 40),
+    text: clean(l?.text, 80),
+    wait: clean(l?.wait, 40),
+    go: clean(l?.go, 12) || "Open",
+  };
+}
+
+// A recap this old is dropped, read or not.
+export const RECAP_TTL_MS = 12 * 3600 * 1000;
 
 // "Since you left · 47 min" for a stretch away.
 export function awayLabel(leftAt, backAt) {
