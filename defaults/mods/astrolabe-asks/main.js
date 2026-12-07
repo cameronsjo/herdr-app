@@ -17,7 +17,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName } from "./rows.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -265,13 +265,19 @@ export default class Asks extends View {
   // item again between drawing and a click.
   async load() {
     const name = this.sel;
+    // Any mod can open this overlay with any props: only a desk item name reaches forgectl.
+    if (!deskName(name)) {
+      this.view = null;
+      this.why = "That is not a desk item.";
+      return;
+    }
     const row = this.scripts().find((r) => r.open.name === name);
     try {
       const r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
       if (name !== this.sel) return;
       let parsed = null;
       try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
-      this.view = parsed ? scriptView(parsed, row?.worker) : null;
+      this.view = parsed ? scriptView(parsed, row?.worker, name) : null;
       this.why = this.view ? null : r.code === 0 ? "forgectl's answer could not be read." : `forgectl exited ${r.code}.`;
     } catch {
       if (name !== this.sel) return;
@@ -294,15 +300,19 @@ export default class Asks extends View {
   skip(cx) {
     const argv = skipArgv(this.view);
     if (!argv || this.busy) return;
+    const name = this.sel;
     this.busy = true;
     cx.notify();
     cx.spawn(async (cx) => {
+      let said;
       try {
         const r = await exec("forgectl", argv, { timeout: STATUS_TIMEOUT_MS });
-        this.said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: forgectl exited ${r.code}.`;
+        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: forgectl exited ${r.code}.`;
       } catch {
-        this.said = "Skip failed: forgectl did not answer.";
+        said = "Skip failed: forgectl did not answer.";
       }
+      // The answer belongs to the item it was for, not to one selected since.
+      if (name === this.sel) this.said = said;
       this.busy = false;
       await this.load();
       run("astrolabe-asks.refresh", {});
@@ -345,13 +355,6 @@ export default class Asks extends View {
           .child(div().flex_1().min_w(0).font_family(mono).text_size(20).font_bold().truncate().child(v.title))
           .child(this.button(t, "script-close", "Close", () => this.closePanel())))
         .child(div().text_size(12).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
-        .when(Boolean(v.note), (el) => el.child(div().p(12).rounded(8).bg(t.canvas).text_size(13).child(v.note)))
-        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(8).border_1().border_color(t.border).bg(t.canvas)
-          .font_family(mono).text_size(12).overflow_y_scrollbar()
-          .children(v.lines.map((l) => h_flex().gap(12).items_start()
-            .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
-            .child(div().flex_1().min_w(0).child(l.t || " "))))
-          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
         .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(8).border_1()
           .border_color(v.hash === "matches" ? t.border : t.ansi1 ?? t.border)
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
@@ -360,11 +363,24 @@ export default class Asks extends View {
               : "The hash could not be checked."))
           .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(11).text_color(t.dim).child(`sha256 ${v.sha}`)))
           .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
+        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(8).bg(t.canvas).text_size(13).overflow_y_scrollbar().child(v.note)))
+        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(8).border_1().border_color(t.border).bg(t.canvas)
+          .font_family(mono).text_size(12).overflow_y_scrollbar()
+          .children(v.lines.map((l) => h_flex().gap(12).items_start()
+            .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
+            .child(div().flex_1().min_w(0).child(l.t || " "))))
+          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
         .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
         .child(h_flex().flex_none().gap(8).items_center()
           .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
-          .child(ask ? this.button(t, "script-ask", `Ask ${v.who || "the agent"} about it`, () => { this.closePanel(); run("pane.focus", { pane: ask }); })
-            : this.quiet(t, "script-ask", `Ask ${v.who || "the agent"} about it`, "The agent that staged it isn't open here, or it is waiting on a prompt."))
+          .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
+              // Again at the click: an agent that turned blocked since the draw takes no focus.
+              const now = askTarget(this.view, agents());
+              if (!now) return;
+              this.closePanel();
+              run("pane.focus", { pane: now.pane });
+            })
+            : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
           .child(div().flex_1())
           .child(div().text_size(12).text_color(t.dim).child("Run it from the desk dashboard (forgectl desk) for now.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(12).text_color(t.muted).child(this.said)))

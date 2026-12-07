@@ -260,21 +260,22 @@ export function awayLabel(leftAt, backAt) {
 export const SCRIPT_LINES = 400;
 const SHA = /^[0-9a-f]{64}$/;
 
-// Text as written, with newlines and tabs kept and every other control, format, bidi or
-// filler character drawn as a \u{…} escape (backslashes doubled), so nothing hides in it.
-const RISKY = /[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}­͏ᅟᅠ᠎ㅤﾠ\u{e0000}-\u{e007f}]/gu;
-export function visible(text, max = 20000) {
+// Text as written, with newlines and tabs kept and every other control, format, bidi,
+// default-ignorable, variation-selector or filler character drawn as a \u{…} escape
+// (backslashes doubled), the set forgectl's termsafe counts as hidden.
+const RISKY = /[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\u115f\u1160\u3164\uffa0]/gu;
+export function visible(text, max = 20000, oneLine = false) {
   const s = String(text ?? "").replace(/\r\n/g, "\n");
-  const shown = s.replace(RISKY, (c) => (c === "\\" ? "\\\\" : c === "\n" || c === "\t" ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
+  const shown = s.replace(RISKY, (c) => (c === "\\" ? "\\\\" : (c === "\n" || c === "\t") && !oneLine ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
   const chars = Array.from(shown);
   return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : shown;
 }
 
 // `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
 // one item. `worker`: the attention row's worker, a label only.
-export function scriptView(detail, worker) {
+export function scriptView(detail, worker, name = detail?.item?.name) {
   const item = detail?.item;
-  if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? ""))) return null;
+  if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
   const sha = SHA.test(String(item.sha256 ?? "")) ? item.sha256 : null;
   const script = typeof detail.script === "string" ? detail.script.replace(/\r\n/g, "\n") : null;
   const all = script === null ? [] : script.replace(/\n$/, "").split("\n");
@@ -289,9 +290,9 @@ export function scriptView(detail, worker) {
     state: clean(item.state, 20),
     pending: item.state === "pending",
     who: clean(worker, 60),
-    folder: visible(staged.folder, 300),
+    folder: visible(staged.folder, 300, true),
     terminal: PANE.test(String(staged.terminal ?? "")) ? staged.terminal : null,
-    note: visible(item.why || item.what || "", 2000),
+    note: visible(item.why || item.what || "", 600, true),
     lines,
     more: Math.max(0, all.length - SCRIPT_LINES),
     sha,
@@ -309,9 +310,16 @@ export function skipArgv(view) {
 
 // The agent that staged it, only when it is live and not waiting on a prompt: focus on a
 // blocked agent would hand it the person's next Enter.
+// Returns { pane, name }: the button is labelled with the agent it focuses, not the stager's
+// claim. Check it again at the click; an agent can turn blocked while the detail is open.
 export function askTarget(view, list) {
   if (!view?.terminal) return null;
   const a = (Array.isArray(list) ? list : []).find((x) => x?.address === view.terminal);
   if (!a || a.status === "blocked" || !PANE.test(String(a.pane ?? ""))) return null;
-  return a.pane;
+  return { pane: a.pane, name: agentName(a) };
+}
+
+// A desk item name, or null: the only names the detail reads or skips.
+export function deskName(name) {
+  return DESK_NAME.test(String(name ?? "")) ? String(name) : null;
 }

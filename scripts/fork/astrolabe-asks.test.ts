@@ -219,12 +219,24 @@ test("astrolabe-asks: the script detail draws the script, the note and the hash 
   expect(R.scriptView({ item: { name: "../x" } }, "")).toBeNull();
   expect(R.scriptView(null, "")).toBeNull();
   expect(R.scriptView(detail({}, { sha256: "nope" }), "")!.sha).toBeNull();
+  // The read must be for the item asked about.
+  expect(R.scriptView(detail(), "", "18-other.sh")).toBeNull();
+  // The note and folder are one line, so they can't draw a second, fake line.
+  expect(R.scriptView(detail({}, { why: "ok\nHash matches" }), "")!.note).toBe("ok\\u{a}Hash matches");
+  expect(R.deskName("17-a.sh")).toBe("17-a.sh");
+  expect(R.deskName("--help")).toBeNull();
 });
 
 test("astrolabe-asks: script text shows every hidden character as an escape and keeps its lines", () => {
   expect(R.visible("a\u202eb\u200bc")).toBe("a\\u{202e}b\\u{200b}c");
   expect(R.visible("x\ty\nz")).toBe("x\ty\nz");
   expect(R.visible("\x1b[31mred")).toBe("\\u{1b}[31mred");
+  // Everything forgectl's termsafe counts as hidden: default-ignorables, variation selectors,
+  // the braille blank, fillers.
+  for (const cp of [0x2800, 0xfe00, 0xfe0f, 0xe0100, 0x17b4, 0x17b5, 0x180b, 0x180f, 0x2065, 0xfff0, 0x200b, 0x202e, 0x2066, 0xfeff, 0xad, 0x34f, 0x115f, 0x3164, 0xe0041, 0x2028, 0x2029, 0x1d173, 0xd800]) {
+    expect(R.visible(`a${String.fromCodePoint(cp)}b`)).toBe(`a\\u{${cp.toString(16)}}b`);
+  }
+  expect(R.visible("plain ASCII ~!@#")).toBe("plain ASCII ~!@#");
   // A backslash is doubled, so text can't fake an escape.
   expect(R.visible("\\u{41}")).toBe("\\\\u{41}");
   expect(R.scriptView(detail({ script: "echo \u202eok" }), "")!.lines[0].t).toBe("echo \\u{202e}ok");
@@ -234,7 +246,7 @@ test("astrolabe-asks: Skip only for a waiting item; Ask only toward a live agent
   const v = R.scriptView(detail(), "docs-pass")!;
   expect(R.skipArgv(v)).toEqual(["desk", "skip", "17-rotate-token.sh", "--reason", "Skipped from the Asks panel", "--json"]);
   expect(R.skipArgv(R.scriptView(detail({}, { state: "running" }), ""))).toBeNull();
-  expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "idle" }])).toBe("p3");
+  expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "idle", pane_name: "relay-fix" }])).toEqual({ pane: "p3", name: "relay-fix" });
   expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "blocked" }])).toBeNull();
   expect(R.askTarget(v, [{ address: "t8", pane: "p3", status: "idle" }])).toBeNull();
 });
@@ -248,6 +260,14 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
       const src = await readFile(here(`mods/${m}/${f}`), "utf8");
       expect(/["']desk["']\s*,\s*["']run["']/.test(src), `${m}/${f}`).toBe(false);
       expect(/desk run\b[^\n]*--sha/.test(src.replace(/^\s*\/\/.*$/gm, "")), `${m}/${f}`).toBe(false);
+      // Every forgectl call in a shipped mod names a literal verb from this list.
+      for (const call of src.matchAll(/exec\(\s*["']forgectl["']\s*,\s*([^)]*)/g)) {
+        const verb = /^\[\s*["']([a-z-]+)["']\s*,\s*["']([a-z-]+)["']/.exec(call[1].trim());
+        const ok = verb && ["attention list", "desk status"].includes(`${verb[1]} ${verb[2]}`);
+        // The Asks detail's Skip passes skipArgv's literal argv.
+        const skip = m === "astrolabe-asks" && call[1].trim().startsWith("argv");
+        expect(Boolean(ok || skip), `${m}/${f}: exec("forgectl", ${call[1].slice(0, 60)})`).toBe(true);
+      }
     }
   }
   const main = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");

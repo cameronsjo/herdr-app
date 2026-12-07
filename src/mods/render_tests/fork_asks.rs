@@ -108,12 +108,12 @@ pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
 fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let props = json!({ "overlay": "o2", "part": "script", "name": "17-rotate-token.sh" });
-    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
-    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", &format!("sha256 {}", "a".repeat(64)), "runs in your home folder", "script-skip", "Run it from the desk dashboard"] {
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
+    let hash = format!("sha256 {}", "a".repeat(64));
+    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", hash.as_str(), "runs in your home folder", "script-skip", "Run it from the desk dashboard"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("\"Run\""), "no Run control: {tree}");
-    assert!(effects.iter().all(|(name, args)| name != "exec" || !args.iter().any(|a| a.to_string().contains("\"run\""))), "{effects:?}");
 }
 
 /// A script whose bytes changed after it was staged says so.
