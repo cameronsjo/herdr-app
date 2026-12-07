@@ -10,6 +10,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped } from "./tree.js";
+import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -212,6 +213,7 @@ export default class Agents extends View {
   // times a second for as long as anything is blocked (CAM-2380).
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
+    if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(5).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(4).bg(t.dim + "26").text_size(10.5).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(5).bg(t.dim + "26").text_size(10.5).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return div().id("working").size(7).mx(3).flex_none().rounded(4).bg(t.working ?? t.dim);
@@ -268,6 +270,8 @@ export default class Agents extends View {
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     list = list.filter((a) => !nested.has(a.address));
+    const trouble = shared("astrolabe.trouble"); // FORK(astrolabe-trouble): a crashed agent keeps a row that says so
+    list = [...list, ...crashedAgents(trouble, panes(), new Set(list.map((a) => a.address)))];
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
@@ -275,7 +279,7 @@ export default class Agents extends View {
     const sp = spaces();
     const colors = this.keepColors(sp);
     const tree = buildTree(sp, list, urgent, away);
-    setAgentOrder(treeOrder(tree));
+    setAgentOrder(treeOrder(tree).filter((x) => this.listed.has(x)));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     // FORK(agents): tabmates always pair, so a member reads its harness unless two run the same one.
@@ -454,6 +458,8 @@ export default class Agents extends View {
       }
     }
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
+    const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
+    if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(4).border_1().border_color(t.border).text_size(12).line_height("18px").text_color(t.muted).child(note));
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so
     // a change made there scrolls once the sidebar is wide again.

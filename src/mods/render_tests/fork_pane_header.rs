@@ -185,3 +185,21 @@ fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx:
     }
     assert!(!tree.contains("ph-m-p1"), "a browser pane has no terminal to move: {tree}");
 }
+
+/// FORK(astrolabe-trouble): a stalled agent's header says so and offers Nudge and Stop in
+/// place of the spinner (CAM-2391). A crash is drawn from shared state, tested in
+/// scripts/fork-mods.test.ts.
+#[gpui::test]
+fn sheet_pane_says_a_stalled_agent_is_stalled(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut values = with_p1(|_| {});
+    values.get_mut("agents").unwrap()[0]["stalled"] = json!(true);
+    let tree = head(cx, values, None);
+    assert!(tree.contains("stalled · no new output for a while"), "{tree}");
+    assert!(tree.contains("tr-nudge-p1") && tree.contains("tr-stop-p1"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "a stalled agent draws no spinner: {tree}");
+
+    // Not stalled: the stock header, no trouble actions.
+    let tree = head(cx, with_p1(|_| {}), None);
+    assert!(!tree.contains("tr-nudge-p1"), "{tree}");
+}

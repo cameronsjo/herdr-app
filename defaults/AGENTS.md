@@ -1251,6 +1251,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
   command; the dialog is where a person sees what is sent).
+  `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
+  its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
+  for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
+  `astrolabe-trouble.restart:<pane>` types `command claude ... --continue` into a crashed Claude
+  Code's own shell, rebuilt only from the flags the app started it with (never a bypass mode),
+  `astrolabe-trouble.nudge:<terminal>` sends a stalled agent one fixed question, and
+  `astrolabe-trouble.retry:<machine>` asks the cores again.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

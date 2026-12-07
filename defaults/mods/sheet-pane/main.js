@@ -3,6 +3,8 @@ import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
 // FORK(browser, move): the browser bar and the move button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
 import { browserBar, browserHead, moveButton } from "./fork.js";
+// FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
+import { troubleOf, troubleHead } from "./trouble.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -66,6 +68,7 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const trouble = troubleOf(p); if (trouble) return troubleHead(this, t, p, name, pic, trouble); // FORK(astrolabe-trouble)
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
