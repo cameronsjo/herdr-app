@@ -24,7 +24,7 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     hash::{Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::SystemTime,
@@ -245,8 +245,30 @@ pub fn approve_blocked(card: &Card, index: usize) -> Option<String> {
     if let Some(e) = request(card, &Action::Approve(index)).err() {
         return Some(format!("Approve is unavailable: {e}"));
     }
-    let long = card.shown_v3 && card.cwd.as_deref().is_some_and(|c| c.chars().count() > super::astrolabe_context::CWD_VOUCH_CHARS);
-    long.then(|| format!("Approve is unavailable: the folder is over {} characters, too long to show in full", super::astrolabe_context::CWD_VOUCH_CHARS))
+    // Counted as drawn: every escape makes the folder longer on screen.
+    let max = super::astrolabe_context::CWD_VOUCH_CHARS;
+    let long = card.shown_v3 && card.cwd.as_deref().is_some_and(|c| vouched_folder(c, home().as_deref()).chars().count() > max);
+    long.then(|| format!("Approve is unavailable: the folder is over {max} characters as drawn, too long to show in full"))
+}
+
+/// The account's home from the password database, never `$HOME`, so the
+/// `~` an Approve vouches for is the real one.
+fn home() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        astrolabe::account_home().ok()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// The folder as "Runs in" draws it under `shown` v3: in full, `~` for the
+/// home folder, hidden characters, odd spaces and extra marks escaped.
+fn vouched_folder(cwd: &str, home: Option<&Path>) -> String {
+    use super::astrolabe_context::{calm, plain_spaces, runs_in_full};
+    calm(&plain_spaces(&visible(&runs_in_full(cwd, home), false)))
 }
 
 /// Characters a text run may draw as nothing, as blank, or that reorder what
@@ -624,17 +646,12 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
     if card.cwd.is_none() && card.last_lines.is_empty() {
         return None;
     }
-    // The account's home from the password database, never `$HOME`, so the
-    // `~` an Approve vouches for is the real one.
-    #[cfg(unix)]
-    let home = astrolabe::account_home().ok();
-    #[cfg(not(unix))]
-    let home: Option<PathBuf> = None;
+    let home = home();
     let runs_in = card.cwd.as_deref().map(|cwd| {
         let row = div().w_full().flex().flex_row().gap(px(4.));
         if card.shown_v3 {
             // An Approve vouches for this folder (`shown` v3), so every character of it is drawn, wrapped.
-            let path = super::astrolabe_context::calm(&super::astrolabe_context::plain_spaces(&visible(&super::astrolabe_context::runs_in_full(cwd, home.as_deref()), false)));
+            let path = vouched_folder(cwd, home.as_deref());
             row.child(div().flex_none().child("Runs in")).child(div().flex_1().min_w(px(0.)).child(SharedString::from(path)))
         } else {
             // The relay doesn't check it: say so. The label stays; a long folder loses its start, not its end.
@@ -1176,7 +1193,13 @@ pub(super) mod tests {
         }
         assert_ne!(fingerprint(&card), fingerprint(&with_versions(serde_json::json!([2]), it.clone())));
         // A v3 folder too long to show blocks Approve; under v2 it is only clipped.
-        it["cwd"] = format!("/{}", "d".repeat(super::super::astrolabe_context::CWD_VOUCH_CHARS)).into();
+        // Counted as drawn: 1024 plain characters fit, one more doesn't, and escapes count at their drawn length.
+        let max = super::super::astrolabe_context::CWD_VOUCH_CHARS;
+        it["cwd"] = format!("/{}", "d".repeat(max - 1)).into();
+        assert_eq!(approve_blocked(&with_versions(serde_json::json!([3]), it.clone()), 0), None);
+        it["cwd"] = format!("/{}", "\u{3000}".repeat(max / 8)).into();
+        assert!(approve_blocked(&with_versions(serde_json::json!([3]), it.clone()), 0).is_some_and(|r| r.contains("too long")));
+        it["cwd"] = format!("/{}", "d".repeat(max)).into();
         assert!(approve_blocked(&with_versions(serde_json::json!([3]), it.clone()), 0).is_some_and(|r| r.contains("too long")));
         assert_eq!(approve_blocked(&with_versions(serde_json::json!([2]), it), 0), None);
     }
