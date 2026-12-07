@@ -142,6 +142,7 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   const { copyRole, commandAction, panelSpot, panelOpen } = await load("astrolabe-asks", ["copyRole", "commandAction", "panelSpot", "panelOpen"]);
   expect(copyRole({ background: true })).toBe("background");
   expect(copyRole({ overlay: "o3" })).toBe("panel");
+  expect(copyRole({ overlay: "o4", part: "script", name: "17-a.sh" })).toBe("script");
   expect(copyRole({ part: "row" })).toBe("row");
   expect(commandAction("open")).toBe("open");
   expect(commandAction("refresh:x")).toBe("refresh");
@@ -191,4 +192,65 @@ test("astrolabe-needs-you: the sidebar block hides while nothing waits and shows
   const walk = (n: any) => { if (n?.content?.mod === "astrolabe-needs-you") blocks.push(n); for (const c of n?.children ?? []) walk(c); };
   walk(JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8")));
   expect(blocks.map((b) => b.id)).toEqual(["needs-you"]);
+});
+
+// Script detail (Linear CAM-2361).
+const sha = "a".repeat(64);
+const detail = (extra: Record<string, unknown> = {}, item: Record<string, unknown> = {}) => ({
+  item: { name: "17-rotate-token.sh", state: "pending", sha256: sha, what: "Rotate", why: "The token expires today", ...item },
+  staged: { folder: "/Users/c/src/relay", terminal: "t7", pane: "p3" },
+  hash_matches: true, script_sha256: sha, script_utf8: true, script_hidden_runes: 0,
+  script: "#!/bin/sh\nset -e\nrotate\n", output: null, ...extra,
+});
+
+test("astrolabe-asks: the script detail draws the script, the note and the hash as forgectl read them", () => {
+  const v = R.scriptView(detail(), "docs-pass")!;
+  expect(v).toMatchObject({ name: "17-rotate-token.sh", title: "rotate-token.sh", pending: true, who: "docs-pass", folder: "/Users/c/src/relay", note: "The token expires today", sha, hash: "matches", hidden: false, more: 0 });
+  expect(v.lines).toEqual([{ n: 1, t: "#!/bin/sh" }, { n: 2, t: "set -e" }, { n: 3, t: "rotate" }]);
+  // Changed bytes, a hash the read didn't check, hidden characters, a long script.
+  expect(R.scriptView(detail({ hash_matches: false }), "")!.hash).toBe("changed");
+  expect(R.scriptView(detail({ script_sha256: "b".repeat(64) }), "")!.hash).toBe("changed");
+  expect(R.scriptView(detail({ hash_matches: null, script_sha256: null }), "")!.hash).toBe("unknown");
+  expect(R.scriptView(detail({ script_hidden_runes: 2 }), "")!.hidden).toBe(true);
+  expect(R.scriptView(detail({ script_utf8: false }), "")!.hidden).toBe(true);
+  const long = R.scriptView(detail({ script: Array.from({ length: 405 }, (_, i) => `echo ${i}`).join("\n") }), "")!;
+  expect([long.lines.length, long.more]).toEqual([400, 5]);
+  // Not one desk item: nothing to draw.
+  expect(R.scriptView({ item: { name: "../x" } }, "")).toBeNull();
+  expect(R.scriptView(null, "")).toBeNull();
+  expect(R.scriptView(detail({}, { sha256: "nope" }), "")!.sha).toBeNull();
+});
+
+test("astrolabe-asks: script text shows every hidden character as an escape and keeps its lines", () => {
+  expect(R.visible("a\u202eb\u200bc")).toBe("a\\u{202e}b\\u{200b}c");
+  expect(R.visible("x\ty\nz")).toBe("x\ty\nz");
+  expect(R.visible("\x1b[31mred")).toBe("\\u{1b}[31mred");
+  // A backslash is doubled, so text can't fake an escape.
+  expect(R.visible("\\u{41}")).toBe("\\\\u{41}");
+  expect(R.scriptView(detail({ script: "echo \u202eok" }), "")!.lines[0].t).toBe("echo \\u{202e}ok");
+});
+
+test("astrolabe-asks: Skip only for a waiting item; Ask only toward a live agent that isn't on a prompt", () => {
+  const v = R.scriptView(detail(), "docs-pass")!;
+  expect(R.skipArgv(v)).toEqual(["desk", "skip", "17-rotate-token.sh", "--reason", "Skipped from the Asks panel", "--json"]);
+  expect(R.skipArgv(R.scriptView(detail({}, { state: "running" }), ""))).toBeNull();
+  expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "idle" }])).toBe("p3");
+  expect(R.askTarget(v, [{ address: "t7", pane: "p3", status: "blocked" }])).toBeNull();
+  expect(R.askTarget(v, [{ address: "t8", pane: "p3", status: "idle" }])).toBeNull();
+});
+
+test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has no Run (forgectl ADR-0016)", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const mods = await readdir(here("mods"));
+  for (const m of mods) {
+    for (const f of await readdir(here(`mods/${m}`)).catch(() => [])) {
+      if (!f.endsWith(".js")) continue;
+      const src = await readFile(here(`mods/${m}/${f}`), "utf8");
+      expect(/["']desk["']\s*,\s*["']run["']/.test(src), `${m}/${f}`).toBe(false);
+      expect(/desk run\b[^\n]*--sha/.test(src.replace(/^\s*\/\/.*$/gm, "")), `${m}/${f}`).toBe(false);
+    }
+  }
+  const main = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  const keys = main.slice(main.indexOf(".on_key_down"), main.indexOf(".child(side)"));
+  expect(keys).not.toMatch(/skip|pane\.focus|exec|run\(/);
 });

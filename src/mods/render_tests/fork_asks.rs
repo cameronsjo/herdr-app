@@ -77,3 +77,51 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, ROWS, astrolabe_layout);
     assert!(rail.contains("asks-rail") && !rail.contains("asks-row"), "{rail}");
 }
+
+// `forgectl desk status NAME --json --script` for the script detail's two fixtures: one
+// whose hash matches, and one changed after it was staged. None for anything else.
+pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
+    let args = args?;
+    let args = args.as_array()?;
+    if args.first() != Some(&json!("desk")) || args.get(1) != Some(&json!("status")) {
+        return None;
+    }
+    let name = args.get(2)?.as_str()?.to_owned();
+    let sha = "a".repeat(64);
+    let (hash_matches, script_sha) = match name.as_str() {
+        "17-rotate-token.sh" => (true, sha.clone()),
+        "18-prune.sh" => (false, "b".repeat(64)),
+        _ => return None,
+    };
+    let detail = json!({
+        "item": { "name": name, "state": "pending", "sha256": sha, "what": "Rotate", "why": "The token expires today" },
+        "staged": { "folder": "/Users/c/src/relay", "terminal": "t9", "pane": "p9" },
+        "hash_matches": hash_matches, "script_sha256": script_sha, "script_utf8": true, "script_hidden_runes": 0,
+        "script": "#!/bin/sh\nset -e\nrotate-token\n", "output": null,
+    });
+    Some(json!({ "code": 0, "stdout": detail.to_string(), "stderr": "" }))
+}
+
+/// The script detail: the list beside the script, the note, the numbered lines, the full
+/// hash, Skip, and no Run.
+#[gpui::test]
+fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let props = json!({ "overlay": "o2", "part": "script", "name": "17-rotate-token.sh" });
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
+    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", &format!("sha256 {}", "a".repeat(64)), "runs in your home folder", "script-skip", "Run it from the desk dashboard"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("\"Run\""), "no Run control: {tree}");
+    assert!(effects.iter().all(|(name, args)| name != "exec" || !args.iter().any(|a| a.to_string().contains("\"run\""))), "{effects:?}");
+}
+
+/// A script whose bytes changed after it was staged says so.
+#[gpui::test]
+fn a_changed_script_says_it_cant_be_run(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let props = json!({ "overlay": "o2", "part": "script", "name": "18-prune.sh" });
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
+    assert!(tree.contains("This script changed after it was staged."), "{tree}");
+    assert!(!tree.contains("Hash matches"), "{tree}");
+}

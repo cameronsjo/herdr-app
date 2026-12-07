@@ -105,7 +105,7 @@ export function toAsk(row) {
   if (row.kind === "desk") {
     if (!DESK_NAME.test(String(row.tag ?? ""))) return null;
     const from = clean(row.worker, 40);
-    return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), open: { kind: "script", name: row.tag } };
+    return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), worker: from, open: { kind: "script", name: row.tag } };
   }
   // An ask has nowhere to open here: forgectl names no pane for one, and its text is
   // whatever the asker wrote, so it never moves focus (a focused permission prompt takes the
@@ -250,4 +250,68 @@ export function awayLabel(leftAt, backAt) {
   const span = Number(backAt) - Number(leftAt);
   const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
   return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// ── Script detail (Linear CAM-2361) ──────────────────────────────────────────
+// The detail draws a staged desk script, its hash and a Skip. It never runs one: forgectl's
+// ADR-0016 bars every scripting path to `desk run`, and a mod's exec is one, so Run waits for
+// a native control.
+
+export const SCRIPT_LINES = 400;
+const SHA = /^[0-9a-f]{64}$/;
+
+// Text as written, with newlines and tabs kept and every other control, format, bidi or
+// filler character drawn as a \u{…} escape (backslashes doubled), so nothing hides in it.
+const RISKY = /[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}­͏ᅟᅠ᠎ㅤﾠ\u{e0000}-\u{e007f}]/gu;
+export function visible(text, max = 20000) {
+  const s = String(text ?? "").replace(/\r\n/g, "\n");
+  const shown = s.replace(RISKY, (c) => (c === "\\" ? "\\\\" : c === "\n" || c === "\t" ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
+  const chars = Array.from(shown);
+  return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : shown;
+}
+
+// `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
+// one item. `worker`: the attention row's worker, a label only.
+export function scriptView(detail, worker) {
+  const item = detail?.item;
+  if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? ""))) return null;
+  const sha = SHA.test(String(item.sha256 ?? "")) ? item.sha256 : null;
+  const script = typeof detail.script === "string" ? detail.script.replace(/\r\n/g, "\n") : null;
+  const all = script === null ? [] : script.replace(/\n$/, "").split("\n");
+  const lines = all.slice(0, SCRIPT_LINES).map((l, i) => ({ n: i + 1, t: visible(l, 400) }));
+  const hidden = Number(detail.script_hidden_runes) > 0 || detail.script_utf8 === false;
+  const matches = detail.hash_matches === true && sha !== null && detail.script_sha256 === sha;
+  const changed = detail.hash_matches === false || (sha !== null && typeof detail.script_sha256 === "string" && detail.script_sha256 !== sha);
+  const staged = detail.staged ?? {};
+  return {
+    name: item.name,
+    title: scriptName(item.name),
+    state: clean(item.state, 20),
+    pending: item.state === "pending",
+    who: clean(worker, 60),
+    folder: visible(staged.folder, 300),
+    terminal: PANE.test(String(staged.terminal ?? "")) ? staged.terminal : null,
+    note: visible(item.why || item.what || "", 2000),
+    lines,
+    more: Math.max(0, all.length - SCRIPT_LINES),
+    sha,
+    hash: matches ? "matches" : changed ? "changed" : "unknown",
+    hidden,
+    output: typeof detail.output === "string" ? visible(detail.output, 8000) : null,
+  };
+}
+
+// Skip, for a waiting item only. The dashboard's u brings it back.
+export function skipArgv(view) {
+  if (!view?.pending || !DESK_NAME.test(String(view.name ?? ""))) return null;
+  return ["desk", "skip", view.name, "--reason", "Skipped from the Asks panel", "--json"];
+}
+
+// The agent that staged it, only when it is live and not waiting on a prompt: focus on a
+// blocked agent would hand it the person's next Enter.
+export function askTarget(view, list) {
+  if (!view?.terminal) return null;
+  const a = (Array.isArray(list) ? list : []).find((x) => x?.address === view.terminal);
+  if (!a || a.status === "blocked" || !PANE.test(String(a.pane ?? ""))) return null;
+  return a.pane;
 }
