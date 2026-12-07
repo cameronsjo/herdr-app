@@ -91,21 +91,37 @@ export function dayOf(ms) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-const clean = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
-// A ledger from shared state, or null when it isn't one (any mod can write shared state).
+// Dollars a ledger may hold: what a label may say (DOLLARS), else 0.
+const clean = (v) => (Number.isFinite(v) && v >= 0 && v < 1e7 ? v : 0);
+const SAFE_KEY = /^[A-Za-z0-9/_.:-]{1,64}$/;
+// A ledger from shared state, or null when it isn't one (any mod can write shared state). Its
+// sessions sit in a prototype-free map, and only address-shaped keys are kept.
 function valid(l) {
   if (!l || typeof l !== "object" || l.v !== 1 || typeof l.day !== "string") return null;
-  const map = (m) => (m && typeof m === "object" && !Array.isArray(m) ? m : {});
-  const seen = map(l.seen);
-  const out = { v: 1, day: l.day, closed: clean(l.closed), yesterday: Number.isFinite(l.yesterday) ? l.yesterday : null, seen: {} };
-  for (const [k, e] of Object.entries(seen)) if (e && typeof e === "object") out.seen[k] = { base: clean(e.base), last: clean(e.last) };
+  const seen = l.seen && typeof l.seen === "object" && !Array.isArray(l.seen) ? l.seen : {};
+  const out = { v: 1, day: l.day, closed: clean(l.closed), yesterday: Number.isFinite(l.yesterday) ? clean(l.yesterday) : null, seen: Object.create(null) };
+  for (const [k, e] of Object.entries(seen)) if (SAFE_KEY.test(k) && e && typeof e === "object") out.seen[k] = { base: clean(e.base), last: clean(e.last) };
   return out;
 }
 
-// Spend today from a ledger, or null when no session reported spend today.
-export function spentToday(ledger) {
+// Yesterday's total from a ledger, or null.
+export const spentYesterday = (ledger) => valid(ledger)?.yesterday ?? null;
+
+// Whether two shared values hold the same ledger, whatever order their keys came back in
+// (shared state round-trips through the host, which may sort them).
+export function sameLedger(a, b) {
+  const x = valid(a), y = valid(b);
+  if (!x || !y) return x === y;
+  if (x.day !== y.day || x.closed !== y.closed || x.yesterday !== y.yesterday) return false;
+  const kx = Object.keys(x.seen), ky = Object.keys(y.seen);
+  return kx.length === ky.length && kx.every((k) => k in y.seen && x.seen[k].base === y.seen[k].base && x.seen[k].last === y.seen[k].last);
+}
+
+// Spend today from a ledger, or null when no session reported spend today. With `now`, a ledger
+// from another day (the background copy not running) counts as nothing reported.
+export function spentToday(ledger, now) {
   const l = valid(ledger);
-  if (!l) return null;
+  if (!l || (now !== undefined && l.day !== dayOf(now))) return null;
   const parts = Object.values(l.seen);
   if (!parts.length && !l.closed) return null;
   return parts.reduce((sum, e) => sum + Math.max(0, e.last - e.base), l.closed);
@@ -113,7 +129,8 @@ export function spentToday(ledger) {
 
 // One session's spend today, or null when it reported none.
 export function sessionToday(ledger, address) {
-  const e = valid(ledger)?.seen[address];
+  const l = valid(ledger);
+  const e = l && typeof address === "string" && Object.hasOwn(l.seen, address) ? l.seen[address] : null;
   return e ? Math.max(0, e.last - e.base) : null;
 }
 
@@ -124,22 +141,24 @@ export function sessionToday(ledger, address) {
 // day: the app restarting shows no terminals for a moment, and dropping them would count them
 // twice. A day change carries the last values over as the new bases. A terminal the ledger first
 // sees counts from zero: its whole spend is today's (true for a session started today; a session
-// that ran past midnight with the app closed counts its yesterday too).
+// that ran past midnight with the app closed counts its yesterday too). Keyed by address: a new
+// session that reuses a closed one's address and starts at or above its last spend reads as the
+// same session, so the old one's spend is undercounted (rare; addresses rarely come back).
 export function advance(ledger, terminals, now) {
   const day = dayOf(now);
   let l = valid(ledger);
-  if (!l) l = { v: 1, day, closed: 0, yesterday: null, seen: {} };
+  if (!l) l = { v: 1, day, closed: 0, yesterday: null, seen: Object.create(null) };
   else if (l.day !== day) {
     const total = spentToday(l);
-    const seen = {};
+    const seen = Object.create(null);
     for (const [k, e] of Object.entries(l.seen)) seen[k] = { base: e.last, last: e.last };
     l = { v: 1, day, closed: 0, yesterday: total, seen };
-  } else l = { ...l, seen: { ...l.seen } };
+  }
   for (const t of Array.isArray(terminals) ? terminals : []) {
     const s = spendOf(t);
     const key = t?.address;
-    if (s === null || typeof key !== "string") continue;
-    const e = l.seen[key];
+    if (s === null || typeof key !== "string" || !SAFE_KEY.test(key)) continue;
+    const e = Object.hasOwn(l.seen, key) ? l.seen[key] : null;
     if (!e) l.seen[key] = { base: 0, last: s };
     else if (s < e.last) {
       l.closed += Math.max(0, e.last - e.base);

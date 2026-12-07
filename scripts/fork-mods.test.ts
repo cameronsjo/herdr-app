@@ -1856,9 +1856,9 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./context.js", "./cost.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "terminals"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
   const COMMANDS = [
-    "pane.focus", "pane.split", "pane.zoom", "pane.close", "astrolabe-cost.open",
+    "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
     "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
   ];
@@ -1871,10 +1871,13 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "cost.js") expect(sources.length).toBeGreaterThan(0);
     for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-    for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
+    // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
+    const herdrOk = (n: string) => HERDR.includes(n) || (f === "context.js" && n === "terminals");
+    for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
-    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "context.js" && c === "astrolabe-cost.open");
+    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "command").toBe(true);
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);

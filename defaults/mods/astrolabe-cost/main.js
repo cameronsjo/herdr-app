@@ -11,8 +11,8 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
 import {
-  DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
-  runsOutAt, sessionToday, spentToday,
+  DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
+  runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
 
 export const PANE_NAME = "Cost and limits";
@@ -49,13 +49,15 @@ export function sessions(agentList, terminalList, ledger) {
     });
 }
 
-// The warnings a tick should post: the pace past PACE_WARN once per window and step, spend past
-// the daily line once per day. `sent` is the set of keys already posted (kept by the caller).
-export function warnings(limit, spend, line, day, sent) {
+// The warnings a tick should post: the pace past PACE_WARN at most once per step in each
+// five-hour stretch of the clock (not per reported window: any process can set the labels, and a
+// new reset time each tick must not mean a toast each tick), spend past the daily line once per
+// day. `sent` is the set of keys already posted (kept by the caller).
+export function warnings(limit, spend, line, day, sent, now) {
   const out = [];
   const step = paceStep(limit?.pct);
   if (step > 0) {
-    const key = `pace:${limit.reset}:${step}`;
+    const key = `pace:${step}:${Math.floor(now / WINDOW_MS)}`;
     if (!sent.has(key)) out.push({ key, title: `Rate limit at ${percent(limit.pct)}`, body: `This window resets at ${clock(limit.reset)}. Agents keep running.` });
   }
   if (line !== null && spend !== null && spend >= line) {
@@ -72,9 +74,14 @@ export default class Cost extends View {
     if (this.role === "pane") {
       const line = dailyLine(shared(LINE_KEY));
       this.line = InputState.new({ value: line === null ? "" : String(line), placeholder: "none" });
+      // Empty clears the line; text that isn't a sum keeps the saved one and shows it again.
       const save = () => {
         const text = this.line.value().trim().replace(/^\$/, "");
-        setShared(LINE_KEY, text === "" ? null : dailyLine(text));
+        if (text === "") return setShared(LINE_KEY, null);
+        const n = dailyLine(text);
+        if (n !== null) return setShared(LINE_KEY, n);
+        const saved = dailyLine(shared(LINE_KEY));
+        this.line.set_value(saved === null ? "" : String(saved));
       };
       this.line.on("submit", save);
       this.line.on("blur", save);
@@ -96,8 +103,10 @@ export default class Cost extends View {
     const all = terminals();
     const before = shared(LEDGER_KEY);
     const ledger = advance(before, all, now);
-    if (JSON.stringify(ledger) !== JSON.stringify(before)) setShared(LEDGER_KEY, ledger);
-    for (const w of warnings(pace(all, now), spentToday(ledger), dailyLine(shared(LINE_KEY)), ledger.day, this.sent)) {
+    if (!sameLedger(ledger, before)) setShared(LEDGER_KEY, ledger);
+    // A day's keys are enough: the set never outgrows a few entries.
+    if (this.sent.size > 32) this.sent.clear();
+    for (const w of warnings(pace(all, now), spentToday(ledger), dailyLine(shared(LINE_KEY)), ledger.day, this.sent, now)) {
       this.sent.add(w.key);
       notify({ title: w.title, body: w.body, level: "warning", action: { name: "astrolabe-cost.open" } });
     }
@@ -125,13 +134,13 @@ export default class Cost extends View {
     const now = Date.now();
     const all = terminals();
     const ledger = shared(LEDGER_KEY);
-    const spend = spentToday(ledger);
+    const spend = spentToday(ledger, now);
     const line = dailyLine(shared(LINE_KEY));
     const limit = pace(all, now);
     const out = runsOutAt(limit, now);
     const rows = sessions(agents(), all, ledger);
     const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
-    const yesterday = ledger && Number.isFinite(ledger.yesterday) ? ledger.yesterday : null;
+    const yesterday = spentYesterday(ledger);
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
     const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)

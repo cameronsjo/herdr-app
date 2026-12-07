@@ -79,6 +79,26 @@ test("the ledger takes no shape it did not write, and stays bounded", () => {
   expect(cost.spentToday(l)).toBe(cost.LEDGER_MAX + 10);
 });
 
+test("a ledger keeps no inherited or odd keys, no out-of-range sums, and compares by content", () => {
+  // __proto__ and constructor are plain own entries in a prototype-free map; "bad key!" is dropped.
+  const odd = JSON.parse('{"v":1,"day":"2026-12-07","closed":1e308,"yesterday":-4,"seen":{"__proto__":{"base":0,"last":5},"constructor":{"base":0,"last":2},"t1":{"base":0,"last":3},"bad key!":{"base":0,"last":9}}}');
+  expect(cost.spentToday(odd)).toBe(10);
+  expect(cost.spentYesterday(odd)).toBe(0);
+  expect(cost.sessionToday(odd, "toString")).toBeNull();
+  expect(cost.sessionToday(odd, "constructor")).toBe(2);
+  expect(({} as any).last).toBeUndefined();
+  const l = cost.advance(null, [term("t1", { cost_usd: "1" }), term("t2", { cost_usd: "1" })], NOON);
+  // The host may hand shared state back with its keys in another order: still the same ledger.
+  const reordered = { yesterday: null, v: 1, seen: { t2: { last: 1, base: 0 }, t1: { last: 1, base: 0 } }, day: l.day, closed: 0 };
+  expect(cost.sameLedger(l, reordered)).toBe(true);
+  expect(cost.sameLedger(l, cost.advance(l, [term("t1", { cost_usd: "2" })], NOON))).toBe(false);
+  expect(cost.sameLedger(null, null)).toBe(true);
+  expect(cost.sameLedger(l, null)).toBe(false);
+  // A ledger from another day (no background copy moving it on) reads as nothing reported.
+  expect(cost.spentToday(l, NOON)).toBe(2);
+  expect(cost.spentToday(l, NOON + 86400_000)).toBeNull();
+});
+
 test("what nobody reports reads as a dash, never a zero", () => {
   expect(cost.chipText(null, null)).toBe("– · –");
   expect(cost.chipText({ pct: 72.2 }, 12.4)).toBe("72% · $12");
@@ -130,13 +150,37 @@ test("limits warn once per window and step, and the daily line once per day", as
   const { warnings } = await loadMain(["warnings"]);
   const sent = new Set<string>();
   const limit = { pct: 82, reset: NOON + 3600_000 };
-  const first = warnings(limit, 41, 40, "2026-12-07", sent);
+  const first = warnings(limit, 41, 40, "2026-12-07", sent, NOON);
   expect(first.map((w: any) => w.title)).toEqual(["Rate limit at 82%", "Spend today passed $40.00"]);
   for (const w of first) {
     expect(w.body).toContain("Agents keep running.");
     sent.add(w.key);
   }
-  expect(warnings(limit, 45, 40, "2026-12-07", sent)).toEqual([]);
-  expect(warnings({ ...limit, pct: 96 }, 45, 40, "2026-12-07", sent).map((w: any) => w.title)).toEqual(["Rate limit at 96%"]);
-  expect(warnings({ pct: 50, reset: limit.reset }, null, null, "2026-12-07", new Set())).toEqual([]);
+  expect(warnings(limit, 45, 40, "2026-12-07", sent, NOON + 5000)).toEqual([]);
+  // A label that moves the reset time each tick earns no new toast.
+  expect(warnings({ ...limit, reset: limit.reset + 7000 }, 45, 40, "2026-12-07", sent, NOON + 10000)).toEqual([]);
+  expect(warnings({ ...limit, pct: 96 }, 45, 40, "2026-12-07", sent, NOON + 15000).map((w: any) => w.title)).toEqual(["Rate limit at 96%"]);
+  expect(warnings({ pct: 50, reset: limit.reset }, null, null, "2026-12-07", new Set(), NOON)).toEqual([]);
+});
+
+// An allowlist, as the tab row's: the background copy runs on every layout, so a new power in it
+// (another command, a shared key, the relay state, an approval) turns this red.
+test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
+  const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js"]);
+  expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
+  const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
+  const body = code.replace(/^\s*import\b[^;]*;/gm, "");
+  expect(`${body.match(/[=:(,]\s*(run|setShared|notify)\b(?!\s*\()/)?.[0] ?? "none"}`).toBe("none");
+  const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
+  for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe(COMMANDS.includes(c) ? c : "<not allowed>");
+  for (const [, arg] of code.matchAll(/\brun\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
+  for (const [, key] of code.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
+  for (const word of ["astrolabe.state", "herdr-native", "approval", "openOverlay", "exec", "writeTextFile"]) expect(`${word}: ${code.includes(word)}`).toBe(`${word}: false`);
+  // A toast's click only opens the Cost pane.
+  for (const [, action] of code.matchAll(/action:\s*(\{[^}]*\})/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
+  expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
+  expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
 });

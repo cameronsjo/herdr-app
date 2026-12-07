@@ -11,8 +11,9 @@ import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 
 
-// The cost chip's width (CAM-2386): a 44 px pace bar and "100% · $188" fit, with the gap before it.
-const CHIP_WIDTH = 132;
+// The cost chip's room (CAM-2386): the 8 px gap, 16 px padding, the 44 px bar, an 8 px gap and
+// "100% · $188" at 12.5 px (about 80 px).
+const CHIP_WIDTH = 160;
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -107,7 +108,7 @@ export default class Tabs extends View {
   // It only reads: limits warn and never block work.
   costChip(t, allPanes, selected, stop) {
     const limit = pace(terminals(), Date.now());
-    const spend = spentToday(shared(LEDGER_KEY));
+    const spend = spentToday(shared(LEDGER_KEY), Date.now());
     const text = chipText(limit, spend);
     const open = costPane(allPanes, selected);
     const hot = limit !== null && limit.pct >= PACE_WARN;
