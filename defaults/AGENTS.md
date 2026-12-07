@@ -1236,7 +1236,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   since a release (`src/keys.rs` upgrades only those), focuses
   the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
-  prompt), `outside-agents` (see below),
+  prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below) <!-- FORK(astrolabe-cost) -->,
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
   astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>` starts that
   project's harness in its space, or makes one, where `<grant>` is the digest the palette's
@@ -1294,6 +1294,18 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   then a dim `❄`): exact when the harness's status line sets the terminal's `cache_until`
   label (Unix seconds), else estimated from the last status change by shared
   `agents.cacheTtlMin` (minutes; a number for Claude, default 60, or `{"antigravity": 30}`).
+- Cost and limits read four more labels a harness's status line sets:
+  `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
+  (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
+  used, 0 to 100; when that window resets). Claude Code's status line gets them as
+  `context_window.used_percentage`, `cost.total_cost_usd`, `rate_limits.five_hour.used_percentage`
+  and `rate_limits.five_hour.resets_at`. Only plain numbers in range count; a harness that sets
+  none shows a dash. The background mod `astrolabe-cost` keeps today's spend in shared
+  `astrolabe.cost.ledger` (read it; don't write it), warns once when the pace passes 80% and 95%
+  or spend passes the daily line (shared `astrolabe.cost.dailyLine`, dollars), and takes
+  `astrolabe-cost.open` (in the palette as "Astrolabe: Open Cost and limits"), which opens the
+  Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
+  today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent. <!-- FORK(astrolabe-cost) -->
 - `outside-agents` lists agents that run outside Herdr's terminals (cmux, a plain terminal,
   CI) under "Elsewhere" in the agents list: each keeps one `<id>.json` file in
   `~/.config/herdr-app/outside-agents/` (`$HERDR_APP_HOME/outside-agents/` when set), `{"name": "…", "status": "working", "title": "…",

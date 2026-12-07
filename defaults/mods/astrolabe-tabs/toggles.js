@@ -46,3 +46,12 @@ export function toggleAction(key, panes, browsers, space, tab) {
   const props = { bare: true, folder: terminal?.cwd || space?.folder || null, on: space?.machine ?? null };
   return { command: "pane.split", args: { direction: "right", pane: target.pane, mod: toggle.mod, props } };
 }
+
+// The cost chip's one command (CAM-2386): close this tab's Cost pane when one is open (never the
+// tab's only pane), else ask the background astrolabe-cost copy to open one. Null: nothing to do.
+export const costPane = (panes, tab) => (tab ? panes.find((p) => p.tab === tab && p.mod === "astrolabe-cost") ?? null : null);
+export function costAction(panes, tab) {
+  const open = costPane(panes, tab);
+  if (!open) return { command: "astrolabe-cost.open", args: {} };
+  return lonePane(panes, tab) ? null : { command: "pane.close", args: { pane: open.pane } };
+}

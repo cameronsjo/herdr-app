@@ -1,0 +1,182 @@
+// FORK(astrolabe-cost): the cost feed and the Cost pane (CAM-2386). Two kinds of copy:
+// - the background copy (src/window/fork_mods.rs, on every layout) keeps today's spend in shared
+//   "astrolabe.cost.ledger", warns once when the rate-limit pace or the daily line is crossed, and
+//   takes astrolabe-cost.open (the tab row's cost chip and the palette send it);
+// - the pane (props {"view":"pane"}) draws spend today against the daily line, the rate-limit
+//   pace with its reset time, the fullest context and one row per session.
+// The tab row's chip (astrolabe-tabs) and the pane header's context chip (sheet-pane) read the
+// same labels through their copies of cost.js. Limits warn; nothing here stops or slows an agent.
+
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { agents, checking, focused, nextCommand, notify, panes, props, run, setShared, shared, terminals, theme } from "herdr";
+import {
+  DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
+  runsOutAt, sessionToday, spentToday,
+} from "./cost.js";
+
+export const PANE_NAME = "Cost and limits";
+// Spend and pace move slowly; the background copy is never drawn, so it polls.
+const TICK_MS = 5000;
+
+// Which copy this is: "background" (fork_mods.rs passes background: true), else "pane".
+const roleOf = (p) => (p?.background === true ? "background" : "pane");
+
+// The Cost pane in this tab, if one is open.
+export const openCostPane = (all, tab) => all.find((p) => p.mod === "astrolabe-cost" && p.tab === tab) ?? null;
+
+// A terminal's address as `parent` names it: bare on this computer, `machine/t3` elsewhere.
+const bare = (address) => String(address ?? "").replace(/^[^/]*\//, "");
+
+// One row per session: the agents that are not another agent's helper, with their helper count.
+export function sessions(agentList, terminalList, ledger) {
+  const all = Array.isArray(terminalList) ? terminalList : [];
+  const byAddress = new Map(all.map((t) => [t.address, t]));
+  const helpers = (address) => all.filter((t) => t.parent && (t.parent === address || t.parent === bare(address))).length;
+  return (Array.isArray(agentList) ? agentList : [])
+    .filter((a) => a && !byAddress.get(a.address)?.parent)
+    .map((a) => {
+      const t = byAddress.get(a.address);
+      return {
+        address: a.address,
+        pane: a.pane ?? null,
+        name: a.pane_name || t?.name || a.tab_name || a.program?.name || a.address,
+        harness: a.program?.name ?? DASH,
+        context: contextOf(t),
+        spend: sessionToday(ledger, a.address),
+        helpers: helpers(a.address),
+      };
+    });
+}
+
+// The warnings a tick should post: the pace past PACE_WARN once per window and step, spend past
+// the daily line once per day. `sent` is the set of keys already posted (kept by the caller).
+export function warnings(limit, spend, line, day, sent) {
+  const out = [];
+  const step = paceStep(limit?.pct);
+  if (step > 0) {
+    const key = `pace:${limit.reset}:${step}`;
+    if (!sent.has(key)) out.push({ key, title: `Rate limit at ${percent(limit.pct)}`, body: `This window resets at ${clock(limit.reset)}. Agents keep running.` });
+  }
+  if (line !== null && spend !== null && spend >= line) {
+    const key = `line:${day}`;
+    if (!sent.has(key)) out.push({ key, title: `Spend today passed ${money(line)}`, body: `${money(spend)} so far. Agents keep running.` });
+  }
+  return out;
+}
+
+export default class Cost extends View {
+  init(_props, cx) {
+    this.role = roleOf(props());
+    this.sent = new Set();
+    if (this.role === "pane") {
+      const line = dailyLine(shared(LINE_KEY));
+      this.line = InputState.new({ value: line === null ? "" : String(line), placeholder: "none" });
+      const save = () => {
+        const text = this.line.value().trim().replace(/^\$/, "");
+        setShared(LINE_KEY, text === "" ? null : dailyLine(text));
+      };
+      this.line.on("submit", save);
+      this.line.on("blur", save);
+    }
+    if (checking() || this.role !== "background") return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = String(await nextCommand()).split(":")[0];
+        if (c === "open") this.openPane(cx);
+      }
+    });
+    this.tick();
+    cx.timer.every(TICK_MS, () => this.tick());
+  }
+
+  // The background copy's tick: move the ledger on, publish it when it changed, warn.
+  tick() {
+    const now = Date.now();
+    const all = terminals();
+    const before = shared(LEDGER_KEY);
+    const ledger = advance(before, all, now);
+    if (JSON.stringify(ledger) !== JSON.stringify(before)) setShared(LEDGER_KEY, ledger);
+    for (const w of warnings(pace(all, now), spentToday(ledger), dailyLine(shared(LINE_KEY)), ledger.day, this.sent)) {
+      this.sent.add(w.key);
+      notify({ title: w.title, body: w.body, level: "warning", action: { name: "astrolabe-cost.open" } });
+    }
+  }
+
+  // Focuses this tab's Cost pane, else splits one beside the focused pane and names it.
+  openPane(cx) {
+    const all = panes();
+    const open = openCostPane(all, focused()?.tab);
+    if (open) return run("pane.focus", { pane: open.pane });
+    const before = new Set(all.map((p) => p.pane));
+    run("pane.split", { direction: "right", mod: "astrolabe-cost", props: { view: "pane" } });
+    let tries = 0;
+    const name = (cx) => {
+      const made = panes().find((p) => p.mod === "astrolabe-cost" && !before.has(p.pane));
+      if (made) return run("pane.rename", { pane: made.pane, name: PANE_NAME });
+      if (++tries < 10) cx.timer.after(100, name);
+    };
+    cx.timer.after(0, name);
+  }
+
+  render() {
+    if (this.role === "background") return div();
+    const t = theme();
+    const now = Date.now();
+    const all = terminals();
+    const ledger = shared(LEDGER_KEY);
+    const spend = spentToday(ledger);
+    const line = dailyLine(shared(LINE_KEY));
+    const limit = pace(all, now);
+    const out = runsOutAt(limit, now);
+    const rows = sessions(agents(), all, ledger);
+    const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
+    const yesterday = ledger && Number.isFinite(ledger.yesterday) ? ledger.yesterday : null;
+
+    const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
+    const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)
+      .when(pct !== null, (el) => el.child(div().h(h).rounded(h / 2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`)));
+    const tile = (id, label, big, note, bar) => v_flex().id(id).flex_1().min_w(0).p(16).gap(8).rounded(8).border(1).border_color(t.border)
+      .child(div().text_color(t.dim).child(label))
+      .child(div().id(`${id}-big`).text_size(30).font_semibold().child(big))
+      .child(note)
+      .child(bar);
+    const note = (text) => div().text_size(12).text_color(t.dim).child(text);
+
+    const linePct = line !== null && spend !== null ? (spend / line) * 100 : null;
+    const spendTile = tile("cost-spend", "Spend today", money(spend),
+      h_flex().gap(6).items_center().flex_wrap().text_size(12).text_color(t.dim)
+        .child("Daily line $")
+        .child(Input.new(this.line).w(64).h(22).px(6).rounded(4).border(1).border_color(t.input).bg(t.background).text_color(t.foreground))
+        .child(yesterday === null ? "" : `Yesterday ${money(yesterday)}.`),
+      track("cost-spend-bar", linePct, warn(linePct)));
+    const harness = limit?.terminal?.program?.name;
+    const paceTile = tile("cost-pace", harness ? `Rate-limit pace · ${harness}` : "Rate-limit pace", percent(limit?.pct),
+      note(limit ? `Of this window. Resets ${clock(limit.reset)}.${out ? ` At this pace you run out at ${clock(out)}.` : ""}` : "No harness reports a rate limit."),
+      track("cost-pace-bar", limit?.pct ?? null, warn(limit?.pct ?? null)));
+    const contextTile = tile("cost-context", "Fullest context", percent(fullest?.context),
+      note(fullest ? `${fullest.name} · ${fullest.harness}` : "No harness reports context."),
+      track("cost-context-bar", fullest?.context ?? null, warn(fullest?.context ?? null)));
+
+    const grid = (el) => el.px(14).py(10).gap(14).items_center().border_b(1).border_color(t.border);
+    const cell = (w, child) => div().w(w).flex_none().truncate().child(child);
+    const head = grid(h_flex().id("cost-head").border_t(1).text_size(12).text_color(t.dim))
+      .child(cell(140, "Session")).child(cell(110, "Harness")).child(div().flex_1().child("Context used")).child(cell(90, "Today")).child(cell(90, "Helpers"));
+    const row = (r) => grid(h_flex().id(`cost-row-${r.address}`))
+      .child(div().id(`cost-name-${r.address}`).w(140).flex_none().truncate().font_semibold().text_color(t.accent)
+        .when(Boolean(r.pane), (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: r.pane })))
+        .child(r.name))
+      .child(cell(110, r.harness))
+      .child(h_flex().flex_1().min_w(0).gap(10).items_center()
+        .child(r.context === null ? div().text_color(t.dim).child(DASH) : track(`cost-ctx-${r.address}`, r.context, warn(r.context)))
+        .when(r.context !== null, (el) => el.child(div().w(36).flex_none().child(percent(r.context)))))
+      .child(cell(90, money(r.spend)))
+      .child(cell(90, String(r.helpers)));
+
+    return v_flex().id("cost-pane").size_full().bg(t.background).text_size(13).text_color(t.foreground).overflow_y_scrollbar()
+      .child(h_flex().id("cost-tiles").gap(12).p(14).child(spendTile).child(paceTile).child(contextTile))
+      .child(head)
+      .children(rows.map(row))
+      .when(rows.length === 0, (el) => el.child(div().id("cost-empty").px(14).py(10).text_color(t.dim).child("No sessions running.")));
+  }
+}
