@@ -1,0 +1,182 @@
+// FORK(astrolabe-doc): the Doc pane's rules (CAM-2389). Pure: no herdr import, so every rule
+// here is tested in bun without a host.
+
+// Headings, in order, with the source offset each starts at. Fenced code is skipped, so a
+// "# comment" in a shell block is not a heading. Front matter is skipped too.
+export function outline(markdown) {
+  const out = [];
+  let fence = null, offset = 0;
+  const lines = markdown.split("\n");
+  let i = 0;
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) { for (; i <= end; i++) offset += lines[i].length + 1; }
+  }
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) {
+      if (!fence) fence = f[1][0];
+      else if (f[1][0] === fence) fence = null;
+    } else if (!fence) {
+      const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      if (h && h[2]) out.push({ level: h[1].length, text: plain(h[2]), offset });
+    }
+    offset += line.length + 1;
+  }
+  return out;
+}
+
+// Heading text without inline markup.
+const plain = (s) => s.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "");
+
+// Wikilinks become ordinary links the view can catch: [[note]] and [[note|shown]] point at
+// `wikilink:` plus the note name. Code spans and fences keep their text.
+export const WIKI = "wikilink:";
+export function withWikilinks(markdown) {
+  let fence = null;
+  return markdown.split("\n").map((line) => {
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; return line; }
+    if (fence) return line;
+    return line.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : part.replace(/(!?)\[\[([^\]|#\n]+)(#[^\]|\n]*)?(?:\|([^\]\n]+))?\]\]/g,
+      (all, bang, note, _anchor, shown) => bang ? all : `[${(shown ?? note).trim()}](<${WIKI}${encodeURIComponent(note.trim())}>)`)).join("");
+  }).join("\n");
+}
+
+const dir = (path) => path.replace(/[\\/][^\\/]*$/, "") || "/";
+const MD = /\.(md|markdown)$/i;
+
+// Folds "." and ".." out of an absolute POSIX path.
+export function normal(path) {
+  const out = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop(); else out.push(part);
+  }
+  return "/" + out.join("/");
+}
+
+// What a click on a link in the doc does: open another note in this pane ({note} for a
+// wikilink, found by name; {file} for a relative or file: path to a markdown file), or open
+// an http(s) address outside ({url}). Anything else does nothing (null).
+export function linkTarget(url, file) {
+  if (typeof url !== "string" || !url) return null;
+  if (url.startsWith(WIKI)) {
+    let note;
+    try { note = decodeURIComponent(url.slice(WIKI.length)); } catch { return null; }
+    note = note.trim();
+    return note && !/[\\/]\.\.(?:[\\/]|$)|^\.\.(?:[\\/]|$)/.test(note) ? { note } : null;
+  }
+  if (/^https?:\/\//i.test(url)) return { url };
+  let path = url;
+  if (/^file:\/\//i.test(path)) path = path.replace(/^file:\/\/(localhost)?/i, "");
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return null;
+  path = path.replace(/[?#].*$/, "");
+  try { path = decodeURI(path); } catch { return null; }
+  if (!path || !MD.test(path)) return null;
+  return { file: normal(path.startsWith("/") ? path : `${dir(file)}/${path}`) };
+}
+
+// A note name to look for: "ADR-014 token storage" matches "ADR-014 token storage.md" in any
+// folder under the root. The name is matched as a whole file name, never as a pattern.
+export const noteFile = (note) => (MD.test(note) ? note : `${note}.md`).split("/").pop();
+
+// The root a doc's links resolve against: the nearest folder up from the file that holds an
+// Obsidian vault (`.obsidian`), else the pane's project folder, else the file's own folder.
+export function vaultRoot(file, vaults, folder) {
+  const hit = vaults.filter((v) => file.startsWith(v.endsWith("/") ? v : v + "/")).sort((a, b) => b.length - a.length)[0];
+  if (hit) return { root: hit, vault: hit.split("/").filter(Boolean).pop() ?? hit };
+  if (folder && file.startsWith(folder.endsWith("/") ? folder : folder + "/")) return { root: folder, vault: null };
+  return { root: dir(file), vault: null };
+}
+
+// The folders from the file's up to the filesystem root (or the home), nearest first, where a
+// vault marker could sit.
+export function upFrom(file, home) {
+  const out = [];
+  let d = dir(file);
+  for (;;) {
+    out.push(d);
+    if (d === "/" || d === home) break;
+    d = dir(d);
+  }
+  return out;
+}
+
+// True when `path` is `root` or under it (both real, absolute paths).
+export const inside = (path, root) => Boolean(path && root) && (path === root || path.startsWith(root.endsWith("/") ? root : root + "/"));
+
+// The doc's path as the header shows it: relative to the root when inside it.
+export const shown = (file, root) => root && file.startsWith(root.endsWith("/") ? root : root + "/") ? file.slice(root.replace(/\/$/, "").length + 1) : file;
+
+// A folder for people to read: the home written as ~.
+export function tilde(path, home) {
+  const h = (home ?? "").replace(/\/$/, "");
+  return h && (path === h || path.startsWith(h + "/")) ? "~" + path.slice(h.length) : path;
+}
+
+// A doc is a plan when it sits in a plans folder or says so in its front matter.
+export function isPlan(file, markdown) {
+  if (/(^|\/)plans?\//i.test(file) || /(^|[-_./])plan[-_.]/i.test(file.split("/").pop() ?? "")) return true;
+  const fm = /^---\n([\s\S]*?)\n---/.exec(markdown ?? "");
+  return Boolean(fm && /^(type|kind|status):\s*["']?(plan|draft|proposed)["']?\s*$/im.test(fm[1]));
+}
+
+// The agent a doc belongs to, as {terminal, name, status}, or null.
+export function agentOf(agents, terminal) {
+  const a = terminal ? agents.find((x) => x.address === terminal) : null;
+  if (!a) return null;
+  // A pane's name, else the tab's unless it is only its number, else the terminal title.
+  const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null;
+  return { terminal: a.address, name: a.pane_name || tab || a.title || a.program?.name || a.address, status: a.status, reason: a.reason ?? null, app: a.app ?? null, since: a.since ?? null };
+}
+
+// The same agent in the same state: no turn started or ended between two looks.
+export const sameAgent = (a, b) => Boolean(a && b) && a.terminal === b.terminal && a.app === b.app && a.since === b.since && a.status === b.status;
+
+// The agent a doc opened from the tab row ties to: the tab's focused agent, else its first.
+export function tabAgent(agents, tab) {
+  const inTab = agents.filter((a) => a.tab === tab);
+  return (inTab.find((a) => a.focused) ?? inTab[0])?.address ?? null;
+}
+
+// Text goes to an agent only while it waits for its next message (idle, or done and not yet
+// looked at). A working agent may raise a prompt at any moment and a blocked one shows one:
+// the Enter that ends a message would answer it. So this is the whole gate, and it never
+// presses a key on a prompt. Returns null when it may send, else why not.
+export function sendRefusal(agent) {
+  if (!agent) return "The agent this doc came from has ended.";
+  if (agent.status === "blocked" || agent.reason) return `${agent.name} is waiting on a prompt. Answer it in its pane first.`;
+  if (agent.status === "working") return `${agent.name} is working. Send when it stops.`;
+  if (agent.status !== "idle" && agent.status !== "done") return `${agent.name} isn't ready for a message.`;
+  return null;
+}
+
+// Text a doc puts into a message goes into an agent's terminal as a paste: drop control bytes
+// (an ESC could end the paste and type keys), DEL, C1 and invisible or direction-changing marks.
+// Tag characters (U+E0000 to U+E007F) go too: they can hide words a model reads.
+export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
+
+// One line, quoted: a selection's lines each start with "> ".
+const quote = (text) => text.trim().split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
+
+// The message a comment sends: the doc, the highlighted words, then the comment.
+export function commentMessage(path, highlight, comment) {
+  path = clean(path); highlight = highlight == null ? highlight : clean(highlight);
+  const c = clean(comment).trim();
+  if (!c) return null;
+  return highlight && highlight.trim() ? `Comment on ${path}:\n${quote(highlight)}\n\n${c}` : `Comment on ${path}:\n\n${c}`;
+}
+
+// The message Approve plan sends: a plain chat message, never an answer to a harness prompt.
+export const approveMessage = (path) => `Plan approved: ${clean(path)}. Go ahead.`;
+
+// The markdown files a bare Doc pane offers, newest first: one "<mtime> <path>" per line.
+export function recentDocs(stdout, limit = 40) {
+  return stdout.split("\n").filter(Boolean).map((row) => {
+    const at = row.indexOf(" ");
+    return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
+  }).filter((r) => Number.isFinite(r.time) && MD.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
+}

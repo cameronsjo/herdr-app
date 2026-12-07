@@ -343,5 +343,6 @@
       ]
     }
   ],
-  "terminal_menu": "astrolabe-menu"
+  "terminal_menu": "astrolabe-menu",
+  "link_handlers": ["astrolabe-doc"]
 }
