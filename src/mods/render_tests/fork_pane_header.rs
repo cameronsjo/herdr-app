@@ -213,6 +213,43 @@ fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppC
     assert!(!tree.contains("ph-net-p1"), "{tree}");
 }
 
+/// FORK(astrolabe-cost): a terminal pane shows its context only past 80% (CAM-2386), from the
+/// `context_pct` label its harness's status line sets; at 80% or with no report, nothing.
+#[gpui::test]
+fn sheet_pane_shows_context_only_past_80_percent(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let with_context = |pct: Option<&str>| {
+        let mut values = with_p1(|_| {});
+        if let Some(pct) = pct {
+            values.get_mut("terminals").unwrap()[0]["labels"] = json!({ "context_pct": pct });
+        }
+        values
+    };
+    let tree = head(cx, with_context(Some("86")), None);
+    assert!(tree.contains("ph-context-p1") && tree.contains("\"Context 86%\""), "{tree}");
+    for quiet in [Some("80"), Some("lots"), None] {
+        let tree = head(cx, with_context(quiet), None);
+        assert!(!tree.contains("ph-context-p1") && !tree.contains("Context "), "{quiet:?}: {tree}");
+    }
+}
+
+/// FORK(astrolabe-still): on the astrolabe layout a working agent's header mark is a
+/// still dot; the default layout keeps upstream's spinner (CAM-2542).
+#[gpui::test]
+fn a_working_agent_on_the_astrolabe_layout_gets_a_still_mark(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let working = |p: &mut Value| p["status"] = json!("working");
+    let mut values = with_p1(working);
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+    let tree = head(cx, values, None);
+    assert!(tree.contains("ph-working"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "no spinner on the astrolabe layout: {tree}");
+
+    let tree = head(cx, with_p1(working), None);
+    assert!(tree.contains("spinner.svg"), "the default layout keeps the spinner: {tree}");
+    assert!(!tree.contains("ph-working"), "{tree}");
+}
+
 /// FORK(astrolabe-trouble): a stalled agent's header says so and offers Stop in place of the
 /// spinner (CAM-2391). A crash is drawn from shared state, tested in
 /// scripts/fork-mods.test.ts.

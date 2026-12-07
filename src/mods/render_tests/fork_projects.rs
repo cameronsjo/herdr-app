@@ -1,6 +1,7 @@
 //! FORK(astrolabe-projects): the projects file's copies (`defaults/mods/astrolabe-projects/main.js`,
 //! Linear CAM-2352). The first-open view draws only what the background copy published in
-//! shared `astrolabe.projects`; drawing reads no file, runs no process and starts nothing.
+//! shared `astrolabe.projects` and `astrolabe.lastSession` (CAM-2612); drawing reads no file,
+//! runs no process and starts nothing.
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
@@ -10,19 +11,25 @@ const LIST: &str = r#"setShared("astrolabe.projects", { path: "/fixture/app/astr
   { position: 2, name: "lib", folder: "~/lib", shownFolder: "~/lib", machine: null, openable: true, startable: false, exists: true, harness: "claude", harnessName: "Claude Code", model: null, mode: "bypassPermissions", modeShown: "bypassPermissions", grant: null, reason: "mode \"bypassPermissions\" is not allowed for claude (allowed: manual, plan, acceptEdits, default)" },
   { position: 3, name: "wt", folder: "~/wt", shownFolder: "~/wt", machine: null, openable: false, startable: false, exists: null, harness: "claude", harnessName: "Claude Code", model: null, mode: "manual", modeShown: "asks first", grant: null, reason: "unknown key \"worktree\". Allowed: name, folder, machine, harness, model, mode" },
   { position: 4, name: "gone", folder: "~/gone", shownFolder: "~/gone", machine: null, openable: false, startable: false, exists: false, harness: "claude", harnessName: "Claude Code", model: null, mode: "manual", modeShown: "asks first", grant: null, reason: "Folder not found" }
-] });"#;
+] });
+setShared("astrolabe.lastSession", { name: "docs-pass", program: "Codex", key: "codex", folder: "/fixture/docs", at: 1765065600000 });"#;
 
 #[gpui::test]
 fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, LIST, astrolabe_layout);
-    for text in ["app", "~/app", "Opens a shell here", "Start: Claude Code · plan only · opus, from the palette", "Other…", "Pick a folder and add it to projects.json", "line 4, column 3: not valid JSON"] {
+    // Screen 2: the band (wordmark, mascot), the projects heading, one pane per project and
+    // Other…, and the last session with Reopen (Linear CAM-2612).
+    for text in ["astrolabe.", "first-open-band", "first-open-mascot", "PROJECTS", "app", "~/app", "Other…", "Any folder", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
         assert!(tree.contains(text), "the view shows {text:?}: {tree}");
     }
-    assert!(tree.contains("No start: mode \\\"bypassPermissions\\\" is not allowed") || tree.contains("No start: mode \"bypassPermissions\" is not allowed"), "a refused mode names why: {tree}");
-    assert!(tree.contains("Project 3: unknown key"), "a refused entry shows its position and reason: {tree}");
+    // The design's panes carry a name and a place only: no start line, no shell line.
+    for gone in ["Opens a shell here", "Start: Claude Code", "from the palette", "Pick a folder and add it to projects.json", "Projects from"] {
+        assert!(!tree.contains(gone), "the view no longer shows {gone:?}: {tree}");
+    }
+    assert!(tree.contains("unknown key"), "a refused entry shows its reason: {tree}");
     assert!(tree.contains("Folder not found"), "{tree}");
-    assert!(tree.contains("project-1") && tree.contains("project-other"), "{tree}");
+    assert!(tree.contains("project-1") && tree.contains("project-other") && tree.contains("first-open-reopen"), "{tree}");
     // Drawing starts nothing and moves nothing (the fixture also refuses any file read or exec).
     assert!(!effects.iter().any(|(name, args)| name == "run" && args.iter().any(|a| a.get("argv").is_some())), "{effects:?}");
 }
@@ -31,7 +38,9 @@ fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppCont
 fn the_first_open_view_draws_with_no_published_list(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, "", astrolabe_layout);
-    assert!(tree.contains("Other…") && tree.contains("astrolabe/projects.json"), "{tree}");
+    assert!(tree.contains("Other…") && tree.contains("astrolabe."), "{tree}");
+    // No session has finished here yet: no last-session line.
+    assert!(!tree.contains("Reopen") && !tree.contains("first-open-last"), "{tree}");
 }
 
 #[gpui::test]

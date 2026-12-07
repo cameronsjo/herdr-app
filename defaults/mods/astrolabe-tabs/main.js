@@ -1,14 +1,19 @@
 // FORK(astrolabe-tabs): the astrolabe layout's tab row (CAM-2381). A whole clone of upstream's
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
 // squares, a still dot while it holds a blocked agent, and its name) and extended with pane toggles at
-// the right. No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
+// the right, then the cost chip (CAM-2386). No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, terminals } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { ICON_WIDTH, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, costAction, costPane, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
+import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 
+
+// The cost chip's room (CAM-2386): the 8 px gap, 16 px padding, the 44 px bar, an 8 px gap and
+// "100% · $188" at 12.5 px (about 80 px).
+const CHIP_WIDTH = 160;
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -83,16 +88,38 @@ export default class Tabs extends View {
     run(e.delta.y > 0 ? "tab.prev" : "tab.next");
   }
 
-  // The toggle's one command; the only run() whose command is not a literal in this file. run()
+  // The toggle's or the cost chip's one command; the only run() whose command is not a literal in this file. run()
   // throws only when the host refuses the arguments' shape: say so. A command that fails later shows nothing here.
   toggle(toggle, space, tab) {
-    const action = toggleAction(toggle.key, panes(), browsers(), space, tab);
+    this.act(toggleAction(toggle.key, panes(), browsers(), space, tab), toggle.label);
+  }
+
+  act(action, label) {
     if (!action) return;
     try {
       run(action.command, action.args);
     } catch (error) {
-      notify({ title: `${toggle.label}: the pane did not change`, body: String(error?.message ?? error), level: "error" });
+      notify({ title: `${label}: the pane did not change`, body: String(error?.message ?? error), level: "error" });
     }
+  }
+
+  // The tab row's cost chip: the rate-limit pace as a bar and a percent, then spend today, a dash
+  // for what no harness reports. It opens the Cost pane, lit while one is open in the shown tab.
+  // It only reads: limits warn and never block work.
+  costChip(t, allPanes, selected, stop) {
+    const limit = pace(terminals(), Date.now());
+    const spend = spentToday(shared(LEDGER_KEY), Date.now());
+    const text = chipText(limit, spend);
+    const open = costPane(allPanes, selected);
+    const hot = limit !== null && limit.pct >= PACE_WARN;
+    const click = () => this.act(costAction(panes(), selected), "Cost and limits");
+    return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(7).text_size(12.5).font_medium()
+      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected))
+      .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
+      .on_mouse_down("left", stop).on_click(click)
+      .child(div().id("cost-pace").w(44).h(4).rounded(2).flex_none().bg(t.border)
+        .when(limit !== null, el => el.child(div().h(4).rounded(2).bg(hot ? t.blocked : t.accent).w(`${limit.pct}%`))))
+      .child(div().id("cost-text").child(text));
   }
 
   render(cx) {
@@ -126,7 +153,7 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth;
+    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH;
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
     const toggles = selected ? shownToggles(w?.platform) : [];
     const lit = litToggles(toggles, allPanes, browsers(), selected);
@@ -218,8 +245,8 @@ export default class Tabs extends View {
       .child(div().flex_1())
       .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))
-      // The cost chip's place (CAM-2386): empty until a cost feed exists. Hidden, not a dead control.
-      .child(div().id("cost-slot").flex_none())
+      // The cost chip (CAM-2386): always on screen, a readout that opens the Cost pane.
+      .child(h_flex().id("cost-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(8).child(this.costChip(t, allPanes, selected, stop)))
       .when(w?.buttons, el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))
