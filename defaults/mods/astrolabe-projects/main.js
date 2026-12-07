@@ -9,7 +9,7 @@
 //   the `work-main` stack between `main` and `first-open`, and owns
 //   astrolabe-projects.start:<name>:<grant> and
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>] and
-//   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name> (the Capture box), the only paths
+//   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
 //   that start anything;
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
@@ -426,7 +426,7 @@ export default class Projects extends View {
   }
 
   // astrolabe-projects.<command>: start:<name>:<grant>, handoff:<terminal>:<grant>:<check>:<name>[:<plan>]
-  // and capture:<terminal>:<grant>:<check>:<name>.
+  // and capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant);
@@ -490,7 +490,7 @@ export default class Projects extends View {
     const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
     if (!p || p.machine != null) return fail("no project of that name on this computer in projects.json. Nothing started.");
     if (!p.startable) return fail(`${clip(p.reason, 160)}. Nothing started.`);
-    if (grant(p) !== c.grant) return fail(`${p.name} changed in projects.json since the box showed it. Nothing started.`);
+    if (grant(p) !== c.grant || p.harness !== c.harness || (p.mode ?? null) !== c.mode || (p.model ?? null) !== c.model) return fail(`${p.name} in projects.json is not what the box showed. Nothing started.`);
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
     const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;

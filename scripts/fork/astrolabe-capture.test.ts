@@ -151,7 +151,7 @@ test("capture: Hand to an agent asks astrolabe-projects for a new agent and type
   const held = shared[C.HANDOFF_KEY] as any;
   expect(held).toMatchObject({ terminal: "t1", thought: "look at the flaky test" });
   const cmd = b.calls.find(([c]) => String(c).startsWith("astrolabe-projects."));
-  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:${PROJECT.grant}:${C.thoughtCheck("look at the flaky test")}:app`);
+  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:${PROJECT.grant}:${C.thoughtCheck("look at the flaky test")}:app:claude:plan:-`);
   // Nothing typed, run or written; the box closes as after filing.
   expect(b.calls.filter(([c]) => c === "exec" || c === "hc" || c === "pane.send" || c === "terminal.send")).toEqual([]);
   expect(b.writes).toEqual([]);
@@ -175,13 +175,13 @@ test("capture: Hand to an agent refuses with no local agent, no project holding 
 test("capture: the start target is the deepest startable local project holding the folder, as published", () => {
   const deep = withGrant({ ...PROJECT, name: "api", folder: "/h/app/src", harness: "pi", mode: null });
   const data = { projects: [PROJECT, deep, withGrant({ ...PROJECT, name: "far", machine: "vps", folder: "/h/app/src/x" }), withGrant({ ...PROJECT, name: "home", folder: "~" })] };
-  expect(C.targetOf(data, "/h/app/src/lib", "/h")).toEqual({ name: "api", grant: deep.grant, words: "Pi (no permission control) in api" });
-  expect(C.targetOf(data, "/h/app/docs", "/h")).toEqual({ name: "app", grant: PROJECT.grant, words: "Claude Code (plan only) in app" });
+  expect(C.targetOf(data, "/h/app/src/lib", "/h")).toEqual({ name: "api", grant: deep.grant, harness: "pi", mode: null, model: null, words: "Pi (no permission control) in api" });
+  expect(C.targetOf(data, "/h/app/docs", "/h")).toEqual({ name: "app", grant: PROJECT.grant, harness: "claude", mode: "plan", model: null, words: "Claude Code (plan only) in app" });
   const codex = withGrant({ ...PROJECT, harness: "codex", model: "gpt-5", mode: "workspace-write" });
   expect(C.targetOf({ projects: [codex] }, "/h/app", "/h")?.words).toBe("Codex (writes as Codex config allows, gpt-5) in app");
   expect(C.targetOf(data, "/h/application", "/h")).toBeNull();
   expect(C.targetOf(data, "/h/other", "/h")).toBeNull();
-  for (const bad of [{ ...PROJECT, startable: false }, { ...PROJECT, grant: "0123abcd" }, withGrant({ ...PROJECT, harness: "sh" }), withGrant({ ...PROJECT, name: "a:b" }), withGrant({ ...PROJECT, mode: "bypassPermissions" }), withGrant({ ...PROJECT, harness: "pi", mode: "plan" })]) expect(C.targetOf({ projects: [bad] }, "/h/app", "/h")).toBeNull();
+  for (const bad of [{ ...PROJECT, startable: false }, { ...PROJECT, grant: "0123abcd" }, withGrant({ ...PROJECT, harness: "sh" }), withGrant({ ...PROJECT, name: "a:b" }), withGrant({ ...PROJECT, mode: "bypassPermissions" }), withGrant({ ...PROJECT, harness: "pi", mode: "plan" }), withGrant({ ...PROJECT, model: "bad model" })]) expect(C.targetOf({ projects: [bad] }, "/h/app", "/h")).toBeNull();
   expect(C.targetOf(null, "/h/app", "/h")).toBeNull();
 });
 

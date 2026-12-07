@@ -480,14 +480,20 @@ export function captureMessage(thought, app) {
   return `The person typed this in Herdr's Capture box while working with another agent${from ? ` (${from})` : ""} in this folder, and asked for a new agent to take it. Their words, as typed:\n\n${thought}`;
 }
 
-// `capture:<terminal>:<grant>:<check>:<name>` without its `capture:`: {terminal, grant, check,
-// name} or null. The grant and name are what the box showed; a project name holds no `:`.
+// `capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>` without its `capture:`:
+// {terminal, grant, check, name, harness, mode, model} or null; `-` is a mode or model of null.
+// The name, harness, mode and model are what the box showed, compared exactly with the
+// project, since a digest proves nothing about shown text (anyone can aim FNV-1a at a value).
+// Only the model may hold `:`, so it comes last and takes the rest.
 export function captureCommand(rest) {
   const f = String(rest ?? "").split(":");
-  if (f.length !== 4) return null;
-  const [terminal, g, check, name] = f;
-  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name)) return null;
-  return { terminal, grant: g, check, name };
+  if (f.length < 7) return null;
+  const [terminal, g, check, name, harness, mode] = f;
+  const model = f.slice(6).join(":");
+  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name) || !own(HARNESSES, harness)) return null;
+  if (mode !== "-" && !/^[A-Za-z-]{1,20}$/.test(mode)) return null;
+  if (model !== "-" && !MODEL.test(model)) return null;
+  return { terminal, grant: g, check, name, harness, mode: mode === "-" ? null : mode, model: model === "-" ? null : model };
 }
 
 // `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:

@@ -126,7 +126,7 @@ export default class Capture extends View {
       const target = this.target();
       if (!target) throw new Error(`${this.handWhy()} Pick another place, or Esc.`);
       setShared(HANDOFF_KEY, { terminal: this.terminal, thought, at });
-      run(`astrolabe-projects.capture:${this.terminal}:${target.grant}:${thoughtCheck(thought)}:${target.name}`, {});
+      run(`astrolabe-projects.capture:${this.terminal}:${target.grant}:${thoughtCheck(thought)}:${target.name}:${target.harness}:${target.mode ?? "-"}:${target.model ?? "-"}`, {});
       return `Asked for ${target.words}. A note here says if it can't start.`;
     }
     const app = appHome().replace(/[\\/]+$/, "");
