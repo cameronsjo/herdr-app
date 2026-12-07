@@ -38,6 +38,12 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 ## Upstream syncs
 
+### Astrolabe native session pane (`FORK(astrolabe-session)`)
+
+- Native GPUI rich session pane in `src/fork/astrolabe_session/` (`protocol.rs`, `diff.rs`, `markdown.rs`, `store.rs`, `client.rs`, `view.rs`, `mod.rs`), registered as method-free `sessionView(id)` in `src/browser/element.rs` and hosted by the thin mod `defaults/mods/astrolabe-session/`.
+- Streams normalized events directly from `<passwd_home>/.local/state/astrolabe/session.sock` in Rust; waiting approvals embed `astrolabe_card::render_card(id)` directly so Approve remains exclusive to the window-root modal on `operator.sock`.
+- `session.flip` command in `src/window/fork_session.rs` (one-line seams in `src/commands.rs` and `src/window.rs`) and `⇄` header button in `defaults/mods/sheet-pane/fork.js` flip a pane in place between its terminal and `astrolabe-session`.
+
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 
 ### 2026-12-07: `5878172` → `a5b0c75` (2 commits)

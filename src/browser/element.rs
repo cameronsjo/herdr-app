@@ -114,6 +114,7 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
             ),
     )?;
     crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
+    crate::fork::astrolabe_session::register(&mut registry)?; // FORK(astrolabe-session): `sessionView(id)`, the native session pane
     registry.freeze()
 }
 
@@ -263,7 +264,7 @@ mod tests {
     fn the_catalog_builds_with_native_view_in_herdr_native() {
         let c = catalog().expect("catalog");
         assert_eq!(c.module_specifier(), Some(MODULE));
-        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT]);
+        assert_eq!(c.descriptors().map(|d| d.name()).collect::<Vec<_>>(), ["NativeView", crate::fork::astrolabe_card::COMPONENT, crate::fork::astrolabe_session::COMPONENT]);
     }
 
     #[test]

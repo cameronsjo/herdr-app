@@ -283,7 +283,7 @@ fn vouched_folder(cwd: &str, home: Option<&Path>) -> String {
 /// unassigned code points, and the blank-looking letters, marks and symbols
 /// listed below (Hangul fillers, variation selectors, the braille blank, the
 /// object replacement character).
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     matches!(
         c.general_category(),
         GeneralCategory::Control
@@ -572,17 +572,22 @@ fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
 
 struct Materializer;
 
+/// Renders the read-only Astrolabe approval summary card for `id` (Review + Deny only).
+pub(super) fn render_card(id: &str) -> AnyElement {
+    match current(id) {
+        Lookup::Found(card) => summary(card),
+        Lookup::NotFound => notice(&format!("approval not found: {}", visible(id, false)), false),
+        Lookup::Malformed(e) | Lookup::Unreadable(e) => notice(&visible(&e, false), true),
+    }
+}
+
 impl ComponentMaterializer for Materializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
         let id = request.payload().downcast_ref::<Named>().map(|n| n.id.clone()).ok_or_else(|| anyhow::anyhow!("approvalCard: no id"))?;
         // The mod's style and children are not the card's: dropped.
         let _ = request.take_style();
         let _ = request.take_children()?;
-        Ok(match current(&id) {
-            Lookup::Found(card) => summary(card),
-            Lookup::NotFound => notice(&format!("approval not found: {}", visible(&id, false)), false),
-            Lookup::Malformed(e) | Lookup::Unreadable(e) => notice(&visible(&e, false), true),
-        })
+        Ok(render_card(&id))
     }
 }
 
@@ -1284,7 +1289,7 @@ pub(super) mod tests {
         let catalog = crate::browser::element::components();
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
-        assert_eq!(names, [COMPONENT, "NativeView"]);
+        assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView"]);
         for d in catalog.descriptors() {
             assert!(d.methods().is_empty(), "{} has methods", d.name());
         }

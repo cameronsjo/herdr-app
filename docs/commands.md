@@ -129,6 +129,15 @@ Put every pane of a tab (the shown one if no id) in one row of equal widths, in 
 | `id` | no |
 | `how` | yes |
 
+## `session.flip`
+
+Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`).
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `session` | no |
+
 ## `pane.split`
 
 Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.

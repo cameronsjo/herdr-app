@@ -1,0 +1,563 @@
+//! FORK(astrolabe-session): Background Unix-socket NDJSON client for
+//! `<passwd_home>/.local/state/astrolabe/session.sock`.
+//!
+//! Resolves the socket path from the password database (`astrolabe::state_dir`),
+//! never `$HOME`. Uses `async_channel` to bridge background I/O into the GPUI
+//! foreground event loop.
+
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::{Condvar, Mutex, atomic::{AtomicU64, Ordering}};
+#[cfg(not(unix))]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::protocol::{SessionSocketFrame, SessionSocketRequest};
+
+/// Inbound events delivered from the background socket thread to `SessionView`.
+#[derive(Clone, Debug)]
+pub enum ClientEvent {
+    Frame(SessionSocketFrame),
+    Reconnecting { attempt: u32, error: Option<String> },
+    Error(String),
+}
+
+#[cfg(unix)]
+struct StreamSlot {
+    stream: Option<std::os::unix::net::UnixStream>,
+    generation: u64,
+    shutdown: bool,
+}
+
+/// Handle held by `SessionView` to send requests and receive streamed frames.
+pub struct SessionClient {
+    cmd_tx: async_channel::Sender<SessionSocketRequest>,
+    pub events: async_channel::Receiver<ClientEvent>,
+    #[cfg(unix)]
+    stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
+    #[cfg(not(unix))]
+    shutdown: Arc<AtomicBool>,
+    #[cfg(all(test, unix))]
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl SessionClient {
+    /// Spawns background reader and dedicated writer threads that connect to
+    /// `session.sock`, subscribe to `session_id`, and stream frames until dropped.
+    pub fn connect(session_id: String) -> Self {
+        #[cfg(unix)]
+        {
+            Self::connect_internal(session_id, session_socket_path(), true)
+        }
+        #[cfg(not(unix))]
+        {
+            let (cmd_tx, cmd_rx) = async_channel::bounded::<SessionSocketRequest>(128);
+            let (ev_tx, ev_rx) = async_channel::bounded::<ClientEvent>(2048);
+            let shutdown = Arc::new(AtomicBool::new(false));
+            let stop = shutdown.clone();
+            std::thread::Builder::new()
+                .name("astrolabe-session".into())
+                .spawn(move || run_loop(session_id, cmd_rx, ev_tx, stop))
+                .ok();
+            Self { cmd_tx, events: ev_rx, shutdown }
+        }
+    }
+
+    #[cfg(unix)]
+    fn connect_internal(
+        session_id: String,
+        sock_path: Result<std::path::PathBuf, String>,
+        verify_peer: bool,
+    ) -> Self {
+        let (cmd_tx, cmd_rx) = async_channel::bounded::<SessionSocketRequest>(128);
+        let (ev_tx, ev_rx) = async_channel::bounded::<ClientEvent>(2048);
+        let stream_state = Arc::new((
+            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false }),
+            Condvar::new(),
+        ));
+
+        let reader_state = stream_state.clone();
+        let reader_handle = std::thread::Builder::new()
+            .name("astrolabe-session".into())
+            .spawn(move || run_reader_loop(session_id, sock_path, verify_peer, ev_tx, reader_state))
+            .ok();
+
+        let writer_state = stream_state.clone();
+        let writer_handle = std::thread::Builder::new()
+            .name("astrolabe-session-write".into())
+            .spawn(move || run_writer_loop(cmd_rx, writer_state))
+            .ok();
+
+        #[cfg(test)]
+        let handles = reader_handle.into_iter().chain(writer_handle).collect();
+        #[cfg(not(test))]
+        let _ = (reader_handle, writer_handle);
+
+        Self {
+            cmd_tx,
+            events: ev_rx,
+            stream_state,
+            #[cfg(test)]
+            handles,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn take_handles(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        std::mem::take(&mut self.handles)
+    }
+
+    /// Enqueues a `SessionSocketRequest` for immediate transmission.
+    pub fn send(&self, req: SessionSocketRequest) {
+        let _ = self.cmd_tx.try_send(req);
+    }
+}
+
+impl Drop for SessionClient {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let stream = {
+                let (lock, cvar) = &*self.stream_state;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                guard.shutdown = true;
+                cvar.notify_all();
+                guard.stream.take()
+            };
+            if let Some(s) = stream {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        #[cfg(not(unix))]
+        self.shutdown.store(true, Ordering::Relaxed);
+        self.cmd_tx.close();
+    }
+}
+
+/// Resolves `<passwd_home>/.local/state/astrolabe/session.sock` (never `$HOME`).
+#[cfg(unix)]
+pub fn session_socket_path() -> Result<std::path::PathBuf, String> {
+    crate::fork::astrolabe::state_dir().map(|dir| dir.join("session.sock"))
+}
+
+#[cfg(unix)]
+fn is_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) -> bool {
+    stream_state.0.lock().unwrap_or_else(|e| e.into_inner()).shutdown
+}
+
+#[cfg(unix)]
+fn wait_backoff(
+    stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>,
+    delay: std::time::Duration,
+) -> bool {
+    let (lock, cvar) = &**stream_state;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (guard, _) = cvar
+        .wait_timeout_while(guard, delay, |s| !s.shutdown)
+        .unwrap_or_else(|e| e.into_inner());
+    guard.shutdown
+}
+
+#[cfg(unix)]
+fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
+    let stream = {
+        let (lock, cvar) = &**stream_state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.shutdown = true;
+        cvar.notify_all();
+        guard.stream.take()
+    };
+    if let Some(s) = stream {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Single dedicated writer thread owning `cmd_rx` exclusively so reconnects
+/// never leak zombie writer threads that could steal prompts. While
+/// disconnected, `Send` requests wait for the next connection while other
+/// requests (e.g. `Stop` / `Interrupt`) are dropped so stale clicks never fire
+/// minutes later.
+#[cfg(unix)]
+fn run_writer_loop(
+    cmd_rx: async_channel::Receiver<SessionSocketRequest>,
+    stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
+) {
+    use std::io::Write;
+
+    while let Ok(req) = cmd_rx.recv_blocking() {
+        let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
+        let Ok(line) = serde_json::to_string(&req) else {
+            continue;
+        };
+        let payload = format!("{line}\n");
+
+        loop {
+            let (mut wstream, generation) = {
+                let (lock, cvar) = &*stream_state;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let guard = if wait_for_reconnect {
+                    cvar.wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
+                        .unwrap_or_else(|e| e.into_inner())
+                } else {
+                    guard
+                };
+                if guard.shutdown {
+                    return;
+                }
+                match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
+                    Some(s) => (s, guard.generation),
+                    None => break, // disconnected non-Send request: drop it
+                }
+            };
+
+            if wstream.write_all(payload.as_bytes()).is_ok() {
+                break;
+            }
+
+            // Write failed on a dying socket; clear this generation and, for
+            // `Send`, wait for the reader thread to reconnect before retrying.
+            let (lock, cvar) = &*stream_state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown {
+                return;
+            }
+            if guard.generation == generation {
+                if let Some(old) = guard.stream.take() {
+                    let _ = old.shutdown(std::net::Shutdown::Both);
+                }
+                cvar.notify_all();
+            }
+            if !wait_for_reconnect {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn run_reader_loop(
+    session_id: String,
+    sock_path: Result<std::path::PathBuf, String>,
+    verify_peer: bool,
+    ev_tx: async_channel::Sender<ClientEvent>,
+    stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let sock = match sock_path {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = ev_tx.send_blocking(ClientEvent::Error(e));
+            signal_shutdown(&stream_state);
+            return;
+        }
+    };
+
+    let last_seq = AtomicU64::new(0);
+    let mut attempt: u32 = 0;
+    let backoff = |attempt: u32| Duration::from_millis((200u64 << attempt.min(5)).min(5000));
+
+    while !is_shutdown(&stream_state) {
+        match UnixStream::connect(&sock) {
+            Ok(stream) => {
+                // On macOS, verify the listener is the account's astrolabe-relay.
+                #[cfg(target_os = "macos")]
+                if verify_peer {
+                    if let Err(e) = crate::fork::astrolabe::relay_exe().and_then(|want| {
+                        crate::fork::astrolabe::peer_exe(&stream)
+                            .and_then(|got| crate::fork::astrolabe::peer_allowed(&got, &want))
+                    }) {
+                        attempt = attempt.saturating_add(1);
+                        let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
+                            attempt,
+                            error: Some(e),
+                        });
+                        if wait_backoff(&stream_state, backoff(attempt)) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = verify_peer;
+
+                let sub = SessionSocketRequest::Subscribe {
+                    session_id: session_id.clone(),
+                    last_seq: last_seq.load(Ordering::Relaxed),
+                };
+                let subscribed = serde_json::to_string(&sub)
+                    .map(|line| (&stream).write_all(format!("{line}\n").as_bytes()).is_ok())
+                    .unwrap_or(false);
+
+                let mut my_gen = None;
+                if subscribed {
+                    // Publish the cloned stream to the dedicated writer thread and
+                    // to `SessionClient::drop` so drop can `shutdown(Shutdown::Both)`.
+                    let conn_gen = {
+                        let (lock, cvar) = &*stream_state;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.shutdown {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
+                        guard.generation = guard.generation.wrapping_add(1);
+                        guard.stream = stream.try_clone().ok();
+                        cvar.notify_all();
+                        guard.generation
+                    };
+                    my_gen = Some(conn_gen);
+
+                    let mut reader = BufReader::new(&stream);
+                    let mut buf = String::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_line(&mut buf) {
+                            Ok(0) => break, // EOF
+                            Ok(_) => {
+                                let trimmed = buf.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let frame = match serde_json::from_str::<SessionSocketFrame>(trimmed) {
+                                    Ok(frame) => frame,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "astrolabe session: unreadable session.sock frame ({e})"
+                                        );
+                                        continue;
+                                    }
+                                };
+                                match &frame {
+                                    SessionSocketFrame::Seed { latest_seq, .. }
+                                    | SessionSocketFrame::Reseed { latest_seq, .. } => {
+                                        last_seq.store(*latest_seq, Ordering::Relaxed);
+                                    }
+                                    SessionSocketFrame::Live { seq, .. } => {
+                                        // A subscription that reached live counts as a success.
+                                        attempt = 0;
+                                        last_seq.fetch_max(*seq, Ordering::Relaxed);
+                                    }
+                                    SessionSocketFrame::Event { event } => {
+                                        last_seq.fetch_max(event.seq, Ordering::Relaxed);
+                                    }
+                                    _ => {}
+                                }
+                                if ev_tx.send_blocking(ClientEvent::Frame(frame)).is_err() {
+                                    signal_shutdown(&stream_state);
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
+                    }
+                }
+
+                // Clear the disconnected stream slot before reconnecting.
+                if let Some(conn_gen) = my_gen {
+                    let (lock, _) = &*stream_state;
+                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.generation == conn_gen {
+                        guard.stream = None;
+                    }
+                }
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                if is_shutdown(&stream_state) {
+                    break;
+                }
+                // Back off after every lost connection too: a relay that refuses the peer or
+                // the request closes right away, and an instant retry would spin.
+                attempt = attempt.saturating_add(1);
+                let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
+                    attempt,
+                    error: Some("session.sock connection closed".into()),
+                });
+                if wait_backoff(&stream_state, backoff(attempt)) {
+                    break;
+                }
+            }
+            Err(e) => {
+                attempt = attempt.saturating_add(1);
+                let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
+                    attempt,
+                    error: Some(format!("session.sock unavailable: {e}")),
+                });
+                if wait_backoff(&stream_state, backoff(attempt)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    signal_shutdown(&stream_state);
+}
+
+#[cfg(not(unix))]
+fn run_loop(
+    _session_id: String,
+    _cmd_rx: async_channel::Receiver<SessionSocketRequest>,
+    ev_tx: async_channel::Sender<ClientEvent>,
+    _shutdown: Arc<AtomicBool>,
+) {
+    let _ = ev_tx.send_blocking(ClientEvent::Error("Astrolabe sessions require macOS or Linux".into()));
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn temp_sock_path(tag: &str) -> std::path::PathBuf {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::path::PathBuf::from(format!(
+            "/tmp/h-as-{tag}-{}-{n}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn session_socket_is_under_accounts_passwd_home() {
+        let sock = session_socket_path().unwrap();
+        assert!(sock.is_absolute());
+        assert!(sock.ends_with(".local/state/astrolabe/session.sock"), "{}", sock.display());
+    }
+
+    #[test]
+    fn drop_unblocks_reader_and_exits_promptly_against_live_listener() {
+        let sock = temp_sock_path("drop");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("\"op\":\"subscribe\""), "expected subscribe, got {line}");
+            // Send a live frame, then hold the socket open until the client drops.
+            let live = serde_json::to_string(&SessionSocketFrame::Live {
+                session_id: "s-drop".into(),
+                seq: 1,
+            })
+            .unwrap();
+            writeln!(conn, "{live}").unwrap();
+            conn.flush().unwrap();
+            // Block until client shuts down the socket.
+            line.clear();
+            let n = reader.read_line(&mut line).unwrap_or(0);
+            assert_eq!(n, 0, "expected EOF when client drops");
+        });
+
+        let mut client = SessionClient::connect_internal("s-drop".into(), Ok(sock.clone()), false);
+        let handles = client.take_handles();
+
+        // Wait until we receive the Live frame so the reader is parked in `read_line`.
+        let ev = client.events.recv_blocking().unwrap();
+        assert!(matches!(ev, ClientEvent::Frame(SessionSocketFrame::Live { seq: 1, .. })));
+
+        let t0 = Instant::now();
+        drop(client);
+        for h in handles {
+            h.join().expect("client thread panicked");
+        }
+        server.join().expect("server thread panicked");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "SessionClient::drop took too long to exit: {:?}",
+            t0.elapsed()
+        );
+
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn reconnect_delivers_commands_without_zombie_writer_stealing_them() {
+        let sock = temp_sock_path("reconnect");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            // Connection 1: accept subscribe, send Live, then close to force reconnect.
+            {
+                let (mut conn1, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(conn1.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.contains("\"op\":\"subscribe\""));
+                let live1 = serde_json::to_string(&SessionSocketFrame::Live {
+                    session_id: "s-rec".into(),
+                    seq: 1,
+                })
+                .unwrap();
+                writeln!(conn1, "{live1}").unwrap();
+                conn1.flush().unwrap();
+                // Drop conn1 to trigger EOF + reconnect.
+            }
+
+            // Connection 2: accept re-subscribe, send Live, then read 3 commands.
+            let (mut conn2, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn2.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("\"op\":\"subscribe\""));
+            assert!(line.contains("\"last_seq\":1"), "expected last_seq=1 on reconnect: {line}");
+            let live2 = serde_json::to_string(&SessionSocketFrame::Live {
+                session_id: "s-rec".into(),
+                seq: 2,
+            })
+            .unwrap();
+            writeln!(conn2, "{live2}").unwrap();
+            conn2.flush().unwrap();
+
+            let mut received = Vec::new();
+            for _ in 0..3 {
+                line.clear();
+                let n = reader.read_line(&mut line).unwrap();
+                assert!(n > 0, "unexpected EOF before receiving all 3 commands");
+                received.push(line.trim().to_owned());
+            }
+            received
+        });
+
+        let mut client = SessionClient::connect_internal("s-rec".into(), Ok(sock.clone()), false);
+        let handles = client.take_handles();
+
+        // Receive Live(1) from connection 1, then Reconnecting, then Live(2) from connection 2.
+        let ev1 = client.events.recv_blocking().unwrap();
+        assert!(matches!(ev1, ClientEvent::Frame(SessionSocketFrame::Live { seq: 1, .. })));
+        loop {
+            match client.events.recv_blocking().unwrap() {
+                ClientEvent::Reconnecting { .. } => continue,
+                ClientEvent::Frame(SessionSocketFrame::Live { seq: 2, .. }) => break,
+                other => panic!("unexpected event before Live(2): {other:?}"),
+            }
+        }
+
+        // Send 3 prompts after reconnect; all 3 must arrive in order on connection 2.
+        for i in 1..=3 {
+            client.send(SessionSocketRequest::Send {
+                session_id: "s-rec".into(),
+                text: format!("msg-{i}"),
+                behavior: None,
+                client_id: Some(format!("c-{i}")),
+            });
+        }
+
+        let received = server.join().expect("server thread panicked");
+        assert_eq!(received.len(), 3);
+        assert!(received[0].contains("msg-1"), "got {:?}", received);
+        assert!(received[1].contains("msg-2"), "got {:?}", received);
+        assert!(received[2].contains("msg-3"), "got {:?}", received);
+
+        drop(client);
+        for h in handles {
+            h.join().expect("client thread panicked");
+        }
+        let _ = std::fs::remove_file(&sock);
+    }
+}

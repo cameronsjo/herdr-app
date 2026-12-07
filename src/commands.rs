@@ -44,6 +44,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("space.merge", &[req("into"), opt("id")], "Move every tab of a space (default: the shown one) to the end of another space on the same machine, in order, and take the emptied space away; its terminals keep running."),
     // FORK(arrange): run by src/window/fork_arrange.rs.
     cmd("tab.arrange", &[opt("id"), req("how")], "Put every pane of a tab (the shown one if no id) in one row of equal widths, in their current order. `how` is \"side-by-side\". Refused for a tab with a stacked group; the zoom is cleared; focus and pane ids stay."),
+    // FORK(astrolabe-session): run by src/window/fork_session.rs.
+    cmd("session.flip", &[opt("pane"), opt("session")], "Flip a pane (default: the focused one) in place between its terminal and its native Astrolabe session view (`astrolabe-session`)."),
     cmd("pane.split", &[req("direction"), opt("pane"), opt("argv"), opt("mod"), opt("props")], "Split a pane (default: the focused one) \"right\" or \"down\" with a new terminal, or with a mod (`mod`, its `props`) beside it."),
     cmd("pane.close", &[opt("pane")], "Close a pane and end its terminal."),
     cmd("terminal.open", &[opt("argv"), opt("folder"), opt("place"), opt("name")], "Start a terminal: as a new tab (place \"tab\", default), or \"right\"/\"down\" of the focused pane."),

@@ -176,3 +176,31 @@ export function takeOver(t, p, shown = layout(), list = browsers) {
     })
     .child("Take over")];
 }
+
+// FORK(astrolabe-session): flip button between terminal and native Astrolabe session pane.
+// Shown when the pane is an astrolabe-session mod pane or a terminal with an `astrolabe.session` label.
+export function flipButton(t, p, all = terminals) {
+  const isSession = p?.mod === "astrolabe-session";
+  const hasRelaySession = Boolean(p?.terminal) && Boolean((all() ?? []).find((x) => x?.address === p.terminal)?.labels?.["astrolabe.session"]);
+  if (!isSession && !hasRelaySession) return [];
+  return [div()
+    .id(`ph-flip-${p.pane}`)
+    .flex_none()
+    .h(20)
+    .px(6)
+    .flex()
+    .items_center()
+    .rounded(4)
+    .border_1()
+    .border_color(t.border)
+    .text_size(11)
+    .text_color(t.dim)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(isSession ? "Flip to terminal" : "Flip to native session view")
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      run("session.flip", { pane: p.pane });
+    })
+    .child("⇄")];
+}

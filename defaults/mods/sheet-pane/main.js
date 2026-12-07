@@ -1,8 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
-// FORK(browser, move, astrolabe-net, astrolabe-still, astrolabe-head): the browser bar, the move button, the network pill, the working mark, the session name and no hover buttons on the astrolabe layout (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons } from "./fork.js";
+// FORK(browser, move, astrolabe-net, astrolabe-still, astrolabe-head, astrolabe-session): the browser bar, the move button, the network pill, the working mark, the session name, no hover buttons on the astrolabe layout, and the session flip button (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons, flipButton } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";
 // FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
@@ -91,6 +91,7 @@ export default class Pane extends View {
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
       .children(netPill(t, p)) // FORK(astrolabe-net): an agent pane's network pill, after the folder
+      .children(flipButton(t, p)) // FORK(astrolabe-session): flip between terminal and native session view
       .children([contextBadge(t, p)].filter(Boolean)) // FORK(astrolabe-cost)
       .when(st === "working", el => el.child(workingMark(t))) // FORK(astrolabe-still): still on the astrolabe layout
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
