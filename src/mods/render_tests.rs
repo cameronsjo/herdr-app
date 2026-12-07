@@ -9,6 +9,8 @@ mod fork_needs_you;
 mod fork_asks;
 // FORK(astrolabe-projects): the projects file's first-open view and background copy, in render_tests/fork_projects.rs.
 mod fork_projects;
+// FORK(astrolabe-capture): the Capture box, in render_tests/fork_capture.rs.
+mod fork_capture;
 // FORK(browser): sheet-pane's browser bar and move button, in render_tests/fork_pane_header.rs.
 mod fork_pane_header;
 // FORK(astrolabe-tabs): the astrolabe tab row's squares, toggles and cost chip, in render_tests/fork_tab_row.rs.
