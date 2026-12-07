@@ -5,6 +5,8 @@ mod fork_agents;
 mod fork_palette;
 // FORK(astrolabe): the needs-you queue's background, block and pane copies, in render_tests/fork_needs_you.rs.
 mod fork_needs_you;
+// FORK(astrolabe-asks): the Asks panel and the sidebar Asks row, in render_tests/fork_asks.rs.
+mod fork_asks;
 // FORK(astrolabe-projects): the projects file's first-open view and background copy, in render_tests/fork_projects.rs.
 mod fork_projects;
 // FORK(browser): sheet-pane's browser bar and move button, in render_tests/fork_pane_header.rs.
