@@ -29,7 +29,7 @@ export const openCostPane = (all, tab) => all.find((p) => p.mod === "astrolabe-c
 const bare = (address) => String(address ?? "").replace(/^[^/]*\//, "");
 
 // One row per session: the agents that are not another agent's helper, with their helper count.
-export function sessions(agentList, terminalList, ledger) {
+export function sessions(agentList, terminalList, ledger, now) {
   const all = Array.isArray(terminalList) ? terminalList : [];
   const byAddress = new Map(all.map((t) => [t.address, t]));
   const helpers = (address) => all.filter((t) => t.parent && (t.parent === address || t.parent === bare(address))).length;
@@ -43,14 +43,15 @@ export function sessions(agentList, terminalList, ledger) {
         name: a.pane_name || t?.name || a.tab_name || a.program?.name || a.address,
         harness: a.program?.name ?? DASH,
         context: contextOf(t),
-        spend: sessionToday(ledger, a.address),
+        spend: sessionToday(ledger, a.address, now),
         helpers: helpers(a.address),
       };
     });
 }
 
 // The warnings a tick should post: the pace past PACE_WARN at most once per step in each
-// five-hour stretch of the clock (not per reported window: any process can set the labels, and a
+// five-hour stretch of the clock (epoch-aligned, so a long stretch at 80% that crosses one toasts
+// once more) (not per reported window: any process can set the labels, and a
 // new reset time each tick must not mean a toast each tick), spend past the daily line once per
 // day. `sent` is the set of keys already posted (kept by the caller).
 export function warnings(limit, spend, line, day, sent, now) {
@@ -138,9 +139,9 @@ export default class Cost extends View {
     const line = dailyLine(shared(LINE_KEY));
     const limit = pace(all, now);
     const out = runsOutAt(limit, now);
-    const rows = sessions(agents(), all, ledger);
+    const rows = sessions(agents(), all, ledger, now);
     const fullest = rows.filter((r) => r.context !== null).sort((a, b) => b.context - a.context)[0] ?? null;
-    const yesterday = spentYesterday(ledger);
+    const yesterday = spentYesterday(ledger, now);
 
     const warn = (pct) => (pct !== null && pct >= PACE_WARN ? t.blocked : t.accent);
     const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)

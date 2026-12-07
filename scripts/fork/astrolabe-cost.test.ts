@@ -86,7 +86,8 @@ test("a ledger keeps no inherited or odd keys, no out-of-range sums, and compare
   expect(cost.spentYesterday(odd)).toBe(0);
   expect(cost.sessionToday(odd, "toString")).toBeNull();
   expect(cost.sessionToday(odd, "constructor")).toBe(2);
-  expect(({} as any).last).toBeUndefined();
+  expect(Object.getPrototypeOf(cost.advance(null, [], NOON).seen)).toBeNull();
+  expect(JSON.parse(JSON.stringify(cost.advance(odd, [], NOON))).seen.constructor).toEqual({ base: 0, last: 2 });
   const l = cost.advance(null, [term("t1", { cost_usd: "1" }), term("t2", { cost_usd: "1" })], NOON);
   // The host may hand shared state back with its keys in another order: still the same ledger.
   const reordered = { yesterday: null, v: 1, seen: { t2: { last: 1, base: 0 }, t1: { last: 1, base: 0 } }, day: l.day, closed: 0 };
@@ -97,6 +98,11 @@ test("a ledger keeps no inherited or odd keys, no out-of-range sums, and compare
   // A ledger from another day (no background copy moving it on) reads as nothing reported.
   expect(cost.spentToday(l, NOON)).toBe(2);
   expect(cost.spentToday(l, NOON + 86400_000)).toBeNull();
+  expect(cost.sessionToday(l, "t1", NOON + 86400_000)).toBeNull();
+  expect(cost.spentYesterday({ ...l, yesterday: 4 }, NOON + 86400_000)).toBeNull();
+  // The total stays under $10M however many sessions a crafted ledger holds.
+  const big = { v: 1, day: l.day, closed: 9e6, seen: { t1: { base: 0, last: 9e6 }, t2: { base: 0, last: 9e6 } } };
+  expect(cost.spentToday(big)).toBe(9999999.99);
 });
 
 test("what nobody reports reads as a dash, never a zero", () => {
@@ -139,7 +145,7 @@ test("the Cost pane lists one row per session, its helpers counted, helpers neve
     { address: "t5", pane: null, program: { name: "Claude Code" } },
   ];
   const ledger = cost.advance(null, terminals, NOON);
-  const rows = sessions(agents, terminals, ledger);
+  const rows = sessions(agents, terminals, ledger, NOON);
   expect(rows.map((r: any) => [r.name, r.harness, r.context, r.spend, r.helpers])).toEqual([
     ["login-fix", "Claude Code", 42, 3.1, 0],
     ["queue-work", "Pi", 86, null, 2],
@@ -173,14 +179,15 @@ test("astrolabe-cost uses only its allowed imports, commands and shared keys", a
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
   const body = code.replace(/^\s*import\b[^;]*;/gm, "");
-  expect(`${body.match(/[=:(,]\s*(run|setShared|notify)\b(?!\s*\()/)?.[0] ?? "none"}`).toBe("none");
+  expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
   const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
   for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe(COMMANDS.includes(c) ? c : "<not allowed>");
-  for (const [, arg] of code.matchAll(/\brun\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
-  for (const [, key] of code.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
+  for (const [, arg] of code.matchAll(/\brun\s*\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
+  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
   for (const word of ["astrolabe.state", "herdr-native", "approval", "openOverlay", "exec", "writeTextFile"]) expect(`${word}: ${code.includes(word)}`).toBe(`${word}: false`);
   // A toast's click only opens the Cost pane.
-  for (const [, action] of code.matchAll(/action:\s*(\{[^}]*\})/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
+  for (const [, action] of code.matchAll(/\baction\s*:\s*([^,\n}]*\}?)/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
+  expect(code.match(/\baction\s*:/g)?.length).toBe(1);
   expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
   expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
 });

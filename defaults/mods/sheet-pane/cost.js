@@ -104,8 +104,15 @@ function valid(l) {
   return out;
 }
 
+// The ledger, or null when it is not one or (with `now`) is from another day: the background
+// copy not running reads as nothing reported, not as old numbers.
+function today(ledger, now) {
+  const l = valid(ledger);
+  return l && (now === undefined || l.day === dayOf(now)) ? l : null;
+}
+
 // Yesterday's total from a ledger, or null.
-export const spentYesterday = (ledger) => valid(ledger)?.yesterday ?? null;
+export const spentYesterday = (ledger, now) => today(ledger, now)?.yesterday ?? null;
 
 // Whether two shared values hold the same ledger, whatever order their keys came back in
 // (shared state round-trips through the host, which may sort them).
@@ -117,19 +124,19 @@ export function sameLedger(a, b) {
   return kx.length === ky.length && kx.every((k) => k in y.seen && x.seen[k].base === y.seen[k].base && x.seen[k].last === y.seen[k].last);
 }
 
-// Spend today from a ledger, or null when no session reported spend today. With `now`, a ledger
-// from another day (the background copy not running) counts as nothing reported.
+// Spend today from a ledger, or null when no session reported spend today. Each sum the ledger
+// holds is under $10M, and so is the total shown.
 export function spentToday(ledger, now) {
-  const l = valid(ledger);
-  if (!l || (now !== undefined && l.day !== dayOf(now))) return null;
+  const l = today(ledger, now);
+  if (!l) return null;
   const parts = Object.values(l.seen);
   if (!parts.length && !l.closed) return null;
-  return parts.reduce((sum, e) => sum + Math.max(0, e.last - e.base), l.closed);
+  return Math.min(9999999.99, parts.reduce((sum, e) => sum + Math.max(0, e.last - e.base), l.closed));
 }
 
 // One session's spend today, or null when it reported none.
-export function sessionToday(ledger, address) {
-  const l = valid(ledger);
+export function sessionToday(ledger, address, now) {
+  const l = today(ledger, now);
   const e = l && typeof address === "string" && Object.hasOwn(l.seen, address) ? l.seen[address] : null;
   return e ? Math.max(0, e.last - e.base) : null;
 }
