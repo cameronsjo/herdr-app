@@ -72,6 +72,8 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) 
 // agents all draw under a parent elsewhere (`away`). Folded: its kept agents only.
 export function projectRows(project) {
   if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
+  // An open project with no agent at all says so in one line, as the design draws it (CAM-2610).
+  if (project.groups.every((g) => g.members.length === 0 && !g.away)) return [{ kind: "empty" }];
   return project.groups.flatMap((group) => {
     if (group.members.length === 0 && group.away) return [];
     if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
@@ -199,4 +201,25 @@ export function projectMark(space, letters, colors) {
     letter: letters ? (first ? first.toUpperCase() : "?") : null,
     strong: letters ? STRONG[color] ?? null : null,
   };
+}
+
+// Projects in the projects file (shared "astrolabe.projects", any mod's to write: display only)
+// that have no space yet, in file order: the design lists them under the others (CAM-2610). A
+// project has a space when one on its machine has its name (space.new names it so) or its
+// folder. `homeDir` expands a leading ~. Names that the projects file could not hold are left out,
+// so a row never sends a command the projects mod would refuse. → [{ name, machine }]
+const PROJECT_NAME = /^[A-Za-z0-9._ -]{1,64}$/;
+export function spacelessProjects(shown, spaces, homeDir) {
+  const list = Array.isArray(shown?.projects) ? shown.projects : [];
+  const sp = Array.isArray(spaces) ? spaces : [];
+  const norm = (f) => {
+    if (typeof f !== "string" || !f) return null;
+    const full = f === "~" || f.startsWith("~/") ? `${String(homeDir ?? "").replace(/\/+$/, "")}${f.slice(1)}` : f;
+    return full.replace(/\/+$/, "") || "/";
+  };
+  return list
+    .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
+    .filter((p) => !sp.some((s) => (s?.machine ?? null) === (p.machine ?? null)
+      && ((typeof s?.name === "string" && s.name.toLowerCase() === p.name.toLowerCase()) || (norm(s?.folder) !== null && norm(s.folder) === norm(p.folder)))))
+    .map((p) => ({ name: p.name, machine: typeof p.machine === "string" ? p.machine : null }));
 }

@@ -2377,7 +2377,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 // `opts.workers`: sub-agents with a pane, each in a tab of its own (CAM-2577); `parent` reaches terminals() only.
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2427,7 +2427,8 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, theme: () => ({}),
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : written[k]),
+    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : written[k]),
+    home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
     panes: () => list.map((a) => ({ pane: a.pane, terminal: a.address })), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
@@ -2652,6 +2653,45 @@ test("astrolabe-agents: on the rail a blocked helper with its own row doesn't al
   const rail = await treeScene({ width: 60, helpers: [], workers: [{ address: "w4", space: "s2", tab: "tW4", parent: "o2", status: "blocked" }] });
   expect(rail.row("ag-w4")).toContain("!");
   expect(rail.row("ag-o2")).not.toContain("!");
+});
+
+test("astrolabe-agents tree.js: projects in the projects file with no space yet (CAM-2610)", async () => {
+  const { spacelessProjects, projectRows } = await treeJs();
+  const sp = [
+    { id: "s1", name: "Work", folder: "/home/me/work", machine: null },
+    { id: "s2", name: "Other", folder: "/srv/far", machine: "vps" },
+  ];
+  const p = (name: string, folder: string, extra = {}) => ({ name, folder, machine: null, openable: true, ...extra });
+  const shown = { projects: [
+    p("work", "/elsewhere"), // a space has its name (any case)
+    p("site", "~/work/"), // a space has its folder (~ and a trailing / ignored)
+    p("relay", "~/relay"), // no space: listed
+    p("far", "/srv/far"), // the space with that folder is on another machine: listed
+    p("vps-far", "/srv/far", { machine: "vps" }), // same machine and folder: has a space
+    p("gone", "~/gone", { openable: false }), // not openable: left out
+    p("a:b", "~/x"), // a name the projects file can't hold: left out
+    p(" pad", "~/y"),
+  ] };
+  expect(spacelessProjects(shown, sp, "/home/me/")).toEqual([{ name: "relay", machine: null }, { name: "far", machine: null }]);
+  expect(spacelessProjects(null, sp, "/home/me")).toEqual([]);
+  expect(spacelessProjects({ projects: "x" }, null, null)).toEqual([]);
+  // An open project with no agent says so; one whose agents all nest elsewhere doesn't.
+  const g = (members: unknown[], away = false) => ({ tab: { id: "t" }, shown: false, members, away });
+  expect(projectRows({ open: true, kept: [], groups: [g([]), g([])] })).toEqual([{ kind: "empty" }]);
+  expect(projectRows({ open: true, kept: [], groups: [] })).toEqual([{ kind: "empty" }]);
+  expect(projectRows({ open: true, kept: [], groups: [g([], true)] })).toEqual([]);
+});
+
+test("astrolabe-agents: a project with no space draws a row that opens it by name; an empty open project says so", async () => {
+  const scene = await treeScene({ projects: { projects: [{ name: "relay", folder: "~/relay", machine: null, openable: true }, { name: "Work", folder: "/x", machine: null, openable: true }] } });
+  // Listed after the projects that have a space; Work has one.
+  expect(scene.ids.indexOf("proj-new-0")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
+  expect(scene.row("proj-new-0")).toContain("relay");
+  expect(scene.ids).not.toContain("proj-new-1");
+  scene.nodes.find((n) => n.id === "proj-new-0").handlers.on_click({}, { stop_propagation() {}, notify() {} });
+  expect(scene.runs.at(-1)).toEqual(["astrolabe-projects.open:relay", {}]);
+  // The fixture's open project has agents: no empty line.
+  expect(scene.nodes.some((n) => /^empty-/.test(n.id))).toBe(false);
 });
 
 test("astrolabe-agents tree.js: shared project names and folder tails", async () => {
@@ -2933,16 +2973,18 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js"]);
   // keys: the search field's hint reads the palette's binding (CAM-2608).
-  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
+  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
   // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
   const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette"];
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble"];
+  // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
   // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
-  for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command").toBe(true);
+  // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).
+  for (const [, arg] of main.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "c.command" || arg === "`astrolabe-projects.open:${q.name}`").toBe(true);
   expect([...tree.matchAll(/command: "mod\.open", args: (\{[^}]*\})/g)].map((m) => m[1])).toEqual(['{ name: "parked" }']);
   // Shared keys written: the space colors, the rail flag and this layout's sidebar width.
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"sidebar.collapsed"', '"space.colors"', "key"]);
