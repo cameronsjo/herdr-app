@@ -197,23 +197,43 @@ test("capture: one key opens it, and the palette lists it", async () => {
   expect(other.global["ctrl-shift-i"]).toBe("mod.open:astrolabe-capture");
 });
 
-test("capture: after filing, the box waits until Enter is quiet before the pane gets the keyboard back", async () => {
+test("capture: after filing, the pane gets the keyboard back only once Enter is let go", async () => {
   const b = await box();
   b.type("Held Enter");
   let repeats = 2;
-  // Enter keeps repeating while the box waits: each press restarts the wait.
+  let slept = 0;
+  // Enter repeats while the box waits, then is let go: focus goes back a moment after the key-up.
   b.onSleep(() => {
     expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([]);
-    if (repeats-- > 0) { b.handlers.submit({ shift: false, secondary: false }, b.cx); }
+    slept += b.sleeps[b.sleeps.length - 1];
+    if (repeats-- > 0) b.handlers.submit({ shift: false, secondary: false }, b.cx);
+    else if (repeats === -1) { b.v.enterUp = true; slept = 0; }
   });
   await b.enter();
   await new Promise((r) => setTimeout(r, 0));
   expect(b.writes.length).toBe(1);
-  expect(b.sleeps.length).toBeGreaterThanOrEqual(3);
+  // Quiet counts from the last press: 150 ms after it, the key-up having come 50 ms in.
+  expect(slept).toBeGreaterThan(50);
+  expect(slept).toBeLessThanOrEqual(150);
   expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
 });
 
-test("capture: the shell append refuses a link and starts on a line of its own", async () => {
+test("capture: with no key-up, the box waits out a slow key-repeat delay before giving the keyboard back", async () => {
+  const b = await box();
+  b.type("No key-up");
+  let slept = 0;
+  b.onSleep(() => {
+    slept += b.sleeps[b.sleeps.length - 1];
+    // A slow Mac's first repeat, 1.8 s after the press, still lands in the box.
+    if (slept >= 1800 && slept < 1850) { expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([]); }
+  });
+  await b.enter();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(slept).toBeGreaterThan(1900);
+  expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test.skipIf(process.platform === "win32")("capture: the shell append refuses a link and starts on a line of its own", async () => {
   const { mkdtemp, writeFile, symlink, readFile: rf } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { spawnSync } = await import("node:child_process");
