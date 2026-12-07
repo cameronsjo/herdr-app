@@ -438,12 +438,12 @@ test("astrolabe-projects: start refuses when the grant differs from the one show
   await v.command("start:app");
   expect(argvCalls(h.calls)).toEqual([]);
   expect(h.calls.filter(([c]) => c === "notify").map(([, o]) => o.body)).toEqual([
-    "Can't start app: projects.json changed since the palette opened; open it again.",
-    "Can't start app: projects.json changed since the palette opened; open it again.",
+    "Can't start app: projects.json changed since the palette opened, or the palette showed other settings; open it again.",
+    "Can't start app: projects.json changed since the palette opened, or the palette showed other settings; open it again.",
     "Can't start nope: no project of that name in projects.json.",
     "Can't start far: starts on another machine are not supported yet.",
   ]);
-  expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd" });
+  expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd", shown: null });
   expect(h.mod.commandOf("open:x")).toBeNull();
 });
 
@@ -682,7 +682,7 @@ test("astrolabe-projects: Other… writes the app home's projects.json, never a 
 });
 
 test("astrolabe-projects: a command that throws leaves later commands working", async () => {
-  const queue = ["start:app:x", "start:app:y"];
+  const queue = ["start:app:0000000a", "start:app:0000000b"];
   let boom = true;
   const h = await harness({
     nextCommand: () => (queue.length ? Promise.resolve(queue.shift()) : new Promise(() => {})),
@@ -920,8 +920,13 @@ test("projects: quoteLabel turns quote lookalikes into ' so a label can't close 
 });
 
 test("projects: handoffCommand splits only its own shape", () => {
-  expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", plan: null });
-  expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", plan: "docs/p.md" });
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", shown: null, plan: null });
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "org/m:v2", folder: "~/a b:c" });
+  expect(shown.includes(":")).toBe(false);
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}:docs/p.md`)).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", shown, plan: "docs/p.md" });
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}`)?.shown).toBe(shown);
+  for (const bad of [`t1:0123abcd:89abcdef:app:docs/p.md:${shown}`, "t1:0123abcd:89abcdef:app:=bad value", "t1:0123abcd:89abcdef:app:=", "t1:0123abcd:89abcdef:app:docs/p.md:x"]) expect(P.handoffCommand(bad)).toBeNull();
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", shown: null, plan: "docs/p.md" });
   for (const bad of ["m5/t1:0123abcd:89abcdef:app", "t1:0123abcd:89abcdef", "t1:0123ABCD:89abcdef:app", "t1:0123abcd:89abcdef:app:../x", "t1:0123abcd:89abcdef:app:/etc/x", "t1:0123abcd:89abcdef:app:", "t1:0123abcd:89abcdef:a$b", "t1:0123abcd:89abcdef:app:a:b", ""]) {
     expect(P.handoffCommand(bad)).toBeNull();
   }
@@ -1147,7 +1152,7 @@ test("projects: the dialog shows the exact message and ignores Enter for 300 ms"
   v.render({}, cx);
   d.input.handlers.submit();
   const app = RECORDS()[0];
-  expect(h.calls).toEqual([[`astrolabe-projects.handoff:t1:${app.grant}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`, {}]]);
+  expect(h.calls).toEqual([[`astrolabe-projects.handoff:t1:${app.grant}:${P.handoffCheck("/h/app", MSG())}:app:${P.shownField(app)}:docs/p.md`, {}]]);
   expect(closed).toBe("o1");
   // That command, run by the background copy, starts exactly what the dialog showed.
   const hb = await harness(world().over);
@@ -1292,4 +1297,34 @@ test("projects: the capture command and thought text are checked", () => {
   expect(P.thoughtText("a‮b\u0007c\n\td")).toBe("abc\n\td");
   expect(P.thoughtText("   ")).toBeNull();
   expect(Array.from(P.thoughtText("x".repeat(5000))!).length).toBe(P.THOUGHT_MAX);
+});
+
+test("projects: a start or hand-off whose shown settings differ from the file starts nothing, even with the real grant", async () => {
+  // A forged published record can carry a real grant (FNV-1a can be aimed) while showing other settings.
+  const forged = (p: any) => P.shownField({ ...p, harness: "claude", mode: "plan", model: "opus" });
+  const realPi = file({ projects: [{ name: "app", folder: "~/app", harness: "pi" }] });
+  let h = await harness(world().over);
+  let v = h.background();
+  v.parsed = P.parse(realPi);
+  let p = v.parsed.projects[0];
+  await v.command(`start:app:${P.grant(p)}:${forged(p)}`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("showed other settings");
+  // What the row truly showed passes.
+  await v.command(`start:app:${P.grant(p)}:${P.shownField(p)}`);
+  expect(runCalls(h.calls).filter(([c]) => c === "tab.new" || c === "space.new").length).toBe(1);
+  h = await harness(world().over);
+  v = h.background();
+  v.parsed = P.parse(realPi);
+  p = v.parsed.projects[0];
+  await v.command(`handoff:t1:${P.grant(p)}:${P.handoffCheck("/h/app", MSG(null))}:app:${forged(p)}`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("changed in projects.json");
+});
+
+test("projects: the start command splits only its own shape", () => {
+  const shown = P.shownField({ harness: "pi", mode: null, model: null, folder: "~/app" });
+  expect(P.startCommand("a.b c:0123abcd")).toEqual({ name: "a.b c", grant: "0123abcd", shown: null });
+  expect(P.startCommand(`app:0123abcd:${shown}`)).toEqual({ name: "app", grant: "0123abcd", shown });
+  for (const bad of ["app", "app:0123ABCD", ":0123abcd", "app:0123abcd:nope", "app:0123abcd:=a:b", `app:0123abcd:${shown}:x`]) expect(P.startCommand(bad)).toBeNull();
 });

@@ -496,13 +496,40 @@ export function captureCommand(rest) {
   return { terminal, grant: g, check, name, harness, mode: mode === "-" ? null : mode, model: model === "-" ? null : model };
 }
 
-// `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:
-// {terminal, grant, check, name, plan} or null. A project name holds no `:`, and a
-// plan path holds none either, so the split is exact.
+// What a palette or hand-off row showed of a project: its harness, mode, model and folder, as
+// one command field: `=` then URI-encoded JSON, which holds no `:`. The start compares it with
+// its own parse exactly, since the grant digest proves nothing about shown text (any mod can
+// write the published list, and FNV-1a can be aimed at a chosen value). The palette's
+// `projectShown` is the same (a test pins the two equal).
+export const shownField = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
+const SHOWN = /^=[A-Za-z0-9%._~!*'()-]{1,2000}$/;
+
+// `start:<name>:<grant>[:<shown>]` without its `start:`: {name, grant, shown} or null
+// (shown: a shownField, or null for a key binding, which shows nothing).
+export function startCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length !== 2 && f.length !== 3) return null;
+  const [name, g, shown] = f;
+  if (!name || name.includes(":") || !HEX8.test(g)) return null;
+  if (shown !== undefined && !SHOWN.test(shown)) return null;
+  return { name, grant: g, shown: shown ?? null };
+}
+
+// `handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` without its `handoff:`:
+// {terminal, grant, check, name, shown, plan} or null. A project name holds no `:`, a shown
+// field starts with `=` (which no plan path holds) and a plan path holds no `:`, so the split
+// is exact.
 export function handoffCommand(rest) {
   const f = String(rest ?? "").split(":");
-  if (f.length !== 4 && f.length !== 5) return null;
-  const [terminal, g, check, name, plan] = f;
+  if (f.length < 4 || f.length > 6) return null;
+  const [terminal, g, check, name] = f;
+  let shown = null;
+  let plan = f[4];
+  if (plan !== undefined && plan.startsWith("=")) {
+    if (!SHOWN.test(plan)) return null;
+    shown = plan;
+    plan = f[5];
+  } else if (f.length === 6) return null;
   if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name)) return null;
   let path = null;
   if (plan !== undefined) {
@@ -510,5 +537,5 @@ export function handoffCommand(rest) {
     if (r.error || !r.path) return null;
     path = r.path;
   }
-  return { terminal, grant: g, check, name, plan: path };
+  return { terminal, grant: g, check, name, shown, plan: path };
 }
