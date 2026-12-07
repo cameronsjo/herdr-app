@@ -52,6 +52,11 @@ export function projectGrant(p) {
   return h.toString(16).padStart(8, "0");
 }
 
+// `astrolabe-projects/projects.js` shownField(): the harness, mode, model and folder this row
+// shows, which the start compares exactly (a test pins the two equal). The grant alone can't
+// bind them: any mod can write the published list and aim FNV-1a at a real grant.
+export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
+
 export function projectStarts(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
   const out = [];
@@ -73,7 +78,7 @@ export function projectStarts(data, layoutName) {
     const folder = text(p.folder, 80);
     const last = folder?.split("/").filter(Boolean).pop();
     const where = folder && last !== name ? ` (${folder})` : "";
-    const command = `astrolabe-projects.start:${name}:${p.grant}`;
+    const command = `astrolabe-projects.start:${name}:${p.grant}:${projectShown(p)}`;
     out.push({
       name: command, args: {}, group: "Projects",
       title: `Start ${harness} in ${name}${where} · ${mode}${model ? ` · ${model}` : ""}`,

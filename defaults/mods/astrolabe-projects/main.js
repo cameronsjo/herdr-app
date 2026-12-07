@@ -7,8 +7,8 @@
 //   watches the file, writes the schema and sample beside it, publishes shared
 //   "astrolabe.projects" for display, keeps project spaces in file order, switches
 //   the `work-main` stack between `main` and `first-open`, and owns
-//   astrolabe-projects.start:<name>:<grant> and
-//   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>] and
+//   astrolabe-projects.start:<name>:<grant>[:<shown>] and
+//   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>] and
 //   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
 //   that start anything;
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
@@ -23,7 +23,7 @@ import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -96,10 +96,8 @@ function commandOf(text) {
     return h && { action: "handoff", ...h };
   }
   if (!s.startsWith("start:")) return null;
-  const rest = s.slice("start:".length);
-  const at = rest.lastIndexOf(":");
-  if (at <= 0) return null;
-  return { action: "start", name: rest.slice(0, at), grant: rest.slice(at + 1) };
+  const c = startCommand(s.slice("start:".length));
+  return c && { action: "start", ...c };
 }
 
 // The stack child the tabs call for: `main` once any space has a tab, `first-open`
@@ -425,14 +423,15 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: start:<name>:<grant>, handoff:<terminal>:<grant>:<check>:<name>[:<plan>]
+  // astrolabe-projects.<command>: start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // and capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>.
   async command(text) {
     const c = commandOf(text);
-    if (c?.action === "start") await this.start(c.name, c.grant);
+    if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+    else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
 
   // Hands an agent's work to a new agent: only a project from this process's own parse
@@ -449,7 +448,7 @@ export default class Projects extends View {
     const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
     if (!p) return fail("no project of that name in projects.json. Nothing started.");
     if (!p.startable) return fail(`${clip(p.reason, 160)}. Nothing started.`);
-    if (grant(p) !== c.grant) return fail(`${p.name} changed in projects.json since this list opened. Pick Hand again to see its current settings.`);
+    if (grant(p) !== c.grant || (c.shown !== null && shownField(p) !== c.shown)) return fail(`${p.name} changed in projects.json since this list opened. Pick Hand again to see its current settings.`);
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
     const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
@@ -504,13 +503,14 @@ export default class Projects extends View {
 
   // Starts a project's harness: only from this process's own parse of the file,
   // only when the palette's grant digest still matches it, only an allowlisted argv.
-  async start(name, shown) {
+  // `seen`: what the palette row showed (shownField), compared exactly; null from a key binding.
+  async start(name, shown, seen = null) {
     const fail = (why) => notify({ title: "Projects", body: `Can't start ${clip(name, 40)}: ${why}`, level: "error" });
     if (!this.parsed) return fail("projects.json has not been read since Herdr started.");
     const p = this.parsed.projects.find((x) => x.openable && x.name === name);
     if (!p) return fail("no project of that name in projects.json.");
     if (!p.startable) return fail(`${p.reason}.`);
-    if (grant(p) !== shown) return fail("projects.json changed since the palette opened; open it again.");
+    if (grant(p) !== shown || (seen !== null && shownField(p) !== seen)) return fail("projects.json changed since the palette opened, or the palette showed other settings; open it again.");
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}.`); }
     const there = (spaces() ?? []).find((s) => belongs(s, p, panes() ?? [], this.homeDir));
@@ -567,7 +567,7 @@ export default class Projects extends View {
     const r = s?.rows?.[i];
     if (!r || s.planError) return;
     const plan = s.plan ? `:${s.plan}` : "";
-    run(`astrolabe-projects.handoff:${this.terminal}:${r.grant}:${handoffCheck(s.start, s.message)}:${r.name}${plan}`, {});
+    run(`astrolabe-projects.handoff:${this.terminal}:${r.grant}:${handoffCheck(s.start, s.message)}:${r.name}:${shownField(r)}${plan}`, {});
     closeOverlay(props()?.overlay);
   }
 
