@@ -213,6 +213,26 @@ fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppC
     assert!(!tree.contains("ph-net-p1"), "{tree}");
 }
 
+/// FORK(astrolabe-cost): a terminal pane shows its context only past 80% (CAM-2386), from the
+/// `context_pct` label its harness's status line sets; at 80% or with no report, nothing.
+#[gpui::test]
+fn sheet_pane_shows_context_only_past_80_percent(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let with_context = |pct: Option<&str>| {
+        let mut values = with_p1(|_| {});
+        if let Some(pct) = pct {
+            values.get_mut("terminals").unwrap()[0]["labels"] = json!({ "context_pct": pct });
+        }
+        values
+    };
+    let tree = head(cx, with_context(Some("86")), None);
+    assert!(tree.contains("ph-context-p1") && tree.contains("\"Context 86%\""), "{tree}");
+    for quiet in [Some("80"), Some("lots"), None] {
+        let tree = head(cx, with_context(quiet), None);
+        assert!(!tree.contains("ph-context-p1") && !tree.contains("Context "), "{quiet:?}: {tree}");
+    }
+}
+
 /// FORK(astrolabe-still): on the astrolabe layout a working agent's header mark is a
 /// still dot; the default layout keeps upstream's spinner (CAM-2542).
 #[gpui::test]

@@ -1855,11 +1855,11 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // eat code after a "//" inside a string, and leaving it only makes the checks stricter.
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js"]) files[f] = code(await read(f));
+  // FORK(astrolabe-cost): context.js (the context chip) and cost.js, its pure copy of the cost rules.
+  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./trouble.js"];
-  // FORK(astrolabe-trouble): trouble.js reads agents() for a stall and shared state for a crash.
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "agents", "shared"];
+  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
@@ -1876,14 +1876,18 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     const imports = src.match(/^\s*import\b[^;]*;/gm) ?? [];
     for (const i of imports) expect(i).toMatch(/^\s*import\s+(\{[^}]*\}|[A-Za-z_$][\w$]*)\s+from\s+"[^"]+";$/);
     const sources = imports.map((i) => i.match(/"([^"]+)";$/)?.[1] ?? "<unparsed>");
-    expect(sources.length).toBeGreaterThan(0);
+    if (f !== "cost.js") expect(sources.length).toBeGreaterThan(0);
     for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-    for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
+    // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
+    // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
+    const herdrOk = (n: string) => HERDR.includes(n) || (f === "context.js" && n === "terminals") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c))) ? c : "<not allowed>"}`);
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
@@ -1899,6 +1903,9 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // The move button and the bar are reached: fork.js opens move-pane, and the bar navigates.
   expect(files["fork.js"]).toContain('openOverlay({ mod: "move-pane"');
   expect(files["browser.js"]).toContain('run("browser.navigate"');
+  // The context chip only reads: cost.js imports nothing, and nothing here writes shared state.
+  expect(files["cost.js"]).not.toMatch(/^\s*import\b/m);
+  for (const f of Object.keys(files)) expect(`${f}: ${/\bsetShared\b/.test(files[f]) ? "setShared" : "clean"}`).toBe(`${f}: clean`);
 });
 
 // FORK(astrolabe): drift alarm. A mod can't import another mod's code, so astrolabe-menu is a whole
@@ -2057,16 +2064,18 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js"],
     "sidebar.js": ["herdr"],
     "toggles.js": [],
     "marks.js": [],
+    // FORK(astrolabe-cost): the cost chip's rules, pure (CAM-2386).
+    "cost.js": [],
   };
   const HERDR: Record<string, string[]> = {
-    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings"],
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "terminals"],
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
@@ -2077,7 +2086,8 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   // The four toggle commands are written only in toggles.js: main.js reaches them through the one
   // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
   // an agent's terminal) fails here.
-  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
+  // The cost chip's open command lives there too (costAction).
+  const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close", "astrolabe-cost.open"];
   const allowed = (f: string, c: string) => f === "toggles.js" ? TOGGLE_COMMANDS.includes(c) : COMMANDS.includes(c) || (f === "sidebar.js" && c === "sidebar.width");
   for (const [f, src] of Object.entries(files)) {
     // run is never bound to another name (an alias would slip past the run( scans below).
@@ -2092,7 +2102,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     expect(`${f}: ${herdr.join(", ")}`).toBe(`${f}: ${(HERDR[f] ?? []).join(", ")}`);
     // Every command-shaped string, in any quotes, is an allowed command (layout.select is not), or
     // the old shared sidebar width sidebar.js reads.
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
+    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
     // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
     for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
       const ok = /^"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
@@ -2100,7 +2110,10 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     }
     // Layout ids it names: the sidebar and the margin that stands in for it. Never the approval blocks.
     for (const [, id] of src.matchAll(/\bid:\s*"([^"]+)"/g)) expect(`${f}: id ${id}`).toBe(`${f}: id ${["sidebar", "sheet-left-margin"].includes(id) ? id : "<not allowed>"}`);
-    for (const word of ["panel-body", "needs-you", "astrolabe-status", "astrolabe.", "herdr-native"]) expect(`${f}: ${src.includes(word) ? word : "clean"}`).toBe(`${f}: clean`);
+    // cost.js names the cost feed's two shared keys (astrolabe.cost.*); it imports nothing, so it
+    // cannot write them, and main.js only reads the ledger (the setShared check below).
+    const words = f === "cost.js" ? ["panel-body", "needs-you", "astrolabe-status", "astrolabe.state", "herdr-native"] : ["panel-body", "needs-you", "astrolabe-status", "astrolabe.", "herdr-native"];
+    for (const word of words) expect(`${f}: ${src.includes(word) ? word : "clean"}`).toBe(`${f}: clean`);
     // Shared state it writes: only the sidebar's remembered width.
     // `key` is sidebar.js's own `const key = sidebarWidthKey()`, allowed there only.
     for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
@@ -2152,13 +2165,15 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
     layoutOptions: () => ({}),
     settings: () => ({ zoom: 1 }),
+    terminals: () => [],
   };
   const sidebarNames = ["SIDEBAR", "DEFAULT_SIDEBAR_WIDTH", "expanded", "findNode", "railWidth", "sidebarMode", "sidebarWidthKey", "resizeSidebar", "rememberWidth", "toggleSidebar", "hideSidebar", "showSidebar"];
   const sidebar = new Function(...Object.keys(herdr), `${strip(await read("sidebar.js"))}; return { ${sidebarNames.join(", ")} };`)(...Object.values(herdr));
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
+  const cost = await tabsModule("cost.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: el } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, agentMarks: marks.agentMarks };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   row.init();
@@ -2189,9 +2204,15 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
     { name: "lone", panes: [tp("f1", "t1", { mod: "files", focused: true })],
       want: { "toggle-web": ["browser.open", "f1"], "toggle-diff": ["pane.split", "f1"], "toggle-files": null } },
   ];
+  // FORK(astrolabe-cost): the cost chip asks for the Cost pane, or closes this tab's Cost pane
+  // (never the focused agent's terminal, never another tab's, never the tab's only pane).
+  const chip = async (panes: any[]) => (await tabRowScene({ panes })).calls.filter((c) => c.from === "cost-chip").map((c) => `${c.command} ${c.args?.pane ?? ""}`.trim());
+  expect(await chip(scenes[0].panes)).toEqual(["astrolabe-cost.open"]);
+  expect(await chip([...scenes[0].panes, tp("k1", "t1", { mod: "astrolabe-cost" }), tp("k2", "t2", { mod: "astrolabe-cost" })])).toEqual(["pane.close k1"]);
+  expect(await chip([tp("k1", "t1", { mod: "astrolabe-cost", focused: true })])).toEqual([]);
   // As the tree's click test on master: every command any fired handler (or render) sends is in one
   // allowed set, and the scenes reach every toggle command, so that check is not empty.
-  const allowed = new Set([...TOGGLE_COMMANDS, "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close"]);
+  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close"]);
   const seen = new Set<string>();
   for (const scene of scenes) {
     const { calls, clicks } = await tabRowScene(scene);

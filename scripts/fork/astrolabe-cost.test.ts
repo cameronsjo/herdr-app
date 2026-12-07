@@ -1,0 +1,193 @@
+// FORK(astrolabe-cost): the cost feed's rules (defaults/mods/astrolabe-cost/cost.js, CAM-2386), the
+// Cost pane's session rows and warnings, and the copies of cost.js in astrolabe-tabs and sheet-pane.
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import * as cost from "../../defaults/mods/astrolabe-cost/cost.js";
+
+const read = (p: string) => readFile(new URL(`../../defaults/mods/${p}`, import.meta.url), "utf8");
+const term = (address: string, labels: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ address, labels, parent: null, ...extra });
+const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
+const sec = (ms: number) => String(Math.floor(ms / 1000));
+
+test("cost.js is copied byte for byte into astrolabe-tabs and sheet-pane", async () => {
+  const source = await read("astrolabe-cost/cost.js");
+  expect(await read("astrolabe-tabs/cost.js")).toBe(source);
+  expect(await read("sheet-pane/cost.js")).toBe(source);
+});
+
+test("labels count only as plain numbers in range; anything else is not reported", () => {
+  expect(cost.contextOf(term("t1", { context_pct: "42" }))).toBe(42);
+  expect(cost.contextOf(term("t1", { context_pct: "86.5" }))).toBe(86.5);
+  for (const bad of ["", "abc", "-1", "101", "1e2", "42%", " ", "0x10"]) expect(cost.contextOf(term("t1", { context_pct: bad }))).toBeNull();
+  expect(cost.contextOf(term("t1"))).toBeNull();
+  expect(cost.contextOf(undefined)).toBeNull();
+  expect(cost.spendOf(term("t1", { cost_usd: "3.10" }))).toBe(3.1);
+  for (const bad of ["-3", "$3", "3,10", "Infinity", "NaN", "12345678"]) expect(cost.spendOf(term("t1", { cost_usd: bad }))).toBeNull();
+});
+
+test("a rate-limit window counts only while it has not reset, and at most 8 days out", () => {
+  const live = term("t1", { limit_pct: "72", limit_reset: sec(NOON + 3600_000) });
+  expect(cost.limitOf(live, NOON)).toEqual({ pct: 72, reset: Math.floor((NOON + 3600_000) / 1000) * 1000 });
+  expect(cost.limitOf(term("t1", { limit_pct: "72", limit_reset: sec(NOON - 1000) }), NOON)).toBeNull();
+  expect(cost.limitOf(term("t1", { limit_pct: "72", limit_reset: sec(NOON + 9 * 86400_000) }), NOON)).toBeNull();
+  expect(cost.limitOf(term("t1", { limit_pct: "72" }), NOON)).toBeNull();
+  // The fullest window wins: rate limits are per account.
+  const other = term("t2", { limit_pct: "75", limit_reset: sec(NOON + 3600_000) });
+  expect(cost.pace([live, other, term("t3")], NOON)?.terminal.address).toBe("t2");
+  expect(cost.pace([term("t3")], NOON)).toBeNull();
+});
+
+test("the run-out time projects the pace inside the five-hour window, else null", () => {
+  // Window started 2.5 h ago, 50% used: at this pace it runs out exactly at the reset, so no warning time.
+  expect(cost.runsOutAt({ pct: 50, reset: NOON + 2.5 * 3600_000 }, NOON)).toBeNull();
+  // 80% used after 2.5 h: the rest goes in 37.5 minutes.
+  expect(cost.runsOutAt({ pct: 80, reset: NOON + 2.5 * 3600_000 }, NOON)).toBe(NOON + 37.5 * 60_000);
+  expect(cost.runsOutAt({ pct: 0, reset: NOON + 3600_000 }, NOON)).toBeNull();
+});
+
+test("the ledger counts today's spend across resets, missing terminals and the day change", () => {
+  let l = cost.advance(null, [term("t1", { cost_usd: "2" }), term("t2")], NOON);
+  expect(cost.spentToday(l)).toBe(2);
+  expect(cost.sessionToday(l, "t2")).toBeNull();
+  l = cost.advance(l, [term("t1", { cost_usd: "5" })], NOON + 60_000);
+  expect(cost.spentToday(l)).toBe(5);
+  // /clear starts the session's spend again from zero: what it spent stays counted.
+  l = cost.advance(l, [term("t1", { cost_usd: "1" })], NOON + 120_000);
+  expect(cost.spentToday(l)).toBe(6);
+  expect(cost.sessionToday(l, "t1")).toBe(1);
+  // The app restarting shows no terminals for a moment: nothing is lost or counted twice.
+  l = cost.advance(l, [], NOON + 180_000);
+  l = cost.advance(l, [term("t1", { cost_usd: "1.5" })], NOON + 240_000);
+  expect(cost.spentToday(l)).toBe(6.5);
+  // Midnight: today starts at zero from each session's last value; yesterday is kept.
+  const tomorrow = new Date(2026, 11, 8, 0, 5).getTime();
+  l = cost.advance(l, [term("t1", { cost_usd: "2" })], tomorrow);
+  expect(l.day).toBe("2026-12-08");
+  expect(l.yesterday).toBe(6.5);
+  expect(cost.spentToday(l)).toBe(0.5);
+});
+
+test("the ledger takes no shape it did not write, and stays bounded", () => {
+  for (const junk of [{ v: 2 }, "x", 7, [], { v: 1, day: 3 }]) {
+    const l = cost.advance(junk, [term("t1", { cost_usd: "1" })], NOON);
+    expect(cost.spentToday(l)).toBe(1);
+  }
+  expect(cost.spentToday({ v: 1, day: "2026-12-07", closed: -5, seen: { t1: { base: "x", last: 3 } } })).toBe(3);
+  const many = Array.from({ length: cost.LEDGER_MAX + 10 }, (_, i) => term(`t${i}`, { cost_usd: "1" }));
+  const l = cost.advance(null, many, NOON);
+  expect(Object.keys(l.seen).length).toBe(cost.LEDGER_MAX);
+  expect(cost.spentToday(l)).toBe(cost.LEDGER_MAX + 10);
+});
+
+test("a ledger keeps no inherited or odd keys, no out-of-range sums, and compares by content", () => {
+  // __proto__ and constructor are plain own entries in a prototype-free map; "bad key!" is dropped.
+  const odd = JSON.parse('{"v":1,"day":"2026-12-07","closed":1e308,"yesterday":-4,"seen":{"__proto__":{"base":0,"last":5},"constructor":{"base":0,"last":2},"t1":{"base":0,"last":3},"bad key!":{"base":0,"last":9}}}');
+  expect(cost.spentToday(odd)).toBe(10);
+  expect(cost.spentYesterday(odd)).toBe(0);
+  expect(cost.sessionToday(odd, "toString")).toBeNull();
+  expect(cost.sessionToday(odd, "constructor")).toBe(2);
+  expect(Object.getPrototypeOf(cost.advance(null, [], NOON).seen)).toBeNull();
+  expect(JSON.parse(JSON.stringify(cost.advance(odd, [], NOON))).seen.constructor).toEqual({ base: 0, last: 2 });
+  const l = cost.advance(null, [term("t1", { cost_usd: "1" }), term("t2", { cost_usd: "1" })], NOON);
+  // The host may hand shared state back with its keys in another order: still the same ledger.
+  const reordered = { yesterday: null, v: 1, seen: { t2: { last: 1, base: 0 }, t1: { last: 1, base: 0 } }, day: l.day, closed: 0 };
+  expect(cost.sameLedger(l, reordered)).toBe(true);
+  expect(cost.sameLedger(l, cost.advance(l, [term("t1", { cost_usd: "2" })], NOON))).toBe(false);
+  expect(cost.sameLedger(null, null)).toBe(true);
+  expect(cost.sameLedger(l, null)).toBe(false);
+  // A ledger from another day (no background copy moving it on) reads as nothing reported.
+  expect(cost.spentToday(l, NOON)).toBe(2);
+  expect(cost.spentToday(l, NOON + 86400_000)).toBeNull();
+  expect(cost.sessionToday(l, "t1", NOON + 86400_000)).toBeNull();
+  expect(cost.spentYesterday({ ...l, yesterday: 4 }, NOON + 86400_000)).toBeNull();
+  // The total stays under $10M however many sessions a crafted ledger holds.
+  const big = { v: 1, day: l.day, closed: 9e6, seen: { t1: { base: 0, last: 9e6 }, t2: { base: 0, last: 9e6 } } };
+  expect(cost.spentToday(big)).toBe(9999999.99);
+});
+
+test("what nobody reports reads as a dash, never a zero", () => {
+  expect(cost.chipText(null, null)).toBe("– · –");
+  expect(cost.chipText({ pct: 72.2 }, 12.4)).toBe("72% · $12");
+  expect(cost.chipText({ pct: 5 }, 4.2)).toBe("5% · $4.20");
+  expect(cost.money(0)).toBe("$0.00");
+  expect(cost.spentToday(cost.advance(null, [term("t1")], NOON))).toBeNull();
+});
+
+test("a pane header shows context only past 80%", () => {
+  expect(cost.contextChip(term("t1", { context_pct: "80" }))).toBeNull();
+  expect(cost.contextChip(term("t1", { context_pct: "86" }))).toBe("Context 86%");
+  expect(cost.contextChip(term("t1"))).toBeNull();
+  expect(cost.paceStep(79)).toBe(0);
+  expect(cost.paceStep(80)).toBe(1);
+  expect(cost.paceStep(95)).toBe(2);
+  expect(cost.dailyLine("40")).toBe(40);
+  for (const bad of ["", "0", "-4", "abc", null]) expect(cost.dailyLine(bad)).toBeNull();
+});
+
+// main.js with its imports dropped and cost.js's names handed in.
+async function loadMain(names: string[]) {
+  const source = (await read("astrolabe-cost/main.js")).replace(/^import [^;]*;\n/gm, "").replace(/export default class Cost extends View[\s\S]*$/, "").replace(/^export /gm, "");
+  const env = { ...cost } as Record<string, unknown>;
+  return new Function(...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(...Object.values(env));
+}
+
+test("the Cost pane lists one row per session, its helpers counted, helpers never their own row", async () => {
+  const { sessions } = await loadMain(["sessions"]);
+  const terminals = [
+    term("t1", { context_pct: "42", cost_usd: "3.10" }, { name: "login-fix" }),
+    term("t2", { context_pct: "86" }),
+    term("t5", {}, { parent: "t2" }),
+    term("t6", {}, { parent: "t2" }),
+  ];
+  const agents = [
+    { address: "t1", pane: "p1", program: { name: "Claude Code" } },
+    { address: "t2", pane: "p2", pane_name: "queue-work", program: { name: "Pi" } },
+    { address: "t5", pane: null, program: { name: "Claude Code" } },
+  ];
+  const ledger = cost.advance(null, terminals, NOON);
+  const rows = sessions(agents, terminals, ledger, NOON);
+  expect(rows.map((r: any) => [r.name, r.harness, r.context, r.spend, r.helpers])).toEqual([
+    ["login-fix", "Claude Code", 42, 3.1, 0],
+    ["queue-work", "Pi", 86, null, 2],
+  ]);
+});
+
+test("limits warn once per window and step, and the daily line once per day", async () => {
+  const { warnings } = await loadMain(["warnings"]);
+  const sent = new Set<string>();
+  const limit = { pct: 82, reset: NOON + 3600_000 };
+  const first = warnings(limit, 41, 40, "2026-12-07", sent, NOON);
+  expect(first.map((w: any) => w.title)).toEqual(["Rate limit at 82%", "Spend today passed $40.00"]);
+  for (const w of first) {
+    expect(w.body).toContain("Agents keep running.");
+    sent.add(w.key);
+  }
+  expect(warnings(limit, 45, 40, "2026-12-07", sent, NOON + 5000)).toEqual([]);
+  // A label that moves the reset time each tick earns no new toast.
+  expect(warnings({ ...limit, reset: limit.reset + 7000 }, 45, 40, "2026-12-07", sent, NOON + 10000)).toEqual([]);
+  expect(warnings({ ...limit, pct: 96 }, 45, 40, "2026-12-07", sent, NOON + 15000).map((w: any) => w.title)).toEqual(["Rate limit at 96%"]);
+  expect(warnings({ pct: 50, reset: limit.reset }, null, null, "2026-12-07", new Set(), NOON)).toEqual([]);
+});
+
+// An allowlist, as the tab row's: the background copy runs on every layout, so a new power in it
+// (another command, a shared key, the relay state, an approval) turns this red.
+test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
+  const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js"]);
+  expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
+  const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+  expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);
+  const body = code.replace(/^\s*import\b[^;]*;/gm, "");
+  expect(`${body.match(/(^|[=:(,])\s*(run|setShared|notify)\b(?!\s*\()/m)?.[0] ?? "none"}`).toBe("none");
+  const COMMANDS = ["pane.focus", "pane.split", "pane.rename", "astrolabe-cost.open"];
+  for (const [, , c] of code.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${c}`).toBe(COMMANDS.includes(c) ? c : "<not allowed>");
+  for (const [, arg] of code.matchAll(/\brun\s*\(\s*([^,)]+)/g)) expect(arg.trim()).toMatch(/^"(pane\.focus|pane\.split|pane\.rename)"$/);
+  for (const [, key] of code.matchAll(/\bsetShared\s*\(\s*([^,)]+)[,)]/g)) expect(["LEDGER_KEY", "LINE_KEY"]).toContain(key.trim());
+  for (const word of ["astrolabe.state", "herdr-native", "approval", "openOverlay", "exec", "writeTextFile"]) expect(`${word}: ${code.includes(word)}`).toBe(`${word}: false`);
+  // A toast's click only opens the Cost pane.
+  for (const [, action] of code.matchAll(/\baction\s*:\s*([^,\n}]*\}?)/g)) expect(action).toBe('{ name: "astrolabe-cost.open" }');
+  expect(code.match(/\baction\s*:/g)?.length).toBe(1);
+  expect(cost.LEDGER_KEY).toBe("astrolabe.cost.ledger");
+  expect(cost.LINE_KEY).toBe("astrolabe.cost.dailyLine");
+});
