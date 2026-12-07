@@ -160,6 +160,9 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["[\"send\", agent.address, text]"]);
   // gh merges as a merge commit, bound to the head shown; never admin, auto, squash, rebase or a branch delete.
   expect(main).toContain("\"--merge\", \"--match-head-commit\", shown.headOid");
+  // gh otherwise only reads: the PR, and GitHub's compare diff as a GET (no method, field or body).
+  expect([...main.matchAll(/this\.gh\(\[([^\]]*)\]/g)].map((m) => m[1].split(",")[0].trim())).toEqual(["\"pr\"", "\"api\""]);
+  for (const flag of ["\"-X\"", "--method", "\"-f\"", "\"-F\"", "--field", "--raw-field", "--input"]) expect(`${flag}: ${main.includes(flag)}`).toBe(`${flag}: false`);
   for (const flag of ["--admin", "--auto", "--squash", "--rebase", "--delete-branch", "-d\"", "--body"]) expect(`${flag}: ${main.includes(flag)}`).toBe(`${flag}: false`);
   // git: never a fetch, a work-tree read or an untracked-file read; every diff is commit to commit,
   // as text, submodules shown, with no external diff or textconv; logs show no signatures.
@@ -291,14 +294,16 @@ test("astrolabe-diff: Open on GitHub opens only the PR's own page", async () => 
 });
 
 // git and gh answers for one repo at /repo on branch auth-fix with PR 212.
-function repoExec(opts: { haveHead?: boolean; gh?: "ok" | "down" | "none"; promisor?: string; diff?: string } = {}) {
+const GH_DIFF = "diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n";
+function repoExec(opts: { haveHead?: boolean; gh?: "ok" | "down" | "none"; promisor?: string; diff?: string; ghDiff?: string } = {}) {
   return (cmd: string, args: string[]) => {
+    if (cmd === "gh" && args[0] === "api") return opts.gh === "down" ? { code: 1, stdout: "", stderr: "error connecting to api.github.com" } : { code: 0, stdout: opts.ghDiff ?? GH_DIFF, stderr: "" };
     if (cmd === "gh") {
       if (opts.gh === "down") return { code: 1, stdout: "", stderr: "error connecting to api.github.com" };
       if (opts.gh === "none") return { code: 1, stdout: "", stderr: "no pull requests found for branch \"auth-fix\"" };
       return ghView({})(cmd, args);
     }
-    const a = args.filter((x) => !["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "diff.autoRefreshIndex=false"].includes(x) && !x.startsWith("protocol."));
+    const a = args.filter((x) => !["--no-optional-locks", "--literal-pathspecs", "--no-replace-objects", "-c", "core.fsmonitor=false", "diff.autoRefreshIndex=false", "credential.helper="].includes(x) && !x.startsWith("protocol."));
     const out = (stdout: string, code = 0) => ({ code, stdout, stderr: "" });
     if (a[0] === "rev-parse" && a[1] === "--show-toplevel") return out("/repo\n");
     if (a[0] === "config") return opts.promisor ? out(opts.promisor) : out("", 1);
@@ -328,7 +333,7 @@ test("astrolabe-diff: a load reads the PR, draws its whole diff and saves the la
   const gitCalls = p.calls.exec.filter((c) => c[0] === "git").map((c) => c.slice(1));
   expect(gitCalls[0]).toEqual(["rev-parse", "--show-toplevel"]);
   expect(gitCalls.length).toBeGreaterThan(5);
-  for (const args of gitCalls.slice(1)) expect(args.slice(6, 6 + review.NO_FETCH.length)).toEqual(review.NO_FETCH);
+  for (const args of gitCalls.slice(1)) expect(args.slice(7, 7 + review.NO_FETCH.length)).toEqual(review.NO_FETCH);
   // Every diff names its paths literally, compares two commits and ends its options before them.
   for (const c of p.calls.exec.filter((c) => c[0] === "git" && c.includes("diff"))) {
     expect(c).toContain("--literal-pathspecs");
@@ -336,15 +341,56 @@ test("astrolabe-diff: a load reads the PR, draws its whole diff and saves the la
   }
 });
 
-test("astrolabe-diff: a PR head that isn't here is never fetched: the pane says so and Merge stays off", async () => {
+test("astrolabe-diff: a PR head that isn't here is never fetched: the whole PR is GitHub's, the local views say so", async () => {
   const p = await pane({ exec: repoExec({ haveHead: false }) });
   p.view.init({}, p.cx);
   await p.settle();
   expect(p.calls.exec.some((c) => c.includes("fetch"))).toBe(false);
+  // The whole PR, which Merge acts on, needs no local commit.
+  expect(p.view.files.map((f: any) => f.path)).toEqual(["src/a.ts"]);
+  expect(p.view.shown?.headOid).toBe(SHA_B);
+  p.view.setMode("commits", p.cx);
+  await p.settle();
   expect(p.view.files).toEqual([]);
   expect(p.view.message).toMatch(/doesn't have PR 212's commits/);
-  expect(p.view.mergeOff()).toMatch(/doesn't have/);
-  expect(p.view.shown).toBeNull();
+  expect(p.view.mergeOff()).toMatch(/whole PR/);
+});
+
+test("astrolabe-diff: the whole PR is drawn from GitHub's compare of the exact base and head, never local objects", async () => {
+  const p = await pane({ exec: repoExec({ diff: "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1 @@\n-x\n+LOCAL DECOY\n" }) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.rows.map((r: any) => r.text)).toEqual(["@@ -1,1 +1,2 @@", "x", "y"]);
+  const api = p.calls.exec.filter((c) => c[0] === "gh" && c[1] === "api");
+  expect(api).toEqual([["gh", "api", "-H", "Accept: application/vnd.github.diff", `repos/me/app/compare/${SHA_A}...${SHA_B}`]]);
+  // Read once per base and head: a poll at the same head doesn't ask again.
+  p.view.load(p.cx);
+  await p.settle();
+  expect(p.calls.exec.filter((c) => c[0] === "gh" && c[1] === "api").length).toBe(1);
+  // No local diff ran for the whole view.
+  expect(p.calls.exec.some((c) => c[0] === "git" && c.includes("diff"))).toBe(false);
+});
+
+test("astrolabe-diff: every file of GitHub's diff must be drawable, and all files listed, or Merge stays off", async () => {
+  const many = GH_DIFF + "diff --git a/b.bin b/b.bin\nindex 1..2 100644\n";
+  const p = await pane({ exec: repoExec({ ghDiff: many }) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.open).toBe("src/a.ts");
+  expect(p.view.cut).toEqual(["b.bin: not shown"]);
+  expect(p.view.mergeOff()).toMatch(/isn't shown/);
+  const short = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "view" ? ghView({ changedFiles: 3 })(cmd, args) : repoExec()(cmd, args) });
+  short.view.init({}, short.cx);
+  await short.settle();
+  expect(short.view.cut).toEqual(["GitHub's diff lists 1 of 3 files"]);
+  expect(short.view.mergeOff()).not.toBeNull();
+  const down = await pane({ exec: repoExec({ gh: "ok" }) });
+  down.view.githubDiff = async () => { throw new Error("GitHub's diff couldn't be read: HTTP 406"); };
+  down.view.init({}, down.cx);
+  await down.settle();
+  expect(down.view.status).toMatch(/HTTP 406/);
+  expect(down.view.shown ?? null).toBeNull();
+  expect(down.view.mergeOff()).not.toBeNull();
 });
 
 test("astrolabe-diff: GitHub not answering keeps the PR on screen; GitHub saying none drops it", async () => {
@@ -371,6 +417,9 @@ test("astrolabe-diff: a pick's diff that lands after a mode change is dropped", 
   const base = repoExec();
   const p = await pane({ exec: (cmd, args) => base(cmd, args) });
   p.view.init({}, p.cx);
+  await p.settle();
+  // A local view: the whole PR is GitHub's and needs no git per pick.
+  p.view.setMode("since", p.cx);
   await p.settle();
   p.view.files.push({ path: "src/b.ts", add: 1, del: 0 });
   // b.ts's diff is slow: it lands after the mode change.
@@ -522,7 +571,7 @@ test("astrolabe-diff: the git arguments work against real git", async () => {
     // Committed work only: dirty.ts is not in the list. The attributes file makes numstat say
     // binary, but the patch is still drawn as text, so it hides nothing.
     expect(p.view.files.map((f: any) => [f.path, f.binary])).toEqual([["-n/x.ts", true], ["a.ts", true]]);
-    expect(p.view.rows.map((r: any) => [r.kind, r.text])).toEqual([["@", "@@ -0,0 +1 @@"], ["+", "x"]]);
+    expect(p.view.rows.map((r: any) => [r.kind, r.text])).toEqual([["", "new file mode 100644"], ["@", "@@ -0,0 +1 @@"], ["+", "x"]]);
     expect(p.view.commits.map((c: any) => c.subject)).toEqual(["first", "second"]);
     p.view.setMode("commits", p.cx);
     await p.settle();
@@ -547,14 +596,31 @@ test("astrolabe-diff: a fresh pane renders before its first load", async () => {
 
 test("astrolabe-diff: git is told every protocol is off; partial clones are spotted; the repo leads the header", () => {
   const on = review.NO_FETCH.filter((x: string) => x !== "-c");
-  expect(on).toEqual(["protocol.allow=never", ...["file", "git", "ssh", "http", "https", "ext"].map((p) => `protocol.${p}.allow=never`)]);
+  expect(on).toEqual(["protocol.allow=never", ...["file", "git", "ssh", "http", "https", "ftp", "ftps", "ext", "fd"].map((p) => `protocol.${p}.allow=never`), "credential.helper="]);
   expect(review.NO_FETCH.filter((x: string) => x === "-c").length).toBe(on.length);
-  expect(review.partialClone("")).toBe(false);
-  expect(review.partialClone("extensions.partialclone origin\n")).toBe(true);
-  expect(review.partialClone("remote.origin.promisor true\n")).toBe(true);
-  expect(review.partialClone("remote.origin.promisor\n")).toBe(true);
-  expect(review.partialClone("remote.origin.promisor false\nremote.up.promisor off\n")).toBe(false);
-  expect(review.partialClone("remote.origin.promisor false\nremote.up.promisor yes\n")).toBe(true);
+  const pc = /partial clone/;
+  expect(review.configRefusal("")).toBeNull();
+  expect(review.configRefusal("local\textensions.partialclone origin\n")).toMatch(pc);
+  expect(review.configRefusal("local\tremote.origin.promisor true\n")).toMatch(pc);
+  expect(review.configRefusal("local\tremote.origin.promisor\n")).toMatch(pc);
+  expect(review.configRefusal("local\tremote.origin.promisor false\nlocal\tremote.up.promisor off\n")).toBeNull();
+  expect(review.configRefusal("local\tremote.origin.promisor false\nglobal\tremote.up.promisor yes\n")).toMatch(pc);
+  expect(review.configRefusal("local\tremote.origin.vcs foo\n")).toMatch(/remote helper/);
+  expect(review.configRefusal("local\tprotocol.ftp.allow always\n")).toMatch(/allows a network protocol/);
+  expect(review.configRefusal("worktree\tprotocol.foo.allow user\n")).toMatch(/allows a network protocol/);
+  expect(review.configRefusal("local\tprotocol.ssh.allow never\n")).toBeNull();
+  // The person's own settings are theirs: a global protocol.file.allow is fine.
+  expect(review.configRefusal("global\tprotocol.file.allow always\n")).toBeNull();
+  expect(review.unquotePath('"caf\\303\\251 \\"x\\""')).toBe('café "x"');
+  expect(review.unquotePath("plain")).toBe("plain");
+  const parsed = review.parseUnified("diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\nindex 1..2\n--- a/s.sh\n+++ b/s.sh\n@@ -1 +1 @@\n-a\n+b\n"
+    + "diff --git a/gone.ts b/gone.ts\ndeleted file mode 100644\nindex 1..0\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+    + "diff --git a/old name b/new name\nsimilarity index 100%\nrename from old name\nrename to new name\n"
+    + 'diff --git "a/caf\\303\\251" "b/caf\\303\\251"\nnew file mode 100644\nindex 0..1\nBinary files /dev/null and "b/caf\\303\\251" differ\n');
+  expect(parsed.map((f: any) => [f.path, f.add, f.del, f.binary])).toEqual([["s.sh", 1, 1, false], ["gone.ts", 0, 1, false], ["new name", 0, 0, false], ["café", 0, 0, true]]);
+  // A mode change shows even when the file's content changed too.
+  expect(parsed[0].lines).toEqual(["old mode 100644", "new mode 100755", "@@ -1 +1 @@", "-a", "+b"]);
+  expect(parsed[2].lines).toEqual(["similarity index 100%", "rename from old name", "rename to new name"]);
   expect(review.headerLines(["diff --git a/x b/x", "old mode 100644", "new mode 100755"])).toEqual(["old mode 100644", "new mode 100755"]);
   expect(review.headerLines(["diff --git a/x b/x", "index 1..2"])).toEqual([]);
   expect(review.subtitle(pr(), "auth-fix", "main", "me/app")).toBe("me/app · auth-fix → main · checks green");
@@ -579,17 +645,47 @@ test("astrolabe-diff: a partial clone is refused before any object is read", asy
   expect(ok.view.pr?.number).toBe(212);
 });
 
-test("astrolabe-diff: a file with no hunk shows what changed, or blocks Merge when nothing can be drawn", async () => {
-  const mode = await pane({ exec: repoExec({ diff: "diff --git a/src/a.ts b/src/a.ts\nold mode 100644\nnew mode 100755\n" }) });
-  mode.view.init({}, mode.cx);
-  await mode.settle();
+test("astrolabe-diff: a local view shows mode lines, hunks or not, and counts a file it can't draw as cut", async () => {
+  const local = async (diff: string) => {
+    const p = await pane({ exec: repoExec({ diff }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    p.view.setMode("since", p.cx);
+    await p.settle();
+    return p;
+  };
+  const mode = await local("diff --git a/src/a.ts b/src/a.ts\nold mode 100644\nnew mode 100755\n");
   expect(mode.view.rows.map((r: any) => r.text)).toEqual(["old mode 100644", "new mode 100755"]);
   expect(mode.view.cut).toEqual([]);
-  const blank = await pane({ exec: repoExec({ diff: "diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222\n" }) });
-  blank.view.init({}, blank.cx);
-  await blank.settle();
+  const both = await local("diff --git a/src/a.ts b/src/a.ts\nold mode 100644\nnew mode 100755\nindex 1..2\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n");
+  expect(both.view.rows.map((r: any) => r.text)).toEqual(["old mode 100644", "new mode 100755", "@@ -1 +1 @@", "a", "b"]);
+  const blank = await local("diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222\n");
   expect(blank.view.cut).toEqual(["src/a.ts: not shown"]);
-  expect(blank.view.mergeOff()).toMatch(/isn't shown/);
+});
+
+test("astrolabe-diff: Merge's result stays in the footer after the reload it starts", async () => {
+  let state: Record<string, unknown> = {};
+  const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "view" ? ghView(state)(cmd, args) : repoExec()(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.merge(p.cx);
+  state = { headRefOid: "c".repeat(40) };
+  p.view.merge(p.cx);
+  await p.settle();
+  expect(p.view.status).toMatch(/Not merged: New commits arrived/);
+});
+
+test("astrolabe-diff: a refused repo leaves nothing of the last one on screen", async () => {
+  let promisor: string | undefined;
+  const p = await pane({ exec: (cmd, args) => repoExec({ promisor })(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.repo).toBe("me/app");
+  promisor = "local\tremote.origin.vcs foo\n";
+  p.view.load(p.cx);
+  await p.settle();
+  expect(p.view.message).toMatch(/remote helper/);
+  expect([p.view.repo, p.view.branch, p.view.pr, p.view.files.length]).toEqual([null, null, null, 0]);
 });
 
 test("astrolabe-diff: Merge's confirmation names the repo it merges into", async () => {
@@ -619,6 +715,12 @@ test.skipIf(process.platform === "win32")("astrolabe-diff: with NO_FETCH, a miss
     expect(existsSync(marker)).toBe(false);
     git(["cat-file", "-e", missing]);
     expect(existsSync(marker)).toBe(true);
+    // A protocol git ships but is rarely used (ftp), through a proxy whose credentials a helper
+    // fills before any connection.
+    rmSync(marker);
+    for (const [k, v] of [["remote.origin.url", "ftp://127.0.0.1:9/x"], ["protocol.ftp.allow", "always"], ["http.proxy", "http://u@127.0.0.1:9"], ["credential.helper", `!touch '${marker}'`]]) git(["config", k, v]);
+    git([...review.NO_FETCH, "cat-file", "-e", missing]);
+    expect(existsSync(marker)).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

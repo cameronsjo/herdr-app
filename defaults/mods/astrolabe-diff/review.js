@@ -20,24 +20,90 @@ export function diffRows(lines) {
 // "promisor" remote (a partial clone, or config alone: `remote.<name>.promisor`), and that fetch
 // obeys the repo's config (`core.sshCommand`, `http.<url>.proxy`, `ext::` URLs), which an agent can
 // write. A command-line `-c` beats the repo's config for the same key, and a protocol's own key
-// beats `protocol.allow`, so each protocol git knows is named. Herdr's `exec` sets no environment,
-// so `GIT_NO_LAZY_FETCH` can't be used.
-export const NO_FETCH = ["-c", "protocol.allow=never", ...["file", "git", "ssh", "http", "https", "ext"].flatMap((p) => ["-c", `protocol.${p}.allow=never`])];
+// beats `protocol.allow`, so each protocol git ships a transport for is named. An empty
+// `credential.helper` drops every helper the config named (a proxy's credentials are asked for
+// before any connection). A protocol git doesn't ship needs a `git-remote-<name>` on PATH; the
+// config check (configRefusal) refuses a repo that names one. Herdr's `exec` sets no environment,
+// so `GIT_NO_LAZY_FETCH` can't be used, and `--no-lazy-fetch` needs git 2.44.
+export const NO_FETCH = ["-c", "protocol.allow=never",
+  ...["file", "git", "ssh", "http", "https", "ftp", "ftps", "ext", "fd"].flatMap((p) => ["-c", `protocol.${p}.allow=never`]),
+  "-c", "credential.helper="];
 
-// `git config --get-regexp` output for partial-clone keys: true when git would fetch missing
-// objects on demand. A key with no value is a true boolean.
-export function partialClone(stdout) {
-  return (stdout ?? "").split("\n").some((line) => {
-    const [key, ...rest] = line.trim().split(" "), value = rest.join(" ").trim();
-    if (!key) return false;
-    if (key.toLowerCase() === "extensions.partialclone") return value !== "";
-    return !/^(false|no|off|0)$/i.test(value);
-  });
+// The config keys configRefusal reads, for `git config --show-scope --get-regexp`.
+export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
+// Why this repo's config is refused, or null. Lines are "<scope>\t<key> <value>"; a key with no
+// value is a true boolean. A partial clone fetches missing objects on demand; a `remote.<n>.vcs`
+// or a repo-level `protocol.<name>.allow` can open a transport NO_FETCH doesn't name.
+export function configRefusal(stdout) {
+  for (const raw of (stdout ?? "").split("\n")) {
+    const tab = raw.indexOf("\t"), scope = tab < 0 ? "" : raw.slice(0, tab), line = (tab < 0 ? raw : raw.slice(tab + 1)).trim();
+    const [k, ...rest] = line.split(" "), key = (k ?? "").toLowerCase(), value = rest.join(" ").trim();
+    if (!key) continue;
+    if (key === "extensions.partialclone" && value !== "") return "This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
+    if (/^remote\..*\.promisor$/.test(key) && !/^(false|no|off|0)$/i.test(value)) return "This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
+    if (/^remote\..*\.vcs$/.test(key)) return "This repo's git config names a remote helper (remote.<name>.vcs). The pane doesn't read it";
+    if (/^protocol\..*\.allow$/.test(key) && scope !== "global" && scope !== "system" && value.toLowerCase() !== "never") return "This repo's own git config allows a network protocol (protocol.<name>.allow). The pane doesn't read it";
+  }
+  return null;
+}
+
+// A git C-quoted path ("caf\303\251 \"x\"") as text; anything else unchanged.
+export function unquotePath(s) {
+  if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
+  // Built as percent-encoded UTF-8, then decoded (the mod runtime has no TextDecoder).
+  const body = s.slice(1, -1), esc = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, "\\": 92, '"': 34 };
+  const hex = (n) => "%" + n.toString(16).padStart(2, "0");
+  let out = "";
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== "\\") { out += encodeURIComponent(c); continue; }
+    const n = body[i + 1] ?? "";
+    if (/[0-7]/.test(n)) { out += hex(parseInt(body.slice(i + 1, i + 4), 8) & 255); i += 3; }
+    else { out += n in esc ? hex(esc[n]) : encodeURIComponent(n); i += 1; }
+  }
+  try { return decodeURIComponent(out); } catch { return s; }
+}
+
+// One file's path in a unified diff section: the new side, else the old (a deleted file), else
+// the rename target, else the `diff --git a/X b/X` header split in half.
+function sectionPath(head) {
+  const side = (prefix, l) => { const v = unquotePath(l.slice(4)); return v.startsWith(prefix) ? v.slice(2) : null; };
+  const plus = head.find((l) => l.startsWith("+++ ")), minus = head.find((l) => l.startsWith("--- "));
+  if (plus && plus !== "+++ /dev/null") return side("b/", plus);
+  if (minus && minus !== "--- /dev/null") return side("a/", minus);
+  const to = head.find((l) => l.startsWith("rename to ") || l.startsWith("copy to "));
+  if (to) return unquotePath(to.slice(to.indexOf(" to ") + 4));
+  const first = head[0].slice("diff --git ".length);
+  if (first.startsWith('"')) { const m = /^"(?:[^"\\]|\\.)*" ("(?:[^"\\]|\\.)*")$/.exec(first); return m ? unquotePath(m[1]).slice(2) : null; }
+  const half = (first.length - 1) / 2;
+  return Number.isInteger(half) && first.slice(half + 1).startsWith("b/") ? first.slice(half + 3) : null;
+}
+
+// GitHub's unified diff for a compare (base...head), per file: { path, add, del, binary, lines },
+// `lines` being what the pane draws: the header lines that say what changed, then the hunks.
+export function parseUnified(text) {
+  const files = [];
+  let cur = null;
+  const flush = () => {
+    if (!cur) return;
+    const start = cur.all.findIndex((l) => l.startsWith("@@")), head = start < 0 ? cur.all : cur.all.slice(0, start), hunks = start < 0 ? [] : cur.all.slice(start);
+    const path = sectionPath(head);
+    files.push({
+      path: path ?? visible(head[0]), add: hunks.filter((l) => l[0] === "+").length, del: hunks.filter((l) => l[0] === "-").length,
+      binary: head.some((l) => l.startsWith("Binary files ")), lines: path === null ? [] : [...headerLines(head), ...hunks],
+    });
+    cur = null;
+  };
+  for (const line of String(text ?? "").replace(/\n$/, "").split("\n")) {
+    if (line.startsWith("diff --git ")) { flush(); cur = { all: [line] }; } else if (cur) cur.all.push(line);
+  }
+  flush();
+  return files;
 }
 
 // A file diff with no hunk (a mode change, an empty file, a submodule): the header lines that say
 // what changed. Empty when git said nothing this pane knows how to draw.
-export const headerLines = (lines) => lines.filter((l) => /^(old mode|new mode|new file mode|deleted file mode|Binary files|Submodule |Subproject commit)/.test(l));
+export const headerLines = (lines) => lines.filter((l) => /^(old mode|new mode|new file mode|deleted file mode|similarity index|rename from|rename to|copy from|copy to|Binary files|Submodule |Subproject commit)/.test(l));
 
 // `git diff --numstat -z --no-renames`: "add\tdel\tpath\0" per file; "-" counts mean binary.
 export function parseNumstat(stdout) {
@@ -74,9 +140,10 @@ export function parsePr(raw) {
     headOid: String(j.headRefOid ?? ""), baseOid: String(j.baseRefOid ?? ""),
     state: String(j.state ?? ""), draft: j.isDraft === true, mergeable: String(j.mergeable ?? ""),
     checks: checksState(j.statusCheckRollup),
+    changedFiles: Number.isInteger(j.changedFiles) ? j.changedFiles : null,
   };
 }
-export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup";
+export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup,changedFiles";
 
 const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending: "checks running", none: "no checks" };
 // `repo` (owner/name), when given, leads: it is the repo Merge acts on, and the repo's own config

@@ -6,12 +6,14 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, partialClone, headerLines, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, SETTLED } from "./review.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
-// always a literal path, never a pattern, and git reaches no remote (NO_FETCH, review.js). From
-// changes, plus --literal-pathspecs and NO_FETCH.
-const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", ...NO_FETCH];
+// always a literal path, never a pattern, `refs/replace` swaps no object, and git reaches no
+// remote (NO_FETCH, review.js). From changes, plus the rest. Local objects still decide only what
+// the views Merge never acts on draw: an agent can write them (a forged loose object, a graft), so
+// the whole-PR view comes from GitHub.
+const READ = ["--no-optional-locks", "--literal-pathspecs", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", ...NO_FETCH];
 // Every diff compares two commits (never the work tree, whose filters the repo's attributes
 // pick), with submodule changes shown. A patch is drawn as text even where the repo's attributes
 // say binary (`--numstat` still counts such a file as "bin", but opening it shows its lines), so
@@ -60,9 +62,9 @@ export default class Diff extends View {
   gh(args) { return exec("gh", args, { cwd: this.root, on: this.on, timeout: 60000 }); }
 
   // The PR, null when GitHub says there is none, undefined when it couldn't be asked.
-  async fetchPr(number, branch) {
-    if (!this.repo || (number == null && !branch)) return null;
-    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", this.repo, "--json", PR_FIELDS]).catch(() => undefined);
+  async fetchPr(number, branch, repo = this.repo) {
+    if (!repo || (number == null && !branch)) return null;
+    const r = await this.gh(["pr", "view", String(number ?? branch), "-R", repo, "--json", PR_FIELDS]).catch(() => undefined);
     if (!r) return undefined;
     if (r.code !== 0) return /no pull requests? found/i.test(r.stderr ?? "") ? null : undefined;
     try {
@@ -73,7 +75,8 @@ export default class Diff extends View {
 
   // Everything but the diff text: the repo, the PR, the base, the commits and the last look. Built
   // in locals and taken whole, so a load that fails leaves the last good one on screen.
-  load(cx) {
+  // `keepStatus`: the footer's message stays (Merge's result, read again after a merge).
+  load(cx, keepStatus = false) {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async (cx) => {
@@ -84,10 +87,14 @@ export default class Diff extends View {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         if (top.code !== 0) { this.clear("Not a git repository"); return; }
         const next = { root: top.stdout.trim(), on };
+        // Another repo (a pane that follows focus): its last look is read afresh.
+        if (this.root !== next.root) { this.lookRead = false; this.lastLook = null; this.lastLookKnown = undefined; }
         this.root = next.root; this.on = on;
-        // NO_FETCH already stops a promisor fetch; a partial clone is refused outright as well.
-        const promisor = await this.git(["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
-        if (promisor.code === 0 && partialClone(promisor.stdout)) { this.clear("This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones"); return; }
+        // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
+        // refused before any object is read. Exit 1 means no such key; any other failure refuses.
+        const risky = await this.git(["config", "--show-scope", "--get-regexp", RISKY_CONFIG]);
+        const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
+        if (refusal) { this.clear(refusal); return; }
         next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
         const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
         next.localHead = SHA.test(head) ? head : null;
@@ -112,7 +119,7 @@ export default class Diff extends View {
         if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
         // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
         await this.loadFiles(++this.gen);
-        if (this.status !== GITHUB_DOWN) this.status = null;
+        if (!keepStatus && this.status !== GITHUB_DOWN) this.status = null;
       } catch (e) {
         this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
       } finally {
@@ -126,6 +133,22 @@ export default class Diff extends View {
   clear(message) {
     this.message = message; this.pr = null; this.files = []; this.commits = []; this.range = null; this.cut = [];
     this.open = null; this.editing = null; this.shown = null; this.armed = null; this.setLines([]);
+    this.branch = null; this.repo = null; this.base = null; this.localHead = null; this.mergeBase = null; this.missing = null; this.headNow = null;
+    if (this.status === GITHUB_DOWN) this.status = null;
+  }
+
+  // GitHub's diff of the PR's exact base and head (a compare by SHA, so it can't drift from the
+  // head Merge binds to), kept per pair. What Merge acts on is drawn from this, never from the
+  // checkout's objects.
+  async githubDiff(pr) {
+    const key = `${this.repo}:${pr.baseOid}...${pr.headOid}`;
+    if (this.ghDiff?.key === key) return this.ghDiff.files;
+    if (!REPO.test(this.repo ?? "") || !SHA.test(pr.baseOid) || !SHA.test(pr.headOid)) throw new Error("no PR to compare");
+    const r = await this.gh(["api", "-H", "Accept: application/vnd.github.diff", `repos/${this.repo}/compare/${pr.baseOid}...${pr.headOid}`]);
+    if (r.code !== 0) throw new Error(`GitHub's diff couldn't be read: ${(r.stderr || r.stdout || "gh api failed").trim()}`);
+    const files = parseUnified(r.stdout);
+    this.ghDiff = { key, files };
+    return files;
   }
 
   async have(oid) { return (await this.git(["cat-file", "-e", `${oid}^{commit}`])).code === 0; }
@@ -183,13 +206,25 @@ export default class Diff extends View {
       // A newer load for another head may have reset it meanwhile: that head's answer isn't this.
       if (this.headNow === head && this.lastLook === look) this.lastLookKnown = known;
     }
-    const range = this.missing ? { empty: this.missing } : rangeFor(this.mode, this.state());
-    let files = [];
+    const pr = this.pr, fromGithub = this.mode === "whole" && Boolean(pr);
+    let range, files = [];
     const cut = [];
-    if (!range.empty && range.from && range.to) {
-      files = parseNumstat(await this.ok(["diff", "--numstat", "-z", "--no-renames", ...DIFF, "--end-of-options", range.from, range.to]));
-      if (files.length > MAX_FILES) cut.push(`showing ${MAX_FILES} of ${files.length} files`);
+    if (fromGithub) {
+      // Every file is checked here, not just the open one: Merge needs all of it drawable.
+      files = await this.githubDiff(pr);
+      range = files.length ? { from: `github:${pr.baseOid}`, to: pr.headOid, github: true } : { empty: "This PR has no changes" };
+      for (const f of files.slice(0, MAX_FILES)) {
+        const label = visible(f.path);
+        if (!f.lines.length) cut.push(`${label}: not shown`);
+        if (f.lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${f.lines.length} lines`);
+        if (f.lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
+      }
+      if (pr.changedFiles !== null && files.length !== pr.changedFiles) cut.push(`GitHub's diff lists ${files.length} of ${pr.changedFiles} files`);
+    } else {
+      range = this.missing ? { empty: this.missing } : rangeFor(this.mode, this.state());
+      if (!range.empty && range.from && range.to) files = parseNumstat(await this.ok(["diff", "--numstat", "-z", "--no-renames", ...DIFF, "--end-of-options", range.from, range.to]));
     }
+    if (files.length > MAX_FILES) cut.push(`showing ${MAX_FILES} of ${files.length} files`);
     if (gen !== this.gen) return;
     this.range = range; this.message = range.empty ?? range.note ?? null; this.cut = cut;
     this.files = files.slice(0, MAX_FILES);
@@ -198,19 +233,26 @@ export default class Diff extends View {
     if (!this.open) { this.setLines([]); this.shown = null; return; }
     await this.loadDiff(this.open, ++this.diffGen);
     // What Merge may act on: the PR whose diff is drawn, as it was when drawn.
-    if (gen === this.gen) this.shown = this.pr && this.mode === "whole" ? { repo: this.repo, number: this.pr.number, headOid: this.pr.headOid, base: this.pr.base } : null;
+    if (gen === this.gen) this.shown = range.github && this.pr === pr ? { repo: this.repo, number: pr.number, headOid: pr.headOid, base: pr.base } : null;
   }
 
   // One file's diff. `diffGen` is per diff: a newer pick or list load wins over this one.
   async loadDiff(path, diffGen) {
     const file = this.files.find((f) => f.path === path), range = this.range;
     if (!file || !range?.from || !range.to) return;
+    if (range.github) {
+      // GitHub's diff, read whole by loadFiles, which also counted what it cuts.
+      if (diffGen !== this.diffGen || this.open !== path || this.range !== range) return;
+      this.setLines((file.lines.length ? file.lines : ["No text diff available"]).slice(0, MAX_LINES).map((l) => l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l));
+      return;
+    }
     let lines, failed = false;
     try {
       const r = await this.git(["diff", ...DIFF, "--end-of-options", range.from, range.to, "--", path]);
       if (r.code !== 0) throw new Error(r.stderr);
       const all = r.stdout.replace(/\n$/, "").split("\n"), start = all.findIndex((l) => l.startsWith("@@"));
-      lines = start >= 0 ? all.slice(start) : headerLines(all);
+      // The header lines (a mode change, a submodule) come first, hunks or not.
+      lines = start >= 0 ? [...headerLines(all.slice(0, start)), ...all.slice(start)] : headerLines(all);
       // Nothing this pane can draw: say so, and count it as cut so Merge stays off.
       if (!lines.length) { lines = ["No text diff available"]; failed = true; }
     } catch {
@@ -318,7 +360,6 @@ export default class Diff extends View {
     if (this.loading || this.pending > 0) return "Loading";
     const block = mergeBlock(this.pr);
     if (block) return block;
-    if (this.missing) return "This checkout doesn't have the PR's commits";
     if (this.mode !== "whole") return "Review the whole PR to merge it";
     if (!this.files.length) return "No changes to merge";
     if (!this.shown || this.shown.headOid !== this.pr.headOid) return "Loading";
@@ -336,7 +377,7 @@ export default class Diff extends View {
     this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number} in ${visible(shown.repo)}…`;
     cx.spawn(async (cx) => {
       try {
-        const now = await this.fetchPr(shown.number);
+        const now = await this.fetchPr(shown.number, null, shown.repo);
         if (!now) throw new Error("couldn't read the PR again");
         const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
           : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again` : null);
@@ -345,7 +386,7 @@ export default class Diff extends View {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh pr merge failed").trim());
         this.status = `Merged PR ${shown.number}`;
       } catch (e) { this.status = `Not merged: ${visible(String(e?.message ?? e)).slice(0, 300)}`; }
-      finally { this.busy = false; this.load(cx); cx.notify(); }
+      finally { this.busy = false; this.load(cx, true); cx.notify(); }
     });
     cx.notify();
   }
