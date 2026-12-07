@@ -128,7 +128,23 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
     ["t1", "Finished.", "", "Open"],
     ["t4", "Started.", "", "Peek"],
   ]);
-  expect(R.recapLines(before, [ag("t1", "working", 1)], now)).toEqual([]);
+  expect(R.recapLines(before, [ag("t1", "working", 1), ag("t2", "working", 2), ag("t3", "working", 3)], now)).toEqual([]);
+  // An agent gone since the leave that astrolabe-trouble counts as crashed: a line, no link.
+  const crashed = { "p-t2": { pane: "p-t2", terminal: "t2" } };
+  const gone = R.recapLines(before, [ag("t1", "working", 1), ag("t3", "blocked", 5)], now, crashed);
+  expect(gone.map((l) => [l.name, l.status, l.text, l.pane])).toEqual([["t3", "blocked", "Asked for you.", "p-t3"], ["t2", "gone", "Crashed.", null]]);
+  // Gone but not crashed (a closed pane, an offline machine): no line.
+  expect(R.recapLines(before, [ag("t1", "working", 1), ag("t3", "working", 3)], now)).toEqual([]);
+  expect(R.recapLines(before, [ag("t1", "working", 1), ag("t3", "working", 3)], now, { x: "junk" })).toEqual([]);
+  // Spend while away: same day only; nothing at the leave counts as 0; shared values bounded.
+  const noon = new Date(2026, 11, 7, 12).getTime();
+  expect(R.awaySpend(2, 5.5, noon, noon + 3600000)).toBe(3.5);
+  expect(R.awaySpend(null, 4, noon, noon + 3600000)).toBe(4);
+  expect(R.awaySpend(20, 3, noon, noon + 13 * 3600000)).toBeNull();
+  expect(R.awaySpend(2, null, noon, noon + 60000)).toBeNull();
+  expect([R.spendShown(-5), R.spendShown(1e300), R.spendShown("3"), R.spendShown(2.5)]).toEqual([null, null, null, 2.5]);
+  // One that had finished before the person left is not news.
+  expect(R.recapLines(R.snapshot([ag("t9", "done", 1)]), [], now)).toEqual([]);
   expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
   expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
   expect(R.awayLabel("x", undefined)).toBe("Since you left · 1 min");
@@ -151,6 +167,12 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(panelSpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 54 });
   expect(panelSpot(tree({ size: { px: 268 }, hidden: true }))).toEqual({ x: 8, y: 54 });
   expect(panelSpot(tree({ size: { px: 76 } }), 2)).toEqual({ x: 168, y: 108 });
+  // Below the offline banner while it shows.
+  const banner = (hidden: boolean) => ({ id: "root", children: [{ id: "sidebar", size: { px: 268 } }, { id: "work", children: [{ id: "trouble-banner", size: { px: 52 }, hidden }] }] });
+  expect(panelSpot(banner(false))).toEqual({ x: 276, y: 106 });
+  expect(panelSpot(banner(true))).toEqual({ x: 276, y: 54 });
+  const huge = { id: "root", children: [{ id: "sidebar", size: { px: -40 } }, { id: "trouble-banner", size: { px: 99999 } }] };
+  expect(panelSpot(huge)).toEqual({ x: 8, y: 254 });
   expect(panelOpen({ id: "o3" })).toBe("o3");
   expect(panelOpen({ closedAt: 5 })).toBeNull();
   expect(panelOpen(null)).toBeNull();

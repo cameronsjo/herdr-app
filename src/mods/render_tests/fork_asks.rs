@@ -27,7 +27,7 @@ fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
 }
 
-/// Nothing waiting after a full read: Sploot and the all-clear words, and still the Factory's note.
+/// Nothing waiting after a full read: the mascot and the all-clear words, and still the Factory's note.
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
