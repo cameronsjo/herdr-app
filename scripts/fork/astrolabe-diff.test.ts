@@ -73,7 +73,8 @@ test("astrolabe-diff: only a github.com PR page opens, and the repo comes from t
   expect(review.remoteRepo("https://gitlab.com/x/y.git")).toBeNull();
 });
 
-const agent = (address: string, pane: string, tab: string, status: string, more: Record<string, unknown> = {}) => ({ address, pane, tab, status, tab_name: "auth-fix", ...more });
+// An agent whose status last changed a minute ago.
+const agent = (address: string, pane: string, tab: string, status: string, more: Record<string, unknown> = {}) => ({ address, pane, tab, status, tab_name: "auth-fix", since: Date.now() - 60000, ...more });
 
 test("astrolabe-diff: the owner is an agent on the branch in this repo and machine, this tab's first", () => {
   const panes = [
@@ -100,6 +101,11 @@ test("astrolabe-diff: a note goes only to an agent at its prompt, never one aski
   expect(review.sendBlock(agent("t1", "p1", "a", "unknown"))).toMatch(/isn't at its prompt/);
   expect(review.sendBlock(agent("t1", "p1", "a", "idle"))).toBeNull();
   expect(review.sendBlock(agent("t1", "p1", "a", "done"))).toBeNull();
+  // Idle for less than SETTLED ms, or for an unknown time: a prompt may be up and not yet reported.
+  const now = 1_000_000;
+  expect(review.sendBlock(agent("t1", "p1", "a", "idle", { since: now - review.SETTLED + 1 }), now)).toMatch(/just stopped/);
+  expect(review.sendBlock(agent("t1", "p1", "a", "idle", { since: now - review.SETTLED }), now)).toBeNull();
+  expect(review.sendBlock(agent("t1", "p1", "a", "idle", { since: null }), now)).toMatch(/how long/);
 });
 
 const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
@@ -122,7 +128,10 @@ test("astrolabe-diff: a message is one line, starts with fixed words, names its 
 test("astrolabe-diff: review by whole, since the last look, or one commit", () => {
   const base = { pr: pr(), headOid: SHA_B, localHead: SHA_B, mergeBase: SHA_A, commits: [{ sha: SHA_C, parent: SHA_A }, { sha: SHA_B, parent: SHA_C }], commitIndex: 1 };
   expect(review.rangeFor("whole", base)).toEqual({ from: SHA_A, to: SHA_B });
-  expect(review.rangeFor("whole", { ...base, pr: null })).toEqual({ from: SHA_A, to: null });
+  // No PR: the branch's commits, never the work tree.
+  expect(review.rangeFor("whole", { ...base, pr: null })).toEqual({ from: SHA_A, to: SHA_B });
+  expect(review.rangeFor("whole", { ...base, pr: null, mergeBase: SHA_B })).toEqual({ empty: "No commits on this branch yet" });
+  expect(review.rangeFor("whole", { ...base, pr: null, localHead: null })).toEqual({ empty: "No commits yet" });
   expect(review.rangeFor("since", { ...base, lastLook: null })).toMatchObject({ from: SHA_A, to: SHA_B, note: expect.stringMatching(/First look/) });
   expect(review.rangeFor("since", { ...base, lastLook: SHA_B })).toEqual({ empty: "Nothing new since your last look" });
   expect(review.rangeFor("since", { ...base, lastLook: SHA_C, lastLookKnown: true })).toEqual({ from: SHA_C, to: SHA_B });
@@ -152,10 +161,12 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   // gh merges as a merge commit, bound to the head shown; never admin, auto, squash, rebase or a branch delete.
   expect(main).toContain("\"--merge\", \"--match-head-commit\", shown.headOid");
   for (const flag of ["--admin", "--auto", "--squash", "--rebase", "--delete-branch", "-d\"", "--body"]) expect(`${flag}: ${main.includes(flag)}`).toBe(`${flag}: false`);
-  // The fetch: https from github.com only, gh as the only credential helper, no hooks or ssh.
-  for (const c of ["protocol.allow=never", "protocol.https.allow=always", "\"credential.helper=\"", "credential.helper=!gh auth git-credential", "core.sshCommand=false", "core.hooksPath=/dev/null"]) expect(`${c}: ${main.includes(c)}`).toBe(`${c}: true`);
-  expect(main).toContain("`https://github.com/${repo}.git`");
-  expect(main).not.toMatch(/"fetch",[^\]]*"origin"/);
+  // git: never a fetch, a work-tree read or an untracked-file read; every diff is commit to commit,
+  // as text, submodules shown, with no external diff or textconv; logs show no signatures.
+  for (const sub of ["\"fetch\"", "\"pull\"", "\"status\"", "\"ls-files\"", "--no-index", "\"checkout\"", "\"switch\""]) expect(`${sub}: ${main.includes(sub)}`).toBe(`${sub}: false`);
+  expect(main).toContain('const DIFF = ["--text", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv", "--no-color"];');
+  for (const [, args] of main.matchAll(/this\.(?:git|ok)\(\["diff",([^\]]*)\]/g)) expect(args).toContain("...DIFF");
+  for (const [, args] of main.matchAll(/this\.ok\(\["log",([^\]]*)\]/g)) expect(args).toContain("\"--no-show-signature\"");
   // Approval words never appear: this pane approves nothing.
   for (const word of ["approve", "astrolabe-needs-you", "herdr-native", "send_key", "\"approval\""]) expect(`${word}: ${main.toLowerCase().includes(word.toLowerCase())}`).toBe(`${word}: false`);
 });
@@ -308,17 +319,22 @@ test("astrolabe-diff: a load reads the PR, draws its whole diff and saves the la
   expect(p.view.shown).toEqual({ repo: "me/app", number: 212, headOid: SHA_B, base: "main" });
   expect(p.view.mergeOff()).toBeNull();
   expect(p.sharedState["astrolabe-diff.looks"]).toEqual({ "astrolabe-diff.look:me/app:auth-fix": SHA_B });
-  // Every diff names its paths literally and ends its options before revisions.
-  for (const c of p.calls.exec.filter((c) => c[0] === "git" && c.includes("diff"))) expect(c).toContain("--literal-pathspecs");
+  // Every diff names its paths literally, compares two commits and ends its options before them.
+  for (const c of p.calls.exec.filter((c) => c[0] === "git" && c.includes("diff"))) {
+    expect(c).toContain("--literal-pathspecs");
+    expect(c.slice(c.indexOf("--end-of-options") + 1, c.indexOf("--end-of-options") + 3)).toEqual([SHA_A, SHA_B]);
+  }
 });
 
-test("astrolabe-diff: a PR head that isn't here is fetched from github.com over https, never from origin", async () => {
+test("astrolabe-diff: a PR head that isn't here is never fetched: the pane says so and Merge stays off", async () => {
   const p = await pane({ exec: repoExec({ haveHead: false }) });
   p.view.init({}, p.cx);
   await p.settle();
-  const fetch = p.calls.exec.find((c) => c.includes("fetch"));
-  expect(fetch.slice(fetch.indexOf("fetch"))).toEqual(["fetch", "--no-tags", "--no-write-fetch-head", "--quiet", "https://github.com/me/app.git", "refs/pull/212/head", "refs/heads/main"]);
-  expect(fetch).toContain("protocol.allow=never");
+  expect(p.calls.exec.some((c) => c.includes("fetch"))).toBe(false);
+  expect(p.view.files).toEqual([]);
+  expect(p.view.message).toMatch(/doesn't have PR 212's commits/);
+  expect(p.view.mergeOff()).toMatch(/doesn't have/);
+  expect(p.view.shown).toBeNull();
 });
 
 test("astrolabe-diff: GitHub not answering keeps the PR on screen; GitHub saying none drops it", async () => {
@@ -433,3 +449,80 @@ async function strictPane(el: () => any, list: (count: number, render: any) => v
   const Diff = new Function(...Object.keys(env), `${source}; return Diff;`)(...Object.values(env));
   return Diff.prototype;
 }
+
+test("astrolabe-diff: a mode switch the poll overtakes still ends; Merge isn't left on Loading", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const base = repoExec();
+  const p = await pane({ exec: base });
+  p.view.init({}, p.cx);
+  await p.settle();
+  // The switch's numstat waits; meanwhile the poll loads and draws whole again.
+  const real = p.view.ok.bind(p.view);
+  let hold = true;
+  p.view.ok = async (args: string[]) => { if (hold && args[0] === "diff") { hold = false; await gate; } return real(args); };
+  p.view.setMode("commits", p.cx);
+  expect(p.view.files).toEqual([]);
+  p.view.setMode("whole", p.cx);
+  release();
+  await p.settle();
+  expect(p.view.pending).toBe(0);
+  expect(p.view.mode).toBe("whole");
+  expect(p.view.mergeOff()).toBeNull();
+  // A pick during a switch doesn't keep shown from being set.
+  p.view.files.push({ path: "src/b.ts", add: 1, del: 0 });
+  p.view.setMode("commits", p.cx);
+  p.view.setMode("whole", p.cx);
+  p.view.pick("src/b.ts", p.cx);
+  await p.settle();
+  expect(p.view.shown?.headOid).toBe(SHA_B);
+});
+
+// The pane's git arguments against real git, in a scratch repo: a branch with two commits, a
+// .git/info/attributes that marks everything binary (never committed, so not in the change),
+// and a log.showSignature setting. The diff still shows text, and nothing errors.
+test("astrolabe-diff: the git arguments work against real git", async () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "astrolabe-diff-"));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, "no-global"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (args: string[]) => {
+    const r = Bun.spawnSync(["git", ...args], { cwd: root, env });
+    return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    writeFileSync(join(root, "a.ts"), "one\n");
+    git(["add", "."]); git(["commit", "-q", "-m", "base"]);
+    git(["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(["checkout", "-q", "-b", "auth-fix"]);
+    writeFileSync(join(root, "a.ts"), "one\ntwo\n"); git(["commit", "-qam", "first"]);
+    mkdirSync(join(root, "-n"), { recursive: true }); writeFileSync(join(root, "-n", "x.ts"), "x\n");
+    git(["add", "."]); git(["commit", "-q", "-m", "second"]);
+    writeFileSync(join(root, ".git", "info", "attributes"), "* -diff\n");
+    git(["config", "log.showSignature", "true"]);
+    writeFileSync(join(root, "dirty.ts"), "not committed\n");
+    const p = await pane({ props: { bare: true, folder: root }, exec: (cmd, args) => cmd === "gh" ? { code: 1, stdout: "", stderr: "no pull requests found" } : (cmd === "git" ? git(args) : undefined) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    expect(p.view.status ?? null).toBeNull();
+    expect(p.view.pr).toBeNull();
+    expect(p.view.base).toBe("main");
+    // Committed work only: dirty.ts is not in the list. The attributes file makes numstat say
+    // binary, but the patch is still drawn as text, so it hides nothing.
+    expect(p.view.files.map((f: any) => [f.path, f.binary])).toEqual([["-n/x.ts", true], ["a.ts", true]]);
+    expect(p.view.rows.map((r: any) => [r.kind, r.text])).toEqual([["@", "@@ -0,0 +1 @@"], ["+", "x"]]);
+    expect(p.view.commits.map((c: any) => c.subject)).toEqual(["first", "second"]);
+    p.view.setMode("commits", p.cx);
+    await p.settle();
+    // Oldest first: "first" changed a.ts; the stepper's next is "second".
+    expect(p.view.files.map((f: any) => f.path)).toEqual(["a.ts"]);
+    expect(p.view.rows.map((r: any) => r.kind)).toEqual(["@", " ", "+"]);
+    p.view.step(1, p.cx);
+    await p.settle();
+    expect(p.view.files.map((f: any) => f.path)).toEqual(["-n/x.ts"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

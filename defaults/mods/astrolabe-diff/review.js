@@ -102,19 +102,23 @@ export function ownerAgent(agents, panes, branch, tab, root, on) {
 const agentName = (a) => a?.pane_name || a?.tab_name || a?.program?.name || "the agent";
 
 // Why a note can't go to this agent now, or null. A note is pasted and then Enter is pressed
-// (`hc send`), so it goes only to an agent sitting at its own prompt. A blocked agent shows a
-// question or an approval, and that Enter would answer it: no note ever approves anything.
-export function sendBlock(agent) {
+// (`hc send`), so it goes only to an agent sitting at its own prompt, and has sat there for
+// SETTLED ms: a blocked agent shows a question or an approval, and that Enter would answer it.
+// The wait covers a prompt that appears a moment before the agent reports it.
+export const SETTLED = 3000;
+export function sendBlock(agent, now = Date.now()) {
   if (!agent) return "No agent here has this branch checked out";
   if (agent.status === "blocked") return `${agentName(agent)} is waiting on you. Answer it in its pane first`;
   if (agent.status === "working") return `${agentName(agent)} is working. Send when it stops`;
   if (agent.status !== "idle" && agent.status !== "done") return `${agentName(agent)} isn't at its prompt`;
+  if (typeof agent.since !== "number") return `${agentName(agent)} doesn't say how long it has been waiting`;
+  if (now - agent.since < SETTLED) return `${agentName(agent)} just stopped. Send in a moment`;
   return null;
 }
 export { agentName };
 
 // Characters that draw as nothing or reorder text: controls, zero-width and direction marks.
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu;
 
 // Text that reaches a terminal as a paste, on one line. Control characters (ESC above all, which
 // could end a bracketed paste and type keys) and line breaks become spaces, because a terminal
@@ -125,7 +129,7 @@ export function clean(text, max = 2000) {
 }
 
 // Text from the repo or GitHub, for the screen: those characters drawn as visible escapes.
-export const visible = (text) => String(text ?? "").replace(HIDDEN, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
+export const visible = (text) => String(text ?? "").replace(HIDDEN, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 
 // A note names the commit its line numbers belong to (`at`, a short sha, or "working tree").
 const where = (n) => `${clean(n.path, 300)} ${n.side === "old" ? "removed line" : "line"} ${n.line}${n.at ? ` (at ${clean(n.at, 40)})` : ""}`;
@@ -142,8 +146,9 @@ export function fixMessage(notes, pr) {
   return clean(`Please fix these review notes on ${about}, then commit: ${items.join("; ")}`, 8000);
 }
 
-// Review by: the commits a mode compares. `to: null` is the working tree (an agent's uncommitted
-// work shows when there is no PR). Returns { from, to, note } or { empty } when nothing is new.
+// Review by: the commits a mode compares, always commit to commit (the work tree is never diffed:
+// its filters and attributes are the repo's to set, so an agent's uncommitted work isn't shown).
+// Returns { from, to, note } or { empty } when nothing is new.
 export const MODES = [
   { key: "whole", label: "Whole PR" },
   { key: "since", label: "Since your last look" },
@@ -151,10 +156,11 @@ export const MODES = [
 ];
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 export function rangeFor(mode, s) {
-  const head = s.pr ? s.headOid : null;
+  const head = s.pr ? s.headOid : s.localHead;
+  if (!head) return { empty: "No commits yet" };
   if (mode === "since") {
     if (!s.lastLook) return { from: s.mergeBase, to: head, note: "First look: this is the whole change" };
-    if (s.lastLook === (s.headOid ?? s.localHead) && s.pr) return { empty: "Nothing new since your last look" };
+    if (s.lastLook === head) return { empty: "Nothing new since your last look" };
     if (!s.lastLookKnown) return { from: s.mergeBase, to: head, note: "Your last look is gone from the history (a force-push?): this is the whole change" };
     return { from: s.lastLook, to: head };
   }
@@ -163,6 +169,7 @@ export function rangeFor(mode, s) {
     if (!c) return { empty: "No commits yet" };
     return { from: c.parent || EMPTY_TREE, to: c.sha };
   }
+  if (s.mergeBase === head) return { empty: s.pr ? "This PR has no commits" : "No commits on this branch yet" };
   return { from: s.mergeBase, to: head };
 }
 
