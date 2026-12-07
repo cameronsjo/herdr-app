@@ -592,26 +592,32 @@ pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
         .when_some(card.remaining_awake_ms.filter(|ms| *ms > 0), |el, ms| el.child(small(format!("{}m left", ms.div_ceil(60_000)))))
 }
 
-/// "Runs in <folder> · <branch>", escaped; none when the relay gave no folder.
-pub(super) fn runs_in(card: &Card, branch: Option<&str>) -> Option<gpui::Div> {
-    let cwd = card.cwd.as_deref()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut text = format!("Runs in {}", visible(&super::astrolabe_context::runs_in(cwd, home.as_deref()), false));
-    if let Some(b) = branch {
-        text.push_str(&format!(" · {}", visible(b, false)));
-    }
-    Some(small(text))
+/// One line of agent-influenced context, escaped and [`calm`]ed, clipped to
+/// its line so it can't wrap into something that reads like the modal's own
+/// text or draw over the rows around it.
+///
+/// [`calm`]: super::astrolabe_context::calm
+fn context_line(text: &str) -> gpui::Div {
+    let text = super::astrolabe_context::calm(&visible(text, false));
+    div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(text))
 }
 
-/// "Last from <session>" and the agent's last lines, escaped, in a muted box
-/// with nothing to click: the agent wrote this text. None without lines.
-pub(super) fn last_from(card: &Card) -> Option<gpui::Div> {
-    if card.last_lines.is_empty() {
+/// "Runs in <folder>" and the agent's last lines, in one muted box with
+/// nothing to click, set apart from the modal's own lines. The folder is the
+/// relay's record (`cwd`), the lines are the agent's words, labelled so.
+/// None when the item has neither.
+pub(super) fn context(card: &Card) -> Option<gpui::Div> {
+    if card.cwd.is_none() && card.last_lines.is_empty() {
         return None;
     }
-    let lines = card.last_lines.iter().map(|l| div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(visible(l, false))));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // A long folder loses its start, not its end.
+    let runs_in = card.cwd.as_deref().map(|cwd| context_line(&format!("Runs in {}", super::astrolabe_context::runs_in(cwd, home.as_deref()))).text_ellipsis_start());
+    let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("Last from {}, in the agent's words:", card.session_id)).text_size(px(10.)));
+    let lines = card.last_lines.iter().map(|l| context_line(l).font_family(SharedString::from(crate::settings::terminal_font())));
     Some(
         div()
+            .flex_none()
             .w_full()
             .flex()
             .flex_col()
@@ -622,7 +628,8 @@ pub(super) fn last_from(card: &Card) -> Option<gpui::Div> {
             .bg(crate::settings::color("raised"))
             .text_size(px(11.))
             .text_color(crate::settings::color("dim"))
-            .child(small(format!("Last from {}", visible(&card.session_id, false))))
+            .when_some(runs_in, |el, r| el.child(r))
+            .when_some(label, |el, l| el.child(l))
             .children(lines),
     )
 }
