@@ -332,6 +332,13 @@ export default class NeedsYou extends View {
   // With no state file at all (no relay on this machine) it stays on screen, by the same rule.
   // A command that keeps failing (an option in Settings binds the block) is not resent more
   // than once per FIT_RETRY_MS.
+  idleText() {
+    if (this.raw === undefined) return "Reading the relay's state…";
+    if (this.raw === null) return "No relay state found.";
+    if (this.unreadable()) return "Could not read the relay's state.";
+    return "All clear — no pending decisions.";
+  }
+
   unreadable() {
     return typeof this.raw === "string" && this.snapshot === null;
   }
@@ -591,9 +598,8 @@ export default class NeedsYou extends View {
             .py(4)
             .text_size(12)
             .text_color(t.dim)
-            // A state file that exists and won't parse is not "all clear" (CAM-2550 shows the
-            // block for it).
-            .child(this.unreadable() ? "Could not read the relay's state." : "All clear — no pending decisions."),
+            // Only a state file that was read and parsed can say "all clear" (CAM-2550).
+            .child(this.idleText()),
         ),
       )
       .when(items.length > 0, (el) =>

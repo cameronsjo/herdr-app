@@ -47,7 +47,7 @@ fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
 fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let recap = format!(
-        "{ROWS} setShared('astrolabe.recap', {{ leftAt: 0, backAt: 2820000, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }});"
+        "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &recap, astrolabe_layout);
     for want in ["SINCE YOU LEFT · 47 MIN", "Mark as read", "auth-fix", "Waiting 31 min.", "Review", "WAITING ON YOU"] {
@@ -71,7 +71,7 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     let failed = "setShared('astrolabe.asks', { at: 1, raw: [], sources: null, failure: 'x' });";
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, failed, astrolabe_layout);
     assert!(row.contains("· could not read") && !row.contains("all clear"), "{row}");
-    let away = format!("{ROWS} setShared('astrolabe.recap', {{ leftAt: 0, backAt: 1, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }});");
+    let away = format!("{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }}); }}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &away, astrolabe_layout);
     assert!(row.contains("· 3 changes while away"), "{row}");
     let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, ROWS, astrolabe_layout);

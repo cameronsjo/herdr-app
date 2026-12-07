@@ -185,7 +185,8 @@ export default class Asks extends View {
     const recap = shared(RECAP);
     const n = asksFrom(data?.raw).length;
     const known = complete(data);
-    const changes = Array.isArray(recap?.lines) ? recap.lines.length : 0;
+    const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
+    const changes = fresh && Array.isArray(recap.lines) ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
     const narrow = (side?.size?.px ?? Infinity) < 160;
     const open = Boolean(panelOpen(shared(OPEN)));
