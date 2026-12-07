@@ -11,6 +11,8 @@ mod fork_projects;
 mod fork_pane_header;
 // FORK(astrolabe-tabs): the astrolabe tab row's squares, toggles and cost place, in render_tests/fork_tab_row.rs.
 mod fork_tab_row;
+// FORK(astrolabe-queue): the Work queue pane, in render_tests/fork_queue_pane.rs.
+mod fork_queue_pane;
 // FORK(astrolabe): the astrolabe sidebar's one tree, in render_tests/fork_sidebar_tree.rs.
 mod fork_sidebar_tree;
 use super::*;

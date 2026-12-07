@@ -6,6 +6,7 @@ export const TOGGLES = [
   { key: "web", label: "Web", icon: "mods/workspace-chrome/monitor.svg", kind: "browser", width: 62 },
   { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "changes", width: 62 },
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
+  { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
 ];
 export const ICON_WIDTH = 32;
 

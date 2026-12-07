@@ -1924,12 +1924,13 @@ const person = (browser: string) => ({ browser, profile: "person", chrome: "full
 
 test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
   const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
-  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
-  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
-  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["diff", "files"]);
-  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["diff", "files"]);
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "diff", "files", "queue"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "diff", "files", "queue"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["diff", "files", "queue"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["diff", "files", "queue"]);
   expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("changes");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
+  expect(TOGGLES.find((t: any) => t.key === "queue").mod).toBe("astrolabe-queue");
 });
 
 test("astrolabe-tabs: a toggle is lit by its own kind of pane in the shown tab, and Web only by a person's browser", async () => {
@@ -2208,7 +2209,7 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {
@@ -3669,4 +3670,112 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     new NeedsYou().init(null, cx);
     expect(ticks).toEqual([...want]);
   }
+});
+
+// FORK(astrolabe-queue): the Work queue pane's rules (CAM-2388).
+const queueModule = () => import(new URL("../defaults/mods/astrolabe-queue/queue.js", import.meta.url).href);
+
+test("astrolabe-queue: queue.json needs a list command, and every command is a list of words", async () => {
+  const { parseConfig } = await queueModule();
+  expect(parseConfig(null)).toEqual({ error: "missing" });
+  expect(parseConfig("{").error).toContain("not JSON");
+  expect(parseConfig("[]").error).toBe("queue.json must be an object");
+  expect(parseConfig("{}").error).toBe('queue.json needs "list"');
+  expect(parseConfig('{"list": "queue-linear list"}').error).toBe('"list" must be a list of words');
+  expect(parseConfig('{"list": ["a", ""]}').error).toBe('"list" must be a list of words');
+  expect(parseConfig('{"list": ["a"], "start": [1]}').error).toBe('"start" must be a list of words');
+  expect(parseConfig('{"list": ["q", "list", "{project}"]}').config).toEqual({ tracker: "tracker", list: ["q", "list", "{project}"], start: null, factory: null });
+  expect(parseConfig('{"tracker": "Linear\\u001b[31m", "list": ["q"], "start": ["q", "start", "{id}"]}').config).toMatchObject({ tracker: "Linear [31m", start: ["q", "start", "{id}"] });
+});
+
+test("astrolabe-queue: a placeholder fills only with a value that can't read as an option", async () => {
+  const { fill } = await queueModule();
+  expect(fill(["q", "list", "--project={project}"], { project: "herdr-app" })).toEqual(["q", "list", "--project=herdr-app"]);
+  expect(fill(["q", "start", "{id}", "{harness}"], { id: "CAM-2388", harness: "claude" })).toEqual(["q", "start", "CAM-2388", "claude"]);
+  expect(fill(["q", "{project}"], { project: "-rf" })).toBeNull();
+  expect(fill(["q", "{project}"], { project: "a\nb" })).toBeNull();
+  expect(fill(["q", "{project}"], { project: "" })).toBeNull();
+  expect(fill(["q", "{id}"], { id: "--help" })).toBeNull();
+  expect(fill(["q", "{id}"], { id: "CAM 1" })).toBeNull();
+  // A placeholder with no value refuses the command rather than send the braces.
+  expect(fill(["q", "{id}"], { project: "x" })).toBeNull();
+});
+
+test("astrolabe-queue: tasks need an id and a known state; a PR must be a GitHub pull URL", async () => {
+  const { parseTasks, counts, ordered } = await queueModule();
+  expect(parseTasks("nope").error).toBe("The tracker command did not print JSON.");
+  expect(parseTasks("{}").error).toBe('The tracker command printed no "tasks" list.');
+  const out = parseTasks(JSON.stringify({ tasks: [
+    { id: "CAM-3", title: "Review me", state: "in_review", pr: { number: 210, url: "https://github.com/o/r/pull/210" } },
+    { id: "CAM-1", title: "Ready​ one\n", state: "ready", needs_spec: true },
+    { id: "CAM-2", title: "Going", state: "in_progress", pr: { url: "javascript:alert(1)" } },
+    { id: "-x", title: "bad id", state: "ready" },
+    { id: "CAM-9", title: "done", state: "done" },
+  ] }));
+  expect(out.dropped).toBe(2);
+  expect(out.tasks.map((t: any) => [t.id, t.title, t.needsSpec, t.pr?.number ?? null])).toEqual([
+    ["CAM-3", "Review me", false, 210], ["CAM-1", "Ready one", true, null], ["CAM-2", "Going", false, null],
+  ]);
+  expect(counts(out.tasks)).toEqual({ ready: 1, in_progress: 1, in_review: 1 });
+  expect(ordered(out.tasks).map((t: any) => t.id)).toEqual(["CAM-1", "CAM-2", "CAM-3"]);
+  expect(ordered(out.tasks, "in_review").map((t: any) => t.id)).toEqual(["CAM-3"]);
+});
+
+test("astrolabe-queue: a hand-off is one tab.new with an allowed harness, the folder and the task", async () => {
+  const { handOff, HARNESS_ARGV, SPEC_ARGV } = await queueModule();
+  const PJ = await import("../defaults/mods/astrolabe-projects/projects.js");
+  // The same argv a project start sends, so a hand-off never reaches a mode the projects file refuses.
+  expect(HARNESS_ARGV.claude).toEqual(PJ.startArgv({ harness: "claude", mode: "manual" }));
+  expect(HARNESS_ARGV.codex).toEqual(PJ.startArgv({ harness: "codex", mode: "workspace-write" }));
+  expect(HARNESS_ARGV.pi).toEqual(PJ.startArgv({ harness: "pi" }));
+  expect(SPEC_ARGV).toEqual(PJ.startArgv({ harness: "claude", mode: "plan" }));
+  const ready = { id: "CAM-7", title: "Group asks", state: "ready", needsSpec: false };
+  expect(handOff(ready, "pi", "s1", "/w/herdr-app")).toEqual({
+    name: "CAM-7 Group asks", space: "s1", folder: "/w/herdr-app", argv: ["command", "pi"], task: "Work on CAM-7: Group asks. Read the task in the tracker first.",
+  });
+  expect(handOff(ready, "spec", "s1", "/w")?.argv).toEqual(SPEC_ARGV);
+  expect(handOff(ready, "spec", "s1", "/w")?.task).toContain("Write the spec for CAM-7");
+  expect(handOff(ready, "factory", "s1", "/w")).toBeNull();
+  expect(handOff(ready, "claude", null, "/w")).toBeNull();
+  expect(handOff(ready, "claude", "s1", null)).toBeNull();
+  expect(handOff({ ...ready, state: "in_progress" }, "claude", "s1", "/w")).toBeNull();
+  // The returned argv is a copy: changing it leaves the table alone.
+  handOff(ready, "claude", "s1", "/w")!.argv.push("--dangerously-skip-permissions");
+  expect(HARNESS_ARGV.claude).toEqual(["command", "claude", "--permission-mode", "manual"]);
+});
+
+test("astrolabe-queue: an in-progress row finds its agent by tab name and says what it is doing", async () => {
+  const { agentFor, stateWords, agentWords, prWords, tabName } = await queueModule();
+  const task = { id: "CAM-29", title: "Fix the token refresh race", state: "in_progress" };
+  const blocked = { address: "t3", tab_name: tabName(task), pane_name: null, status: "blocked", app: "claude-code" };
+  const other = { address: "t4", tab_name: "CAM-290 other", pane_name: null, status: "working", app: "pi" };
+  expect(agentFor(task, [other, blocked])).toBe(blocked);
+  expect(agentFor(task, [other])).toBeNull();
+  expect(agentFor(task, [{ ...other, pane_name: "CAM-29: auth" }])?.address).toBe("t4");
+  expect(stateWords(task, blocked)).toEqual({ text: "In progress · needs you", tone: "need" });
+  expect(stateWords(task, { ...blocked, status: "working" })).toEqual({ text: "In progress · working", tone: "work" });
+  expect(stateWords(task, null).text).toBe("In progress");
+  expect(stateWords({ ...task, state: "ready", needsSpec: true }, null).text).toBe("Ready · needs a spec");
+  expect(agentWords(task, blocked)).toBe("Fix the token refresh race · Claude Code");
+  expect(agentWords(task, { ...blocked, tab_name: "auth-fix" })).toBe("auth-fix · Claude Code");
+  expect(prWords({ ...task, pr: { number: 210 } }, { ...blocked, tab_name: "docs-pass", app: "codex" })).toBe("PR 210 · docs-pass · Codex");
+  expect(prWords({ ...task, pr: { number: 210 } }, null)).toBe("PR 210");
+});
+
+test("astrolabe-queue: the pane reaches the app only through its allowed imports and commands", async () => {
+  const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-queue/" + p, import.meta.url), "utf8");
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const main = code(await read("main.js"));
+  const queue = code(await read("queue.js"));
+  expect(queue).not.toMatch(/\bimport\b/);
+  const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
+  expect(sources).toEqual(["./queue.js", "gpui-base", "gpui-kit", "herdr"]);
+  const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
+  expect(herdr).toEqual(["agents", "appHome", "checking", "exec", "focused", "notify", "props", "readTextFile", "run", "theme"]);
+  const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
+  expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
+  // No key, token or fetch here: the tracker is read by the person's own command.
+  expect(main).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
+  // Every exec runs an argv that went through fill().
+  for (const m of main.matchAll(/exec\(([a-z]+)\[0\]/g)) expect(main).toContain(`const ${m[1]} = `);
 });

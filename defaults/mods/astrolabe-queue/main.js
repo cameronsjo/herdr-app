@@ -1,0 +1,189 @@
+// FORK(astrolabe-queue): the Work queue pane (CAM-2388, screen 10). The tracker's tasks for this
+// project: Ready, In progress and In review, with a count chip each. A Ready row hands its task
+// to Claude, Pi or Codex in a new tab in this space, with the task as the first message; a task
+// that needs a spec offers "Write the spec first" (Claude in plan mode). An in-progress row
+// links to its agent, an in-review row to its PR.
+//
+// The tracker is never read here: `<app home>/astrolabe/queue.json` names the command that lists
+// tasks and the one that marks a task started (queue.js parseConfig). Each Mac has its own file,
+// so each reads its own tracker, and the tracker's key stays with that command.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { agents, appHome, checking, exec, focused, notify, props, readTextFile, run, theme } from "herdr";
+import {
+  HARNESS_LABEL, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
+  prWords, projectOf, stateWords, tidy,
+} from "./queue.js";
+
+const ABSOLUTE = /^\//;
+const HARNESSES = ["claude", "pi", "codex"];
+
+export default class Queue extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
+    this.project = projectOf(this.folder);
+    this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
+    this.only = null; this.busy = new Set(); this.status = null; this.reading = false;
+    if (checking()) return;
+    this.refresh(cx);
+    cx.timer.every(60000, (cx) => this.refresh(cx));
+  }
+
+  path() { return `${appHome()}/astrolabe/queue.json`; }
+
+  // Reads queue.json each time, so an edit shows on the next refresh.
+  refresh(cx) {
+    if (this.reading) return;
+    this.reading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const parsed = parseConfig(await readTextFile(this.path()).catch(() => null));
+        this.config = parsed.config ?? null;
+        if (parsed.error) { this.error = parsed.error === "missing" ? null : parsed.error; this.tasks = null; return; }
+        if (!this.project) { this.error = "This pane has no project folder."; this.tasks = null; return; }
+        const argv = fill(this.config.list, { project: this.project });
+        if (!argv) { this.error = `The project name "${tidy(this.project, 40)}" can't go in the tracker command.`; return; }
+        const res = await exec(argv[0], argv.slice(1), { timeout: 30000 });
+        if (res.code !== 0) { this.error = `The tracker command failed: ${tidy(res.stderr || res.stdout, 160) || `exit ${res.code}`}`; return; }
+        const out = parseTasks(res.stdout);
+        if (out.error) { this.error = out.error; return; }
+        this.error = null; this.tasks = out.tasks; this.dropped = out.dropped;
+      } catch (e) {
+        this.error = `The tracker command didn't start: ${tidy(e?.message ?? e, 160)}`;
+      } finally {
+        this.reading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // One click: a new tab in this space, in the project folder, with the task as its first
+  // message. Then the tracker's start command marks it started, and the list reads again.
+  hand(task, harness, cx) {
+    const space = focused()?.space ?? null;
+    const args = handOff(task, harness, space, this.folder);
+    if (!args || this.busy.has(task.id)) return;
+    this.busy.add(task.id);
+    run("tab.new", args);
+    const who = harness === "spec" ? "Claude (plan mode)" : HARNESS_LABEL[harness];
+    this.status = { text: `Started ${who} on ${task.id} in a new tab.`, level: "info" };
+    cx.notify();
+    const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project, harness }) : null;
+    cx.spawn(async (cx) => {
+      try {
+        if (start) {
+          const res = await exec(start[0], start.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e?.message ?? e), stdout: "" }));
+          if (res.code !== 0) this.status = { text: `${task.id} started, but the tracker wasn't updated: ${tidy(res.stderr || res.stdout, 120) || `exit ${res.code}`}`, level: "error" };
+        }
+      } finally {
+        this.busy.delete(task.id);
+        this.refresh(cx);
+        cx.notify();
+      }
+    });
+  }
+
+  // Factory (CAM-2364) has no pane yet: a configured command takes the task instead.
+  factory(task, cx) {
+    const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project }) : null;
+    if (!argv || this.busy.has(task.id)) return;
+    this.busy.add(task.id);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const res = await exec(argv[0], argv.slice(1), { timeout: 30000 }).catch((e) => ({ code: -1, stderr: String(e?.message ?? e), stdout: "" }));
+      this.busy.delete(task.id);
+      this.status = res.code === 0
+        ? { text: `Sent ${task.id} to Factory.`, level: "info" }
+        : { text: `Factory didn't take ${task.id}: ${tidy(res.stderr || res.stdout, 120) || `exit ${res.code}`}`, level: "error" };
+      this.refresh(cx);
+      cx.notify();
+    });
+  }
+
+  // ---- drawing ----
+
+  link(t, id, text, onClick) {
+    return div().id(id).truncate().cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)).child(text);
+  }
+
+  button(t, id, text, enabled, onClick) {
+    return h_flex().id(id).h(32).px(12).flex_none().items_center().rounded(4).border_1().border_color(t.border).text_size(12).font_medium()
+      .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
+      .child(text);
+  }
+
+  chip(t, state, n) {
+    const on = this.only === state;
+    return div().id(`queue-chip-${state}`).flex_none().px(10).py(5).rounded(999).border_1().text_size(12).cursor_pointer()
+      .border_color(on ? t.accent : t.border).when(on, (el) => el.bg(t.selected)).text_color(t.foreground)
+      .on_click((_e, cx) => { this.only = on ? null : state; cx.notify(); })
+      .child(`${STATE_LABEL[state]} ${n}`);
+  }
+
+  header(t) {
+    const n = counts(this.tasks ?? []);
+    const where = this.config ? `Tracker on this Mac: ${this.config.tracker}${this.project ? ` · project ${this.project}` : ""}` : "";
+    return h_flex().id("queue-head").h(44).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
+      .child(div().flex_none().text_size(14).child("Work queue"))
+      .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
+      .when(this.tasks !== null, (el) => el.children(STATES.map((s) => this.chip(t, s, n[s]))));
+  }
+
+  cells(t, id, task, state, hand) {
+    return h_flex().id(id).gap(12).px(14).py(10).items_center().border_b(1).border_color(t.border)
+      .child(div().w(90).flex_none().font_family("monospace").text_size(12).child(task.id))
+      .child(div().flex_1().min_w(0).truncate().child(task.title))
+      .child(div().w(180).flex_none().truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
+        .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
+      .child(h_flex().w(280).flex_none().gap(6).items_center().overflow_hidden().children(hand));
+  }
+
+  row(t, task, all) {
+    const id = `queue-row-${task.id}`;
+    const agent = task.state === "ready" ? null : agentFor(task, all);
+    const state = stateWords(task, agent);
+    const busy = this.busy.has(task.id);
+    let hand = [];
+    if (task.state === "ready" && task.needsSpec) hand = [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx))];
+    else if (task.state === "ready") {
+      hand = HARNESSES.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx)));
+      if (this.config?.factory) hand.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
+    } else if (task.state === "in_review" && task.pr) {
+      hand = [this.link(t, `${id}-pr`, prWords(task, agent), () => run("browser.open", { url: task.pr.url, place: "right" }))];
+    } else if (agent) {
+      hand = [this.link(t, `${id}-agent`, agentWords(task, agent), () => run("pane.focus", { terminal: agent.address }))];
+    }
+    const el = this.cells(t, id, task, state, hand);
+    return task.state === "ready" ? el : el.bg(t.surface);
+  }
+
+  empty(t) {
+    if (this.error) return div().id("queue-error").p(16).text_color(t.blocked).child(this.error);
+    if (!this.config) {
+      return v_flex().id("queue-setup").p(16).gap(6).text_color(t.dim)
+        .child(div().child("No tracker on this Mac yet."))
+        .child(div().child(`Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.`));
+    }
+    return div().id("queue-loading").p(16).text_color(t.dim).child("Reading the tracker…");
+  }
+
+  render(_cx) {
+    const t = theme();
+    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.header(t));
+    if (this.tasks === null) return root.child(this.empty(t));
+    const all = agents();
+    const rows = ordered(this.tasks, this.only);
+    return root
+      .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(6).text_size(12)
+        .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
+      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(6).text_size(12).text_color(t.blocked).child(this.error)))
+      .child(h_flex().id("queue-cols").gap(12).px(14).py(10).border_b(1).border_color(t.border).text_size(12).text_color(t.dim)
+        .child(div().w(90).flex_none().child("Task")).child(div().flex_1().child("Title"))
+        .child(div().w(180).flex_none().child("State")).child(div().w(280).flex_none().child("Hand to")))
+      .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
+        .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
+        .when(this.dropped > 0, (el) => el.child(div().px(14).py(8).text_size(12).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
+  }
+}
