@@ -17,10 +17,23 @@ pub(super) fn theme_text(path: &std::path::Path, name: &str) -> std::io::Result<
     })
 }
 
+/// Earlier shipped texts of the Artificer themes. An installed copy that still
+/// equals one of these was never edited, so [`super::install_theme`] replaces
+/// it with the current text (CAM-2392 raised text contrast to 4.5:1).
+const PREVIOUS: &[(&str, &str)] = &[
+    ("artificer-dark", include_str!("artificer_previous/artificer-dark.v1.json")),
+    ("artificer-light", include_str!("artificer_previous/artificer-light.v1.json")),
+];
+
+/// Whether `installed` is an unedited earlier shipped copy of theme `name`.
+pub(super) fn was_shipped(name: &str, installed: &str) -> bool {
+    PREVIOUS.iter().any(|(n, t)| *n == name && *t == installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{DEFAULT_DARK, DEFAULT_LIGHT, THEMES, is_light, parse_theme_file};
-    use super::theme_text;
+    use super::{PREVIOUS, theme_text, was_shipped};
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir =
@@ -64,6 +77,25 @@ mod tests {
     fn an_unknown_missing_theme_is_an_error() {
         let dir = temp_dir("unknown");
         assert!(theme_text(&dir.join("no-such-theme.json"), "no-such-theme").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unedited_old_artificer_copy_is_upgraded_and_an_edited_one_kept() {
+        let dir = temp_dir("upgrade");
+        for (name, old) in PREVIOUS {
+            let current = THEMES.iter().find(|(n, _)| n == name).unwrap().1;
+            assert_ne!(old, &current, "{name}: previous text equals current");
+            assert!(was_shipped(name, old));
+            let path = dir.join(format!("{name}.json"));
+            std::fs::write(&path, old).unwrap();
+            super::super::install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), current, "{name}");
+            std::fs::write(&path, "edited").unwrap();
+            super::super::install_theme(&path, name, current);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited", "{name}");
+        }
+        assert!(!was_shipped("atom-one-dark", PREVIOUS[0].1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

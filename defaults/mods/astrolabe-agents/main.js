@@ -221,7 +221,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -231,20 +231,21 @@ export default class Agents extends View {
       .child(this.status(t, { status: st, pane: this.panes?.get(k.address) }, compact));
   }
 
-  // One status per row. compact: a ! for blocked on the narrow rail. Nothing here moves: working
-  // is a still dot and the Needs you chip is still too. A loop would wake this whole view about 30
-  // times a second for as long as anything is blocked (CAM-2380).
+  // One status per row. compact: a ! for blocked on the narrow rail. Working is a still dot. The
+  // Needs you chip is the one thing that moves: it breathes (BREATHE, CAM-2392, by the design).
+  // `loop` runs natively, so this render doesn't re-run, but the host redraws the view about 30
+  // times a second while a chip is on screen: the cost CAM-2380 avoided with a still chip.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(5).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(4).bg(t.dim + "26").text_size(10.5).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(5).bg(t.dim + "26").text_size(10.5).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return div().id("working").size(7).mx(3).flex_none().rounded(4).bg(t.working ?? t.dim);
-    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // The Needs you chip says why; a click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child(needsYou(a)));
     }
@@ -339,7 +340,7 @@ export default class Agents extends View {
         .text_size(11)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
         .tooltip(open ? "Fold its helpers" : `${hidden} helper${hidden === 1 ? "" : "s"}`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -373,7 +374,7 @@ export default class Agents extends View {
         .rounded(4)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
         .tooltip(isPinned ? "Unpin" : "Pin to the top of its tab")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -395,7 +396,7 @@ export default class Agents extends View {
         .when(edge, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_hover((on, cx) => {
           if (on) this.hovered = a.address;
           else if (this.hovered === a.address) this.hovered = null;
@@ -424,7 +425,7 @@ export default class Agents extends View {
       .text_size(12)
       .cursor_pointer()
       .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
       .when(g.members.length > 1, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(g.members.length))));
@@ -448,7 +449,7 @@ export default class Agents extends View {
       .items_center()
       .gap(8)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "project", id: p.space.id }))
       .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }))
       .child(mark(p))
@@ -473,7 +474,7 @@ export default class Agents extends View {
         .items_center()
         .gap(4)
         .when(a.focused, (el) => el.bg(t.selected))
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
@@ -535,7 +536,7 @@ export default class Agents extends View {
               .text_size(12)
               .text_color(t.dim)
               .cursor_pointer()
-              .hover((s) => s.bg(t.selected).text_color(t.foreground))
+              .hover((s) => s.bg(t.selected).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
               .on_click(() => run("app.palette"))
               .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
@@ -559,7 +560,7 @@ export default class Agents extends View {
           .text_size(12)
           .text_color(t.muted)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
           .child(div().text_size(11).text_color(t.dim).child(String(parked))),
@@ -575,7 +576,7 @@ export default class Agents extends View {
                 .id("collapse")
                 .text_size(13)
                 .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
+                .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
                 .on_click(toggleSidebar)
                 .child("»"),
             ),
@@ -585,6 +586,10 @@ export default class Agents extends View {
 }
 
 // FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16).
+// The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
+// Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
+const BREATHE = { from: 1, to: 0.6, period: 3200 };
+
 function needsYou(a) {
   const words = { permission: "Approval", question: "Question", auth: "Sign in", error: "Error" };
   if (a.reason === "attention" && a.attention) return a.attention;
