@@ -1245,7 +1245,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Start row carries, and refuses when the file's project no longer matches it; a refusal shows
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
-  `no permission control`. The schema and a sample sit beside the file.
+  `no permission control`. The schema and a sample sit beside the file, and so does
+  `last-session.json`, the last agent session that finished here, which the first-open view
+  offers to reopen as a shell in its folder.
   `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` starts project
   `<name>`'s harness in a new tab in that agent's space, in the project's folder or the other
   checkout of its repo the agent is in, with a first message quoting the agent's `task` and
