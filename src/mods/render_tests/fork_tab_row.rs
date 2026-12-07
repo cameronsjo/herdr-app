@@ -1,7 +1,7 @@
 //! FORK(astrolabe-tabs): the astrolabe layout's tab row (`defaults/mods/astrolabe-tabs`, Linear
 //! CAM-2381): tabs show the group's agent squares and its name, the right end holds the pane
-//! toggles that exist, a still dot on a tab holding a blocked agent, then the cost chip (CAM-2386),
-//! and nothing else (no +, close, done dot, spinner or panel buttons).
+//! toggles that exist, then the cost chip (CAM-2386),
+//! and nothing else (no +, close, status dot, spinner or panel buttons; CAM-2613).
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
@@ -158,8 +158,7 @@ fn astrolabe_tabs_draw_no_blocked_dot(cx: &mut TestAppContext) {
             p["tab"] = json!("tabB");
         }
     });
-    // The blocked tab is drawn, so the checks below can't pass on a missing tab.
-    assert!(subtree(&tree, "tab-tabB").join("\n").contains("\"Waiting\""), "{tree}");
+    // `subtree` panics on a missing id, so these can't pass on a tab that isn't drawn.
     for tab in ["tab-tab1", "tab-tabB", "tab-tabD"] {
         let tab = subtree(&tree, tab).join("\n");
         assert!(!tab.contains("tab-blocked-"), "a tab has a blocked dot: {tab}");
