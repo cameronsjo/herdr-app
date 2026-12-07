@@ -59,7 +59,8 @@ when the prompt changes lands on the next one, which can be a yes.
   is always refused. `deny` is the one that starts with no,
   deny or reject and sets nothing for later (not "No, and block this host
   in the future"). On a prompt
-  that isn't `complete`, `approve` and `deny` refuse: read it in its pane.
+  that isn't `complete`, nothing on a permission prompt is answered from
+  here, and `deny` on a question refuses: read it in its pane.
   A `question` takes only a number.
 - `answer --wait <secs>` stops waiting for the key after that long and
   exits 4: the key stays queued in the core (see Limits). Without it,
@@ -114,11 +115,13 @@ when the prompt changes lands on the next one, which can be a yes.
 - Any process running as you can call this, as it already can call
   `hc keys`. That is why `answer` only denies: an agent told to unblock
   another agent can deny its prompt or answer its question, not say yes
-  for it here. Three gaps stay open. Pressing a key with `hc keys` directly
+  for it here. Four gaps stay open. Pressing a key with `hc keys` directly
   is not stopped. A key still queued in the core (above) lands on whatever
   prompt shows next, so a deny meant for a two-option menu can press `2`
   on a three-option one, which may be a yes. And "plain deny" is the label
   as drawn: a program that draws a yes worded as "No, …" gets it pressed.
+  The kind is the program's own report too: a permission prompt reported as
+  `question` takes any number.
 - Holding approvals in an agent's permission hook (Claude Code's
   `PermissionRequest`) until `answer` replies is not built:
   cameronsjo/herdr-app#37.

@@ -3,7 +3,7 @@
 //! the menu on its screen and a token for that exact prompt;
 //! `herdr-app approval answer <terminal> <answer> --token <t>` presses the
 //! answer's key only while the agent is still blocked on that same prompt.
-//! On a permission prompt it only presses the plain deny: any process can
+//! On a permission prompt, or one with no kind, it only presses the plain deny: any process can
 //! run this command, and no session approves anything (CAM-2611). Approve in
 //! the pane, or on the Astrolabe card. A key the core still holds when the
 //! prompt changes can land on the next one (`docs/fork/approval.md`, Limits).
@@ -27,7 +27,8 @@ pub struct Prompt {
     pub context: Vec<String>,
     /// Whether the context reaches a panel's top edge. False when the
     /// screen's top cut it off or no edge was drawn: some of what is asked
-    /// may not be on screen, so `approve` and `deny` ask for a number.
+    /// may not be on screen, so `deny` asks for a number on a question, and
+    /// a permission prompt is not answered from here at all.
     pub complete: bool,
     /// The line above the options (often the question), "" if none.
     pub question: String,
@@ -286,7 +287,7 @@ pub fn choose(p: &Prompt, answer: &str) -> Result<usize, String> {
     let n = match answer {
         "approve" | "yes" | "allow" => one(&["yes", "allow", "approve"], "approves")?,
         "deny" | "no" | "reject" => one(&["no", "deny", "reject"], "denies")?,
-        n => n.parse::<usize>().map_err(|_| format!("answer {n:?}: give an option's number, approve or deny"))?,
+        n => n.parse::<usize>().map_err(|_| format!("answer {n:?}: give an option's number or deny"))?,
     };
     if n == 0 || n > p.options.len() {
         return Err(format!("there is no option {n} here (1 to {})", p.options.len()));
@@ -416,7 +417,7 @@ fn answer(core: &dyn Rpc, args: &AnswerArgs) -> Result<Value, Stop> {
         choose(&p, answer).map_err(|e| (2, e))?
     } else {
         let only = "herdr-app approval answer only denies a permission prompt";
-        let deny = choose(&p, "deny").map_err(|e| (2, format!("{only}, and found no plain deny to press ({e}): answer it in terminal {terminal}'s pane")))?;
+        let deny = choose(&p, "deny").map_err(|e| (2, format!("{only}, and this one has no plain deny on screen (cut off at the top, or more than one deny): answer it in terminal {terminal}'s pane")))?;
         if matches!(answer, "approve" | "yes" | "allow") {
             return Err((2, format!("{only}: approve it in terminal {terminal}'s pane or on the Astrolabe card")));
         }
@@ -863,13 +864,14 @@ some earlier output
         let t = token("t3", 1, &current(&core, "t3").unwrap().2);
         let (code, e) = answer(&core, &ask("2", &t)).unwrap_err();
         assert_eq!(code, 2);
-        assert!(e.contains("found no plain deny"), "{e}");
+        assert!(e.contains("no plain deny"), "{e}");
+        assert!(core.pressed.borrow().is_empty());
         // Two denies, neither bare: no plain deny, nothing pressed.
         let two = "────────────────────\n Bash command\n   ls\n Proceed?\n 1. Yes\n 2. No, skip it\n 3. No, and stop\n";
         let core = Fake::blocked(Some("permission"), Some(1), two);
         let t = token("t3", 1, &current(&core, "t3").unwrap().2);
         for a in ["deny", "2", "3"] {
-            assert!(answer(&core, &ask(a, &t)).unwrap_err().1.contains("found no plain deny"), "{a}");
+            assert!(answer(&core, &ask(a, &t)).unwrap_err().1.contains("no plain deny"), "{a}");
         }
         assert!(core.pressed.borrow().is_empty());
     }
