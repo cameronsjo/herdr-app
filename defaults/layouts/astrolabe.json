@@ -240,6 +240,20 @@
           }
         },
         {
+          "id": "trouble-banner",
+          "type": "block",
+          "size": {
+            "px": 52
+          },
+          "hidden": true,
+          "content": {
+            "mod": "astrolabe-trouble",
+            "props": {
+              "part": "banner"
+            }
+          }
+        },
+        {
           "id": "work-body",
           "type": "row",
           "resizable": false,

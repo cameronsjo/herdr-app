@@ -1250,7 +1250,14 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
-  command; the dialog is where a person sees what is sent). Also
+  command; the dialog is where a person sees what is sent).
+  `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
+  its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
+  for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
+  `astrolabe-trouble.restart:<pane>` starts a crashed Claude Code again in a new tab in its
+  folder with `--continue`, rebuilt only from the flags the app started it with (never a bypass
+  mode), once per crash; `astrolabe-trouble.dismiss:<pane>` forgets a crash, and
+  `astrolabe-trouble.retry:<machine>` asks the cores again.
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows as shared `astrolabe.asks`; `astrolabe-asks.open` opens or closes the Asks
   panel, the same as a click on the sidebar's Asks row; `astrolabe-asks.refresh` polls now; it
