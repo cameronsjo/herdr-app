@@ -17,6 +17,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 | 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
+| 2026-12-07 | `a5b0c75` (synced) | 1476 | 51 | 215 | 280 |
 
 ## Unmarked seams
 
@@ -38,6 +39,16 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-07: `5878172` → `a5b0c75` (2 commits)
+
+Supply-chain review: **CLEAN**. Two commits, `src/hc.rs`, `src/terminal.rs`, `src/vt.rs` and `src/window.rs` only: a pane shows when another client controls it, and panes fit from the core's streamed size control. `vt.rs` drops the terminal's own size reports (`CSI 48;…t`) when the core reports sizes; its one `unsafe` block is the existing `from_raw_parts` read, now bound to a name. The only new process spawn is in a `hc.rs` test (the test binary runs itself with `--help` as a stand-in child). No dependency, `build.rs`, script, workflow, signing, agent-configuration, network or credential change.
+
+No conflicts. No `Content::Mod` or `ShellRuntime` change upstream. The `log_safe`/`log_escaped`/`public_url` count is 130 before and after.
+
+Beyond the merge: `scripts/fork/sync-upstream` regenerated `Cargo.lock` from upstream's copy, and cargo re-resolved the fork-only transitive dependencies to their newest versions (`ureq` 3.5.2 → 3.6.0, `ureq-proto`, `console`, plus new `aws-lc-rs`, `aws-lc-sys` and `fs_extra`). Upstream did not touch its lock, so the sync keeps the fork's (`cargo metadata --locked` passes) and the notices that match it.
+
+Footprint: 1476 lines in 51 upstream files, the same as the pre-sync tip `594c9e8` measured against `5878172`.
 
 ### 2026-12-03: `be05601` → `5878172` (43 commits, 0.1.19 and 0.1.20)
 
@@ -401,6 +412,8 @@ Added 2026-12-07 (Linear CAM-2359, CAM-2550): the Asks row and the Asks panel. A
 - Seams: `src/window/fork_mods.rs` (fork-only), the `BACKGROUND` entry; `defaults/layouts/astrolabe.json` (fork-only); `defaults/AGENTS.md`, the background-mods block; `src/mods/render_tests.rs`, the `mod fork_asks` line. Pins: `scripts/fork/astrolabe-asks.test.ts`; `src/mods/render_tests/fork_asks.rs` (the panel, the all-clear state, the recap and the row, drawn by the real runtime); `scripts/fork-mods.test.ts`, the sidebar's children.
 
 Follow-ups 2026-12-07 (CAM-2359): the panel opens below the offline banner (`trouble-banner`) while it shows; Since you left adds "Crashed." (no link) for an agent gone since the leave that `astrolabe-trouble` lists as crashed (a closed pane or an offline machine gets no line); and "Spent while away" draws from the cost mod's ledger (today's total at return less at the leave, none at the leave counting as 0; same day only, and bounded again when read from shared state), through a byte-for-byte copy of `astrolabe-cost/cost.js` (pinned by `scripts/fork/astrolabe-cost.test.ts`).
+
+Since you left words (CAM-2359, screen 14): a blocked agent's line says what it asked for, from `agents()`'s `reason` (a fixed phrase per reason, or its own `attention` line, cleaned), and each line carries the harness letter mark (C, X, P, else the program's first letter), checked again when read from shared state.
 
 Added 2026-12-07 (Linear CAM-2361): the script detail. A script row's Open in the Asks panel opens a wider popup (1040 px, props `{"part":"script","name"}`): the Scripts rows on the left (J/K, Esc), and on the right the item as `forgectl desk status NAME --json --script` reads it: where it was staged from (the stager's own report) and that it runs in the home folder, the note (`why`, else `what`), the script numbered (400 lines, then a count), and the hash line with the full sha256, or that the script changed after it was staged. Plan: `docs/fork/plans/2026-12-07-cam-2361-script-detail.md`.
 

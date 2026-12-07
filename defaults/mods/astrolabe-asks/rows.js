@@ -191,7 +191,7 @@ export function agentName(a) {
 export function snapshot(agents) {
   const out = {};
   for (const a of Array.isArray(agents) ? agents : []) {
-    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "", name: agentName(a) };
+    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "", name: agentName(a), mark: markOf(a) };
   }
   return out;
 }
@@ -200,6 +200,29 @@ const minutes = (ms) => Math.max(1, Math.round(ms / 60000));
 
 // The Since you left lines: one per agent whose state changed while the person was away,
 // blocked first. `before`: snapshot() when they left. → [{ address, pane, name, status, text, wait, go }]
+// What a blocked agent asked for, from agents()'s `reason` (cameronsjo/herdr-app#16): the
+// words the design uses where the reason is known, the agent's own attention line (cleaned)
+// where it gave one.
+const ASKED = { permission: "Asked to run a command.", question: "Asked you a question.", auth: "Asked you to sign in.", error: "Hit an error." };
+export function askedFor(a) {
+  if (a?.reason === "attention") {
+    const own = clean(a.attention, 70);
+    if (own) return own.endsWith(".") ? own : `${own}.`;
+  }
+  return ASKED[a?.reason] ?? "Asked for you.";
+}
+
+// A program's letter mark and its theme color: Claude Code C, Codex X, pi P, else the first
+// letter of its name on a neutral mark (as the first-open view draws it).
+const MARKS = { claude: ["C", "ansi13"], codex: ["X", "ansi6"], pi: ["P", "ansi14"] };
+const MARK_COLORS = new Set(["ansi13", "ansi6", "ansi14"]);
+export function markOf(a) {
+  const m = MARKS[String(a?.program?.key ?? a?.app ?? "").toLowerCase()];
+  if (m) return { letter: m[0], color: m[1] };
+  const first = Array.from(clean(a?.program?.name ?? a?.app ?? "", 20))[0];
+  return { letter: first && /\p{L}|\p{N}/u.test(first) ? first.toUpperCase() : "?", color: null };
+}
+
 export function recapLines(before, agents, now = Date.now(), crashed = null) {
   const was = before && typeof before === "object" ? before : {};
   const lines = [];
@@ -210,7 +233,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
     const since = Number.isFinite(a.since) ? a.since : null;
     let text, wait = "", go;
     if (a.status === "blocked") {
-      text = "Asked for you.";
+      text = askedFor(a);
       if (since) wait = `Waiting ${minutes(now - since)} min.`;
       go = "Review";
     } else if (a.status === "done") {
@@ -223,7 +246,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
       text = "Stopped.";
       go = "Open";
     }
-    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), status: a.status, text, wait, go });
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
   }
   // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
   // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
@@ -233,7 +256,7 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
   const down = new Set(Object.values(crashed && typeof crashed === "object" ? crashed : {}).map((c) => c?.terminal).filter((t) => typeof t === "string"));
   for (const [address, prev] of Object.entries(was)) {
     if (here.has(address) || !down.has(address) || !prev || prev.status === "done" || prev.status === "idle") continue;
-    lines.push({ address, pane: null, name: clean(prev.name, 40) || "agent", status: "gone", text: "Crashed.", wait: "", go: "" });
+    lines.push({ address, pane: null, name: clean(prev.name, 40) || "agent", mark: prev.mark, status: "gone", text: "Crashed.", wait: "", go: "" });
   }
   const rank = { blocked: 0, gone: 1, done: 2, working: 3 };
   lines.sort((x, y) => (rank[x.status] ?? 4) - (rank[y.status] ?? 4));
@@ -246,6 +269,11 @@ export function recapLine(l) {
     address: clean(l?.address, 64),
     pane: PANE.test(String(l?.pane ?? "")) ? l.pane : null,
     name: clean(l?.name, 40),
+    // The mark: one letter or digit, and a color from the three marks only.
+    mark: {
+      letter: /^[\p{Lu}\p{N}?]$/u.test(String(l?.mark?.letter ?? "")) ? l.mark.letter : "?",
+      color: MARK_COLORS.has(l?.mark?.color) ? l.mark.color : null,
+    },
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
     go: clean(l?.go, 12) || "Open",
