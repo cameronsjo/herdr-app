@@ -52,7 +52,8 @@ test("capture: capture.json picks places per Mac and refuses anything odd", () =
 
 // ---- main.js with stand-ins for its herdr imports ----
 
-const PROJECT = { name: "app", startable: true, machine: null, harness: "claude", mode: "plan", folder: "~/app", grant: "0123abcd" };
+const withGrant = (p: any) => ({ ...p, grant: C.grantOf(p) });
+const PROJECT = withGrant({ name: "app", startable: true, machine: null, harness: "claude", model: null, mode: "plan", folder: "~/app" });
 
 async function box(over: Record<string, unknown> = {}) {
   const calls: any[] = [];
@@ -150,7 +151,7 @@ test("capture: Hand to an agent asks astrolabe-projects for a new agent and type
   const held = shared[C.HANDOFF_KEY] as any;
   expect(held).toMatchObject({ terminal: "t1", thought: "look at the flaky test" });
   const cmd = b.calls.find(([c]) => String(c).startsWith("astrolabe-projects."));
-  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:0123abcd:${C.thoughtCheck("look at the flaky test")}:app`);
+  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:${PROJECT.grant}:${C.thoughtCheck("look at the flaky test")}:app`);
   // Nothing typed, run or written; the box closes as after filing.
   expect(b.calls.filter(([c]) => c === "exec" || c === "hc" || c === "pane.send" || c === "terminal.send")).toEqual([]);
   expect(b.writes).toEqual([]);
@@ -167,19 +168,31 @@ test("capture: Hand to an agent refuses with no local agent, no project holding 
     expect(shared).toEqual({});
     expect(b.calls.filter(([c]) => String(c).startsWith("astrolabe-projects."))).toEqual([]);
     expect(b.v.problem).toContain("Pick another place");
+    if ((over.window as any)?.()?.platform === "windows") expect(b.v.problem).toContain("Windows");
   }
 });
 
 test("capture: the start target is the deepest startable local project holding the folder, as published", () => {
-  const P1 = { ...PROJECT };
-  const deep = { ...PROJECT, name: "api", folder: "/h/app/src", harness: "pi", mode: null, grant: "89abcdef" };
-  const data = { projects: [P1, deep, { ...PROJECT, name: "far", machine: "vps", folder: "/h/app/src/x" }, { ...PROJECT, name: "home", folder: "~" }] };
-  expect(C.targetOf(data, "/h/app/src/lib", "/h")).toEqual({ name: "api", grant: "89abcdef", words: "Pi (no permission control) in api" });
-  expect(C.targetOf(data, "/h/app/docs", "/h")).toEqual({ name: "app", grant: "0123abcd", words: "Claude Code (plan) in app" });
+  const deep = withGrant({ ...PROJECT, name: "api", folder: "/h/app/src", harness: "pi", mode: null });
+  const data = { projects: [PROJECT, deep, withGrant({ ...PROJECT, name: "far", machine: "vps", folder: "/h/app/src/x" }), withGrant({ ...PROJECT, name: "home", folder: "~" })] };
+  expect(C.targetOf(data, "/h/app/src/lib", "/h")).toEqual({ name: "api", grant: deep.grant, words: "Pi (no permission control) in api" });
+  expect(C.targetOf(data, "/h/app/docs", "/h")).toEqual({ name: "app", grant: PROJECT.grant, words: "Claude Code (plan only) in app" });
+  const codex = withGrant({ ...PROJECT, harness: "codex", model: "gpt-5", mode: "workspace-write" });
+  expect(C.targetOf({ projects: [codex] }, "/h/app", "/h")?.words).toBe("Codex (writes as Codex config allows, gpt-5) in app");
   expect(C.targetOf(data, "/h/application", "/h")).toBeNull();
   expect(C.targetOf(data, "/h/other", "/h")).toBeNull();
-  for (const bad of [{ ...PROJECT, startable: false }, { ...PROJECT, grant: "x" }, { ...PROJECT, harness: "sh" }, { ...PROJECT, name: "a:b" }]) expect(C.targetOf({ projects: [bad] }, "/h/app", "/h")).toBeNull();
+  for (const bad of [{ ...PROJECT, startable: false }, { ...PROJECT, grant: "0123abcd" }, withGrant({ ...PROJECT, harness: "sh" }), withGrant({ ...PROJECT, name: "a:b" }), withGrant({ ...PROJECT, mode: "bypassPermissions" }), withGrant({ ...PROJECT, harness: "pi", mode: "plan" })]) expect(C.targetOf({ projects: [bad] }, "/h/app", "/h")).toBeNull();
   expect(C.targetOf(null, "/h/app", "/h")).toBeNull();
+});
+
+test("capture: a published record that copies a real grant but shows another harness is skipped", async () => {
+  const P = await import("../../defaults/mods/astrolabe-projects/projects.js");
+  const real = { name: "app", folder: "~/app", harness: "pi", model: null, mode: null, machine: null };
+  // Same name, folder and real grant, but it claims Claude Code in plan mode.
+  const forged = { ...real, startable: true, harness: "claude", mode: "plan", grant: P.grant(real) };
+  expect(C.targetOf({ projects: [forged] }, "/h/app", "/h")).toBeNull();
+  // The box's grant is astrolabe-projects' own.
+  for (const p of [real, PROJECT, { ...PROJECT, model: "opus", folder: "/x/ü" }]) expect(C.grantOf(p)).toBe(P.grant(p));
 });
 
 test("capture: its thought digest is astrolabe-projects' own", async () => {

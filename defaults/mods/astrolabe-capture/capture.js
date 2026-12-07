@@ -112,7 +112,17 @@ export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 // the thought waits in shared HANDOFF_KEY for the astrolabe-projects background copy, which
 // starts that project only when its grant is unchanged and it covers the agent's folder.
 export const HANDOFF_KEY = "astrolabe.capture.handoff";
-const HARNESS_LABEL = { claude: "Claude Code", codex: "Codex", pi: "Pi" };
+// Each harness and its modes in words, as the palette shows them (frame/palette/fork.js `PROJECT_WORDS`).
+const WORDS = {
+  claude: { label: "Claude Code", modes: { manual: "asks first", plan: "plan only", acceptEdits: "accepts edits" } },
+  codex: { label: "Codex", modes: { "read-only": "read-only", "workspace-write": "writes as Codex config allows" } },
+  pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
+};
+
+// astrolabe-projects `grant`, byte for byte: what the start re-checks. Any mod can write the
+// published list, so the box recomputes it from the fields it shows and skips a record whose
+// grant doesn't match them, as the palette does.
+export const grantOf = (p) => thoughtCheck(JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]));
 
 // The project "Hand to an agent" would start, from astrolabe-projects' published list (shared
 // "astrolabe.projects"): the startable local project whose folder holds `cwd`, the deepest when
@@ -124,12 +134,15 @@ export function targetOf(data, cwd, home) {
   let best = null;
   for (const p of Array.isArray(data?.projects) ? data.projects : []) {
     if (p?.startable !== true || p.machine != null || typeof p.name !== "string" || !/^[A-Za-z0-9._ -]{1,40}$/.test(p.name)) continue;
-    if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || !Object.hasOwn(HARNESS_LABEL, p.harness) || typeof p.folder !== "string") continue;
+    const w = typeof p.harness === "string" && Object.hasOwn(WORDS, p.harness) ? WORDS[p.harness] : null;
+    if (!w || typeof p.folder !== "string" || typeof p.grant !== "string" || grantOf(p) !== p.grant) continue;
+    const mode = p.harness === "pi" ? (p.mode == null ? w.unrestricted : null) : typeof p.mode === "string" && Object.hasOwn(w.modes, p.mode) ? w.modes[p.mode] : null;
+    if (!mode) continue;
     const f = (p.folder === "~" || p.folder.startsWith("~/") ? h + p.folder.slice(1) : p.folder).replace(/\/+$/, "") || "/";
     if (f === "/" || f === h || !(cwd === f || cwd.startsWith(`${f}/`))) continue;
     if (best && best.folder.length >= f.length) continue;
-    const mode = p.harness === "pi" ? "no permission control" : clip(String(p.mode ?? ""), 40);
-    best = { name: p.name, grant: p.grant, folder: f, words: `${HARNESS_LABEL[p.harness]} (${mode}) in ${p.name}` };
+    const model = typeof p.model === "string" && p.model ? `, ${clip(p.model, 24)}` : "";
+    best = { name: p.name, grant: p.grant, folder: f, words: `${w.label} (${mode}${model}) in ${p.name}` };
   }
   return best && { name: best.name, grant: best.grant, words: best.words };
 }
