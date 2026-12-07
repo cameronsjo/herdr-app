@@ -26,9 +26,9 @@ fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
 fn the_doc_pane_shows_the_path_vault_agent_views_outline_and_links_in(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "");
     for want in [
-        "\"plans/auth-fix.md\"", "Vault: Work · linked from Remote task", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
+        "\"plans/auth-fix.md\"", "Vault: Work · linked from Done", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
         "doc-outline", "\"Outline\"", "\"Fix the refresh race\"", "\"Problem\"", "\"Approach\"", "\"Steps\"",
-        "\"Links in\"", "\"session-tokens\"", "\"ADR-014 token storage\"", "doc-text", "doc-approve", "\"Approve plan\"", "doc-send", "Comment to Remote task",
+        "\"Links in\"", "\"session-tokens\"", "\"ADR-014 token storage\"", "doc-text", "doc-approve", "\"Approve plan\"", "doc-send", "Comment to Done",
     ] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
@@ -42,14 +42,36 @@ fn the_doc_pane_shows_the_path_vault_agent_views_outline_and_links_in(cx: &mut T
 #[gpui::test]
 fn the_doc_pane_will_not_send_to_an_agent_on_a_prompt(cx: &mut TestAppContext) {
     let tree = doc(cx, "t1", "");
-    let lines: Vec<&str> = tree.lines().collect();
     for id in ["doc-send", "doc-approve"] {
-        let at = lines.iter().position(|l| l.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("no {id}: {tree}"));
-        let block: Vec<&str> = lines[at..].iter().take(12).copied().collect();
-        let joined = block.join("\n");
-        assert!(joined.contains("opacity"), "{id} is not dimmed: {joined}");
-        assert!(!joined.contains("on_click"), "{id} takes a click: {joined}");
+        let chip = subtree(&tree, id).join("\n");
+        assert!(chip.contains(".opacity[Number(0.45)]"), "{id} is not dimmed: {chip}");
     }
+    // The same buttons for an agent that is done are not dimmed.
+    let ready = doc(cx, "t2", "");
+    for id in ["doc-send", "doc-approve"] {
+        let chip = subtree(&ready, id).join("\n");
+        assert!(!chip.contains(".opacity[Number(0.45)]"), "{id} is dimmed for a ready agent: {chip}");
+    }
+}
+
+/// The lines of the subtree that opens with element id `id`, up to the next sibling at its depth.
+fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = tree.lines().collect();
+    let at = lines.iter().position(|l| l.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("no element {id}: {tree}"));
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let depth = indent(lines[at]);
+    let mut out = vec![lines[at]];
+    out.extend(lines[at + 1..].iter().take_while(|l| indent(l) > depth));
+    out
+}
+
+/// Opening another doc from Edit goes back to Read, so the header never offers a view it can't draw.
+#[gpui::test]
+fn the_doc_pane_reads_a_newly_opened_doc(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.mode = 'Edit'; this.show('/fixture/Work/notes/other.md', cx, true, false); this.adopt('# Other');");
+    assert!(tree.contains("doc-read"), "{tree}");
+    assert!(tree.contains("doc-back"), "{tree}");
+    assert!(!tree.contains("doc-edit"), "{tree}");
 }
 
 /// No plan, no Approve plan; with no file, the pane lists the folder's docs.

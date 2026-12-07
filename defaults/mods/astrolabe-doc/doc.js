@@ -105,6 +105,9 @@ export function upFrom(file, home) {
   return out;
 }
 
+// True when `path` is `root` or under it (both real, absolute paths).
+export const inside = (path, root) => Boolean(path && root) && (path === root || path.startsWith(root.endsWith("/") ? root : root + "/"));
+
 // The doc's path as the header shows it: relative to the root when inside it.
 export const shown = (file, root) => root && file.startsWith(root.endsWith("/") ? root : root + "/") ? file.slice(root.replace(/\/$/, "").length + 1) : file;
 
@@ -119,8 +122,13 @@ export function isPlan(file, markdown) {
 export function agentOf(agents, terminal) {
   const a = terminal ? agents.find((x) => x.address === terminal) : null;
   if (!a) return null;
-  return { terminal: a.address, name: a.pane_name || a.tab_name || a.program?.name || a.address, status: a.status, reason: a.reason ?? null };
+  // A pane's name, else the tab's unless it is only its number, else the terminal title.
+  const tab = a.tab_name && !/^\d+$/.test(a.tab_name) ? a.tab_name : null;
+  return { terminal: a.address, name: a.pane_name || tab || a.title || a.program?.name || a.address, status: a.status, reason: a.reason ?? null, app: a.app ?? null, since: a.since ?? null };
 }
+
+// The same agent in the same state: no turn started or ended between two looks.
+export const sameAgent = (a, b) => Boolean(a && b) && a.terminal === b.terminal && a.app === b.app && a.since === b.since && a.status === b.status;
 
 // The agent a doc opened from the tab row ties to: the tab's focused agent, else its first.
 export function tabAgent(agents, tab) {
@@ -140,18 +148,23 @@ export function sendRefusal(agent) {
   return null;
 }
 
+// Text a doc puts into a message goes into an agent's terminal as a paste: drop control bytes
+// (an ESC could end the paste and type keys), DEL, C1 and invisible or direction-changing marks.
+export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "");
+
 // One line, quoted: a selection's lines each start with "> ".
 const quote = (text) => text.trim().split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");
 
 // The message a comment sends: the doc, the highlighted words, then the comment.
 export function commentMessage(path, highlight, comment) {
-  const c = comment.trim();
+  path = clean(path); highlight = highlight == null ? highlight : clean(highlight);
+  const c = clean(comment).trim();
   if (!c) return null;
   return highlight && highlight.trim() ? `Comment on ${path}:\n${quote(highlight)}\n\n${c}` : `Comment on ${path}:\n\n${c}`;
 }
 
 // The message Approve plan sends: a plain chat message, never an answer to a harness prompt.
-export const approveMessage = (path) => `Plan approved: ${path}. Go ahead.`;
+export const approveMessage = (path) => `Plan approved: ${clean(path)}. Go ahead.`;
 
 // The markdown files a bare Doc pane offers, newest first: one "<mtime> <path>" per line.
 export function recentDocs(stdout, limit = 40) {

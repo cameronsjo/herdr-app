@@ -3717,6 +3717,30 @@ test("astrolabe-doc: text goes to the agent only while it waits for a message", 
   expect(sendRefusal(null)).toContain("has ended");
   expect(agentOf([], "t7")).toBeNull();
   expect(agent("idle")?.name).toBe("auth-fix");
+  // A numbered tab is no name: the terminal title stands in.
+  expect(agentOf([{ address: "t1", tab_name: "3", pane_name: null, title: "Review", status: "idle", program: { name: "Claude Code" } }], "t1").name).toBe("Review");
+});
+
+test("astrolabe-doc: a send needs the same agent in the same state as at the click", async () => {
+  const { sameAgent, agentOf } = await docModule();
+  const a = (over: Record<string, unknown> = {}) => agentOf([{ address: "t7", tab_name: "x", status: "idle", app: "claude-code", since: 5, ...over }], "t7");
+  expect(sameAgent(a(), a())).toBe(true);
+  expect(sameAgent(a(), a({ since: 6 }))).toBe(false);
+  expect(sameAgent(a(), a({ app: "pi" }))).toBe(false);
+  expect(sameAgent(a(), a({ status: "done" }))).toBe(false);
+  expect(sameAgent(a(), null)).toBe(false);
+});
+
+test("astrolabe-doc: a message drops control bytes and invisible marks; containment is by whole folder", async () => {
+  const { clean, commentMessage, approveMessage, inside } = await docModule();
+  expect(clean("a\u001b[201~\r!rm\u0007 b\u202ec\u200bd\u0085e\n\tf")).toBe("a[201~!rm bcde\n\tf");
+  expect(commentMessage("p\u001b.md", "x\u001b", "y\r")).toBe("Comment on p.md:\n> x\n\ny");
+  expect(approveMessage("plans/\u001b[201~a.md")).toBe("Plan approved: plans/[201~a.md. Go ahead.");
+  expect(inside("/v/a.md", "/v")).toBe(true);
+  expect(inside("/v", "/v")).toBe(true);
+  expect(inside("/vault2/a.md", "/v")).toBe(false);
+  expect(inside("/etc/passwd", "/v")).toBe(false);
+  expect(inside("", "/v")).toBe(false);
 });
 
 test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain message; plans are found by place or front matter", async () => {

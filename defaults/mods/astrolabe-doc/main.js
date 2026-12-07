@@ -10,8 +10,8 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
 import {
-  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, isPlan, agentOf,
-  sendRefusal, commentMessage, approveMessage, recentDocs,
+  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, inside, isPlan, agentOf,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs,
 } from "./doc.js";
 
 const LIMIT = 400000;
@@ -35,18 +35,29 @@ export default class Doc extends View {
     const file = typeof p.file === "string" ? p.file : "";
     const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
     if (start && ABSOLUTE.test(start)) this.open(start, cx, false);
-    else if (start) this.error = `Give an absolute path, not "${file}"`;
+    else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
     // The poll also catches a save made before the folder watch started.
     cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); });
   }
 
-  // Shows another doc in this pane. `back` keeps the one it leaves for the Back link.
-  open(file, cx, back = true) {
-    if (this.dirty && this.save(cx) === false) return;
+  // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
+  // says so. `back` keeps the doc it leaves for the Back link; `popped` takes that link's entry.
+  open(file, cx, back = true, popped = false) {
+    if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
+    if (this.dirty || this.saving) {
+      const pending = this.dirty ? this.save(cx) : this.saving;
+      cx.spawn(async (cx) => { if (await pending) this.show(file, cx, back, popped); });
+      return;
+    }
+    this.show(file, cx, back, popped);
+  }
+
+  show(file, cx, back, popped) {
+    if (popped) this.history.pop();
     if (back && this.file) this.history.push(this.file);
-    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null;
+    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null;
     this.load(cx);
@@ -90,7 +101,7 @@ export default class Doc extends View {
         this.adopt(next); this.error = null;
         this.truncated = text.length > LIMIT;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
-        if (this.editor && !this.dirty) { this.editor.set_value(next); this.saved = next; }
+        if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
         else if (this.dirty) this.preview(this.editor.value());
       }
       cx.notify();
@@ -98,7 +109,7 @@ export default class Doc extends View {
   }
 
   // The doc's text, and what Read and the outline draw from it.
-  adopt(text) { this.text = text; this.preview(text); }
+  adopt(text) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text); }
   preview(text) { this.view = withWikilinks(text); this.heads = outline(this.view); }
 
   // Finds the vault (a folder up from the file holding `.obsidian`), then the notes linking here.
@@ -108,8 +119,8 @@ export default class Doc extends View {
       const ups = upFrom(file, this.on ? null : home());
       let vaults = [];
       try {
-        const r = await exec("sh", ["-c", 'for d in "$@"; do [ -d "$d/.obsidian" ] && printf "%s\\0" "$d"; done; true', "doc", ...ups], { on: this.on, timeout: 5000 });
-        vaults = r.stdout.split("\0").filter(Boolean);
+        const r = await exec("sh", ["-c", 'for d in "$@"; do [ -d "$d/.obsidian" ] && printf "%s\\n" "$d"; done; true', "doc", ...ups], { on: this.on, timeout: 5000 });
+        vaults = r.stdout.split("\n").filter(Boolean);
       } catch { /* no vault: the project folder is the root */ }
       if (file !== this.file) return;
       const { root, vault } = vaultRoot(file, vaults, this.folder);
@@ -140,12 +151,14 @@ export default class Doc extends View {
   pick(cx) {
     const folder = this.folder;
     if (!folder) { this.error = "No folder to look in"; return; }
+    // A home or root folder is too big to walk: open the pane from a project's terminal.
+    if (folder === "/" || (!this.on && folder.replace(/\/$/, "") === home().replace(/\/$/, ""))) { this.error = "Open the Doc pane from a project's terminal to list its docs"; return; }
     if (checking()) { this.recent = []; return; }
     cx.spawn(async (cx) => {
       try {
         // Portable: macOS find has no -printf, so stat each file. GNU first: GNU `stat -f` also
         // succeeds (it means the filesystem), while BSD `stat -c` fails.
-        const r = await exec("sh", ["-c", 'find "$1" -maxdepth 4 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -print | head -n 500 | while IFS= read -r f; do stat -c "%Y %n" "$f" 2>/dev/null || stat -f "%m %N" "$f"; done', "docs", folder], { on: this.on, timeout: 8000 });
+        const r = await exec("sh", ["-c", 'find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -print | head -n 500 | while IFS= read -r f; do stat -c "%Y %n" "$f" 2>/dev/null || stat -f "%m %N" "$f"; done', "docs", folder], { on: this.on, timeout: 8000 });
         this.recent = recentDocs(r.stdout);
       } catch (e) { this.recent = []; this.error = `Cannot list ${folder}: ${e}`; }
       cx.notify();
@@ -155,7 +168,7 @@ export default class Doc extends View {
   // Retained: made from a handler, never from render.
   makeEditor() {
     const t = theme();
-    const state = EditorState.new({ language: "md", readonly: Boolean(this.on), value: this.text ?? "", font_family: settings().font_family, font_size: 13, soft_wrap: true, line_numbers: false,
+    const state = EditorState.new({ language: "md", readonly: Boolean(this.on || this.truncated), value: this.text ?? "", font_family: settings().font_family, font_size: 13, soft_wrap: true, line_numbers: false,
       syntax: { heading: t.accent, strong: t.foreground, emphasis: t.foreground, code: t.ansi2, quote: t.dim, list: t.accent, link: t.ansi4 } });
     // Split shows the edit as it is typed; the outline follows it too.
     state.on("change", (_e, cx) => {
@@ -171,58 +184,83 @@ export default class Doc extends View {
 
   setMode(mode, cx) {
     if (mode === this.mode) return;
-    if (this.dirty) this.save(cx);
+    if (this.dirty) { this.save(cx); this.preview(this.editor.value()); }
     this.mode = mode;
     if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
     cx.notify();
   }
 
   // Saves the edit only if the file still holds what was loaded; else says so and keeps the edit.
+  // One save at a time: a second waits for the first, so it compares against the text the first
+  // wrote, not the text both started from. Resolves true when nothing is left unsaved.
   save(cx) {
-    if (!this.editor || this.on || this.truncated) return false;
-    const next = this.editor.value(), expected = this.saved, file = this.file;
+    if (!this.editor || this.on || this.truncated) return Promise.resolve(!this.dirty);
+    let finish;
+    const done = new Promise((resolve) => { finish = resolve; });
+    const prior = this.saving, file = this.file;
+    this.saving = done;
     cx.spawn(async (cx) => {
-      try {
-        await writeTextFile(file, next, expected);
-        if (file !== this.file) return;
-        this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next); this.status = null;
-      } catch (e) {
-        this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
+      await prior;
+      let ok = true;
+      if (this.editor && file === this.file && this.dirty) {
+        const next = this.editor.value();
+        try {
+          await writeTextFile(file, next, this.saved);
+          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next); this.status = null;
+        } catch (e) {
+          ok = false;
+          if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
+        }
       }
+      if (this.saving === done) this.saving = null;
+      finish(ok);
       cx.notify();
     });
-    return true;
+    return done;
   }
 
-  // A link in the doc: another note opens here; a web address opens outside.
+  // A link in the doc: another note under the root opens here; a web address opens outside.
   followLink(url, cx) {
     const target = linkTarget(url, this.file);
     if (!target) return;
     if (target.url) { run("browser.open", { url: target.url, place: "right" }); return; }
-    if (target.file) { this.open(target.file, cx); return; }
-    const name = noteFile(target.note), root = this.root ?? this.file.replace(/\/[^/]*$/, "");
+    const root = this.root ?? this.file.replace(/\/[^/]*$/, "");
     cx.spawn(async (cx) => {
-      let hit = null;
+      let hit = target.file ?? null;
+      if (target.note) {
+        try {
+          // `find -quit` is GNU-only; take the first line instead. Obsidian matches names in any case.
+          const r = await exec("sh", ["-c", 'find "$1" \\( -name .git -o -name node_modules \\) -prune -o -type f -iname "$2" -print | head -n 1', "doc", root, noteFile(target.note).replace(/[[\]*?\\]/g, "\\$&")], { on: this.on, timeout: 8000 });
+          hit = r.stdout.split("\n")[0] || null;
+        } catch { /* not found */ }
+        if (!hit) { this.status = { level: "info", text: `No note named "${target.note}" under ${shown(root, home())}.` }; cx.notify(); return; }
+      }
+      // A link opens only a file whose real path is under the root: a doc can't point the pane at
+      // a file elsewhere, or through a symlink, and an edit can't write there.
+      let real = null;
       try {
-        const r = await exec("find", [root, "(", "-name", ".git", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-name", name.replace(/[[\]*?\\]/g, "\\$&"), "-print", "-quit"], { on: this.on, timeout: 8000 });
-        hit = r.stdout.split("\n")[0] || null;
-      } catch { /* not found */ }
-      if (hit) this.open(hit, cx);
-      else { this.status = { level: "info", text: `No note named "${target.note}" under ${shown(root, home())}.` }; cx.notify(); }
+        const r = await exec("realpath", ["--", root, hit], { on: this.on, timeout: 5000 });
+        const [realRoot, realHit] = r.stdout.split("\n");
+        if (r.code === 0 && inside(realHit, realRoot)) real = hit;
+      } catch { /* refused below */ }
+      if (real) this.open(real, cx);
+      else { this.status = { level: "info", text: `Not opened: ${hit} is outside ${shown(root, home())}.` }; cx.notify(); }
     });
   }
 
   // Sends one message to the doc's agent, only while it waits for a message (doc.js sendRefusal).
+  // The agent must still be the one clicked for: same program, no state change since the click.
   deliver(message, cx, after) {
     const agent = agentOf(agents(), this.agent);
-    const refusal = sendRefusal(agent);
+    if (agent && !this.agentApp) this.agentApp = agent.app;
+    const refusal = sendRefusal(agent) ?? (agent.app !== this.agentApp ? `${agent.name} is not the agent this doc came from.` : null);
     if (refusal) { this.status = { level: "info", text: refusal }; cx.notify(); return; }
     if (this.sending) return;
     this.sending = true; cx.notify();
     cx.spawn(async (cx) => {
       let ok = false, why = "";
-      // Checked again just before sending: the agent may have started work since the click.
-      const again = sendRefusal(agentOf(agents(), this.agent));
+      const now = agentOf(agents(), this.agent);
+      const again = sendRefusal(now) ?? (sameAgent(agent, now) ? null : `${agent.name} changed since you clicked. Try again.`);
       if (again) why = again;
       else {
         try { const r = await hc(["send", agent.terminal, message]); ok = r.code === 0; why = (r.stderr || r.stdout).trim(); }
@@ -247,7 +285,11 @@ export default class Doc extends View {
 
   path() { return shown(this.file, this.root); }
 
-  async close() { if (this.dirty && this.editor && !this.on && !this.truncated) await writeTextFile(this.file, this.editor.value(), this.saved).catch(() => {}); }
+  // Last chance for an unsaved edit; a stale file is left alone (the edit is lost with the pane).
+  async close() {
+    this.watch?.cancel?.();
+    if (this.dirty && this.editor && !this.on && !this.truncated && !this.saving) await writeTextFile(this.file, this.editor.value(), this.saved).catch(() => {});
+  }
 
   // ---- drawing ----
 
@@ -267,7 +309,7 @@ export default class Doc extends View {
     const agent = agentOf(agents(), this.agent);
     const where = [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
     return h_flex().id("doc-head").h(32).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
-      .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history.pop(); if (prev) this.open(prev, cx, false); })))
+      .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history[this.history.length - 1]; if (prev) this.open(prev, cx, false, true); })))
       .child(div().flex_none().truncate().max_w(320).text_color(t.foreground).child(this.file ? this.path() : "Docs"))
       .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
