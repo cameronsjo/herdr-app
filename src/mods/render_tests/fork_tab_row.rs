@@ -47,9 +47,9 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
         assert!(tab.contains(want), "missing {want}: {tab}");
     }
     assert!(!tab.contains("tab-sq-tab1-2"), "one square per agent pane: {tab}");
-    // tab1 holds a blocked agent: its dot is there. No program icon, spinner, unzoom mark or close on
-    // the tab; no + after the tabs.
-    assert!(tab.contains("tab-blocked-tab1"), "a blocked tab keeps its dot: {tab}");
+    // tab1 holds a blocked agent and still has no dot (CAM-2613). No program icon, spinner, unzoom
+    // mark or close on the tab; no + after the tabs.
+    assert!(!tab.contains("tab-blocked-"), "a blocked tab has no dot: {tab}");
     for gone in ["spinner.svg", "unzoom.svg", "close.svg", "close-tab1", "Close tab"] {
         assert!(!tab.contains(gone), "{gone} is on the tab: {tab}");
     }
@@ -143,10 +143,10 @@ fn astrolabe_tabs_cost_chip_shows_pace_and_spend_today(cx: &mut TestAppContext) 
     assert!(bar.contains(&blocked), "past 80% the bar warns ({blocked}): {bar}");
 }
 
-/// With the sidebar hidden, the row is what says which tab holds a blocked agent: a tab in the
-/// background keeps a still dot in the blocked color. Done and working tabs have none.
+/// No tab carries a status mark (CAM-2613): a background tab holding a blocked agent looks like any
+/// other, as the design draws the row. The sidebar and the pane headers say who needs you.
 #[gpui::test]
-fn astrolabe_tabs_mark_a_background_tab_that_holds_a_blocked_agent(cx: &mut TestAppContext) {
+fn astrolabe_tabs_draw_no_blocked_dot(cx: &mut TestAppContext) {
     let tree = tab_row(cx, "macos", json!([]), |values| {
         values.get_mut("spaces").unwrap()[0]["tabs"] = json!([
             {"id":"tab1","index":1,"name":"Build","active":true,"status":"working","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null},
@@ -158,18 +158,12 @@ fn astrolabe_tabs_mark_a_background_tab_that_holds_a_blocked_agent(cx: &mut Test
             p["tab"] = json!("tabB");
         }
     });
-    let blocked = crate::settings::theme().get("blocked").cloned().expect("the theme names a blocked color");
-    let waiting = subtree(&tree, "tab-tabB");
-    let dot = subtree(&tree, "tab-blocked-tabB");
-    assert!(waiting.join("\n").contains("tab-blocked-tabB"), "the background tab is marked: {waiting:#?}");
-    assert!(dot.iter().any(|l| l.contains(".bg[") && l.to_lowercase().contains(&blocked.to_lowercase())), "in the blocked color ({blocked}): {dot:#?}");
-    assert!(!dot.iter().any(|l| l.contains("spin") || l.contains("anim")), "a still mark, no motion: {dot:#?}");
-    // The dump spells the dot's size this way, so the quiet tabs' check below can't pass vacuously.
-    assert!(dot.join("\n").contains(".size[Number(6.0)]"), "{dot:#?}");
-    for quiet in ["tab-tab1", "tab-tabD"] {
-        let tab = subtree(&tree, quiet).join("\n");
-        assert!(!tab.contains("tab-blocked-"), "{quiet} holds no blocked agent: {tab}");
+    // The blocked tab is drawn, so the checks below can't pass on a missing tab.
+    assert!(subtree(&tree, "tab-tabB").join("\n").contains("\"Waiting\""), "{tree}");
+    for tab in ["tab-tab1", "tab-tabB", "tab-tabD"] {
+        let tab = subtree(&tree, tab).join("\n");
+        assert!(!tab.contains("tab-blocked-"), "a tab has a blocked dot: {tab}");
         // CAM-2591: no 6 px dot under any other id either (a done dot would be one).
-        assert!(!tab.contains(".size[Number(6.0)]"), "{quiet} has a dot: {tab}");
+        assert!(!tab.contains(".size[Number(6.0)]"), "a tab has a dot: {tab}");
     }
 }
