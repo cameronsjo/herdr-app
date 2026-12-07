@@ -22,6 +22,7 @@ const READ = ["--no-optional-locks", "--literal-pathspecs", "--no-replace-object
 // git inside the submodule). The pane never fetches: the repo's config could steer a fetch.
 const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color"];
 // owner/name; a part of only dots (`..`) could walk an API path.
+const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
@@ -373,6 +374,8 @@ export default class Diff extends View {
 
   saveNote(cx) {
     const text = this.input.value().trim();
+    // A note is sent whole or not at all: one longer than a message carries is refused here.
+    if (text.length > NOTE_MAX) { this.status = `A note holds at most ${NOTE_MAX} characters`; cx.notify(); return; }
     if (this.editing && text) this.notes.push({ id: this.nextNote++, ...this.editing, text, sent: false });
     this.editing = null; this.input.set_value(""); this.handle.focus();
     cx.notify();
@@ -442,7 +445,9 @@ export default class Diff extends View {
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh pr merge failed").trim());
         // A merge queue takes the request without merging yet: say which happened.
         const after = await this.fetchPr(shown.number, null, shown.repo);
-        this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}` : `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`;
+        this.status = after?.state === "MERGED" ? `Merged PR ${shown.number}`
+          : after ? `Merge requested for PR ${shown.number}; GitHub hasn't merged it yet`
+          : `Merge sent for PR ${shown.number}; couldn't read whether it merged`;
       } catch (e) { this.status = `Not merged: ${visible(String(e?.message ?? e)).slice(0, 300)}`; }
       finally { this.busy = false; this.load(cx, true); cx.notify(); }
     });

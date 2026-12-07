@@ -256,6 +256,24 @@ test("astrolabe-diff: a note written on other work is never sent, nor offered in
   expect(note.sent).toBe(false);
 });
 
+test("astrolabe-diff: a note longer than a message carries is refused, never cut", async () => {
+  const p = await pane({});
+  showing(p.view);
+  let typed = "";
+  p.view.input = { value: () => typed, set_value: (v: string) => { typed = v; }, focus() {} };
+  p.view.handle = { focus() {} };
+  p.view.editing = { path: "a.ts", line: 1, side: "new", range: "x", target: p.view.targetKey(), at: "aaaaaaaaaaaa" };
+  p.view.input.set_value("z".repeat(2001));
+  p.view.saveNote(p.cx);
+  expect(p.view.notes).toEqual([]);
+  expect(p.view.status).toMatch(/at most 2000/);
+  p.view.input.set_value("z".repeat(2000));
+  p.view.editing = { path: "a.ts", line: 1, side: "new", range: "x", target: p.view.targetKey(), at: "aaaaaaaaaaaa" };
+  p.view.saveNote(p.cx);
+  expect(p.view.notes.length).toBe(1);
+  expect(review.noteMessage(p.view.notes[0], null).endsWith("z".repeat(2000))).toBe(true);
+});
+
 test("astrolabe-diff: the batch holds only whole notes that fit one message; the rest stay unsent", () => {
   const n = (i: number) => ({ path: `f${i}.ts`, line: i, side: "new", text: "y".repeat(2000) });
   const notes = [n(1), n(2), n(3), n(4), n(5)];
