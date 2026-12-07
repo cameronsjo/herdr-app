@@ -1444,7 +1444,7 @@ mod window_tests {
     /// the shot check would pass and the file would show the whole address.
     #[test]
     fn the_header_paints_painted_text() {
-        let source = include_str!("fork_browser.rs");
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n"); // a Windows checkout can have CRLF
         let start = source.find("\nfn paint_address(").expect("paint_address");
         let body = &source[start..];
         let body = &body[..body.find("\n}\n").unwrap()];
@@ -1481,7 +1481,8 @@ mod window_tests {
             .filter_map(|f| {
                 let text = std::fs::read_to_string(f).unwrap();
                 let n = text.lines().filter(|l| l.contains(&needle)).count();
-                (n > 0).then(|| (f.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), n))
+                // `/`-separated on every platform, so Windows' `\` compares equal.
+                (n > 0).then(|| (f.strip_prefix(&src).unwrap().components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"), n))
             })
             .collect();
         callers.sort();

@@ -1200,10 +1200,15 @@ mod tests {
         assert!(!palette_matches(&extra, shipped), "an extra file");
         // The log says which file, escaped, never its contents.
         assert_eq!(super::palette_mismatch(&extra, shipped).as_deref(), Some("an extra file: lib/y.js"));
-        let odd = fresh("odd");
-        std::fs::write(odd.join("x\u{1b}[2J.js"), b"MADEUP").unwrap();
-        let why = super::palette_mismatch(&odd, shipped).unwrap();
-        assert!(why.starts_with("an extra file: x") && !why.contains('\u{1b}') && !why.contains("MADEUP"), "{why:?}");
+        // A bidi override is a legal file name everywhere; a control character only off
+        // Windows, which refuses one in a name (os error 123), so that case has no file there.
+        let odd_names: &[(&str, char)] = if cfg!(windows) { &[("x\u{202e}sj.exe.js", '\u{202e}')] } else { &[("x\u{202e}sj.exe.js", '\u{202e}'), ("x\u{1b}[2J.js", '\u{1b}')] };
+        for (i, (name, bad)) in odd_names.iter().enumerate() {
+            let odd = fresh(&format!("odd{i}"));
+            std::fs::write(odd.join(name), b"MADEUP").unwrap();
+            let why = super::palette_mismatch(&odd, shipped).unwrap();
+            assert!(why.starts_with("an extra file: x") && !why.contains(*bad) && !why.contains("MADEUP"), "{why:?}");
+        }
         // The engine's editor files, which it writes at each load, are not the palette's code.
         let editor = fresh("editor");
         std::fs::write(editor.join("gpui-kit.d.ts"), b"declare module").unwrap();
@@ -1378,11 +1383,13 @@ mod tests {
     #[test]
     fn the_copy_grant_is_decided_at_each_load() {
         let squash = |s: &str| s.split_whitespace().collect::<String>();
-        let mods = include_str!("../mods.rs");
+        // A Windows checkout can have CRLF line ends, which include_str! keeps.
+        let mods = include_str!("../mods.rs").replace("\r\n", "\n");
         let policy = &mods[mods.find("fn mod_policy(").unwrap()..];
         let policy = squash(&policy[..policy.find("\n}\n").unwrap()]);
         assert!(policy.contains("with_capabilities(") && policy.contains("crate::browser::loads_shipped_palette("), "the capabilities take the grant's answer");
-        let window = include_str!("../window.rs");
+        let window = include_str!("../window.rs").replace("\r\n", "\n");
+        let window = window.as_str();
         let load = &window[window.find("    fn load(&self").unwrap()..];
         let named = load.find("crate::browser::loading_from(").expect("the window names the folder it loads");
         let prepared = load.find("mods::prepare_load(").unwrap();
