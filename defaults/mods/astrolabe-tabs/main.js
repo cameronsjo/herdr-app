@@ -1,6 +1,6 @@
 // FORK(astrolabe-tabs): the astrolabe layout's tab row (CAM-2381). A whole clone of upstream's
 // sheet-tabs/main.js (CLONED_FROM in scripts/fork-mods.test.ts), cut to tabs (the group's agent
-// squares, a still dot while it holds a blocked agent, and its name) and extended with pane toggles at
+// squares and its name) and extended with pane toggles at
 // the right, then the cost chip (CAM-2386). No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
@@ -194,14 +194,12 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(3).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(2).bg(mark.color)))))
-        .child(div().min_w(0).max_w(170).truncate().child(name))
-        // A tab holding a blocked agent says which tab, even with the sidebar hidden: a still dot, never
-        // squeezed out. Done has no dot: it asks nothing of anyone.
-        .when(c.status === "blocked", el => el.child(div().id(`tab-blocked-${c.id}`).size(6).rounded(3).flex_none().bg(t.blocked)
-          .accessibility_label(`${name}: an agent here needs you`)));
+        // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
+        // headers say which agent needs you.
+        .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
-        // A rename or blocked dot on this or an earlier tab can push the active one out.
+        // A rename on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))

@@ -341,3 +341,38 @@ fn sheet_pane_says_a_stalled_agent_is_stalled(cx: &mut TestAppContext) {
     let tree = head(cx, with_p1(|_| {}), None);
     assert!(!tree.contains("tr-stop-p1"), "{tree}");
 }
+
+/// FORK(astrolabe-head): on the astrolabe layout an agent pane reads its session's name (here the
+/// name its terminal was started with), shows no hover buttons, and a browser pane an agent may
+/// drive gets Take over (CAM-2609). The default layout keeps upstream's header.
+#[gpui::test]
+fn the_astrolabe_pane_header_reads_the_session_name_with_no_hover_buttons(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let astrolabe = |mut values: BTreeMap<String, Value>| {
+        values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+        values
+    };
+    let tree = head(cx, astrolabe(with_p1(|_| {})), Some(HOVERED));
+    assert!(tree.contains("\"Build\""), "the terminal's name: {tree}");
+    assert!(!tree.contains("\"Pi\""), "not the program's: {tree}");
+    for id in ["ph-m-p1", "ph-r-p1", "ph-d-p1", "ph-z-p1", "ph-x-p1"] {
+        assert!(!tree.contains(id), "no {id} on the astrolabe layout: {tree}");
+    }
+    // The default layout: the program's name and the five buttons, as before.
+    let tree = head(cx, with_p1(|_| {}), Some(HOVERED));
+    assert!(tree.contains("Pi") && tree.contains("ph-x-p1"), "{tree}");
+
+    // A browser pane an agent may drive: Take over, astrolabe layout only, and no hover buttons there.
+    let driven = || {
+        let mut values = browser_values();
+        values.get_mut("browsers").unwrap()[0]["agent_access"] = json!(true);
+        values
+    };
+    let tree = head(cx, astrolabe(driven()), Some(HOVERED));
+    assert!(tree.contains("ph-take-p1") && tree.contains("Take over"), "{tree}");
+    assert!(!tree.contains("ph-x-p1"), "{tree}");
+    let tree = head(cx, astrolabe(browser_values()), None);
+    assert!(!tree.contains("ph-take-p1"), "no agent access, no Take over: {tree}");
+    let tree = head(cx, driven(), None);
+    assert!(!tree.contains("ph-take-p1"), "the default layout has none: {tree}");
+}

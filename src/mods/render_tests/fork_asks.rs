@@ -11,7 +11,11 @@ const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
     sources: { desk: 'error', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [\
     { key: '00000000000000d4', kind: 'pr', tag: 'o/r#212', n: 212, worker: 'auth-fix', text: 'clean', at: '2026-12-06T10:00:00Z' },\
     { key: '00000000000003f1', kind: 'desk', tag: '17-rotate-token.sh', worker: 'docs-pass', text: 'Rotate', at: '2026-12-06T10:00:00Z' },\
-    { key: '00000000000003f2', kind: 'drain', tag: 'slots-hold', text: 'held', at: '2026-12-06T10:00:00Z' }] });";
+    { key: '00000000000003f2', kind: 'drain', tag: 'slots-hold', text: 'held', at: '2026-12-06T10:00:00Z' }] }); \
+    setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
+
+// The relay's file read, with nothing waiting (CAM-2541): only then may Asks say all clear.
+const NO_RELAY: &str = "setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
 /// The panel: the count, the four chips with their counts, a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
@@ -31,8 +35,8 @@ fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let empty = "setShared('astrolabe.asks', { at: 1, failure: null, sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, raw: [] });";
-    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, empty, astrolabe_layout);
+    let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
     for want in ["ASKS · 0", "all clear.", "Nothing is waiting on you.", "Factory orders are not connected yet."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
@@ -64,12 +68,16 @@ fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     assert!(row.contains("asks-row") && row.contains("\"Asks\"") && row.contains("\"3\""), "{row}");
     // The desk could not be read: the count shows, and the row says the list is partial.
     assert!(row.contains("· partly read"), "{row}");
-    let empty = "setShared('astrolabe.asks', { at: 1, raw: [], sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, failure: null });";
-    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, empty, astrolabe_layout);
+    let empty = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, failure: null }}); {NO_RELAY}");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &empty, astrolabe_layout);
     assert!(row.contains("· all clear"), "{row}");
+    // Before the relay's file is first read: reading, never all clear.
+    let unread = "setShared('astrolabe.asks', { at: 1, raw: [], sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, failure: null });";
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, unread, astrolabe_layout);
+    assert!(row.contains("· reading…") && !row.contains("all clear"), "{row}");
     // forgectl not answering is not all clear.
-    let failed = "setShared('astrolabe.asks', { at: 1, raw: [], sources: null, failure: 'x' });";
-    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, failed, astrolabe_layout);
+    let failed = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: null, failure: 'x' }}); {NO_RELAY}");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &failed, astrolabe_layout);
     assert!(row.contains("· could not read") && !row.contains("all clear"), "{row}");
     let away = format!("{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, lines: [{{ address: 't1' }}, {{ address: 't2' }}, {{ address: 't3' }}] }}); }}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &away, astrolabe_layout);
@@ -124,4 +132,44 @@ fn a_changed_script_says_it_cant_be_run(cx: &mut TestAppContext) {
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
     assert!(tree.contains("This script changed after it was staged."), "{tree}");
     assert!(!tree.contains("Hash matches"), "{tree}");
+}
+
+// The relay's state as the background needs-you copy publishes it: an approval, an egress ask
+// the relay could not place on a session, and a form (CAM-2541).
+const RELAY: &str = "setShared('astrolabe.state', { pendingCount: 3, unreadable: false, \
+    needsYou: [{ id: 'apr_1', kind: 'tool', sessionId: 'ses_1', title: 'Bash' }, \
+    { id: 'apr_2', kind: 'egress', sessionId: 'unattributed', title: 'x.example' }], \
+    forms: [{ id: 'frm_1', sessionId: 'ses_2', title: 'Confirm deploy' }] });";
+
+/// The panel draws each relay approval as the app's own card, above every other row, and each
+/// form with an Open; the count includes them, and a full forgectl read with approvals
+/// waiting is not "all clear".
+#[gpui::test]
+fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let setup = format!("{ROWS} {RELAY}");
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
+    for want in ["Asks · 6", "APPROVALS · 2", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-form-open-frm_1", "PR 212"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(tree.find("asks-apr-apr_1") < tree.find("PR 212"), "approvals come first: {tree}");
+    assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
+    let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {RELAY}");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
+    assert!(!tree.contains("all clear.") && tree.contains("asks-apr-apr_1"), "{tree}");
+}
+
+/// The row counts relay approvals and forms, and a relay file that won't parse is never
+/// "all clear".
+#[gpui::test]
+fn the_row_counts_relay_approvals_and_never_says_all_clear_over_an_unreadable_file(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let full = "setShared('astrolabe.asks', { at: 1, raw: [], sources: { desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }, failure: null });";
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &format!("{full} {RELAY}"), astrolabe_layout);
+    assert!(row.contains("asks-count") && row.contains("\"3\"") && row.contains("· 2 approvals waiting") && !row.contains("all clear"), "{row}");
+    let unreadable = format!("{full} setShared('astrolabe.state', {{ pendingCount: 1, unreadable: true }});");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &unreadable, astrolabe_layout);
+    assert!(row.contains("· relay state unreadable") && !row.contains("all clear"), "{row}");
+    let (rail, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 44, &format!("{full} {RELAY}"), astrolabe_layout);
+    assert!(rail.contains("asks-rail") && rail.contains("\"3\""), "{rail}");
 }

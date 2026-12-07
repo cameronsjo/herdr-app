@@ -1,8 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
-// FORK(browser, move, astrolabe-net, astrolabe-still): the browser bar, the move button, the network pill and the working mark (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill, workingMark } from "./fork.js";
+// FORK(browser, move, astrolabe-net, astrolabe-still, astrolabe-head): the browser bar, the move button, the network pill, the working mark, the session name and no hover buttons on the astrolabe layout (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+import { browserBar, browserHead, moveButton, netPill, workingMark, sessionName, hoverButtons } from "./fork.js";
 // FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
 import { contextBadge } from "./context.js";
 // FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
@@ -67,7 +67,7 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    const name = sessionName(p) || p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal"; // FORK(astrolabe-head): sessionName
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
     const trouble = troubleOf(p); if (trouble) return troubleHead(this, t, p, name, pic, trouble); // FORK(astrolabe-trouble)
@@ -95,7 +95,7 @@ export default class Pane extends View {
       .when(st === "working", el => el.child(workingMark(t))) // FORK(astrolabe-still): still on the astrolabe layout
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(this.hovered, el => el
+      .when(this.hovered && hoverButtons(), el => el // FORK(astrolabe-head): hoverButtons
         .when(Boolean(p.terminal), el => el.child(moveButton(t, pane, p.terminal))) // FORK(move)
         .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
