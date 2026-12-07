@@ -2472,6 +2472,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const orders: string[][] = [];
   const runs: [string, unknown][] = [];
   const written: Record<string, unknown> = {};
+  const overlays: unknown[] = [];
   const store = new Map<string, string>();
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
   const globals: Record<string, unknown> = {
@@ -2480,7 +2481,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     focused: () => null, spaces: () => sp, theme: () => ({}),
     shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : written[k]),
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
-    openOverlay() {}, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 } }),
+    openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
     panes: () => list.map((a) => ({ pane: a.pane, terminal: a.address })), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
@@ -2496,26 +2497,18 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     const again = nodesOf(view.render({}).node);
     return { nodes: again, ids: again.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list") };
   };
-  return { nodes, ids, row, orders, written, runs, redraw, view };
+  return { nodes, ids, row, orders, written, runs, redraw, view, overlays };
 }
 
 // FORK(astrolabe): CAM-2573 leftovers. The pin button draws only on a hovered row, so a scene that
 // never hovers never fires it: hover a row, draw again, then click its pin.
-test("astrolabe-agents: a hovered row's pin button pins exactly that terminal; a pane-less helper's row peeks", async () => {
+test("astrolabe-agents: a row has no pin button; a right-click opens its pane's menu; a pane-less helper's row peeks", async () => {
   const scene = await treeScene();
   const cx = { stop_propagation() {}, notify() {} };
-  expect(scene.nodes.some((n) => n.id === "pin-c1")).toBe(false);
-  // The stand-in keeps only click handlers, so set what the row's hover handler sets.
-  scene.view.hovered = "c1";
-  scene.redraw().nodes.find((n) => n.id === "pin-c1").handlers.on_click({}, cx);
-  expect(scene.runs.at(-1)).toEqual(["terminal.pin", { terminal: "c1", pinned: true }]);
-  // The click clears the hover: the row moves away and no hover-out comes.
-  expect(scene.view.hovered).toBeNull();
-  // A pinned row's button unpins.
-  const kept = await treeScene();
-  kept.view.hovered = "p1";
-  kept.redraw().nodes.find((n) => n.id === "pin-p1").handlers.on_click({}, cx);
-  expect(kept.runs.at(-1)).toEqual(["terminal.pin", { terminal: "p1", pinned: false }]);
+  // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
+  expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
+  scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -2603,9 +2596,18 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(new Set(nodes.map((n) => n.id).filter(Boolean)).size).toBe(nodes.filter((n) => n.id).length);
   // agent.next / agent.prev walk every agent in tree order, folded ones included.
   expect(orders.at(-1)).toEqual(["c1", "x1", "d1", "o1", "o2", "p1"]);
-  // Tabmates on different harnesses read their harness; a lone agent in a named tab reads the tab.
-  expect(row("ag-c1")).toContain("Claude Code");
-  expect(row("ag-x1")).toContain("Codex");
+  // Tabmates read their session's name, not their harness (CAM-2610); a lone agent in a named tab reads the tab.
+  expect(row("ag-c1")).toContain("Task c1");
+  expect(row("ag-x1")).toContain("Task x1");
+  expect(row("ag-c1")).not.toContain("Claude Code");
+  expect(row("ag-x1")).not.toContain("Codex");
+  // No member count on a group row, and no age on a row (CAM-2610).
+  expect(row("grp-tA")).not.toMatch(/\d/);
+  expect(row("ag-c1")).not.toMatch(/\d+\s*[smhd]\b/);
+  // A finished Claude row shows its prompt cache's time left; an idle Codex row (no cache known) shows no time.
+  expect(nodes.some((n) => n.id === "cache-d1")).toBe(true);
+  expect(nodes.some((n) => n.id === "cache-x1")).toBe(false);
+  expect(row("ag-x1")).not.toMatch(/\d+\s*[smhd]\b/);
   expect(row("ag-d1")).toContain("Docs");
   expect(row("grp-tA")).toContain("Fix login");
   // The shown tab's group row has the gold left edge; another tab's has none.
@@ -2617,7 +2619,9 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(row("proj-s2")).toContain("1");
   expect(row("proj-s2")).toContain("!");
   expect(row("proj-s1")).not.toContain("!");
+  // A blocked row: its reason in words, then the Needs you chip (CAM-2610).
   expect(row("ag-o1")).toContain("Approval");
+  expect(textOf(nodes.find((n) => n.id === "needs-o1"))).toBe("Needs you");
   expect(ids).not.toContain("ag-o2");
   expect(nodes.some((n) => n.id === "needs-o1")).toBe(true);
   // The working helper folds into d1's count; the blocked one doesn't.
@@ -2625,7 +2629,7 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   // Parked: two helpers with no pane and one terminal no pane shows.
   expect(row("parked-row")).toContain("Parked");
   expect(row("parked-row")).toContain("3");
-  // No pin mark until hovered, no + button, no spinner, no section header, no sort button.
+  // No pin mark, no + button, no spinner, no section header, no sort button.
   expect(nodes.filter((n) => /^pin-/.test(n.id))).toEqual([]);
   expect(nodes.filter((n) => /plus|spinner/.test(n.svg ?? ""))).toEqual([]);
   expect(nodes.filter((n) => /^(sec-|ag-sort$|pair-)/.test(n.id))).toEqual([]);
@@ -2995,8 +2999,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // Shared keys written: the space colors, the rail flag and this layout's sidebar width.
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"sidebar.collapsed"', '"space.colors"', "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
-  // The only overlay is sheet-side's space menu.
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }']);
+  // The overlays: sheet-side's space menu and the layout's pane menu on a row's right-click (CAM-2610).
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } }']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   expect(imports(fork)).toEqual(['import { div } from "gpui-kit";', 'import { h_flex } from "gpui-base";', 'import { props, run, shared } from "herdr";', 'import { approvalCard } from "herdr-native";']);
   expect([...fork.matchAll(/\bapprovalCard\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["m.id"]);
@@ -3020,13 +3024,22 @@ test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pa
   expect(upstream.items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null).map((i: unknown[]) => i[1])).not.toContain("move-pane");
 });
 
+test("astrolabe-menu: an agent's pane menu pins and unpins it; a shell's has no pin (CAM-2610)", async () => {
+  const menuOf = async (term: object) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", ...term }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null);
+  expect(await menuOf({ labels: {}, program: { agent: true } })).toContainEqual(["Pin to the top of its tab", "terminal.pin", { terminal: "t1", pinned: true }]);
+  expect(await menuOf({ labels: { "herdr.pinned": "1" }, program: { agent: true } })).toContainEqual(["Unpin", "terminal.pin", { terminal: "t1", pinned: false }]);
+  expect((await menuOf({ labels: {}, program: { shell: true } })).map((i: unknown[]) => i[1])).not.toContain("terminal.pin");
+});
+
 // FORK(astrolabe): the popup's fixed height fits the tallest menu, measured from what render() draws
 // (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
 test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
   const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
-  // A kept sub-agent in a tab: every pane item shows.
+  // A kept sub-agent in a tab: every pane item shows, Pin included (an agent).
   const env = {
-    terminals: () => [{ address: "t1", labels: {}, parent: "t0" }, { address: "t0", labels: {}, name: "lead" }],
+    terminals: () => [{ address: "t1", labels: {}, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
     closeOverlay() {}, openOverlay() {}, run() {},
@@ -3056,11 +3069,11 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Rename, two splits, Zoom, right-click, Move to, Send back, Close (one rule).
-  expect(drawn[0].items).toBe(8);
-  expect(drawn[0].px).toBe(8 * 31 + 9 + 10);
-  // The global menu has eight items too, and two rules: it is the tallest.
-  expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[3].px);
+  // The pane menu: Rename, two splits, Zoom, right-click, Move to, Pin, Send back, Close (one rule).
+  expect(drawn[0].items).toBe(9);
+  expect(drawn[0].px).toBe(9 * 31 + 9 + 10);
+  // It is the tallest; the global menu has eight items and two rules.
+  expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
   expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.

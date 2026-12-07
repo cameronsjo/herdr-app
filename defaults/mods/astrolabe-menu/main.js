@@ -1,6 +1,6 @@
 // Astrolabe's context menus: cloned from menu at 1397d95; re-port upstream menu changes on merge
 // (scripts/fork-mods.test.ts records the hash it came from and fails when it moves).
-// Adds "Move to…" (the move-pane dialog) to the pane menu. Opened as a popup with
+// Adds "Move to…" (the move-pane dialog) and an agent's Pin or Unpin to the pane menu. Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
 // Upstream's checkout entries (New, Open and Remove worktree) are left out on purpose:
@@ -41,6 +41,10 @@ function items(p) {
             ]
           : []),
         ...(term ? [["Move to…", "move-pane", { target: { pane: tg.pane, terminal: term.address } }]] : []),
+        // The sidebar rows have no pin button (CAM-2610): an agent pins from its pane's menu.
+        ...(term?.program?.agent === true
+          ? [term.labels?.["herdr.pinned"] ? ["Unpin", "terminal.pin", { terminal: term.address, pinned: false }] : ["Pin to the top of its tab", "terminal.pin", { terminal: term.address, pinned: true }]]
+          : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
@@ -71,7 +75,7 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "move-pane" ? "layers" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "move-pane" ? "layers" : command === "terminal.pin" ? (args?.pinned ? "pin" : "pin-off") : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
