@@ -1267,6 +1267,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
   at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
   The box shows the project, harness and mode before Enter.
+  `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
+  a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;

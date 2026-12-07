@@ -66,12 +66,15 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) 
   });
 }
 
-// The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent }].
+// The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
 // Open: a group row per tab with two or more agents (its agents under it), the lone agent's row
 // for a one-agent tab, the group row alone for a tab with none, and nothing for a tab whose
-// agents all draw under a parent elsewhere (`away`). Folded: its kept agents only.
+// agents all draw under a parent elsewhere (`away`). An open project with no agent in any tab
+// draws one "No sessions yet." line instead (CAM-2610, as the design draws a project just
+// opened; its shell tabs stay on the tab row). Folded: its kept agents only.
 export function projectRows(project) {
   if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
+  if (project.groups.every((g) => g.members.length === 0 && !g.away)) return [{ kind: "empty" }];
   return project.groups.flatMap((group) => {
     if (group.members.length === 0 && group.away) return [];
     if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
@@ -199,4 +202,40 @@ export function projectMark(space, letters, colors) {
     letter: letters ? (first ? first.toUpperCase() : "?") : null,
     strong: letters ? STRONG[color] ?? null : null,
   };
+}
+
+// Projects in the projects file (shared "astrolabe.projects", any mod's to write: display only)
+// that have no space yet, in file order: the design lists them under the others (CAM-2610). The
+// match is astrolabe-projects' `belongs()`, copied (a mod can't import another's code): a space on
+// the project's machine made in its folder, or whose first terminal with a folder is there now
+// (`panes`: panes(), with tab and cwd). `~` expands with `homeDir` for a local project only. Names
+// the projects file could not hold are left out, so a row never sends a command the projects mod
+// would refuse. → [{ name }]
+const PROJECT_NAME = /^[A-Za-z0-9._ -]{1,64}$/;
+export function spacelessProjects(shown, spaces, panes, homeDir) {
+  const list = Array.isArray(shown?.projects) ? shown.projects : [];
+  const sp = Array.isArray(spaces) ? spaces : [];
+  const ps = Array.isArray(panes) ? panes : [];
+  const home = String(homeDir ?? "").replace(/\/+$/, "");
+  const has = (p) => {
+    const local = (p.machine ?? null) === null;
+    const norm = (f) => {
+      const s = String(f);
+      const full = local && (s === "~" || s.startsWith("~/")) ? `${home}${s.slice(1)}` : s;
+      return full.replace(/\/+$/, "") || "/";
+    };
+    if (typeof p.folder !== "string" || !p.folder) return false;
+    const want = norm(p.folder);
+    return sp.some((s) => {
+      if ((s?.machine ?? null) !== (p.machine ?? null)) return false;
+      if (typeof s.folder === "string" && s.folder && norm(s.folder) === want) return true;
+      const tabs = new Set((s.tabs ?? []).map((t) => t?.id));
+      const cwd = ps.find((x) => tabs.has(x?.tab) && x?.cwd)?.cwd;
+      return typeof cwd === "string" && norm(cwd) === want;
+    });
+  };
+  return list
+    .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
+    .filter((p) => !has(p))
+    .map((p) => ({ name: p.name }));
 }

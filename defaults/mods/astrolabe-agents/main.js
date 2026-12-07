@@ -7,9 +7,9 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys } from "herdr";
+import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail } from "./tree.js";
+import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -463,12 +463,32 @@ export default class Agents extends View {
         if (p.open) shownAt = rows.length;
         rows.push(projectRow(p));
         for (const r of projectRows(p)) {
-          if (r.kind === "group") rows.push(groupRow(r.group));
+          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).px(8).pl(28).h(24).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No sessions yet."));
+          else if (r.kind === "group") rows.push(groupRow(r.group));
           else {
             const lone = r.group?.members.length === 1;
             rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone, folded: !p.open }));
           }
         }
+      }
+      // Projects in the projects file with no space yet (CAM-2610): a click opens one, a shell
+      // only; the projects mod looks the name up in its own read of the file.
+      for (const q of spacelessProjects(shared("astrolabe.projects"), sp, panes(), home())) {
+        rows.push(h_flex()
+          .id(`proj-new-${q.name}`)
+          .px(8)
+          .pt(4)
+          .h(30)
+          .flex_none()
+          .rounded(8)
+          .items_center()
+          .gap(8)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+          .tooltip(`Open ${q.name}`)
+          .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
+          .child(div().size(12).flex_none().rounded(4).border(1.5).border_color(t.dim))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
