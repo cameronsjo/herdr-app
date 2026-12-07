@@ -556,7 +556,7 @@ mod tests {
         // Control socket (`person = false`) is always refused.
         let sock_err = super::validate_start_call(
             false,
-            &json!({ "harness": "claude-code", "folder": "/tmp/work" }),
+            &json!({ "harness": "claude-code", "folder": work }),
             Some(home),
         )
         .unwrap_err();
@@ -564,7 +564,7 @@ mod tests {
         assert!(
             super::validate_start_call(
                 true,
-                &json!({ "harness": "claude-code", "folder": "/tmp/work" }),
+                &json!({ "harness": "claude-code", "folder": work }),
                 Some(home),
             )
             .is_ok()
