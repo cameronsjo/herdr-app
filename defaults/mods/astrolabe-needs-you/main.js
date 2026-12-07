@@ -379,7 +379,6 @@ export default class NeedsYou extends View {
     if (this.unreadable()) return "Could not read the relay's state.";
     if (this.raw === undefined) return "Reading the relay's state…";
     if (this.raw === null) return "No relay state found.";
-    if (this.unreadable()) return "Could not read the relay's state.";
     return "All clear — no pending decisions.";
   }
 

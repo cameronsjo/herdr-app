@@ -245,7 +245,7 @@ export default class Asks extends View {
     const count = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(4).flex().items_center().bg(fill).text_color(t.accent_foreground ?? t.background).text_size(11).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = relay.approvals.length > 0 ? `Asks: ${n}, ${relay.approvals.length} ${relay.approvals.length === 1 ? "approval" : "approvals"} waiting` : known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
+      const tip = relay.unreadable ? `Asks: ${n}, relay state unreadable` : relay.approvals.length > 0 ? `Asks: ${n}, ${relay.approvals.length} ${relay.approvals.length === 1 ? "approval" : "approvals"} waiting` : known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(6).flex().items_center().justify_center().cursor_pointer()
           .bg(n > 0 ? fill : t.raised).text_color(n > 0 ? t.accent_foreground ?? t.background : t.dim).text_size(11).font_semibold()
@@ -489,7 +489,7 @@ export default class Asks extends View {
     return frame
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
       .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
-      .when(rows.length === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(known && relay.read && !relay.unreadable ? "Nothing else is waiting on you." : known ? "" : data ? "The asks could not be read." : "Reading the asks…")))
+      .when(rows.length === 0 && !(known && (!relay.read || relay.unreadable)), (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
       .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
