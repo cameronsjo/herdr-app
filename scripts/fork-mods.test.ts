@@ -1530,7 +1530,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines its agents tree, its needs-you queue, main, and astrolabe-status", async () => {
+test("astrolabe layout JSON defines its agents tree, its needs-you queue and main, and no status row", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -1551,7 +1551,8 @@ test("astrolabe layout JSON defines its agents tree, its needs-you queue, main, 
   // The agents list stays the sidebar's main list; the needs-you queue is a short list under it.
   expect(mods).toContain("astrolabe-agents");
   expect(mods).toContain("astrolabe-needs-you");
-  expect(mods).toContain("astrolabe-status");
+  // FORK(astrolabe-net): the status row is gone; each agent pane's header carries its own network pill (CAM-2607).
+  expect(mods).not.toContain("astrolabe-status");
   // Files and Diff open as panes in the tab from the tab row's toggles (CAM-2381), not a right-edge panel.
   expect(mods).not.toContain("files");
   expect(mods).not.toContain("changes");
@@ -1614,14 +1615,12 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // The two fork lists draw their own top rules, so the lists column has no divider.
   expect(find(doc, "sidebar-lists").divider).toBeUndefined();
 
-  // Work column: one 46 px tab row, the sheet, an 8 px bottom margin, then the 28 px status row.
+  // Work column: one 46 px tab row, the sheet, and an 8 px bottom margin. No status row (CAM-2607).
   const work = find(doc, "work");
-  expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "work-body", "work-bottom", "status"]);
+  expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "work-body", "work-bottom"]);
   expect(content("tabs")).toEqual({ mod: "astrolabe-tabs" });
   expect(px("tabs")).toBe(46);
   expect(px("work-bottom")).toBe(8);
-  expect(content("status")).toEqual({ mod: "astrolabe-status" });
-  expect(px("status")).toBe(28);
 
   // The sheet: 11 px corners, 8 px right margin, a left margin shown only while the sidebar hides.
   expect(find(doc, "sheet").corners.radii).toEqual([11, 11, 11, 11]);
@@ -1856,7 +1855,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
@@ -2901,7 +2900,66 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
   expect(
     activeSpacePosture({ spaces: { sp1: { networkPosture: "allowlist", allowedDomains: ["a.com", "b.com"] } } }, "sp1"),
   ).toEqual({ label: "Net: Allowlist (2)", tone: "accent" });
-  expect(activeSpacePosture(null, "sp1")).toEqual({ label: "Net: Off", tone: "muted" });
+  // No entry, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
+  expect(activeSpacePosture(null, "sp1")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  expect(activeSpacePosture({ spaces: {} }, "sp1")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  expect(formatNetworkPosture("unknown")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  expect(activeSpacePosture({ spaces: { sp1: { networkPosture: "off" } } }, "sp1")).toEqual({ label: "Net: Off", tone: "muted" });
+});
+
+// FORK(astrolabe-net): the pane header's network pill (CAM-2607, CAM-2397).
+async function loadSheetPaneFork(shown: unknown) {
+  const source = (await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  // A stand-in element that records each call, so the test reads what the pill would draw.
+  const el = (): any => {
+    const calls: unknown[][] = [];
+    const proxy: any = new Proxy({}, {
+      get: (_t, k) => k === "calls" ? calls : (...a: unknown[]) => {
+        if (k === "when") { if (a[0]) (a[1] as (e: any) => any)(proxy); return proxy; }
+        calls.push([k, ...a]); return proxy;
+      },
+    });
+    return proxy;
+  };
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "BrowserBar",
+    `${source}; return { netLabel, showsNet, netPill };`)(el, el, el, () => null, () => {}, () => {}, () => shown, class {});
+}
+
+test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
+  const astro = { terminal_menu: "astrolabe-menu" };
+  const { netLabel, showsNet, netPill } = await loadSheetPaneFork(astro);
+  expect(netLabel("off")).toEqual({ label: "Net: Off", tone: "muted" });
+  expect(netLabel("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
+  expect(netLabel("allowlist", 4)).toEqual({ label: "Net: Allowlist (4)", tone: "accent" });
+  expect(netLabel("all")).toEqual({ label: "Net: All", tone: "blocked" });
+  for (const v of [undefined, null, "unknown", "anything"]) expect(netLabel(v)).toEqual({ label: "Net: unknown", tone: "unknown" });
+
+  const agent = { pane: "p1", terminal: "t1", program: { agent: true, shell: false } };
+  expect(showsNet(agent, astro)).toBe(true);
+  expect(showsNet({ ...agent, program: { agent: false, shell: true } }, astro)).toBe(false); // a shell
+  expect(showsNet({ ...agent, terminal: null }, astro)).toBe(false); // a browser or mod pane
+  expect(showsNet(agent, { terminal_menu: "menu" })).toBe(false); // another layout
+  expect(showsNet(agent, null)).toBe(false);
+
+  const t = { blocked: "#b", accent: "#a", muted: "#m", dim: "#d", border: "#line", surface: "#s" };
+  const [pill] = netPill(t, agent);
+  const calls = pill.calls.map((c: unknown[]) => c.map((a) => (typeof a === "string" || typeof a === "number" ? String(a) : "<el>")).join(" "));
+  // The whole pill, in order: 20 px tall, 7 px sides, 4 px corners, an 11 px globe then the words.
+  // Unknown is dim and outlined, never Off's muted fill.
+  expect(calls).toEqual([
+    "id ph-net-p1", "flex_none", "h 20", "px 7", "gap 5", "items_center", "rounded 4",
+    "border_1", "border_color #line", "text_size 11", "font_medium", "text_color #d",
+    "child <el>", "child Net: unknown",
+  ]);
+  expect(netPill(t, { ...agent, program: { agent: false } })).toEqual([]);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" });
+  expect(other.netPill(t, agent)).toEqual([]);
+  // The pill sits after the folder and before the status marks (Needs you, spinner, done dot).
+  const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
+  const at = (needle: string) => { const i = main.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
+  expect(at("folder(p.cwd)))")).toBeLessThan(at(".children(netPill(t, p))"));
+  expect(at(".children(netPill(t, p))")).toBeLessThan(at('st === "working"'));
 });
 
 test("needs-you deduplicates relay approvals, forms, and blocked herdr agents and builds operator.sock ctl args", async () => {
