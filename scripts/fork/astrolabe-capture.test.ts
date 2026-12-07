@@ -42,7 +42,7 @@ test("capture: capture.json picks places per Mac and refuses anything odd", () =
   const d = C.settingsOf(null, "/h/app/");
   expect(d).toEqual({ inbox: "/h/app/astrolabe/inbox.md", tasks: "/h/app/astrolabe/tasks.md", notes: "/h/app/astrolabe/notes", problem: null });
   expect(C.settingsOf(JSON.stringify({ inbox: "~/vault/Inbox.md", notes: "/v/Notes/" }), "/h/app")).toMatchObject({ inbox: "~/vault/Inbox.md", notes: "/v/Notes", tasks: "/h/app/astrolabe/tasks.md" });
-  for (const bad of ["{", "[]", JSON.stringify({ inbox: "rel.md" }), JSON.stringify({ inbox: "/a/../b.md" }), JSON.stringify({ other: "/x" }), JSON.stringify({ inbox: 3 }), JSON.stringify({ inbox: "~/.zshrc" }), JSON.stringify({ tasks: "~/notes/tasks.txt" }), JSON.stringify({ notes: "~/.config/x" })]) {
+  for (const bad of ["{", "[]", JSON.stringify({ inbox: "rel.md" }), JSON.stringify({ inbox: "/a/../b.md" }), JSON.stringify({ other: "/x" }), JSON.stringify({ inbox: 3 }), JSON.stringify({ inbox: "~/.zshrc" }), JSON.stringify({ tasks: "~/notes/tasks.txt" }), JSON.stringify({ notes: "~/.config/x" }), JSON.stringify({ notes: "~/" }), JSON.stringify({ notes: "/" }), JSON.stringify({ notes: "/v/n", inbox: "rel.md" })]) {
     const r = C.settingsOf(bad, "/h/app");
     expect(r.problem).toBeTruthy();
     expect(r.inbox).toBe("/h/app/astrolabe/inbox.md");
@@ -79,10 +79,13 @@ async function box(over: Record<string, unknown> = {}) {
   const v = new Capture();
   v.init({}, {});
   v.opened = 0;
-  const cx = { notify() {}, spawn: (f: Function) => f(cx) };
+  const sleeps: number[] = [];
+  let duringSleep: Function | null = null;
+  // A fake clock for the wait after filing: each sleep moves the last Enter back by its length.
+  const cx = { notify() {}, spawn: (f: Function) => f(cx), sleep: async (ms: number) => { sleeps.push(ms); v.lastEnter -= ms; duringSleep?.(); } };
   const type = (s: string) => { value = s; cursor = s.length; };
   const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
-  return { v, calls, writes, files, cx, type, enter, get value() { return value; } };
+  return { v, calls, writes, files, cx, type, enter, sleeps, handlers, onSleep: (f: Function) => { duringSleep = f; }, get value() { return value; } };
 }
 
 test("capture: Enter files to the inbox in the app home and gives the pane the keyboard back", async () => {
@@ -192,4 +195,41 @@ test("capture: one key opens it, and the palette lists it", async () => {
   const other = JSON.parse(await readFile(new URL("../../defaults/keys.json", import.meta.url), "utf8"));
   expect(mac.global["cmd-shift-k"]).toBe("mod.open:astrolabe-capture");
   expect(other.global["ctrl-shift-i"]).toBe("mod.open:astrolabe-capture");
+});
+
+test("capture: after filing, the box waits until Enter is quiet before the pane gets the keyboard back", async () => {
+  const b = await box();
+  b.type("Held Enter");
+  let repeats = 2;
+  // Enter keeps repeating while the box waits: each press restarts the wait.
+  b.onSleep(() => {
+    expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([]);
+    if (repeats-- > 0) { b.handlers.submit({ shift: false, secondary: false }, b.cx); }
+  });
+  await b.enter();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(b.writes.length).toBe(1);
+  expect(b.sleeps.length).toBeGreaterThanOrEqual(3);
+  expect(b.calls.filter(([c]) => c === "pane.focus")).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test("capture: the shell append refuses a link and starts on a line of its own", async () => {
+  const { mkdtemp, writeFile, symlink, readFile: rf } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { spawnSync } = await import("node:child_process");
+  const dir = await mkdtemp(`${tmpdir()}/capture-`);
+  const run = (text: string, path: string) => spawnSync("/bin/sh", ["-c", C.APPEND, "sh", text, path], { encoding: "utf8" });
+  await writeFile(`${dir}/inbox.md`, "- no newline");
+  expect(run("- new\n", `${dir}/inbox.md`).status).toBe(0);
+  expect(await rf(`${dir}/inbox.md`, "utf8")).toBe("- no newline\n- new\n");
+  expect(run("- next\n", `${dir}/inbox.md`).status).toBe(0);
+  expect(await rf(`${dir}/inbox.md`, "utf8")).toBe("- no newline\n- new\n- next\n");
+  expect(run("- first\n", `${dir}/sub/new.md`).status).toBe(0);
+  expect(await rf(`${dir}/sub/new.md`, "utf8")).toBe("- first\n");
+  await writeFile(`${dir}/target`, "keep");
+  await symlink(`${dir}/target`, `${dir}/link.md`);
+  const r = run("- x\n", `${dir}/link.md`);
+  expect(r.status).not.toBe(0);
+  expect(r.stderr).toContain("link");
+  expect(await rf(`${dir}/target`, "utf8")).toBe("keep");
 });

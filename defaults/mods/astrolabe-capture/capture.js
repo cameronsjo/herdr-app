@@ -75,23 +75,25 @@ export function noteOf(thought, from, at) {
 // (problem: why the file was not used, or null).
 export function settingsOf(text, appHome) {
   const base = `${String(appHome).replace(/[\\/]+$/, "")}/astrolabe`;
-  const out = { inbox: `${base}/inbox.md`, tasks: `${base}/tasks.md`, notes: `${base}/notes`, problem: null };
+  const defaults = { inbox: `${base}/inbox.md`, tasks: `${base}/tasks.md`, notes: `${base}/notes`, problem: null };
+  const out = { ...defaults };
   if (text == null) return out;
   let v;
-  try { v = JSON.parse(text); } catch { return { ...out, problem: "capture.json is not valid JSON; using the defaults" }; }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return { ...out, problem: "capture.json is not an object; using the defaults" };
+  try { v = JSON.parse(text); } catch { return { ...defaults, problem: "capture.json is not valid JSON; using the defaults" }; }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { ...defaults, problem: "capture.json is not an object; using the defaults" };
   for (const key of Object.keys(v)) {
     if (key === "$schema") continue;
-    if (!["inbox", "tasks", "notes"].includes(key)) return { ...out, problem: `capture.json: unknown key "${clip(key, 40)}"; using the defaults` };
+    if (!["inbox", "tasks", "notes"].includes(key)) return { ...defaults, problem: `capture.json: unknown key "${clip(key, 40)}"; using the defaults` };
     const p = v[key];
     if (typeof p !== "string" || !/^(\/|~\/)/.test(p) || /[\p{Cc}]/u.test(p) || p.split("/").includes("..") || p.length > 400) {
-      return { ...out, problem: `capture.json: "${key}" must be an absolute path or start with ~/; using the defaults` };
+      return { ...defaults, problem: `capture.json: "${key}" must be an absolute path or start with ~/; using the defaults` };
     }
     // Only Markdown files, and no hidden file or folder (a shell's startup file, say).
     if ((key !== "notes" && !p.endsWith(".md")) || p.split("/").slice(1).some((part) => part.startsWith("."))) {
-      return { ...out, problem: `capture.json: "${key}" must be a .md file outside hidden folders; using the defaults` };
+      return { ...defaults, problem: `capture.json: "${key}" must be a .md file outside hidden folders; using the defaults` };
     }
     out[key] = p.replace(/\/+$/, "");
+    if (out[key] === "" || out[key] === "~") return { ...defaults, problem: `capture.json: "${key}" names no folder; using the defaults` };
   }
   return out;
 }
@@ -100,8 +102,9 @@ export const expandHome = (p, home) => (p.startsWith("~/") ? `${String(home).rep
 
 // Shell scripts that write a thought outside the app home. Paths and text reach them only as
 // positional parameters, never as script text.
-// APPEND "$1" text to "$2" file, making its folder; NEW writes "$1" to the new file "$2" in folder "$3".
-export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && printf "%s" "$1" >> "$2"';
+// APPEND "$1" text to "$2" file, making its folder: never through a link, and on a line of its own
+// when the file doesn't end in one. NEW writes "$1" to the new file "$2" in folder "$3".
+export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && if [ -L "$2" ]; then echo "it is a link" >&2; exit 1; fi && { [ ! -s "$2" ] || [ -z "$(tail -c 1 -- "$2")" ] || printf "\\n" >> "$2"; } && printf "%s" "$1" >> "$2"';
 export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 
 // Why "Hand to an agent" refuses for now. Typing into a running agent ends with Enter, and an

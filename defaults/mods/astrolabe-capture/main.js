@@ -18,6 +18,9 @@ import { APPEND, DESTINATIONS, HAND_OFF, NEW, agentLabel, clip, entryOf, expandH
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
 const ENTER_GUARD_MS = 250;
+// After filing, the box stays until Enter has been quiet this long, so a held (repeating) or
+// doubled Enter can't reach the pane that gets the keyboard back, where it could answer a prompt.
+const ENTER_QUIET_MS = 350;
 
 export default class Capture extends View {
   init(_props, cx) {
@@ -30,12 +33,14 @@ export default class Capture extends View {
     this.busy = false;
     this.done = false;
     this.opened = Date.now();
+    this.lastEnter = 0;
     this.input = TextareaState.new({ placeholder: "", rows: 3 });
     this.input.set_soft_wrap(true);
     this.input.on("change", (_e, cx) => { if (this.problem) { this.problem = null; cx.notify(); } });
     this.input.on("submit", (e, cx) => {
       // Enter files; Shift+Enter and Cmd+Enter keep the line break the textarea just put in.
       if (e?.shift || e?.secondary) return;
+      this.lastEnter = Date.now();
       const at = this.input.selected_range()?.start ?? 0;
       this.input.set_value(withoutEnter(this.input.value(), at));
       if (Date.now() - this.opened < ENTER_GUARD_MS) return;
@@ -75,6 +80,7 @@ export default class Capture extends View {
     cx.spawn(async (cx) => {
       try {
         const said = await this.send(thought);
+        for (let wait; !this.done && (wait = this.lastEnter + ENTER_QUIET_MS - Date.now()) > 0; ) await cx.sleep(wait);
         this.leave();
         notify({ title: "Capture", body: said });
       } catch (e) {
