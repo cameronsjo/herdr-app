@@ -44,6 +44,8 @@ pub struct SessionView {
     selected_file: Option<String>,
     /// Monotonic client message id counter for optimistic echo reconciliation.
     next_client_id: u64,
+    /// Pending permission mode requested by the user until confirmed or rejected by the relay.
+    pending_permission_mode: Option<String>,
     /// Retained foreground event-drain task; cancels deterministically on drop.
     _drain_task: gpui::Task<()>,
 }
@@ -125,31 +127,21 @@ impl SessionView {
             markdown_cache: HashMap::new(),
             selected_file: None,
             next_client_id: 1,
+            pending_permission_mode: None,
             _drain_task: drain_task,
         }
     }
 
     fn apply_client_batch(&mut self, batch: Vec<ClientEvent>, cx: &mut Context<Self>) {
-        let mut frames = Vec::with_capacity(batch.len());
-        let mut saw_reseed = false;
-        for ev in batch {
-            match ev {
-                ClientEvent::Frame(f) => {
-                    if matches!(f, super::protocol::SessionSocketFrame::Reseed { .. }) {
-                        saw_reseed = true;
-                    }
-                    frames.push(f);
-                }
-                ClientEvent::Reconnecting { attempt, error } => {
-                    self.store.connection = ConnectionState::Reconnecting { attempt, error };
-                }
-                ClientEvent::Error(e) => {
-                    self.store.connection = ConnectionState::Error(e);
-                }
-            }
-        }
-        if !frames.is_empty() {
-            self.store.apply_frames(frames);
+        let prev_perm = self.store.plan.permission_mode.clone();
+        let (saw_reseed, clear_pending_perm) =
+            apply_ordered_client_events(&mut self.store, batch);
+        if clear_pending_perm
+            || self.store.plan.permission_mode != prev_perm
+            || (self.pending_permission_mode.is_some()
+                && self.store.plan.permission_mode == self.pending_permission_mode)
+        {
+            self.pending_permission_mode = None;
         }
         if saw_reseed {
             self.markdown_cache.clear();
@@ -250,11 +242,19 @@ impl SessionView {
     }
 
     fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
-        let current = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
-        let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(0);
+        // The relay takes permission modes for Claude Code sessions only.
+        if self.store.plan.harness.as_deref() != Some("claude-code") {
+            return;
+        }
+        let current = self
+            .pending_permission_mode
+            .as_deref()
+            .or(self.store.plan.permission_mode.as_deref())
+            .unwrap_or("manual");
+        let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(SAFE_PERMISSION_MODES.len() - 1);
         let next = SAFE_PERMISSION_MODES[(idx + 1) % SAFE_PERMISSION_MODES.len()];
         if is_safe_permission_mode(next) {
-            self.store.plan.permission_mode = Some(next.to_owned());
+            self.pending_permission_mode = Some(next.to_owned());
             self.client.send(SessionSocketRequest::SetPermissionMode {
                 session_id: self.store.session_id.clone(),
                 mode: next.to_owned(),
@@ -314,7 +314,8 @@ impl SessionView {
         if let Some(existing) = self.markdown_cache.get(&key) {
             return existing.clone();
         }
-        let entity = cx.new(|cx| TextViewState::markdown(text, cx));
+        let text = strip_invisible(text);
+        let entity = cx.new(|cx| TextViewState::markdown(&text, cx));
         self.markdown_cache.insert(key, entity.clone());
         entity
     }
@@ -405,7 +406,7 @@ impl SessionView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .truncate()
-                            .child(SharedString::from(title.to_owned())),
+                            .child(SharedString::from(vis(title))),
                     )
                     .child(
                         div()
@@ -528,14 +529,23 @@ impl SessionView {
         let mut container = div().w_full().flex().flex_col().gap(px(4.));
         for chunk in completed {
             let state = self.cached_markdown_entity(block_id, chunk.index, chunk.hash, &chunk.text, cx);
-            container = container.child(TextView::new(&state).style(style.clone()).scrollable(false).selectable(true));
+            container = container.child(
+                TextView::new(&state)
+                    .style(style.clone())
+                    .scrollable(false)
+                    .selectable(true)
+                    .markdown_raw_html(false)
+                    .on_link_click(open_link),
+            );
         }
         if !streaming.trim().is_empty() {
             container = container.child(
-                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), streaming)
+                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&streaming))
                     .style(style)
                     .scrollable(false)
-                    .selectable(true),
+                    .selectable(true)
+                    .markdown_raw_html(false)
+                    .on_link_click(open_link),
             );
         }
         container.into_any_element()
@@ -691,8 +701,8 @@ impl SessionView {
                             .gap(px(6.))
                             .text_size(px(11.5))
                             .child(div().text_color(dim).child(status))
-                            .child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(node.name.clone())))
-                            .child(div().flex_1().min_w(px(0.)).truncate().text_color(dim).child(SharedString::from(target))),
+                            .child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(vis(&node.name))))
+                            .child(div().flex_1().min_w(px(0.)).truncate().text_color(dim).child(SharedString::from(vis(&target)))),
                     );
                 }
             }
@@ -767,8 +777,8 @@ impl SessionView {
                         cx.notify();
                     }))
                     .child(div().text_size(px(11.5)).text_color(status_color).child(status_mark))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(node.name.clone())))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(target)))
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(vis(&node.name))))
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(vis(&target))))
                     .when_some(node.diff.as_ref(), |d, diff| {
                         d.child(
                             div()
@@ -833,8 +843,8 @@ impl SessionView {
                                     .gap(px(6.))
                                     .text_size(px(11.))
                                     .text_color(dim)
-                                    .child(SharedString::from(ct.name.clone()))
-                                    .child(SharedString::from(ctarget)),
+                                    .child(SharedString::from(vis(&ct.name)))
+                                    .child(SharedString::from(vis(&ctarget))),
                             );
                         }
                         _ => {}
@@ -901,7 +911,7 @@ impl SessionView {
 
     // --- Plan & Files tabs ---
 
-    fn render_plan_tab(&self) -> gpui::Div {
+    fn render_plan_tab(&self) -> gpui::Stateful<gpui::Div> {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
         let surface = crate::settings::color("surface");
@@ -923,7 +933,16 @@ impl SessionView {
         .into_iter()
         .collect();
 
-        let mut root = div().flex_1().w_full().min_h(px(0.)).p(px(12.)).flex().flex_col().gap(px(12.)).overflow_hidden();
+        let mut root = div()
+            .id("as-plan-scroll")
+            .flex_1()
+            .w_full()
+            .min_h(px(0.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .overflow_y_scroll();
 
         let mut facts_box = div()
             .w_full()
@@ -986,14 +1005,23 @@ impl SessionView {
         root.child(todo_box)
     }
 
-    fn render_files_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_files_tab(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
         let surface = crate::settings::color("surface");
         let raised = crate::settings::color("raised");
         let border = crate::settings::color("border");
 
-        let mut root = div().flex_1().w_full().min_h(px(0.)).p(px(12.)).flex().flex_col().gap(px(8.)).overflow_hidden();
+        let mut root = div()
+            .id("as-files-scroll")
+            .flex_1()
+            .w_full()
+            .min_h(px(0.))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .overflow_y_scroll();
 
         if self.store.files.entries.is_empty() {
             return root.child(div().text_size(px(12.)).text_color(dim).child("No files read or edited in this session yet."));
@@ -1211,7 +1239,7 @@ impl SessionView {
                             });
                             this.submit_composer(None, window, cx);
                         }))
-                        .child(SharedString::from(suggestion.clone())),
+                        .child(SharedString::from(vis(suggestion))),
                 );
             }
             box_el = box_el.child(chips);
@@ -1238,7 +1266,11 @@ impl SessionView {
         // Controls row: Model / Effort / Safe Permission Mode pills + Send / Stop.
         let model_label = self.store.plan.model.as_deref().unwrap_or("model").to_owned();
         let effort_label = format!("effort: {}", self.store.plan.effort.as_deref().unwrap_or("medium"));
-        let perm_label = format!("mode: {}", self.store.plan.permission_mode.as_deref().unwrap_or("manual"));
+        let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
+        let perm_label = match self.pending_permission_mode.as_deref() {
+            Some(p) if p != actual_perm => format!("mode: {actual_perm} → {p}…"),
+            _ => format!("mode: {actual_perm}"),
+        };
         let busy = self.store.is_busy();
 
         let pill = |id: &'static str, text: String| {
@@ -1448,5 +1480,134 @@ impl Render for SessionView {
             .child(self.render_header(cx))
             .child(body)
             .child(self.render_composer(cx))
+    }
+}
+
+/// Agent text drawn as a single-line label: hidden and bidi characters shown as escapes,
+/// as on the approval card, so a label cannot read differently from what it names.
+fn vis(text: &str) -> String {
+    crate::fork::astrolabe_card::visible(text, false)
+}
+
+/// Drops the approval card's hidden characters (bidi controls, zero-width, tag characters,
+/// fillers) from agent Markdown before it is parsed, keeping newlines and tabs, so rendered
+/// text cannot hide or reorder what the agent wrote.
+fn strip_invisible(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c == '\n' || c == '\t' || !crate::fork::astrolabe_card::hidden(c))
+        .collect()
+}
+
+/// A link in agent Markdown opens only as an http(s) URL with a host, the app's rule for
+/// every route out (`herdr-shell` `capability::is_openable_url`). Anything else is ignored.
+fn open_link(url: &SharedString, event: &gpui::ClickEvent, _: &mut Window, cx: &mut App) {
+    let pressed = match event {
+        gpui::ClickEvent::Mouse(click) => matches!(click.up.button, gpui::MouseButton::Left | gpui::MouseButton::Middle),
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Touch(click) => !click.long_press,
+    };
+    if pressed && is_openable_link(url) {
+        cx.open_url(url);
+    }
+}
+
+fn is_openable_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '['))
+}
+
+/// Applies a coalesced batch of `ClientEvent`s in strict arrival order by
+/// flushing buffered frames before any connection-state transition.
+/// Returns `(saw_reseed, clear_pending_permission_mode)`.
+fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>) -> (bool, bool) {
+    let mut frames = Vec::with_capacity(batch.len());
+    let mut saw_reseed = false;
+    let mut clear_pending_perm = false;
+    for ev in batch {
+        match ev {
+            ClientEvent::Frame(f) => {
+                match &f {
+                    super::protocol::SessionSocketFrame::Reseed { reason, .. }
+                        if reason != "event_log_disabled" =>
+                    {
+                        saw_reseed = true;
+                    }
+                    super::protocol::SessionSocketFrame::Error { op, .. }
+                        if op == "set_permission_mode" =>
+                    {
+                        clear_pending_perm = true;
+                    }
+                    _ => {}
+                }
+                frames.push(f);
+            }
+            ClientEvent::Reconnecting { attempt, error } => {
+                if !frames.is_empty() {
+                    store.apply_frames(std::mem::take(&mut frames));
+                }
+                store.connection = ConnectionState::Reconnecting { attempt, error };
+                clear_pending_perm = true;
+            }
+            ClientEvent::Error(e) => {
+                if !frames.is_empty() {
+                    store.apply_frames(std::mem::take(&mut frames));
+                }
+                store.connection = ConnectionState::Error(e);
+                clear_pending_perm = true;
+            }
+        }
+    }
+    if !frames.is_empty() {
+        store.apply_frames(frames);
+    }
+    (saw_reseed, clear_pending_perm)
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{
+        ClientEvent, ConnectionState, ThreadStore, apply_ordered_client_events, is_openable_link,
+        strip_invisible,
+    };
+    use crate::fork::astrolabe_session::protocol::SessionSocketFrame;
+
+    #[test]
+    fn only_http_links_with_a_host_open() {
+        assert!(is_openable_link("https://example.com/x"));
+        assert!(is_openable_link("HTTP://example.com"));
+        assert!(!is_openable_link("file:///etc/passwd"));
+        assert!(!is_openable_link("javascript:alert(1)"));
+        assert!(!is_openable_link("https:///nohost"));
+        assert!(!is_openable_link("x-custom://do"));
+    }
+
+    #[test]
+    fn markdown_loses_bidi_and_tag_characters() {
+        assert_eq!(strip_invisible("a\u{202E}b\u{E0041}c\u{200B}d"), "abcd");
+        assert_eq!(strip_invisible("line\n\tcode"), "line\n\tcode");
+    }
+
+    #[test]
+    fn batch_preserves_connection_state_order() {
+        let mut store = ThreadStore::new("s1");
+        let (_, clear_perm) = apply_ordered_client_events(
+            &mut store,
+            vec![
+                ClientEvent::Frame(SessionSocketFrame::Live { session_id: "s1".into(), seq: 1 }),
+                ClientEvent::Reconnecting { attempt: 1, error: Some("closed".into()) },
+            ],
+        );
+        assert!(clear_perm);
+        assert!(matches!(store.connection, ConnectionState::Reconnecting { attempt: 1, .. }));
+
+        let (_, _) = apply_ordered_client_events(
+            &mut store,
+            vec![
+                ClientEvent::Reconnecting { attempt: 2, error: Some("retry".into()) },
+                ClientEvent::Frame(SessionSocketFrame::Live { session_id: "s1".into(), seq: 2 }),
+            ],
+        );
+        assert_eq!(store.connection, ConnectionState::Live);
     }
 }

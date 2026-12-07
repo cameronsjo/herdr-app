@@ -38,6 +38,9 @@ fn flip_pane_content(
                     "session.flip: terminal has no astrolabe.session label and no session argument was given",
                 );
             };
+            if !crate::fork::astrolabe_session::is_valid_session_id(&session) {
+                return Err("session.flip: session id must be 1-64 letters, digits, '-' or '_'");
+            }
             let props = if terminal.trim().is_empty() {
                 json!({ "session": session })
             } else {
@@ -231,5 +234,32 @@ mod tests {
         let mut content = Content::Mod { name: "other-mod".into(), props: json!({}) };
         let err = flip_pane_content(&mut content, Some("sess-1"), |_| None).unwrap_err();
         assert!(err.contains("neither a terminal nor an astrolabe-session pane"), "{err}");
+    }
+
+    #[test]
+    fn invalid_session_id_is_rejected() {
+        let mut content = Content::Terminal { terminal: "term-1".into() };
+        let err = flip_pane_content(&mut content, Some("../bad"), |_| None).unwrap_err();
+        assert!(err.contains("1-64 letters"), "{err}");
+    }
+
+    #[test]
+    fn model_recognizes_flipped_session_backing_terminal() {
+        let mut model = crate::model::Model::default();
+        model.add_space(
+            "p1",
+            "app",
+            "/tmp",
+            crate::model::Tab::new("c1", "main", "x1", "term-live-1"),
+        );
+        let tab = model.tab_mut("c1").expect("tab c1");
+        let node = tab.root.find_mut("x1").expect("pane x1");
+        let crate::layout::Kind::Block { content } = &mut node.kind else {
+            panic!("expected block node");
+        };
+        flip_pane_content(content, Some("sess-live-1"), |_| None).unwrap();
+
+        assert_eq!(model.pane_of("term-live-1").as_deref(), Some("x1"));
+        assert_eq!(model.address_of("x1").as_deref(), Some("term-live-1"));
     }
 }

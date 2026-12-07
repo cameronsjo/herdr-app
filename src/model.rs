@@ -515,11 +515,15 @@ impl Model {
 
     /// The address shown in a pane block.
     pub fn address_of(&self, pane_id: &str) -> Option<String> {
-        self.tabs().find_map(|c| c.root.find(pane_id)).and_then(|n| n.terminal()).map(str::to_owned)
+        self.tabs().find_map(|c| c.root.find(pane_id)).and_then(|n| {
+            n.terminal().or_else(|| crate::fork::astrolabe_session::backing_terminal(n)) // FORK(astrolabe-session)
+        }).map(str::to_owned)
     }
 
     pub fn pane_of(&self, address: &str) -> Option<String> {
-        self.tabs().flat_map(|c| c.root.terminals()).find(|n| n.terminal() == Some(address)).map(|n| n.id.clone())
+        self.tabs().flat_map(|c| c.root.panes()).find(|n| {
+            n.terminal() == Some(address) || crate::fork::astrolabe_session::backing_terminal(n) == Some(address) // FORK(astrolabe-session)
+        }).map(|n| n.id.clone())
     }
 
     /// Every terminal in every tab, in space → tab → pane order.

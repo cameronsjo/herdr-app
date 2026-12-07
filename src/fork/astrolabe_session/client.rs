@@ -55,7 +55,7 @@ impl SessionClient {
             let shutdown = Arc::new(AtomicBool::new(false));
             let stop = shutdown.clone();
             std::thread::Builder::new()
-                .name(format!("astrolabe-session-{session_id}"))
+                .name("astrolabe-session".into())
                 .spawn(move || run_loop(session_id, cmd_rx, ev_tx, stop))
                 .ok();
             Self { cmd_tx, events: ev_rx, shutdown }
@@ -76,15 +76,14 @@ impl SessionClient {
         ));
 
         let reader_state = stream_state.clone();
-        let reader_sid = session_id.clone();
         let reader_handle = std::thread::Builder::new()
-            .name(format!("astrolabe-session-r-{session_id}"))
-            .spawn(move || run_reader_loop(reader_sid, sock_path, verify_peer, ev_tx, reader_state))
+            .name("astrolabe-session".into())
+            .spawn(move || run_reader_loop(session_id, sock_path, verify_peer, ev_tx, reader_state))
             .ok();
 
         let writer_state = stream_state.clone();
         let writer_handle = std::thread::Builder::new()
-            .name(format!("astrolabe-session-w-{session_id}"))
+            .name("astrolabe-session-write".into())
             .spawn(move || run_writer_loop(cmd_rx, writer_state))
             .ok();
 
@@ -173,7 +172,10 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 }
 
 /// Single dedicated writer thread owning `cmd_rx` exclusively so reconnects
-/// never leak zombie writer threads that could steal prompts.
+/// never leak zombie writer threads that could steal prompts. While
+/// disconnected, `Send` requests wait for the next connection while other
+/// requests (e.g. `Stop` / `Interrupt`) are dropped so stale clicks never fire
+/// minutes later.
 #[cfg(unix)]
 fn run_writer_loop(
     cmd_rx: async_channel::Receiver<SessionSocketRequest>,
@@ -182,6 +184,7 @@ fn run_writer_loop(
     use std::io::Write;
 
     while let Ok(req) = cmd_rx.recv_blocking() {
+        let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
         let Ok(line) = serde_json::to_string(&req) else {
             continue;
         };
@@ -191,15 +194,18 @@ fn run_writer_loop(
             let (mut wstream, generation) = {
                 let (lock, cvar) = &*stream_state;
                 let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let guard = cvar
-                    .wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
-                    .unwrap_or_else(|e| e.into_inner());
+                let guard = if wait_for_reconnect {
+                    cvar.wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
+                        .unwrap_or_else(|e| e.into_inner())
+                } else {
+                    guard
+                };
                 if guard.shutdown {
                     return;
                 }
                 match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
                     Some(s) => (s, guard.generation),
-                    None => return,
+                    None => break, // disconnected non-Send request: drop it
                 }
             };
 
@@ -207,8 +213,8 @@ fn run_writer_loop(
                 break;
             }
 
-            // Write failed on a dying socket; clear this generation and wait
-            // for the reader thread to reconnect before retrying.
+            // Write failed on a dying socket; clear this generation and, for
+            // `Send`, wait for the reader thread to reconnect before retrying.
             let (lock, cvar) = &*stream_state;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutdown {
@@ -219,6 +225,9 @@ fn run_writer_loop(
                     let _ = old.shutdown(std::net::Shutdown::Both);
                 }
                 cvar.notify_all();
+            }
+            if !wait_for_reconnect {
+                break;
             }
         }
     }
@@ -247,6 +256,7 @@ fn run_reader_loop(
 
     let last_seq = AtomicU64::new(0);
     let mut attempt: u32 = 0;
+    let backoff = |attempt: u32| Duration::from_millis((200u64 << attempt.min(5)).min(5000));
 
     while !is_shutdown(&stream_state) {
         match UnixStream::connect(&sock) {
@@ -263,8 +273,7 @@ fn run_reader_loop(
                             attempt,
                             error: Some(e),
                         });
-                        let delay = Duration::from_millis((200u64 << attempt.min(5)).min(5000));
-                        if wait_backoff(&stream_state, delay) {
+                        if wait_backoff(&stream_state, backoff(attempt)) {
                             break;
                         }
                         continue;
@@ -273,50 +282,60 @@ fn run_reader_loop(
                 #[cfg(not(target_os = "macos"))]
                 let _ = verify_peer;
 
-                attempt = 0;
                 let sub = SessionSocketRequest::Subscribe {
                     session_id: session_id.clone(),
                     last_seq: last_seq.load(Ordering::Relaxed),
                 };
-                if let Ok(line) = serde_json::to_string(&sub) {
-                    if (&stream).write_all(format!("{line}\n").as_bytes()).is_err() {
-                        continue;
-                    }
-                }
+                let subscribed = serde_json::to_string(&sub)
+                    .map(|line| (&stream).write_all(format!("{line}\n").as_bytes()).is_ok())
+                    .unwrap_or(false);
 
-                // Publish the cloned stream to the dedicated writer thread and
-                // to `SessionClient::drop` so drop can `shutdown(Shutdown::Both)`.
-                let my_gen = {
-                    let (lock, cvar) = &*stream_state;
-                    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.shutdown {
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                        break;
-                    }
-                    guard.generation = guard.generation.wrapping_add(1);
-                    guard.stream = stream.try_clone().ok();
-                    cvar.notify_all();
-                    guard.generation
-                };
+                let mut my_gen = None;
+                if subscribed {
+                    // Publish the cloned stream to the dedicated writer thread and
+                    // to `SessionClient::drop` so drop can `shutdown(Shutdown::Both)`.
+                    let conn_gen = {
+                        let (lock, cvar) = &*stream_state;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.shutdown {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
+                        guard.generation = guard.generation.wrapping_add(1);
+                        guard.stream = stream.try_clone().ok();
+                        cvar.notify_all();
+                        guard.generation
+                    };
+                    my_gen = Some(conn_gen);
 
-                let mut reader = BufReader::new(stream);
-                let mut buf = String::new();
-                loop {
-                    buf.clear();
-                    match reader.read_line(&mut buf) {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            let trimmed = buf.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            if let Ok(frame) = serde_json::from_str::<SessionSocketFrame>(trimmed) {
+                    let mut reader = BufReader::new(&stream);
+                    let mut buf = String::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_line(&mut buf) {
+                            Ok(0) => break, // EOF
+                            Ok(_) => {
+                                let trimmed = buf.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let frame = match serde_json::from_str::<SessionSocketFrame>(trimmed) {
+                                    Ok(frame) => frame,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "astrolabe session: unreadable session.sock frame ({e})"
+                                        );
+                                        continue;
+                                    }
+                                };
                                 match &frame {
                                     SessionSocketFrame::Seed { latest_seq, .. }
                                     | SessionSocketFrame::Reseed { latest_seq, .. } => {
                                         last_seq.store(*latest_seq, Ordering::Relaxed);
                                     }
                                     SessionSocketFrame::Live { seq, .. } => {
+                                        // A subscription that reached live counts as a success.
+                                        attempt = 0;
                                         last_seq.fetch_max(*seq, Ordering::Relaxed);
                                     }
                                     SessionSocketFrame::Event { event } => {
@@ -329,19 +348,33 @@ fn run_reader_loop(
                                     break;
                                 }
                             }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
                     }
                 }
 
                 // Clear the disconnected stream slot before reconnecting.
-                {
+                if let Some(conn_gen) = my_gen {
                     let (lock, _) = &*stream_state;
                     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.generation == my_gen {
+                    if guard.generation == conn_gen {
                         guard.stream = None;
                     }
+                }
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                if is_shutdown(&stream_state) {
+                    break;
+                }
+                // Back off after every lost connection too: a relay that refuses the peer or
+                // the request closes right away, and an instant retry would spin.
+                attempt = attempt.saturating_add(1);
+                let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
+                    attempt,
+                    error: Some("session.sock connection closed".into()),
+                });
+                if wait_backoff(&stream_state, backoff(attempt)) {
+                    break;
                 }
             }
             Err(e) => {
@@ -350,8 +383,7 @@ fn run_reader_loop(
                     attempt,
                     error: Some(format!("session.sock unavailable: {e}")),
                 });
-                let delay = Duration::from_millis((200u64 << attempt.min(5)).min(5000));
-                if wait_backoff(&stream_state, delay) {
+                if wait_backoff(&stream_state, backoff(attempt)) {
                     break;
                 }
             }
@@ -495,11 +527,16 @@ mod tests {
         let mut client = SessionClient::connect_internal("s-rec".into(), Ok(sock.clone()), false);
         let handles = client.take_handles();
 
-        // Receive Live(1) from connection 1, then Live(2) from connection 2.
+        // Receive Live(1) from connection 1, then Reconnecting, then Live(2) from connection 2.
         let ev1 = client.events.recv_blocking().unwrap();
         assert!(matches!(ev1, ClientEvent::Frame(SessionSocketFrame::Live { seq: 1, .. })));
-        let ev2 = client.events.recv_blocking().unwrap();
-        assert!(matches!(ev2, ClientEvent::Frame(SessionSocketFrame::Live { seq: 2, .. })));
+        loop {
+            match client.events.recv_blocking().unwrap() {
+                ClientEvent::Reconnecting { .. } => continue,
+                ClientEvent::Frame(SessionSocketFrame::Live { seq: 2, .. }) => break,
+                other => panic!("unexpected event before Live(2): {other:?}"),
+            }
+        }
 
         // Send 3 prompts after reconnect; all 3 must arrive in order on connection 2.
         for i in 1..=3 {

@@ -37,6 +37,16 @@ thread_local! {
     static WINDOW_CLOSE_SUBS: RefCell<HashMap<WindowId, Subscription>> = RefCell::default();
 }
 
+/// Returns the backing terminal address for an `astrolabe-session` mod pane, if any.
+pub fn backing_terminal(node: &crate::layout::Node) -> Option<&str> {
+    match node.content() {
+        Some(crate::layout::Content::Mod { name, props }) if name == "astrolabe-session" => {
+            props.get("terminal").and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty())
+        }
+        _ => None,
+    }
+}
+
 /// Evicts a single retained `SessionView` for `(window_id, session_id)`,
 /// releasing its GPUI entity and background socket client.
 pub fn evict_session(window_id: WindowId, session_id: &str) {
@@ -71,14 +81,23 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     Ok(())
 }
 
+/// The relay's session id rule: 1-64 ASCII letters, digits, `-` or `_`. Checked before an id
+/// reaches the socket client, so a bad id fails once here instead of reconnecting forever.
+pub fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 struct Named {
     id: String,
 }
 
 fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
     match args {
-        [ComponentArgument::String(id)] => Ok(ComponentPayload::new(Named { id: id.clone() })),
-        _ => Err("sessionView(id): id is the Astrolabe session id, a string".into()),
+        // An empty id draws the "no session selected" placeholder.
+        [ComponentArgument::String(id)] if id.is_empty() || is_valid_session_id(id) => {
+            Ok(ComponentPayload::new(Named { id: id.clone() }))
+        }
+        _ => Err("sessionView(id): id is an Astrolabe session id, 1-64 letters, digits, '-' or '_'".into()),
     }
 }
 

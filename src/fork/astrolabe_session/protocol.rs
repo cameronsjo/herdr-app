@@ -1,15 +1,18 @@
 //! FORK(astrolabe-session): Wire contract for `astrolabe-relay`'s `session.sock`.
 //!
-//! Matches `astrolabe-protocol` byte-for-byte. Approval operations (`approve`,
+//! Mirrors `astrolabe-protocol`'s request and frame shapes. Event fields keep app-side names
+//! where they differ and accept the relay's names as serde aliases (`kind`/`delta` on
+//! `turn.delta`, `status` on `session.state`, `phase` on `handoff.state`). Approval operations (`approve`,
 //! `deny`, `answer_form`, `session_new`) are intentionally absent: approvals
 //! live exclusively on `operator.sock` via `astrolabe_card` / `astrolabe_modal`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Safe permission modes permitted from the session UI. Bypass modes are
-/// never representable or accepted here.
-pub const SAFE_PERMISSION_MODES: [&str; 4] = ["manual", "plan", "acceptEdits", "read-only"];
+/// Safe permission modes permitted from the session UI. Bypass modes, and modes that skip
+/// approvals (`acceptEdits`, `auto`), are never representable or accepted here: those need a
+/// granted project config.
+pub const SAFE_PERMISSION_MODES: [&str; 2] = ["manual", "plan"];
 
 /// Supported reasoning effort levels.
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -147,7 +150,7 @@ pub enum RelayEvent {
     SessionState {
         #[serde(default, alias = "session_id")]
         session_id: String,
-        #[serde(default)]
+        #[serde(default, alias = "status")]
         state: String,
         #[serde(default)]
         harness: Option<String>,
@@ -217,9 +220,9 @@ pub enum RelayEvent {
         session_id: String,
         #[serde(default, alias = "message_id")]
         message_id: Option<String>,
-        #[serde(default)]
+        #[serde(default, alias = "kind")]
         channel: String,
-        #[serde(default)]
+        #[serde(default, alias = "delta")]
         text: String,
         #[serde(default, alias = "block_index")]
         block_index: Option<usize>,
@@ -421,7 +424,7 @@ pub enum RelayEvent {
         session_id: String,
         #[serde(default)]
         target: String,
-        #[serde(default)]
+        #[serde(default, alias = "phase")]
         status: String,
     },
 
@@ -455,11 +458,41 @@ mod tests {
     }
 
     #[test]
+    fn relay_field_names_parse() {
+        // Shapes as `astrolabe-protocol` serializes them (camelCase, relay field names).
+        let delta: RelayEvent = serde_json::from_str(
+            r#"{"type":"turn.delta","sessionId":"cc-1","messageId":"m-1","kind":"text","delta":"hi","blockIndex":0}"#,
+        )
+        .unwrap();
+        match delta {
+            RelayEvent::TurnDelta { channel, text, .. } => {
+                assert_eq!(channel, "text");
+                assert_eq!(text, "hi");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let state: RelayEvent = serde_json::from_str(
+            r#"{"type":"session.state","sessionId":"cc-1","harness":"claude-code","mode":"pane","status":"working","cwd":"/tmp"}"#,
+        )
+        .unwrap();
+        match state {
+            RelayEvent::SessionState { state, .. } => assert_eq!(state, "working"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let handoff: RelayEvent =
+            serde_json::from_str(r#"{"type":"handoff.state","sessionId":"cc-1","target":"terminal","phase":"done"}"#).unwrap();
+        match handoff {
+            RelayEvent::HandoffState { status, .. } => assert_eq!(status, "done"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
     fn permission_mode_guard_rejects_bypass_modes() {
         for safe in SAFE_PERMISSION_MODES {
             assert!(is_safe_permission_mode(safe));
         }
-        for unsafe_mode in ["bypassPermissions", "dontAsk", "yolo", ""] {
+        for unsafe_mode in ["bypassPermissions", "dontAsk", "yolo", "acceptEdits", "auto", "read-only", ""] {
             assert!(!is_safe_permission_mode(unsafe_mode));
         }
     }
