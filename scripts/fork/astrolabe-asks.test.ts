@@ -1,7 +1,7 @@
 // FORK(astrolabe-asks): the Asks panel (Linear CAM-2359): forgectl's rows as panel rows,
 // the filter chips and their counts, the source notes, the away recap, the panel's
-// copies and where it opens; and the sidebar Needs you block that takes no room while
-// nothing waits (Linear CAM-2550).
+// copies and where it opens; and the relay's approvals and forms, which moved here from the
+// sidebar's Needs you block (Linear CAM-2541).
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as R from "../../defaults/mods/astrolabe-asks/rows.js";
@@ -173,6 +173,8 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(copyRole({ part: "row" })).toBe("row");
   expect(commandAction("open")).toBe("open");
   expect(commandAction("refresh:x")).toBe("refresh");
+  // show opens and never closes (the oldest-ask jump); it has no palette entry.
+  expect(commandAction("show")).toBe("show");
   expect(commandAction("run")).toBeNull();
   const tree = (side: object) => ({ id: "root", children: [{ id: "sidebar", ...side }] });
   expect(panelSpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 54 });
@@ -201,30 +203,61 @@ test("astrolabe-asks: the Asks row sits under the sidebar lists, above the foot,
   expect(rust).toMatch(/BACKGROUND: &\[&str\] = &\[[^\]]*"astrolabe-asks"/);
 });
 
-test("astrolabe-needs-you: the sidebar block hides while nothing waits and shows when something does (CAM-2550)", async () => {
-  const { blockVisibility } = await load("astrolabe-needs-you", ["blockVisibility"]);
+// An unanswered relay approval times out as a no, so none may go unseen (CAM-2541).
+test("astrolabe-asks: every relay approval and form with an id is listed, whatever its kind or session", () => {
+  const state = {
+    needsYou: [
+      { id: "apr_1", kind: "tool", sessionId: "ses_1", sessionAttributed: true, title: "Bash" },
+      { id: "apr_2", kind: "egress", sessionId: "unattributed", sessionAttributed: false, title: "x.example" },
+      { id: "apr_3", kind: "something_new" },
+      { id: "apr_1", kind: "tool", title: "a duplicate" },
+      { title: "no id" }, null, { id: "" }, { id: 7 },
+    ],
+    forms: [
+      { id: "frm_1", sessionId: "ses_2", title: "Confirm\u202e deploy" },
+      { id: "frm_2", sessionId: "ses 3", title: "" },
+      { id: "frm_3", sessionId: "-h", title: "x" },
+    ],
+  };
+  const r = R.relayAsks(state);
+  expect(r.approvals).toEqual([{ id: "apr_1" }, { id: "apr_2" }, { id: "apr_3" }]);
+  // A form's title is one clean line; a session id that isn't one opens nothing.
+  expect(r.forms).toEqual([{ id: "frm_1", session: "ses_2", title: "Confirm deploy" }, { id: "frm_2", session: null, title: "Input needed" }, { id: "frm_3", session: null, title: "x" }]);
+  expect(r).toMatchObject({ read: true, unreadable: false });
+  expect(R.relayCount(r)).toBe(6);
+  // Nothing published yet: nothing to list, and not read.
+  expect(R.relayAsks(undefined)).toEqual({ approvals: [], forms: [], read: false, unreadable: false });
+  // A file that won't parse counts as one waiting.
+  const bad = R.relayAsks({ needsYou: [], forms: [], unreadable: true });
+  expect(R.relayCount(bad)).toBe(1);
+});
+
+test("astrolabe-asks: an approval is drawn only as the native card, named by id, and the panel names no approval API", async () => {
+  const src = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
+  const rows = await readFile(here("mods/astrolabe-asks/rows.js"), "utf8");
+  expect(src).toContain("approvalCard(a.id)");
+  expect(src.match(/approvalCard\(/g)?.length).toBe(1);
+  for (const word of ["astrolabeResolve", "option_label", "astrolabe-ctl", "operator.sock", "\"approve\"", "\"deny\""]) {
+    expect(`${word}: ${src.includes(word) || rows.includes(word)}`).toBe(`${word}: false`);
+  }
+  // A form's Open is the needs-you copy's command, which checks the session against its own read.
+  expect(src).toContain("run(`astrolabe-needs-you.form:${f.session}`)");
+});
+
+test("astrolabe-asks: the astrolabe layout has no Needs you block; the needs-you copy still runs on every layout", async () => {
   const doc = JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8"));
-  const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
-  expect(blockVisibility(doc, 0)).toBe("layout.hide");
-  expect(blockVisibility(doc, 2)).toBeNull();
-  // Before a read that parsed, never hide.
-  expect(blockVisibility(doc, 0, false)).toBeNull();
-  find(doc, "needs-you").hidden = true;
-  expect(blockVisibility(doc, 0)).toBeNull();
-  expect(blockVisibility(doc, 1)).toBe("layout.show");
-  // Hidden with no good read (a missing or half-written state file): show it.
-  expect(blockVisibility(doc, 0, false)).toBe("layout.show");
-  // It keeps its floor, so the card's buttons show when it returns.
-  expect(find(doc, "needs-you").min).toBeGreaterThanOrEqual(180);
-  // The main layout's needs-you block is an agents copy: left alone.
+  const mods: string[] = [];
+  const walk = (n: any) => { if (n?.content?.mod) mods.push(n.content.mod); for (const c of n?.children ?? []) walk(c); };
+  walk(doc);
+  expect(mods).not.toContain("astrolabe-needs-you");
+  expect(mods).toContain("astrolabe-asks");
+  // The background copy badges the Dock and publishes "astrolabe.state", which the Asks row reads.
+  const rust = await readFile(new URL("../../src/window/fork_mods.rs", import.meta.url), "utf8");
+  expect(rust).toMatch(/BACKGROUND: &\[&str\] = &\[[^\]]*"astrolabe-needs-you"/);
+  // The main layout's Needs you panel (an agents copy) is left alone.
   const main = JSON.parse(await readFile(here("layouts/main.json"), "utf8"));
-  expect(find(main, "needs-you")).not.toBeNull();
-  expect(blockVisibility(main, 0)).toBeNull();
-  // The astrolabe layout still names exactly one place a relay card is drawn.
-  const blocks: any[] = [];
-  const walk = (n: any) => { if (n?.content?.mod === "astrolabe-needs-you") blocks.push(n); for (const c of n?.children ?? []) walk(c); };
-  walk(JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8")));
-  expect(blocks.map((b) => b.id)).toEqual(["needs-you"]);
+  const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
+  expect(find(main, "needs-you")?.content?.mod).toBe("agents");
 });
 
 // Script detail (Linear CAM-2361).

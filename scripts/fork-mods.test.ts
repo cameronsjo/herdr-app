@@ -1531,7 +1531,7 @@ test("markdown keeps a remote file's machine, and refuses ~ there", async () => 
 
 // FORK(astrolabe): Astrolabe cockpit layout, needs-you queue, network posture pill,
 // Space-as-Project-Channel Coordinator enforcement, and WebKit URL safety gate (CAM-1655).
-test("astrolabe layout JSON defines its agents tree, its needs-you queue and main, and no status row", async () => {
+test("astrolabe layout JSON defines its agents tree and main, and no needs-you block or status row", async () => {
   const raw = await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8");
   const doc = JSON.parse(raw);
   const mods: string[] = [];
@@ -1549,28 +1549,24 @@ test("astrolabe layout JSON defines its agents tree, its needs-you queue and mai
   };
   walkParts(doc);
   expect(parts).not.toContain("spaces");
-  // The agents list stays the sidebar's main list; the needs-you queue is a short list under it.
+  // The agents tree is the sidebar's one list. The needs-you block left in CAM-2541: the Asks row
+  // and panel draw the relay's approvals and forms, and the needs-you background copy still badges.
   expect(mods).toContain("astrolabe-agents");
-  expect(mods).toContain("astrolabe-needs-you");
+  expect(mods).not.toContain("astrolabe-needs-you");
   // FORK(astrolabe-net): the status row is gone; each agent pane's header carries its own network pill (CAM-2607).
   expect(mods).not.toContain("astrolabe-status");
   // Files and Diff open as panes in the tab from the tab row's toggles (CAM-2381), not a right-edge panel.
   expect(mods).not.toContain("files");
   expect(mods).not.toContain("changes");
-  // The sidebar lists: the agents tree, then needs-you, which gets less room than the tree.
+  // The sidebar lists: the agents tree alone.
   const lists = doc.children.find((c: any) => c.id === "sidebar").children.find((c: any) => c.id === "sidebar-lists");
-  expect(lists.children[0].content?.mod).toBe("astrolabe-agents");
   const order = lists.children.map((c: any) => c.content?.props?.part ? `${c.content.mod}:${c.content.props.part}` : c.content?.mod);
-  expect(order).toEqual(["astrolabe-agents", "astrolabe-needs-you"]);
-  const weight = (mod: string) => lists.children.find((c: any) => c.content?.mod === mod).size.weight;
-  expect(weight("astrolabe-needs-you")).toBeLessThan(weight("astrolabe-agents"));
-  // The floor fits one approval card with a wrapped second button row (about 170 px).
-  expect(lists.children.find((c: any) => c.content?.mod === "astrolabe-needs-you").min).toBeGreaterThanOrEqual(180);
+  expect(order).toEqual(["astrolabe-agents"]);
 });
 
 // FORK(astrolabe): Astrolabe names only its own copies of the mods it changed, so the
 // upstream agents and menu stay as shipped for the other layouts.
-test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe-menu, and no upstream copy of them", async () => {
+test("astrolabe layout names astrolabe-agents and astrolabe-menu, and no upstream copy of them", async () => {
   const doc = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
   const mods: string[] = [];
   const walk = (node: any) => {
@@ -1581,7 +1577,6 @@ test("astrolabe layout names astrolabe-agents, astrolabe-needs-you and astrolabe
   };
   walk(doc);
   expect(mods).toContain("astrolabe-agents");
-  expect(mods).toContain("astrolabe-needs-you");
   expect(mods).toContain("sheet-pane");
   expect(mods).toContain("astrolabe-tabs");
   expect(doc.terminal_menu).toBe("astrolabe-menu");
@@ -1645,7 +1640,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(find(doc, "panel-body")).toBeNull();
   expect(JSON.stringify(doc.options)).not.toContain('"panel"');
 
-  // Root options: no sidebar_button (its Hide would hide the needs-you block) and no helpers.
+  // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
   expect(doc.preview).toBeUndefined();
 });
@@ -2795,7 +2790,7 @@ test("needs-you: the jump only focuses a pane, and says so when nothing needs yo
   const toasts: unknown[] = [];
   let list: unknown[] = [{ address: "t9", pane: "p9", status: "blocked", since: 1 }];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    agents: () => list, run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n),
+    agents: () => list, run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n), layout: () => ({}),
   });
   const c = new NeedsYou();
   c.jumpToOldest();
@@ -2810,8 +2805,40 @@ test("needs-you: the jump only focuses a pane, and says so when nothing needs yo
   c.jumpToOldest();
   expect(runs.at(-1)).toEqual(["pane.focus", { terminal: "t8" }]);
   const source = await readFile(new URL("../defaults/mods/astrolabe-needs-you/main.js", import.meta.url), "utf8");
-  const body = source.match(/^ {2}jumpToOldest\(\) \{[\s\S]*?^ {2}\}$/m)![0];
+  const body = source.match(/^ {2}jumpToOldest\(cx\) \{[\s\S]*?^ {2}\}$/m)![0];
   expect(body).not.toMatch(/send|keys|terminal\.|approve|deny/i);
+});
+
+// FORK(astrolabe): the jump reaches relay approvals (CAM-2541). One waiting goes before any
+// blocked agent: it times out unanswered. It opens where its card is and moves no focus.
+test("needs-you: the jump opens the Asks panel for a relay approval, else the needs-you pane", async () => {
+  const runs: unknown[] = [];
+  let tree: unknown = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
+    agents: () => [{ address: "t9", pane: "p9", status: "blocked", since: 1 }],
+    run: (c: string, a: unknown) => runs.push([c, a]), notify: () => null, layout: () => tree, panes: () => [], focused: () => ({ tab: "c1" }),
+  });
+  const c = new NeedsYou();
+  c.snapshot = { needsYou: [{ id: "apr_1", kind: "tool" }], forms: [] };
+  c.raw = "{}";
+  const cx = { timer: { after() {} } };
+  c.jumpToOldest(cx);
+  expect(runs).toEqual([["astrolabe-asks.show", {}]]);
+  // A layout with no Asks row: the needs-you pane, which draws the same cards.
+  tree = { id: "root", children: [] };
+  c.jumpToOldest(cx);
+  expect(runs.at(-1)).toEqual(["pane.split", { direction: "right", mod: "agents", props: { view: "needs-you" } }]);
+  // A state file that won't parse may hold one: the same.
+  c.snapshot = null;
+  c.raw = "{half";
+  tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  c.jumpToOldest(cx);
+  expect(runs.at(-1)).toEqual(["astrolabe-asks.show", {}]);
+  // None waiting: the blocked agent, focus only.
+  c.raw = "{}";
+  c.snapshot = { needsYou: [], forms: [] };
+  c.jumpToOldest(cx);
+  expect(runs.at(-1)).toEqual(["pane.focus", { pane: "p9" }]);
 });
 
 test("needs-you: the jump has a palette entry and the same key in both key files", async () => {
@@ -3734,25 +3761,144 @@ test("needs-you: commandAction reads open and refresh, payload or not", async ()
   expect(commandAction("open")).toBe("open");
   expect(commandAction("open:/tmp/x")).toBe("open");
   expect(commandAction("refresh")).toBe("refresh");
+  expect(commandAction("form:ses_1")).toBe("form");
   expect(commandAction("approve")).toBeNull();
   expect(commandAction(null)).toBeNull();
+  // form's payload is a relay session id and nothing else.
+  const { commandSession } = await load("astrolabe-needs-you", ["commandSession"]);
+  expect(commandSession("form:ses_1")).toBe("ses_1");
+  for (const bad of ["form", "form:", "form:a b", "form:../x", "form:a:b", "form:-h", "form:--x", `form:${"a".repeat(129)}`]) expect(commandSession(bad)).toBeNull();
 });
 
 // A copy with stand-ins for the host: reads come from `files` in order, badges are recorded.
-async function needsYouCopy(role: string, files: Array<string | null | Promise<string | null>>, agentsNow: () => unknown[] = () => []) {
+async function needsYouCopy(role: string, files: Array<string | null | Promise<string | null> | (() => Promise<string | null>)>, agentsNow: () => unknown[] = () => []) {
   const badges: unknown[] = [];
   const shared: Record<string, unknown> = {};
   const env = {
-    readTextFile: async () => files.shift() ?? null,
+    readTextFile: async () => { const f = files.shift(); return (typeof f === "function" ? await f() : await f) ?? null; },
     agents: () => agentsNow(),
     setBadge: (t: unknown) => badges.push(t),
     setShared: (k: string, v: unknown) => { shared[k] = v; },
+    notify: (n: unknown) => toasts.push(n),
   };
+  const toasts: unknown[] = [];
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
   const c = new NeedsYou();
-  Object.assign(c, { role, statePath: "/s/state.json", raw: undefined, reads: 0, published: null, snapshot: null });
-  return { c, badges, shared };
+  Object.assign(c, { role, statePath: "/s/state.json", raw: undefined, reads: 0, published: null, snapshot: null, toasted: null });
+  return { c, badges, shared, toasts };
 }
+
+// FORK(astrolabe): an approval can't go unseen (CAM-2541). An unanswered one times out as a no,
+// so the background copy, on every layout, badges it, toasts it once and publishes it for Asks;
+// a state file that won't parse counts as one waiting and is never "all clear".
+test("needs-you: a new relay approval is badged, toasted once and published; an unreadable file counts", async () => {
+  const one = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool", title: "Bash" }] });
+  const two = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool", title: "Bash" }, { id: "a2", kind: "egress", title: "x.example", sessionId: "unattributed" }] });
+  const { c, badges, shared, toasts } = await needsYouCopy("background", [one, two, two + " ", "{half", JSON.stringify({ needsYou: [] })]);
+  await c.reload();
+  expect(badges).toEqual(["1"]);
+  expect(toasts).toEqual([{ title: "Needs you", body: "Approval waiting: Bash", level: "warning" }]);
+  // Only the new one toasts; an unattributed egress ask is still listed and counted.
+  await c.reload();
+  expect(badges.at(-1)).toBe("2");
+  expect(toasts.at(-1)).toEqual({ title: "Needs you", body: "Approval waiting: x.example", level: "warning" });
+  // The same items again: no second toast.
+  await c.reload();
+  expect(toasts.length).toBe(2);
+  expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1", "a2"]);
+  // Half-written: the last good read's two, plus one for the file, unreadable for Asks.
+  await c.reload();
+  expect(badges.at(-1)).toBe("3");
+  expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 3, unreadable: true });
+  await c.reload();
+  expect(badges.at(-1)).toBeNull();
+  expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 0, unreadable: false });
+});
+
+test("needs-you: a read that fails keeps the last good items, marked unreadable, and re-toasts nothing", async () => {
+  const one = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool", title: "Bash" }] });
+  const { c, badges, shared, toasts } = await needsYouCopy("background", [one, async () => { throw new Error("EIO"); }, "{half", one]);
+  await c.reload();
+  expect(toasts.length).toBe(1);
+  // The read throws: still one approval, plus one for the read, and never "all clear".
+  await c.reload();
+  expect(badges.at(-1)).toBe("2");
+  expect(shared["astrolabe.state"]).toMatchObject({ unreadable: true, pendingCount: 2 });
+  expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1"]);
+  // Half-written: the same.
+  await c.reload();
+  expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1"]);
+  // Good again: no second toast for the same approval.
+  await c.reload();
+  expect(shared["astrolabe.state"]).toMatchObject({ unreadable: false, pendingCount: 1 });
+  expect(toasts.length).toBe(1);
+});
+
+test("needs-you: nothing is published before the first read, and a toast shows no hidden characters", async () => {
+  const { c, shared, toasts } = await needsYouCopy("background", [JSON.stringify({ needsYou: [{ id: "a1", title: "rm \u202e-rf\u200b /tmp/x" }, { id: "" }, { id: "x".repeat(257) }], forms: [{ id: "" }] })]);
+  c.publish();
+  expect(shared).toEqual({});
+  await c.reload();
+  expect(toasts).toEqual([{ title: "Needs you", body: "Approval waiting: rm -rf /tmp/x", level: "warning" }]);
+  // An empty or overlong id is no approval or form, as in Asks.
+  expect((shared["astrolabe.state"] as any).pendingCount).toBe(1);
+});
+
+test("needs-you: several approvals at once get one toast with the count", async () => {
+  const many = JSON.stringify({ needsYou: [{ id: "a1" }, { id: "a2" }, { id: "a3" }] });
+  const { c, toasts } = await needsYouCopy("background", [many]);
+  await c.reload();
+  expect(toasts).toEqual([{ title: "Needs you", body: "3 approvals waiting", level: "warning" }]);
+});
+
+test("needs-you: the background copy reads state.json again every few ticks, so a missed folder event can't hide an approval", async () => {
+  let every: (() => void) | null = null;
+  let reads = 0;
+  const env = { props: () => ({ background: true }), home: () => "/h", checking: () => false, readTextFile: async () => (reads++, null), agents: () => [],
+    setBadge() {}, setShared() {}, notify() {}, nextCommand: () => new Promise(() => {}), watchFolder: () => new Promise(() => {}) };
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], env);
+  const cx = { notify() {}, spawn(f: (cx: unknown) => unknown) { f(cx); }, timer: { after() {}, every(_ms: number, f: () => void) { every = f; } } };
+  new NeedsYou().init(null, cx);
+  await new Promise((r) => setTimeout(r, 0));
+  const start = reads;
+  for (let i = 0; i < 10; i++) every!();
+  expect(reads - start).toBe(2);
+});
+
+test("needs-you: a form opens the relay's page only for a session the state file lists", async () => {
+  const execs: unknown[][] = [];
+  const runs: unknown[][] = [];
+  const toasts: unknown[] = [];
+  let out = "http://127.0.0.1:48110/session/ses_2\n";
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
+    exec: async (...a: unknown[]) => (execs.push(a), { code: 0, stdout: out }),
+    run: (...a: unknown[]) => runs.push(a),
+    notify: (n: unknown) => toasts.push(n),
+  });
+  const c = new NeedsYou();
+  c.snapshot = { needsYou: [], forms: [{ id: "frm_1", sessionId: "ses_2" }] };
+  await c.openForm("ses_other");
+  await c.openForm(null);
+  expect(execs).toEqual([]);
+  expect(toasts.length).toBe(2);
+  await c.openForm("ses_2");
+  expect(execs).toEqual([["astrolabe-ctl", ["pane-url", "session", "ses_2"]]]);
+  expect(runs).toEqual([["browser.open", { url: "http://127.0.0.1:48110/session/ses_2", profile: "agent" }]]);
+  // While the file is half-written, the last good read's forms still open.
+  c.raw = "{half";
+  c.snapshot = null;
+  c.good = { needsYou: [], forms: [{ id: "frm_1", sessionId: "ses_2" }] };
+  await c.openForm("ses_2");
+  expect(runs.length).toBe(2);
+  c.raw = "{}";
+  c.snapshot = c.good;
+  runs.length = 1;
+  // Only the relay's own loopback page opens; anything else says it could not.
+  out = "http://127.0.0.1:1@example.com/x";
+  await c.openForm("ses_2");
+  expect(runs.length).toBe(1);
+  expect(toasts.at(-1)).toMatchObject({ level: "warning" });
+});
 
 test("needs-you: an unchanged state.json skips the parse, the redraw and the badge", async () => {
   const same = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool" }] });

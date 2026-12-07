@@ -181,17 +181,6 @@
               "content": {
                 "mod": "astrolabe-agents"
               }
-            },
-            {
-              "id": "needs-you",
-              "type": "block",
-              "size": {
-                "weight": 0.5
-              },
-              "min": 180,
-              "content": {
-                "mod": "astrolabe-needs-you"
-              }
             }
           ]
         },

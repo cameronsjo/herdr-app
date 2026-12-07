@@ -1230,12 +1230,16 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   worktree spaces as one block), `name-sync` (names tabs, see below), and
   `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
   needs-you queue in a pane beside the focused one, an `agents` copy with props
-  `{"view":"needs-you"}`; this copy owns the Dock badge; the main layout's Needs you panel,
+  `{"view":"needs-you"}`; this copy owns the Dock badge and toasts each new relay approval; the
+  astrolabe layout's Asks row and panel draw the relay's approvals and forms, a form's Open runs
+  `astrolabe-needs-you.form:<session>`, and `astrolabe-asks.show` opens the panel without
+  closing it; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
   `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
   and on `cmd-shift-j` (macOS) / `ctrl-shift-j` in a new `keys.json` or one still unedited
-  since a release (`src/keys.rs` upgrades only those), focuses
+  since a release (`src/keys.rs` upgrades only those), opens the Asks panel (or, on a layout
+  without the Asks row, the needs-you pane) while a relay approval waits, else focuses
   the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
@@ -1283,7 +1287,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
   of these in a layout block: that copy gets every command too, so `open-folder` would
   make two spaces for one folder. `astrolabe-needs-you`'s and `astrolabe-projects`' block
-  copies only draw and read no commands, so the astrolabe layout's blocks are fine.
+  copies only draw and read no commands, so a layout that names them is fine.
 - `name-sync` names tabs by itself:
   - a tab nobody named takes the name of its one named terminal, and a tab still called by that terminal's old name follows a new one;
   - a tab with no named terminal takes a name once from the first task of the first agent in it: the terminal's `topic` label, else its `agent-title` label, else, for Claude Code that has worked, its terminal title (`agents()` `title`);
