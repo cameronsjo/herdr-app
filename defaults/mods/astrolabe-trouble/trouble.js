@@ -29,9 +29,11 @@ function snapshot(a, pane) {
 // → { memory, crashed, changed }: changed is true when `crashed` differs from the one given.
 //
 // A pane's agent that vanished while working or blocked, with the pane still showing the same
-// terminal, crashed. Only this computer's agents: a remote one vanishes when its machine goes
-// away, which is the offline state, not a crash. A crash clears when an agent reports in that
-// pane again, when the pane closes, or when its terminal changes.
+// terminal, crashed. It must be gone for two looks in a row (`missing`), so a list that is empty
+// for one look (right after a start, a core reconnect) marks nothing. Only this computer's
+// agents: a remote one vanishes when its machine goes away, which is the offline state, not a
+// crash. A crash clears when an agent reports in that pane again, when the pane closes, or when
+// its terminal changes.
 export function track(memory, crashed, agents, panes, now) {
   const byPane = new Map((Array.isArray(panes) ? panes : []).map((p) => [p.pane, p]));
   const next = {};
@@ -47,7 +49,9 @@ export function track(memory, crashed, agents, panes, now) {
     const p = byPane.get(pane);
     if (!p || p.terminal !== was.terminal || was.terminal.includes("/")) continue;
     if (!LIVE.has(was.status)) continue;
-    out[pane] = { ...was, cwd: p.cwd ?? was.cwd, at: now };
+    if (!was.missing) { next[pane] = { ...was, missing: 1 }; continue; }
+    const { missing: _, ...rest } = was;
+    out[pane] = { ...rest, cwd: p.cwd ?? was.cwd, at: now };
     changed = true;
   }
   for (const [pane, c] of Object.entries(out)) {
@@ -78,13 +82,6 @@ export function bannerText(names) {
   };
 }
 
-// The sidebar's note for the offline machines.
-export function sidebarNote(names) {
-  if (!names?.length) return null;
-  const who = names.length === 1 ? names[0] : names.join(", ");
-  return `${who} unreachable. Its sessions are paused until it answers.`;
-}
-
 // ---- restart where it left off ----
 
 // The four wrappers the app puts around an agent's argv (src/window.rs unix_agent_argv):
@@ -101,17 +98,21 @@ const WRAPPERS = new Set([
 export const CLAUDE_MODES = ["manual", "plan", "acceptEdits", "default"];
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}$/;
 
-// The command a crashed agent's shell runs to pick up where it left off, from the argv the app
-// started it with: { line } or { why }. Only an argv the app's own start built is accepted:
-// `command claude`, then only `--model <name>` and `--permission-mode <allowed mode>`, then at
-// most one first message (the task), which is not sent again. So the line holds only checked
-// words and never reaches a bypass mode. Codex and Pi have no resume this can rely on.
-export function resumeLine(argv, app) {
+// The argv that starts a crashed agent again where it left off, from the argv the app started
+// it with: { argv } or { why }. Only an argv the app's own start built is accepted: `command
+// claude`, then only `--model <name>` and `--permission-mode <allowed mode>`, then at most one
+// first message (the task), which is not sent again. So the new argv holds only checked words
+// and never reaches a bypass mode. It starts in a new tab (`tab.new`), never typed into the old
+// shell: nothing is pasted, and no Enter lands on whatever runs there now. `--continue` picks up
+// the folder's most recent Claude session, which is this agent's unless another Claude ran there
+// since. Codex and Pi have no resume this can rely on.
+export function resumeArgv(argv, app) {
   const cannot = (who) => ({ why: `${who} can't resume here. Start a new one from the palette.` });
-  if (!Array.isArray(argv) || argv.length < 6 || !argv.every((x) => typeof x === "string")) return { why: "Herdr did not start this agent, so it can't restart it." };
-  if (!["-ic", "-lic"].includes(argv[1]) || !WRAPPERS.has(argv[2]) || argv[3] !== argv[0]) return { why: "Herdr did not start this agent, so it can't restart it." };
+  const notOurs = { why: "Herdr did not start this agent, so it can't restart it." };
+  if (!Array.isArray(argv) || argv.length < 6 || !argv.every((x) => typeof x === "string")) return notOurs;
+  if (!["-ic", "-lic"].includes(argv[1]) || !WRAPPERS.has(argv[2]) || argv[3] !== argv[0]) return notOurs;
   const cmd = argv.slice(4);
-  if (cmd[0] !== "command") return { why: "Herdr did not start this agent, so it can't restart it." };
+  if (cmd[0] !== "command") return notOurs;
   if (cmd[1] === "codex") return cannot("Codex");
   if (cmd[1] === "pi") return cannot("Pi");
   if (cmd[1] !== "claude") return cannot(app || "This agent");
@@ -134,23 +135,18 @@ export function resumeLine(argv, app) {
     }
   }
   if (mode === null) return { why: "It was started without a permission mode, so it won't restart it." };
-  return { line: [...words, "--continue"].join(" ") };
+  return { argv: [...words, "--continue"] };
 }
 
-// The nudge a stalled agent gets: fixed words, so nothing from the screen or a label goes in.
-export const NUDGE = "Are you still working? Reply with one line on where you are.";
-
-// `astrolabe-trouble.<command>`: restart:<pane>, nudge:<terminal>, retry:<machine>.
-// → { action, id } or null. Ids are the app's own: p12, t3, a machine name.
+// `astrolabe-trouble.<command>`: restart:<pane>, dismiss:<pane>, retry:<machine>.
+// → { action, id } or null. Ids are the app's own: p12, a machine name.
 const PANE = /^[A-Za-z0-9_-]{1,64}$/;
-const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 const MACHINE = /^[A-Za-z0-9._-]{1,64}$/;
 export function commandOf(text) {
   const s = String(text ?? "");
   const [action, id, ...rest] = s.split(":");
   if (rest.length) return null;
-  if (action === "restart" && PANE.test(id ?? "")) return { action, id };
-  if (action === "nudge" && TERMINAL.test(id ?? "")) return { action, id };
+  if ((action === "restart" || action === "dismiss") && PANE.test(id ?? "")) return { action, id };
   if (action === "retry" && MACHINE.test(id ?? "")) return { action, id };
   return null;
 }
