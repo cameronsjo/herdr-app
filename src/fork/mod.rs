@@ -7,6 +7,7 @@ pub mod approval;
 pub mod arrange;
 pub mod astrolabe;
 pub mod astrolabe_card;
+pub mod astrolabe_context;
 pub mod astrolabe_modal;
 pub mod hardware;
 pub mod attention;

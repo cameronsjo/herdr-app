@@ -558,6 +558,8 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(card::header(shown, false))
         .child(card::title(shown))
         .child(detail_box(shown))
+        // Where it runs and what the agent last said (CAM-2611): display only.
+        .when_some(card::context(shown), |el, b| el.child(b))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
         // The hint keeps its line once reading is done, drawn clear, so the
         // Approve row never moves as it turns on (a move restarts its wait).

@@ -75,6 +75,12 @@ pub struct Card {
     pub detail: String,
     pub options: Vec<Choice>,
     pub remaining_awake_ms: Option<u64>,
+    /// The folder the agent runs in ("Runs in"), when the relay says
+    /// (`astrolabe_context::cwd_of`). Display only.
+    pub cwd: Option<String>,
+    /// The agent's last lines ("Last from"), capped
+    /// (`astrolabe_context::last_lines_of`). Agent-written; display only.
+    pub last_lines: Vec<String>,
 }
 
 /// What looking an id up in `state.json` found.
@@ -127,6 +133,8 @@ fn card_from(item: &Value, id: &str) -> Result<Card, String> {
         detail: string_field(item, "detail")?,
         options,
         remaining_awake_ms: item.get("remainingAwakeMs").and_then(Value::as_u64),
+        cwd: super::astrolabe_context::cwd_of(item),
+        last_lines: super::astrolabe_context::last_lines_of(item),
     })
 }
 
@@ -336,12 +344,13 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
     Err(answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned())
 }
 
-/// What the modal shows that an Approve vouches for. The time left is left
-/// out: the relay rewrites it as it counts down, and that must not close the
-/// modal or undo the reading.
+/// What the modal shows that an Approve vouches for, plus the context drawn
+/// beside it (where it runs, the last lines): a change to any of it closes
+/// the modal. The time left is left out: the relay rewrites it as it counts
+/// down, and that must not close the modal or undo the reading.
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options).hash(&mut h);
+    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines).hash(&mut h);
     h.finish()
 }
 
@@ -581,6 +590,52 @@ pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
         .child(small(format!("{} · session {}", visible(&card.harness, false), visible(&card.session_id, false))))
         .when(space && !card.space_id.is_empty(), |el| el.child(small(format!("space {}", visible(&card.space_id, false)))))
         .when_some(card.remaining_awake_ms.filter(|ms| *ms > 0), |el, ms| el.child(small(format!("{}m left", ms.div_ceil(60_000)))))
+}
+
+/// One line of agent-influenced context, escaped and [`calm`]ed, clipped to
+/// its line so it can't wrap into something that reads like the modal's own
+/// text or draw over the rows around it.
+///
+/// [`calm`]: super::astrolabe_context::calm
+fn context_line(text: &str) -> gpui::Div {
+    let text = super::astrolabe_context::calm(&visible(text, false));
+    div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(text))
+}
+
+/// "Runs in <folder>" and the agent's last lines, in one muted box with
+/// nothing to click, set apart from the modal's own lines. The folder is the
+/// relay's record (`cwd`), the lines are the agent's words, labelled so.
+/// None when the item has neither.
+pub(super) fn context(card: &Card) -> Option<gpui::Div> {
+    if card.cwd.is_none() && card.last_lines.is_empty() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    // The label stays; a long folder loses its start, not its end.
+    let runs_in = card.cwd.as_deref().map(|cwd| {
+        let path = context_line(&super::astrolabe_context::runs_in(cwd, home.as_deref())).flex_1().min_w(px(0.)).text_ellipsis_start();
+        div().w_full().flex().flex_row().gap(px(4.)).child(div().flex_none().child("Runs in")).child(path)
+    });
+    // The fixed words first, so a long session id is what gets cut.
+    let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("The agent's words, last from {}:", card.session_id)).text_size(px(10.)));
+    let lines = card.last_lines.iter().map(|l| context_line(l).font_family(SharedString::from(crate::settings::terminal_font())));
+    Some(
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(crate::settings::color("raised"))
+            .text_size(px(11.))
+            .text_color(crate::settings::color("dim"))
+            .when_some(runs_in, |el, r| el.child(r))
+            .when_some(label, |el, l| el.child(l))
+            .children(lines),
+    )
 }
 
 pub(super) fn title(card: &Card) -> gpui::Div {
@@ -1044,6 +1099,26 @@ pub(super) mod tests {
         assert_eq!(fingerprint(&card), fingerprint(&later));
         later.detail = "y".into();
         assert_ne!(fingerprint(&card), fingerprint(&later));
+    }
+
+    /// "Runs in" and "Last from" come from the item (CAM-2611), and a change to
+    /// either closes the modal, as a change to what is approved does.
+    #[test]
+    fn the_card_carries_where_it_runs_and_the_last_lines() {
+        let plain = found(&state(serde_json::json!([item("x")])), "apr_1");
+        assert_eq!((plain.cwd.as_deref(), plain.last_lines.len()), (None, 0));
+        let mut it = item("x");
+        it["cwd"] = "/w/app".into();
+        it["lastLines"] = serde_json::json!(["one", "two"]);
+        let card = found(&state(serde_json::json!([it.clone()])), "apr_1");
+        assert_eq!(card.cwd.as_deref(), Some("/w/app"));
+        assert_eq!(card.last_lines, ["one", "two"]);
+        assert_ne!(fingerprint(&plain), fingerprint(&card));
+        it["lastLines"] = serde_json::json!(["one", "three"]);
+        assert_ne!(fingerprint(&card), fingerprint(&found(&state(serde_json::json!([it])), "apr_1")));
+        // Neither is sent with an Approve: the relay compares only what is approved.
+        let approve = request(&card, &Action::Approve(0)).unwrap();
+        assert!(!approve.contains("/w/app") && !approve.contains("two"), "{approve}");
     }
 
     #[test]

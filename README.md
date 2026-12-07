@@ -19,7 +19,7 @@ The install commands in upstream's README install upstream's app, not this one. 
 
 - **Why an agent needs you.** The "Needs you" badge says why when the agent reports it: Approval, Question, Sign in or Error.
 - **Flag a turn that ends with a question.** A hook or script can mark an agent that finished but is waiting on you in words, so it doesn't sink among the done ones. An agent stuck on the same screen for too long can show as Stalled (off until you turn it on). [More](docs/fork/attention.md).
-- **Answer approvals from outside the pane.** The fork's `herdr-app` command gains `approval show t3`, which prints the prompt a blocked agent is showing, and `approval answer t3 deny --token …`, which denies it (or picks an option on a question), from a shell, a script or another device, without pressing keys blind. [More](docs/fork/approval.md).
+- **Answer approvals from outside the pane.** The fork's `herdr-app` command gains `approval show t3`, which prints the prompt a blocked agent is showing, and `approval answer t3 deny --token …`, which denies a permission prompt (a question takes an option's number instead), from a shell, a script or another device, without pressing keys blind. [More](docs/fork/approval.md).
 - **Decisions pane.** When Claude asks a batch of questions through cadence's ask-questions flow, the cards open in a Herdr pane beside its terminal instead of a browser tab. Pick options, compare, add notes, review and send.
 
 ### The agents list
