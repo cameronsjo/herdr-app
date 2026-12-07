@@ -23,6 +23,8 @@ export default class Doc extends View {
     const p = props() ?? {};
     this.on = typeof p.on === "string" && p.on ? p.on : null;
     this.agent = typeof p.agent === "string" && p.agent ? p.agent : null;
+    // The program in that terminal when the pane opened: a different one later gets no message.
+    this.agentApp = agentOf(agents(), this.agent)?.app ?? null;
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
     this.mode = "Read";
     this.text = null; this.error = null; this.reads = 0;
@@ -48,7 +50,8 @@ export default class Doc extends View {
     if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
     if (this.dirty || this.saving) {
       const pending = this.dirty ? this.save(cx) : this.saving;
-      cx.spawn(async (cx) => { if (await pending) this.show(file, cx, back, popped); });
+      // A save that left newer typing unsaved (typed during the write) stays put too.
+      cx.spawn(async (cx) => { if (await pending && !this.dirty) this.show(file, cx, back, popped); });
       return;
     }
     this.show(file, cx, back, popped);
@@ -156,9 +159,9 @@ export default class Doc extends View {
     if (checking()) { this.recent = []; return; }
     cx.spawn(async (cx) => {
       try {
-        // Portable: macOS find has no -printf, so stat each file. GNU first: GNU `stat -f` also
-        // succeeds (it means the filesystem), while BSD `stat -c` fails.
-        const r = await exec("sh", ["-c", 'find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -print | head -n 500 | while IFS= read -r f; do stat -c "%Y %n" "$f" 2>/dev/null || stat -f "%m %N" "$f"; done', "docs", folder], { on: this.on, timeout: 8000 });
+        // Portable: macOS find has no -printf, so stat the files in batches, picking GNU or BSD
+        // stat once (GNU `stat -f` also succeeds: it means the filesystem). Sorted newest first here.
+        const r = await exec("sh", ["-c", 'if stat -c %Y "$1" >/dev/null 2>&1; then set -- "$1" -c "%Y %n"; else set -- "$1" -f "%m %N"; fi; find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -exec stat "$2" "$3" {} +', "docs", folder], { on: this.on, timeout: 8000 });
         this.recent = recentDocs(r.stdout);
       } catch (e) { this.recent = []; this.error = `Cannot list ${folder}: ${e}`; }
       cx.notify();
@@ -236,16 +239,23 @@ export default class Doc extends View {
         if (!hit) { this.status = { level: "info", text: `No note named "${target.note}" under ${tilde(root, home())}.` }; cx.notify(); return; }
       }
       // A link opens only a file whose real path is under the root: a doc can't point the pane at
-      // a file elsewhere, or through a symlink, and an edit can't write there.
-      let real = null;
-      try {
-        const r = await exec("realpath", ["--", root, hit], { on: this.on, timeout: 5000 });
-        const [realRoot, realHit] = r.stdout.split("\n");
-        if (r.code === 0 && inside(realHit, realRoot)) real = hit;
-      } catch { /* refused below */ }
-      if (real) this.open(real, cx);
+      // a file elsewhere, or through a symlink, and an edit can't write there. One path per call,
+      // and a path with a newline is refused, so output lines can't be confused.
+      const realRoot = await this.real(root), realHit = await this.real(hit);
+      if (!realHit) { this.status = { level: "info", text: `Not opened: ${hit} doesn't exist.` }; cx.notify(); return; }
+      if (realRoot && inside(realHit, realRoot)) this.open(realHit, cx);
       else { this.status = { level: "info", text: `Not opened: ${hit} is outside ${tilde(root, home())}.` }; cx.notify(); }
     });
+  }
+
+  // The real path of one file or folder, or null (missing, unreadable, or a newline in it).
+  async real(path) {
+    if (!path || path.includes("\n")) return null;
+    try {
+      const r = await exec("realpath", ["--", path], { on: this.on, timeout: 5000 });
+      const out = r.stdout.replace(/\n$/, "");
+      return r.code === 0 && out && !out.includes("\n") && ABSOLUTE.test(out) ? out : null;
+    } catch { return null; }
   }
 
   // Sends one message to the doc's agent, only while it waits for a message (doc.js sendRefusal).
@@ -253,7 +263,7 @@ export default class Doc extends View {
   deliver(message, cx, after) {
     const agent = agentOf(agents(), this.agent);
     if (agent && !this.agentApp) this.agentApp = agent.app;
-    const refusal = sendRefusal(agent) ?? (agent.app !== this.agentApp ? `${agent.name} is not the agent this doc came from.` : null);
+    const refusal = sendRefusal(agent) ?? (this.agentApp && agent.app !== this.agentApp ? `${agent.name} is not the agent this doc came from.` : null);
     if (refusal) { this.status = { level: "info", text: refusal }; cx.notify(); return; }
     if (this.sending) return;
     this.sending = true; cx.notify();

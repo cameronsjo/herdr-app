@@ -156,7 +156,8 @@ export function sendRefusal(agent) {
 
 // Text a doc puts into a message goes into an agent's terminal as a paste: drop control bytes
 // (an ESC could end the paste and type keys), DEL, C1 and invisible or direction-changing marks.
-export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "");
+// Tag characters (U+E0000 to U+E007F) go too: they can hide words a model reads.
+export const clean = (text) => String(text ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, "");
 
 // One line, quoted: a selection's lines each start with "> ".
 const quote = (text) => text.trim().split("\n").map((l) => `> ${l}`.trimEnd()).join("\n");

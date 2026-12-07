@@ -3740,6 +3740,7 @@ test("astrolabe-doc: a message drops control bytes and invisible marks; containm
   expect(clean("a\u001b[201~\r!rm\u0007 b\u202ec\u200bd\u0085e\n\tf")).toBe("a[201~!rm bcde\n\tf");
   expect(commentMessage("p\u001b.md", "x\u001b", "y\r")).toBe("Comment on p.md:\n> x\n\ny");
   expect(approveMessage("plans/\u001b[201~a.md")).toBe("Plan approved: plans/[201~a.md. Go ahead.");
+  expect(clean("a\u{E0041}\u{E007F}b\u00adc\u3164d")).toBe("abcd");
   expect(inside("/v/a.md", "/v")).toBe(true);
   expect(inside("/v", "/v")).toBe(true);
   expect(inside("/vault2/a.md", "/v")).toBe(false);
@@ -3786,8 +3787,12 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   for (const [f, s] of Object.entries(files)) for (const banned of ['"keys"', "send_key", "approval", "terminal.paste"]) expect(`${f}: ${s.includes(banned)}`).toBe(`${f}: false`);
   // The send sits behind the refusal, checked again inside the task.
   const deliver = files["main.js"].slice(files["main.js"].indexOf("deliver(message"), files["main.js"].indexOf("send(cx) {"));
-  expect(deliver.indexOf("sendRefusal(agentOf(agents(), this.agent))")).toBeLessThan(deliver.indexOf('hc(["send"'));
-  expect(deliver.indexOf("if (refusal)")).toBeGreaterThan(-1);
+  const at = (needle: string) => { const i = deliver.indexOf(needle); expect(`${needle}: ${i > -1}`).toBe(`${needle}: true`); return i; };
+  const send = at('hc(["send"');
+  expect(at("if (refusal)")).toBeLessThan(send);
+  expect(at("sendRefusal(now)")).toBeLessThan(send);
+  expect(at("sameAgent(agent, now)")).toBeLessThan(send);
+  expect(at("if (again)")).toBeLessThan(send);
 });
 
 test("astrolabe-doc: only the astrolabe layout routes markdown clicks to the Doc pane", async () => {
@@ -3813,4 +3818,37 @@ test("astrolabe-doc: a click on a local markdown path splits a Doc pane beside i
   expect(handleLink({ link: { kind: "url", raw: "https://a", url: "https://a" }, source: src })).toBe("pass");
   expect(handleLink({ link: { kind: "file", raw: "x.md", path: "/x.md" }, source: { ...src, pane: null } })).toBe("pass");
   expect(calls.length).toBe(1);
+});
+
+// The Doc pane's state: opening another doc drops the editor and goes back to Read.
+test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops the editor", async () => {
+  const doc = await docModule();
+  const source = (await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
+  const ui = { View: class {}, div: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+  const env = { ...ui, ...herdr, ...doc };
+  const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
+  const view = new Doc();
+  let released = 0;
+  const cx = { spawn: () => {}, notify: () => {}, timer: { every: () => {} } };
+  view.init({}, cx);
+  Object.assign(view, { file: "/r/a.md", text: "# A", mode: "Edit", editor: { release: () => released++ }, history: [] });
+  view.show("/r/b.md", cx, true, false);
+  expect([view.file, view.mode, view.editor, released, view.history]).toEqual(["/r/b.md", "Read", null, 1, ["/r/a.md"]]);
+  view.show("/r/a.md", cx, false, true);
+  expect([view.file, view.history]).toEqual(["/r/a.md", []]);
+  // A relative path never opens.
+  view.open("notes.md", cx);
+  expect(view.file).toBe("/r/a.md");
+});
+
+// Upstream enrolls any mod with link rules into personal layouts; the fork keeps astrolabe-doc out.
+test("astrolabe-doc: link enrollment skips the Doc pane (the window.rs seam)", async () => {
+  const window = await readFile(new URL("../src/window.rs", import.meta.url), "utf8");
+  const forkMods = await readFile(new URL("../src/window/fork_mods.rs", import.meta.url), "utf8");
+  const fn = window.slice(window.indexOf("fn unseen_link_handlers"), window.indexOf("fn enroll_link_handlers"));
+  expect(fn).toContain("!fork_mods::LINKS_WHERE_NAMED.contains(&id.as_str())");
+  expect(forkMods).toContain('pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];');
 });

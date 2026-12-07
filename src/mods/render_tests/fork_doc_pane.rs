@@ -65,15 +65,6 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
     out
 }
 
-/// Opening another doc from Edit goes back to Read, so the header never offers a view it can't draw.
-#[gpui::test]
-fn the_doc_pane_reads_a_newly_opened_doc(cx: &mut TestAppContext) {
-    let tree = doc(cx, "t2", "this.mode = 'Edit'; this.show('/fixture/Work/notes/other.md', cx, true, false); this.adopt('# Other');");
-    assert!(tree.contains("doc-read"), "{tree}");
-    assert!(tree.contains("doc-back"), "{tree}");
-    assert!(!tree.contains("doc-edit"), "{tree}");
-}
-
 /// No plan, no Approve plan; with no file, the pane lists the folder's docs.
 #[gpui::test]
 fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut TestAppContext) {
