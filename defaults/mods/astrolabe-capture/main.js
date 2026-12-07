@@ -6,14 +6,14 @@
 // Where things go on this Mac: <app home>/astrolabe/capture.json (capture.js `settingsOf`),
 // else inbox.md, tasks.md and notes/ beside it. Inside the app home the box writes with
 // writeTextFile (compare-and-swap); outside it, through /bin/sh with the text and paths as
-// positional parameters only. "Hand to an agent" is shown and refuses for now: typing into a
-// running agent can answer a permission prompt that appears between a status check and the
-// Enter, and no key may approve anything (capture.js `HAND_OFF`).
+// positional parameters only. "Hand to an agent" starts a new agent through astrolabe-projects
+// (its `capture` command): it never types into a running agent, whose Enter could answer a
+// permission prompt, and no key may approve anything.
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, props, readTextFile, run, theme, window, writeTextFile } from "herdr";
-import { APPEND, DESTINATIONS, HAND_OFF, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, thoughtOf, withoutEnter } from "./capture.js";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
+import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -60,6 +60,26 @@ export default class Capture extends View {
     return this.terminal ? (agents() ?? []).find((a) => a.address === this.terminal) ?? null : null;
   }
 
+  // Whether the person was in an agent on this computer (a remote one has a "/" in its address).
+  local() {
+    const a = this.agent();
+    return Boolean(a && /^[A-Za-z0-9_-]{1,64}$/.test(a.address));
+  }
+
+  // The project "Hand to an agent" would start (capture.js `targetOf`), or null.
+  target() {
+    if (!this.local() || window()?.platform === "windows") return null;
+    const cwd = (panes() ?? []).find((p) => p.terminal === this.terminal)?.cwd ?? null;
+    return targetOf(shared("astrolabe.projects"), cwd, home());
+  }
+
+  // Why there is no project to hand the thought to.
+  handWhy() {
+    if (!this.local()) return "You weren't in an agent on this computer.";
+    if (window()?.platform === "windows") return "Starting an agent from here needs /bin/sh to check folders, so it is off on Windows.";
+    return "No project in projects.json holds the folder of the agent you were in.";
+  }
+
   // Closes the box and gives the keyboard back to the pane the person was in.
   leave() {
     if (this.done) return;
@@ -102,7 +122,13 @@ export default class Capture extends View {
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
     const at = Date.now();
-    if (this.dest === "agent") throw new Error(`Can't hand it over yet: ${HAND_OFF} Pick another place, or Esc.`);
+    if (this.dest === "agent") {
+      const target = this.target();
+      if (!target) throw new Error(`${this.handWhy()} Pick another place, or Esc.`);
+      setShared(HANDOFF_KEY, { terminal: this.terminal, thought, at });
+      run(`astrolabe-projects.capture:${this.terminal}:${target.grant}:${thoughtCheck(thought)}:${target.name}:${target.harness}:${target.mode ?? "-"}:${target.model ?? "-"}`, {});
+      return `Asked for ${target.words}. A note here says if it can't start.`;
+    }
     const app = appHome().replace(/[\\/]+$/, "");
     const homeDir = home();
     const set = settingsOf(await readTextFile(`${app}/astrolabe/capture.json`).catch(() => null), app);
@@ -168,9 +194,10 @@ export default class Capture extends View {
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
     const key = (k) => div().font_family(MONO).text_size(11).px(6).py(1).border_1().border_color(t.border).rounded(4).child(k);
+    const hand = this.target();
     const chip = (d) => {
       const on = this.dest === d.id;
-      const off = d.id === "agent";
+      const off = d.id === "agent" && !hand;
       return div()
         .id(`capture-dest-${d.id}`)
         .px(12)
@@ -181,7 +208,8 @@ export default class Capture extends View {
         .border_color(on ? t.accent : t.border)
         .text_color(off ? t.dim : t.foreground)
         .when(on, (el) => el.bg(t.selected))
-        .when(off, (el) => el.tooltip(`Not yet: ${HAND_OFF}`))
+        .when(off, (el) => el.tooltip(this.handWhy()))
+        .when(d.id === "agent" && !off, (el) => el.tooltip(`Starts ${hand.words}, with this thought as its first message.`))
         .when(!off, (el) =>
           el
             .cursor_pointer()
@@ -242,6 +270,7 @@ export default class Capture extends View {
           .child(div().mr(4).text_size(12).text_color(t.dim).child("Goes to"))
           .children(DESTINATIONS.map(chip)),
       )
+      .when(this.dest === "agent" && Boolean(hand), (el) => el.child(div().id("capture-hand-target").text_size(12).text_color(t.muted).child(`Enter starts ${hand.words}, with this thought as its first message.`)))
       .when(Boolean(this.problem), (el) => el.child(div().id("capture-problem").text_size(12).text_color(t.blocked).child(this.problem)))
       .child(
         h_flex()

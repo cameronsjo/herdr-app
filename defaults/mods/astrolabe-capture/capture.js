@@ -107,7 +107,57 @@ export const expandHome = (p, home) => (p.startsWith("~/") ? `${String(home).rep
 export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && if [ -L "$2" ]; then echo "it is a link" >&2; exit 1; fi && { [ ! -s "$2" ] || [ -z "$(tail -c 1 -- "$2")" ] || printf "\\n" >> "$2"; } && printf "%s" "$1" >> "$2"';
 export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 
-// Why "Hand to an agent" refuses for now. Typing into a running agent ends with Enter, and an
-// agent idle at the check can raise a permission prompt before the Enter lands (a background
-// task finishing); that Enter would answer it.
-export const HAND_OFF = "typing into a running agent could answer a prompt it raises meanwhile.";
+// "Hand to an agent" starts a new agent; it never types into a running one, whose Enter could
+// answer a permission prompt. The box shows the project, harness and mode first (`targetOf`);
+// the thought waits in shared HANDOFF_KEY for the astrolabe-projects background copy, which
+// starts that project only when its grant is unchanged and it covers the agent's folder.
+export const HANDOFF_KEY = "astrolabe.capture.handoff";
+// Each harness and its modes in words, as the palette shows them (frame/palette/fork.js `PROJECT_WORDS`).
+const WORDS = {
+  claude: { label: "Claude Code", modes: { manual: "asks first", plan: "plan only", acceptEdits: "accepts edits" } },
+  codex: { label: "Codex", modes: { "read-only": "read-only", "workspace-write": "writes as Codex config allows" } },
+  pi: { label: "Pi", modes: {}, unrestricted: "no permission control" },
+};
+
+// astrolabe-projects `grant`, byte for byte: what the start re-checks. Any mod can write the
+// published list, so the box recomputes it from the fields it shows and skips a record whose
+// grant doesn't match them, as the palette does.
+export const grantOf = (p) => thoughtCheck(JSON.stringify([p?.harness ?? null, p?.model ?? null, p?.mode ?? null, p?.folder ?? null, p?.machine ?? null]));
+
+// The project "Hand to an agent" would start, from astrolabe-projects' published list (shared
+// "astrolabe.projects"): the startable local project whose folder holds `cwd`, the deepest when
+// folders nest. → {name, grant, harness, mode, model, words} or null. The start checks it again against its own parse
+// of projects.json, the grant included, and refuses when the folder is not that project's.
+export function targetOf(data, cwd, home) {
+  if (typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+  const h = String(home ?? "").replace(/\/+$/, "");
+  let best = null;
+  for (const p of Array.isArray(data?.projects) ? data.projects : []) {
+    if (p?.startable !== true || p.machine != null || typeof p.name !== "string" || !/^[A-Za-z0-9._ -]{1,40}$/.test(p.name)) continue;
+    const w = typeof p.harness === "string" && Object.hasOwn(WORDS, p.harness) ? WORDS[p.harness] : null;
+    if (p.model != null && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}$/.test(p.model))) continue;
+    if (!w || typeof p.folder !== "string" || typeof p.grant !== "string" || grantOf(p) !== p.grant) continue;
+    const mode = p.harness === "pi" ? (p.mode == null ? w.unrestricted : null) : typeof p.mode === "string" && Object.hasOwn(w.modes, p.mode) ? w.modes[p.mode] : null;
+    if (!mode) continue;
+    const f = (p.folder === "~" || p.folder.startsWith("~/") ? h + p.folder.slice(1) : p.folder).replace(/\/+$/, "") || "/";
+    if (f === "/" || f === h || !(cwd === f || cwd.startsWith(`${f}/`))) continue;
+    if (best && best.folder.length >= f.length) continue;
+    // The whole model is shown: the start compares it exactly, so nothing past a cut can differ.
+    const model = p.model ? `, ${p.model}` : "";
+    best = { name: p.name, grant: p.grant, harness: p.harness, mode: p.mode ?? null, model: p.model ?? null, folder: f, words: `${w.label} (${mode}${model}) in ${p.name}` };
+  }
+  if (!best) return null;
+  const { folder: _f, ...shown } = best;
+  return shown;
+}
+
+// FNV-1a, 32 bits, as 8 hex digits: astrolabe-projects `thoughtCheck`, byte for byte.
+export function thoughtCheck(thought) {
+  const s = String(thought ?? "");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}

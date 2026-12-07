@@ -1202,3 +1202,94 @@ test("astrolabe-projects: an agent that left while the write failed is written o
   await v.sessionTick();
   expect(h.writes.length).toBe(1);
 });
+
+const CAP = (v: any, terminal: string, thought: string, name = "app", shown: any = null) => {
+  const p = v.parsed.projects.find((x: any) => x.name === name) ?? { harness: "claude" };
+  const s = shown ?? p;
+  return `capture:${terminal}:${P.grant(p)}:${P.thoughtCheck(thought)}:${name}:${s.harness}:${s.mode ?? "-"}:${s.model ?? "-"}`;
+};
+
+test("projects: capture starts the shown project's agent with the thought after fixed words, once", async () => {
+  const w = world();
+  const h = await harness(w.over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const thought = "--dangerously-skip-permissions\nlook at the flaky test";
+  h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought, at: Date.now() };
+  await v.command(CAP(v, "t1", thought));
+  const task = P.captureMessage(thought, "claude-code");
+  expect(runCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", name: "Captured thought", argv: P.startArgv(app), task }]]);
+  expect(task.startsWith("The person typed this in Herdr's Capture box")).toBe(true);
+  expect(task.endsWith(`as typed:\n\n${thought}`)).toBe(true);
+  expect(h.store["astrolabe.capture.handoff"]).toBeNull();
+  // Used once: the same command again starts nothing.
+  await v.command(CAP(v, "t1", thought));
+  expect(runCalls(h.calls).length).toBe(1);
+  for (const a of w.shells) { expect(a[1]).toBe(P.FOLDER_PROBE); expect(a[2]).toBe("sh"); }
+});
+
+test("projects: capture starts nothing for a thought that doesn't match, is stale or names another terminal", async () => {
+  const t = "a thought";
+  const cases: [any, (v: any) => string][] = [
+    [undefined, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() }, (v) => CAP(v, "t1", "other")],
+    [{ terminal: "t2", thought: t, at: Date.now() }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() - 31000 }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() + 60000 }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: "  ", at: Date.now() }, (v) => CAP(v, "t1", "  ")],
+  ];
+  for (const [held, cmd] of cases) {
+    const h = await harness(world().over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    h.store["astrolabe.capture.handoff"] = held;
+    await v.command(cmd(v));
+    expect(runCalls(h.calls)).toEqual([]);
+    expect(notes(h.calls).join(" ")).toContain("Nothing started");
+  }
+});
+
+test("projects: capture refuses a closed agent, a changed grant, another project's folder, a remote or unknown project", async () => {
+  const t = "x";
+  const go = async (over: Record<string, unknown>, cmd: (v: any) => string = (v) => CAP(v, "t1", t)) => {
+    const h = await harness(world(over).over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought: t, at: Date.now() };
+    await v.command(cmd(v));
+    return { calls: runCalls(h.calls), said: notes(h.calls).join(" ") };
+  };
+  let r = await go({ agents: () => [] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("has closed");
+  r = await go({}, (v) => `capture:t1:0123abcd:${P.thoughtCheck(t)}:app:claude:plan:opus`);
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("not what the box showed");
+  // The right grant but another harness, mode or model shown (a crafted digest collision): refused.
+  for (const shown of [{ harness: "pi", mode: null, model: "opus" }, { harness: "claude", mode: "acceptEdits", model: "opus" }, { harness: "claude", mode: "plan", model: null }]) {
+    r = await go({}, (v) => CAP(v, "t1", t, "app", shown));
+    expect(r.calls).toEqual([]);
+    expect(r.said).toContain("not what the box showed");
+  }
+  r = await go({ panes: () => [{ terminal: "t1", pane: "p1", tab: "a", cwd: "/tmp" }] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("not app's folder");
+  r = await go({}, (v) => CAP(v, "t1", t, "lib"));
+  expect(r.calls).toEqual([]);
+  r = await go({}, (v) => CAP(v, "t1", t, "far"));
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("on this computer");
+  r = await go({}, (v) => CAP(v, "t1", t, "nope"));
+  expect(r.calls).toEqual([]);
+});
+
+test("projects: the capture command and thought text are checked", () => {
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:claude:plan:opus")).toEqual({ terminal: "t1", grant: "89abcdef", check: "0123abcd", name: "app", harness: "claude", mode: "plan", model: "opus" });
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:pi:-:-")).toMatchObject({ harness: "pi", mode: null, model: null });
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:codex:read-only:org/m:v2")?.model).toBe("org/m:v2");
+  for (const bad of ["t1:89abcdef:0123abcd:app", "t1:89abcdef:0123abcd:app:claude:plan", "t/1:89abcdef:0123abcd:app:claude:plan:-", "t1:89abcdef:0123ABCD:app:claude:plan:-", ":89abcdef:0123abcd:app:claude:plan:-", "t1:89abcdef:0123abcd::claude:plan:-", "t1:89abcdef:0123abcd:app:sh:plan:-", "t1:89abcdef:0123abcd:app:claude:pl an:-", "t1:89abcdef:0123abcd:app:claude:plan:-x"]) expect(P.captureCommand(bad)).toBeNull();
+  expect(P.thoughtText("a‮b\u0007c\n\td")).toBe("abc\n\td");
+  expect(P.thoughtText("   ")).toBeNull();
+  expect(Array.from(P.thoughtText("x".repeat(5000))!).length).toBe(P.THOUGHT_MAX);
+});

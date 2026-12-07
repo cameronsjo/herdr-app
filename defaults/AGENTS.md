@@ -1255,6 +1255,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
   command; the dialog is where a person sees what is sent).
+  `astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>` is the
+  Capture box's "Hand to an agent": it starts project `<name>` (grant, harness, mode and model as
+  shown, `-` for none; covering that agent's folder) in a new
+  tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
+  at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
+  The box shows the project, harness and mode before Enter.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
@@ -1309,8 +1315,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
   typed thought to an inbox, a task list or a new note (places in
-  `<app home>/astrolabe/capture.json`, else beside it). Its "Hand to an agent" refuses for
-  now. Focus goes back to the pane it was opened from.
+  `<app home>/astrolabe/capture.json`, else beside it), or starts a new agent with it ("Hand
+  to an agent", `astrolabe-projects.capture`). Focus goes back to the pane it was opened from.
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
