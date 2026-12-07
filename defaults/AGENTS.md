@@ -1271,9 +1271,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
   publishes the rows as shared `astrolabe.asks`; `astrolabe-asks.open` opens or closes the Asks
   panel, the same as a click on the sidebar's Asks row; `astrolabe-asks.refresh` polls now; it
-  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs, skips or
-  answers an item: a row opens the place where that happens). Its block copy, the sidebar's
-  Asks row, reads no commands.
+  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
+  answers an item: a row opens the place where that happens. A script row opens the script
+  detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
+  no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
+  sidebar's Asks row, reads no commands.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

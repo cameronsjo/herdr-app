@@ -6,15 +6,18 @@
 //   Since you left recap as shared "astrolabe.recap", and takes astrolabe-asks.open and
 //   astrolabe-asks.refresh;
 // - the sidebar block (props {part: "row"}): one Asks row with the count, which opens the panel;
-// - the panel (an overlay): the rows, the filter chips, the recap and the all-clear state.
+// - the panel (an overlay): the rows, the filter chips, the recap and the all-clear state;
+// - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
+//   script, its hash and Skip. It has no Run: see rows.js.
 //
 // Every row opens where the yes happens; nothing here approves, runs or merges anything.
+// The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName } from "./rows.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -30,6 +33,10 @@ const AWAY_TICK_MS = 5000;
 // The panel as drawn: 640 px wide, 8 px in from the sheet's top left corner.
 const PANEL_W = 640;
 const PANEL_H = 780;
+// The script detail: the panel widened, a 380 px list beside the script.
+const SCRIPT_W = 1040;
+const LIST_W = 380;
+const STATUS_TIMEOUT_MS = 10000;
 const SHEET_TOP = 46;
 const INSET = 8;
 
@@ -48,7 +55,7 @@ function find(node, id) {
 
 export function copyRole(p) {
   if (p?.background === true) return "background";
-  if (typeof p?.overlay === "string" && p.overlay) return "panel";
+  if (typeof p?.overlay === "string" && p.overlay) return p.part === "script" ? "script" : "panel";
   return "row";
 }
 
@@ -97,8 +104,14 @@ function openRow(row) {
   if (!o) return;
   if (o.kind === "url") run("browser.open", { url: o.url, place: "tab" });
   else if (o.kind === "pane") run("pane.focus", { pane: o.pane });
-  // Until the script detail lands (CAM-2361), a script opens the desk dashboard, where `y` runs it.
-  else if (o.kind === "script") run("tab.new", { name: "Desk", argv: ["forgectl", "desk"] });
+  else if (o.kind === "script") openScript(o.name);
+}
+
+// The script detail, in the panel's place.
+function openScript(name) {
+  const zoom = Number(settings()?.zoom) || 1;
+  const id = openOverlay({ mod: "astrolabe-asks", kind: "popup", frame: "none", at: panelSpot(layout(), zoom), width: SCRIPT_W, height: PANEL_H, props: { part: "script", name } });
+  setShared(OPEN, { id });
 }
 
 export default class Asks extends View {
@@ -107,6 +120,17 @@ export default class Asks extends View {
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
     if (checking()) return;
+    if (this.role === "script") {
+      this.sel = String(props().name ?? "");
+      this.view = null;
+      this.why = null; // why the detail could not be read
+      this.busy = false;
+      this.said = null; // what Skip answered
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+      return;
+    }
     if (this.role !== "background") return;
 
     // A panel open when the app last quit is gone now.
@@ -175,6 +199,7 @@ export default class Asks extends View {
   render() {
     const t = theme();
     if (this.role === "panel") return this.panel(t);
+    if (this.role === "script") return this.script(t);
     return this.row(t);
   }
 
@@ -228,7 +253,161 @@ export default class Asks extends View {
   }
 
   async close() {
-    if (this.role === "panel" && panelOpen(shared(OPEN)) === props().overlay) setShared(OPEN, { closedAt: Date.now() });
+    if ((this.role === "panel" || this.role === "script") && panelOpen(shared(OPEN)) === props().overlay) setShared(OPEN, { closedAt: Date.now() });
+  }
+
+  // The script rows the Scripts chip shows, from the background copy's last read.
+  scripts() {
+    return asksFrom(shared(ASKS)?.raw).filter((r) => r.open?.kind === "script");
+  }
+
+  // Reads the selected item. The view drawn is the one this read returned; nothing reads the
+  // item again between drawing and a click.
+  async load() {
+    const name = this.sel;
+    // Any mod can open this overlay with any props: only a desk item name reaches forgectl.
+    if (!deskName(name)) {
+      this.view = null;
+      this.why = "That is not a desk item.";
+      return;
+    }
+    const row = this.scripts().find((r) => r.open.name === name);
+    try {
+      const r = await exec("forgectl", ["desk", "status", name, "--json", "--script"], { timeout: STATUS_TIMEOUT_MS });
+      if (name !== this.sel) return;
+      let parsed = null;
+      try { parsed = r.code === 0 ? JSON.parse(r.stdout) : null; } catch { parsed = null; }
+      this.view = parsed ? scriptView(parsed, row?.worker, name) : null;
+      this.why = this.view ? null : r.code === 0 ? "forgectl's answer could not be read." : `forgectl exited ${r.code}.`;
+    } catch {
+      if (name !== this.sel) return;
+      this.view = null;
+      this.why = "forgectl is not installed or did not answer.";
+    }
+  }
+
+  select(name, cx) {
+    if (!name || name === this.sel) return;
+    this.sel = name;
+    this.view = null;
+    this.why = null;
+    this.said = null;
+    cx.notify();
+    cx.spawn(async (cx) => { await this.load(); cx.notify(); });
+  }
+
+  // Skip by click: moves a waiting item to skipped/. The dashboard's u brings it back.
+  skip(cx) {
+    const argv = skipArgv(this.view);
+    if (!argv || this.busy) return;
+    const name = this.sel;
+    this.busy = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let said;
+      try {
+        const r = await exec("forgectl", argv, { timeout: STATUS_TIMEOUT_MS });
+        said = r.code === 0 ? "Skipped. The desk dashboard's u brings it back." : `Skip failed: forgectl exited ${r.code}.`;
+      } catch {
+        said = "Skip failed: forgectl did not answer.";
+      }
+      // The answer belongs to the item it was for, not to one selected since.
+      if (name === this.sel) this.said = said;
+      this.busy = false;
+      await this.load();
+      run("astrolabe-asks.refresh", {});
+      cx.notify();
+    });
+  }
+
+  script(t) {
+    const mono = settings()?.font ?? "JetBrains Mono";
+    const list = this.scripts();
+    const v = this.view;
+    const move = (d, cx) => {
+      if (list.length === 0) return;
+      const i = list.findIndex((r) => r.open.name === this.sel);
+      const next = list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + d)))];
+      this.select(next.open.name, cx);
+    };
+    const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16).border_r_1().border_color(t.border)
+      .child(div().font_family(mono).text_size(20).font_bold().mb(8).child(`Scripts · ${list.length}`))
+      .child(v_flex().id("script-rows").flex_1().min_h(0).gap(4).overflow_y_scrollbar()
+        .children(list.map((r) => {
+          const on = r.open.name === this.sel;
+          return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(8).cursor_pointer()
+            .bg(on ? t.selected ?? t.hover : t.popover).when(on, (el) => el.border_l(3).border_color(t.accent))
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.select(r.open.name, cx))
+            .child(div().font_family(mono).truncate().child(r.title))
+            .when(Boolean(r.detail), (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(r.detail)));
+        })))
+      .child(h_flex().flex_none().gap(12).pt(8).text_size(11).text_color(t.dim).child("J K  move").child("Esc  close"));
+
+    const body = v_flex().id("script-detail").flex_1().min_w(0).min_h(0).gap(12).pl(24);
+    if (!v) {
+      body.child(div().text_color(t.muted).child(this.why ?? "Reading the script…"));
+    } else {
+      const ask = askTarget(v, agents());
+      const canSkip = Boolean(skipArgv(v)) && !this.busy;
+      body
+        .child(h_flex().items_center().gap(8)
+          .child(div().flex_1().min_w(0).font_family(mono).text_size(20).font_bold().truncate().child(v.title))
+          .child(this.button(t, "script-close", "Close", () => this.closePanel())))
+        .child(div().text_size(12).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
+        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(8).border_1()
+          .border_color(v.hash === "matches" ? t.border : t.ansi1 ?? t.border)
+          .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
+            v.hash === "matches" ? "Hash matches the one recorded when it was queued"
+              : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
+              : "The hash could not be checked."))
+          .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(11).text_color(t.dim).child(`sha256 ${v.sha}`)))
+          .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
+        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(8).bg(t.canvas).text_size(13).overflow_y_scrollbar().child(v.note)))
+        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(8).border_1().border_color(t.border).bg(t.canvas)
+          .font_family(mono).text_size(12).overflow_y_scrollbar()
+          .children(v.lines.map((l) => h_flex().gap(12).items_start()
+            .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
+            .child(div().flex_1().min_w(0).child(l.t || " "))))
+          .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
+        .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
+        .child(h_flex().flex_none().gap(8).items_center()
+          .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
+          .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
+              // Again at the click: an agent that turned blocked since the draw takes no focus.
+              const now = askTarget(this.view, agents());
+              if (!now) return;
+              this.closePanel();
+              run("pane.focus", { pane: now.pane });
+            })
+            : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
+          .child(div().flex_1())
+          .child(div().text_size(12).text_color(t.dim).child("Run it from the desk dashboard (forgectl desk) for now.")))
+        .when(Boolean(this.said), (el) => el.child(div().text_size(12).text_color(t.muted).child(this.said)))
+        .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(8).border_1().border_color(t.border)
+          .font_family(mono).text_size(12).overflow_y_scrollbar()
+          .child(div().text_size(11).text_color(t.dim).mb(4).child("OUTPUT"))
+          .child(div().child(v.output))));
+    }
+
+    return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).h(PANEL_H).p(24)
+      .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
+      .text_size(13).text_color(t.foreground)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      // Keys move and close only. No key skips, focuses or runs anything.
+      .on_key_down((e, cx) => {
+        if (e.key === "j" || e.key === "down") move(1, cx);
+        else if (e.key === "k" || e.key === "up") move(-1, cx);
+        else if (e.key === "escape") this.closePanel();
+      })
+      .child(side)
+      .child(body);
+  }
+
+  // A disabled button: drawn, not clickable, with why in its tooltip.
+  quiet(t, id, label, why) {
+    return h_flex().id(id).flex_none().h(32).px(16).rounded(4).items_center().border_1().border_color(t.border)
+      .text_color(t.dim).text_size(13).tooltip(why).child(label);
   }
 
   closePanel() {

@@ -278,6 +278,8 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 "hc" if first == json!(["machine", "add", "host", "--json"]) => {
                     Some(json!({"code":1,"stdout":"{\"error\":{\"kind\":\"host_key\",\"message\":\"unknown host key\"}}","stderr":""}))
                 }
+                // FORK(astrolabe-asks): the script detail reads one desk item from forgectl.
+                "exec" if first == "forgectl" && fork_asks::desk_status(a.get(1).map(from_host)).is_some() => fork_asks::desk_status(a.get(1).map(from_host)),
                 // FORK(palette): the palette lists mods/ with ls when the app home is outside home.
                 "exec" if first == "ls" && a.get(1).map(from_host) == Some(json!(["-1A", "--", "/fixture/app/mods"])) => Some(json!({"code":0,"stdout":"","stderr":""})),
                 // The files panel lists a folder with sh: kind and name pairs.
