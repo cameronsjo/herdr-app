@@ -1,8 +1,9 @@
 //! FORK(astrolabe): what an approval card shows beside the request (CAM-2611):
 //! the folder the agent runs in ("Runs in") and the agent's last lines ("Last
-//! from"). All of it is display only: none of it is part of what an Approve
-//! vouches for (`shown`; `cwd` joins it in contract v3), and every string is
-//! escaped with `astrolabe_card::visible` and [`calm`]ed where it is drawn.
+//! from"). The lines are display only. The folder is display only under
+//! `shown` contract v2; under v3 an Approve vouches for it, so it is drawn in
+//! full ([`runs_in_full`]). Every string is escaped with
+//! `astrolabe_card::visible` and [`calm`]ed where it is drawn.
 //!
 //! `cwd` and `lastLines` come from the relay's `state.json` item. That file is
 //! writable by any process running as the person, and `lastLines` is the
@@ -22,7 +23,7 @@ pub const LAST_LINE_CHARS: usize = 200;
 /// Most characters of a folder shown in "Runs in" (one line of the card); a
 /// longer one starts with "…", so its end stays.
 const CWD_CHARS: usize = 90;
-/// Most combining marks kept after one character ([`calm`]).
+/// Most combining marks drawn after one character; [`calm`] escapes the rest.
 const MARKS_PER_CHAR: usize = 2;
 
 /// `s` cut to `max` characters, the cut marked with "…" at the end.
@@ -49,15 +50,42 @@ pub fn last_lines_of(item: &Value) -> Vec<String> {
     lines[skip..].iter().map(|l| cap_end(l, LAST_LINE_CHARS)).collect()
 }
 
-/// `cwd` as "Runs in" shows it: the home folder as `~` (only a whole path
-/// component matches), and a long path cut at its start so its end stays.
-pub fn runs_in(cwd: &str, home: Option<&Path>) -> String {
+/// `cwd` with the home folder as `~` (only a whole path component matches),
+/// never cut: what "Runs in" draws when an Approve vouches for it (`shown` v3).
+pub fn runs_in_full(cwd: &str, home: Option<&Path>) -> String {
     let home = home.and_then(Path::to_str).map(|h| h.trim_end_matches('/')).filter(|h| !h.is_empty());
-    let short = match home {
+    match home {
         Some(h) if cwd == h => "~".to_owned(),
         Some(h) if cwd.strip_prefix(h).is_some_and(|rest| rest.starts_with('/')) => format!("~{}", &cwd[h.len()..]),
         _ => cwd.to_owned(),
-    };
+    }
+}
+
+/// Longest folder an Approve can vouch for: drawn in full, a longer one
+/// would push the buttons out of the panel, so Approve says why instead.
+pub const CWD_VOUCH_CHARS: usize = 1024;
+
+/// `s` with every space but a plain inner one written as an escape
+/// (`\u{a0}`, the form `astrolabe_card::visible` uses): a no-break space,
+/// a wide space or a trailing space would look like a plain one, or like
+/// nothing.
+pub fn plain_spaces(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    let last = s.char_indices().last().map(|(i, _)| i);
+    for (i, c) in s.char_indices() {
+        if c.is_whitespace() && (c != ' ' || Some(i) == last) {
+            let _ = write!(out, "\\u{{{:x}}}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// [`runs_in_full`] on one line: a long path is cut at its start so its end stays.
+pub fn runs_in(cwd: &str, home: Option<&Path>) -> String {
+    let short = runs_in_full(cwd, home);
     let n = short.chars().count();
     if n <= CWD_CHARS {
         return short;
@@ -65,16 +93,19 @@ pub fn runs_in(cwd: &str, home: Option<&Path>) -> String {
     format!("…{}", short.chars().skip(n - (CWD_CHARS - 1)).collect::<String>())
 }
 
-/// `s` with at most [`MARKS_PER_CHAR`] combining marks after each base
-/// character: a longer run could draw outside its line, over the rows
-/// around it.
+/// `s` with at most [`MARKS_PER_CHAR`] combining marks drawn after each base
+/// character: a longer run could draw outside its line, over the rows around
+/// it. Each extra mark is written as an escape (`\u{301}`, the form
+/// `astrolabe_card::visible` uses), so no character goes missing.
 pub fn calm(s: &str) -> String {
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(s.len());
     let mut run = 0;
     for c in s.chars() {
         if matches!(c.general_category_group(), GeneralCategoryGroup::Mark) {
             run += 1;
             if run > MARKS_PER_CHAR {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
                 continue;
             }
         } else {
@@ -119,9 +150,24 @@ mod tests {
     }
 
     #[test]
+    fn odd_spaces_are_escaped() {
+        assert_eq!(plain_spaces("/w/my app"), "/w/my app");
+        assert_eq!(plain_spaces("/w/app "), "/w/app\\u{20}");
+        assert_eq!(plain_spaces("/w/a\u{a0}b\u{3000}"), "/w/a\\u{a0}b\\u{3000}");
+    }
+
+    #[test]
+    fn runs_in_full_never_cuts() {
+        let deep = format!("/Users/op/{}/end", "d".repeat(CWD_CHARS * 2));
+        let got = runs_in_full(&deep, Some(Path::new("/Users/op")));
+        assert_eq!(got, format!("~/{}/end", "d".repeat(CWD_CHARS * 2)));
+        assert_eq!(runs_in_full("/Users/operator", Some(Path::new("/Users/op"))), "/Users/operator");
+    }
+
+    #[test]
     fn calm_keeps_two_marks_per_character() {
-        let piled = format!("a{}b\u{301}c", "\u{301}".repeat(300));
-        assert_eq!(calm(&piled), "a\u{301}\u{301}b\u{301}c");
+        let piled = format!("a{}b\u{301}c", "\u{301}".repeat(4));
+        assert_eq!(calm(&piled), "a\u{301}\u{301}\\u{301}\\u{301}b\u{301}c");
         assert_eq!(calm("plain"), "plain");
     }
 }

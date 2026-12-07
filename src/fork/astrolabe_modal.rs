@@ -45,7 +45,8 @@
 //! drawing honest; it is not one of the guarantees above, because the relay's
 //! own allow set decides what an option id means.
 //!
-//! Escape, a click on the backdrop and Close shut it; closing never approves.
+//! Escape and a click on the backdrop shut it ("Esc decide later"; no Close
+//! button, as a control with a key gets none); closing never approves.
 //! One modal is open at a time.
 
 use std::{
@@ -506,7 +507,9 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .map(|o| early_hint(&card::visible(&o.label, false), reduce_motion));
     let choosable: Vec<usize> = (0..shown.options.len()).filter(|&i| card::approves(shown, i)).collect();
     let blocked = choosable.iter().find_map(|&i| reasons.get(i).cloned().flatten());
-    // Approve choices on their own row; Deny sits with Close in the footer.
+    // One row, as the design draws it: Deny first, then the approve choices.
+    // Deny never moves an Approve: it is drawn first and keeps its size. The
+    // spacer (with the gaps, 30 px) keeps a click aimed at Deny off Allow.
     let (mut choices, mut denies) = (Vec::new(), Vec::new());
     for (n, b) in card::buttons(shown).into_iter().enumerate() {
         let label = card::visible(&b.label, false);
@@ -528,11 +531,9 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
     }
     let has_choice = !choosable.is_empty();
     let help = help_line(&shown.harness, &shown.kind, has_choice, blocked.is_some());
-    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(choices);
-    let close_button = card::button(format!("astrolabe-modal-{}-close", shown.id), "Close".into(), false, true).on_click(|_, window, _| {
-        close();
-        window.refresh();
-    });
+    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(denies).child(div().w(px(18.)).flex_none()).children(choices);
+    // Esc or a click outside closes it; the item stays pending. A control with a key gets no button.
+    let top = div().flex().flex_row().items_start().gap(px(6.)).child(card::header(shown, false).flex_1().min_w(px(0.))).child(card::small("Esc decide later".to_owned()).flex_none());
     card::frame()
         .id("astrolabe-approval-panel")
         .when_some(focus, |el, focus| el.track_focus(&focus))
@@ -555,7 +556,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .overflow_hidden()
         .relative()
         .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
-        .child(card::header(shown, false))
+        .child(top)
         .child(card::title(shown))
         .child(detail_box(shown))
         // Where it runs and what the agent last said (CAM-2611): display only.
@@ -573,7 +574,6 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         // The early hint and the status line keep their lines whenever there is
         // an Approve, so the panel's height doesn't jump as they come and go.
         .when(has_choice, |el| el.child(card::small(hint.unwrap_or_else(|| "\u{a0}".to_owned()))))
-        .child(div().flex().flex_row().items_center().gap(px(6.)).children(denies).child(div().flex_1()).child(close_button))
         .map(|el| match card::status_line(status) {
             Some(line) => el.child(line),
             None if has_choice => el.child(div().w_full().text_size(px(11.)).child("\u{a0}")),

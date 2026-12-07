@@ -45,19 +45,29 @@ pub enum Decision {
 
 /// What the card displayed when the operator clicked, as it read it from the
 /// `state.json` item (before any escaping for display). Field order is the
-/// wire order (contract v2: six strings, each compared byte for byte).
+/// wire order. Contract v2 is six strings, each compared byte for byte; v3
+/// (`v: 3`) adds `cwd`, the folder "Runs in" showed (`""` when none). Send v3
+/// only when the relay lists 3 in `state.json` `shownVersions`: an older relay
+/// refuses the unknown fields.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Shown {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v: Option<u32>,
     pub title: String,
     pub detail: String,
     pub option_label: String,
     pub session_id: String,
     pub harness: String,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
+/// The `shown` contract version that carries `cwd` (astrolabe `SHOWN_V3`).
+pub const SHOWN_V3: u32 = 3;
+
 impl Shown {
-    fn fields(&self) -> [(&'static str, &str); 6] {
+    fn fields(&self) -> [(&'static str, &str); 7] {
         [
             ("title", &self.title),
             ("detail", &self.detail),
@@ -65,6 +75,7 @@ impl Shown {
             ("session_id", &self.session_id),
             ("harness", &self.harness),
             ("kind", &self.kind),
+            ("cwd", self.cwd.as_deref().unwrap_or_default()),
         ]
     }
 }
@@ -286,7 +297,7 @@ mod tests {
     }
 
     fn shown(title: &str, detail: &str, label: &str) -> Shown {
-        Shown { title: title.into(), detail: detail.into(), option_label: label.into(), session_id: "cc-1".into(), harness: "claude-code".into(), kind: "tool".into() }
+        Shown { v: None, title: title.into(), detail: detail.into(), option_label: label.into(), session_id: "cc-1".into(), harness: "claude-code".into(), kind: "tool".into(), cwd: None }
     }
 
     #[test]
@@ -296,6 +307,14 @@ mod tests {
             "{\"op\":\"approve\",\"id\":\"apr_x\",\"option_id\":\"allow\",\"shown\":{\"title\":\"Bash\",\"detail\":\"rm -rf build\",\"option_label\":\"Allow once\",\"session_id\":\"cc-1\",\"harness\":\"claude-code\",\"kind\":\"tool\"}}\n"
         );
         assert_eq!(request_line(Decision::Deny, "apr_1", Some("deny"), None).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
+        // v3: `v` first and `cwd` last, as the relay's `ShownText` writes them.
+        let v3 = Shown { v: Some(SHOWN_V3), cwd: Some("/w/app".into()), ..shown("Bash", "ls", "Allow once") };
+        assert_eq!(
+            request_line(Decision::Approve, "apr_x", Some("allow"), Some(&v3)).unwrap(),
+            "{\"op\":\"approve\",\"id\":\"apr_x\",\"option_id\":\"allow\",\"shown\":{\"v\":3,\"title\":\"Bash\",\"detail\":\"ls\",\"option_label\":\"Allow once\",\"session_id\":\"cc-1\",\"harness\":\"claude-code\",\"kind\":\"tool\",\"cwd\":\"/w/app\"}}\n"
+        );
+        let long_cwd = Shown { v: Some(SHOWN_V3), cwd: Some("/".repeat(SHOWN_MAX + 1)), ..shown("t", "d", "l") };
+        assert!(request_line(Decision::Approve, "apr_x", Some("allow"), Some(&long_cwd)).unwrap_err().contains("shown.cwd"));
         // A deny never carries shown, even when one is passed.
         assert_eq!(request_line(Decision::Deny, "eg:1.a-b", None, Some(&shown("t", "d", "l"))).unwrap(), "{\"op\":\"deny\",\"id\":\"eg:1.a-b\"}\n");
     }
