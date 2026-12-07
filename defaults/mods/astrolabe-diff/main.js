@@ -119,7 +119,12 @@ export default class Diff extends View {
         next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
         const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
         next.localHead = SHA.test(head) ? head : null;
-        const repo = typeof props()?.repo === "string" ? props().repo : remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+        const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+        // A caller's repo (a PR row) must be this folder's own: another owner's repo of the same
+        // name would have Merge, notes and local views aim at a checkout that isn't its.
+        const asked = typeof props()?.repo === "string" ? props().repo : null;
+        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a GitHub repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}`); return; }
+        const repo = asked ?? origin;
         next.repo = repo && REPO.test(repo) ? repo : null;
         this.repo = next.repo;
         const wanted = Number.isInteger(props()?.pr) ? props().pr : null;

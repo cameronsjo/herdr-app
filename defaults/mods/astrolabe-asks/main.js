@@ -10,7 +10,8 @@
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
-// Every row opens where the yes happens; nothing here approves, runs or merges anything.
+// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); nothing
+// here approves, runs or merges anything.
 // The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 

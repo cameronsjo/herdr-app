@@ -55,17 +55,22 @@ export function prTarget(tag) {
 
 // Where a PR row opens the Diff pane: beside a terminal whose folder is named like the PR's repo
 // (the focused one first). The pane is told the repo and number, so its Whole PR view and Merge
-// come from GitHub whatever that folder holds. Null when no terminal fits: the row opens a
-// browser tab instead.
+// come from GitHub. The pane refuses a folder whose origin is another owner's repo of that name.
+// Null when no terminal fits: the row opens a browser tab instead.
 export function prPane(open, panes, spaces) {
   const m = open?.kind === "pr" ? /^[^/]+\/(.+)$/.exec(String(open.repo ?? "")) : null;
   if (!m || !Number.isInteger(open.n)) return null;
   const want = m[1].toLowerCase();
   const fits = (Array.isArray(panes) ? panes : []).filter((p) => p?.terminal && typeof p.cwd === "string" && p.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop().toLowerCase() === want);
-  const pane = fits.find((p) => p.focused) ?? fits[0];
+  const list = Array.isArray(spaces) ? spaces : [];
+  const shownTab = list.find((s) => s?.active)?.tabs?.find?.((t) => t?.active)?.id;
+  const pane = fits.find((p) => p.focused) ?? fits.find((p) => p.tab === shownTab) ?? fits[0];
   if (!pane) return null;
-  const space = (Array.isArray(spaces) ? spaces : []).find((s) => Array.isArray(s?.tabs) && s.tabs.some((t) => t?.id === pane.tab));
-  return { direction: "right", pane: pane.pane, mod: "astrolabe-diff", props: { bare: true, folder: pane.cwd, on: space?.machine ?? null, pr: open.n, repo: open.repo } };
+  // The pane's machine comes from its space; with no space found (a machine still loading), git
+  // would run here on another machine's path, so the browser tab is used instead.
+  const space = list.find((s) => Array.isArray(s?.tabs) && s.tabs.some((t) => t?.id === pane.tab));
+  if (!space) return null;
+  return { direction: "right", pane: pane.pane, mod: "astrolabe-diff", props: { bare: true, folder: pane.cwd, on: space.machine ?? null, pr: open.n, repo: open.repo } };
 }
 
 // A desk item name without its queue number: "17-rotate-token.sh" → "rotate-token.sh".
