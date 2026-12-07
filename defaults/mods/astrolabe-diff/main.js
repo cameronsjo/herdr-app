@@ -332,7 +332,7 @@ export default class Diff extends View {
   listItems() {
     const key = this.rangeKey();
     const notes = this.notes.filter((n) => n.path === this.open && n.range === key);
-    const ed = this.editing?.path === this.open && this.editing.range === key ? this.editing : null;
+    const ed = this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null;
     const items = [];
     for (const row of this.rows) {
       items.push({ row });

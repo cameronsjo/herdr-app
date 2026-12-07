@@ -526,3 +526,11 @@ test("astrolabe-diff: the git arguments work against real git", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// The app's own render test draws every shipped mod right after init, before any load lands.
+test("astrolabe-diff: a fresh pane renders before its first load", async () => {
+  const p = await pane({ exec: () => new Promise(() => {}) });
+  p.view.init({}, p.cx);
+  expect(() => p.view.render(p.cx)).not.toThrow();
+  expect(p.view.mergeOff()).toBeTruthy();
+});
