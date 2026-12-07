@@ -975,9 +975,11 @@ herdr-app commands    # every command and its arguments
 <!-- FORK(approval): the approval command, in one block. -->
 `herdr-app approval show <terminal>` prints the numbered menu a blocked agent
 shows (a permission prompt or a question) with a token for that exact prompt;
-`herdr-app approval answer <terminal> <number|approve|deny> --token <token>
+`herdr-app approval answer <terminal> <number|deny> --token <token>
 [--wait <secs>]` presses that option's key only while the agent still shows
-it. Answer only prompts you have read and were asked to answer.
+it. On a permission prompt it only denies: approving is the person's, in the
+pane or on the Astrolabe card. Answer only prompts you have read and were
+asked to answer.
 
 ## The person: `settings.json`
 

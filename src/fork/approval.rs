@@ -3,6 +3,9 @@
 //! the menu on its screen and a token for that exact prompt;
 //! `herdr-app approval answer <terminal> <answer> --token <t>` presses the
 //! answer's key only while the agent is still blocked on that same prompt.
+//! On a permission prompt it only denies: any process can run this command,
+//! and no session approves anything (CAM-2611). Approve in the pane, or on
+//! the Astrolabe card.
 //! Without the screen check this would be a blind send-keys: the token is
 //! what keeps an answer from landing on a prompt that changed.
 //!
@@ -406,6 +409,11 @@ fn answer(core: &dyn Rpc, args: &AnswerArgs) -> Result<Value, Stop> {
         return Err((2, format!("terminal {terminal} is asking a {}, not for permission: answer with an option's number", kind.unwrap_or_default())));
     }
     let n = choose(&p, answer).map_err(|e| (2, e))?;
+    // Only a question takes any option. A permission prompt, or a menu
+    // whose program says no kind, takes only its one plain deny.
+    if kind.as_deref() != Some("question") && choose(&p, "deny").ok() != Some(n) {
+        return Err((2, format!("herdr-app approval answer only denies a permission prompt; option {n} is not its plain deny. Approve it in terminal {terminal}'s pane or on the Astrolabe card")));
+    }
     // The core holds keys while a person types in the pane, and a person
     // answering there moves the agent on: its turn then differs, and this
     // key went to whatever came next.
@@ -433,7 +441,7 @@ fn answer(core: &dyn Rpc, args: &AnswerArgs) -> Result<Value, Stop> {
 /// names no option, 3 when there is nothing to answer or the token is
 /// stale (run `show` again), 4 when the key may have gone to a later prompt.
 pub fn main(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: herdr-app approval show <terminal> | herdr-app approval answer <terminal> <number|approve|deny> --token <token> [--wait <secs>]";
+    const USAGE: &str = "usage: herdr-app approval show <terminal> | herdr-app approval answer <terminal> <number|deny> --token <token> [--wait <secs>]";
     let run = |f: &dyn Fn(&dyn Rpc) -> Result<Value, Stop>| -> i32 {
         // The core the window uses: the person's configured one, else the
         // usual places, as the window finds it.
@@ -777,12 +785,12 @@ some earlier output
         let (kind, turn, p) = current(&core, "t3").unwrap();
         assert_eq!((kind.as_deref(), turn), (Some("permission"), 4));
         let t = token("t3", 4, &p);
-        assert_eq!(answer(&core, &ask("approve", &t)), Ok(json!({ "terminal": "t3", "answered": 1, "label": "Yes" })));
-        assert_eq!(*core.pressed.borrow(), [json!(["1"])]);
+        assert_eq!(answer(&core, &ask("deny", &t)), Ok(json!({ "terminal": "t3", "answered": 3, "label": "No, and tell Claude what to do differently (esc)" })));
+        assert_eq!(*core.pressed.borrow(), [json!(["3"])]);
         // A stale token, or one from another turn: nothing pressed.
         let core = Fake::blocked(Some("permission"), Some(5), &screen);
-        assert_eq!(answer(&core, &ask("approve", &t)).unwrap_err().0, 3);
-        assert_eq!(answer(&core, &ask("1", "0000")).unwrap_err().0, 3);
+        assert_eq!(answer(&core, &ask("deny", &t)).unwrap_err().0, 3);
+        assert_eq!(answer(&core, &ask("3", "0000")).unwrap_err().0, 3);
         assert!(core.pressed.borrow().is_empty());
     }
 
@@ -819,6 +827,33 @@ some earlier output
     }
 
     #[test]
+    fn a_permission_prompt_is_never_approved_from_here() {
+        // No session approves anything (CAM-2611): `approve`, a yes by
+        // number, or a standing grant by number is refused, and no key goes
+        // in. The plain deny, by name or number, still works.
+        let screen = claude("rm -rf build/");
+        for kind in [Some("permission"), None] {
+            let core = Fake::blocked(kind, Some(4), &screen);
+            let t = token("t3", 4, &current(&core, "t3").unwrap().2);
+            for yes in ["approve", "yes", "allow", "1", "2"] {
+                let (code, e) = answer(&core, &ask(yes, &t)).unwrap_err();
+                assert_eq!(code, 2, "{kind:?} {yes}");
+                assert!(e.contains("only denies"), "{e}");
+            }
+            assert!(core.pressed.borrow().is_empty(), "{kind:?}");
+            assert_eq!(answer(&core, &ask("3", &t)).unwrap()["answered"], 3);
+            assert_eq!(answer(&core, &ask("no", &t)).unwrap()["answered"], 3);
+        }
+        // A prompt cut off at the top has no plain deny to check against:
+        // nothing is answered from here.
+        let cut = "   rm -rf x\n Proceed?\n 1. Yes\n 2. No\n";
+        let core = Fake::blocked(Some("permission"), Some(1), cut);
+        let t = token("t3", 1, &current(&core, "t3").unwrap().2);
+        assert_eq!(answer(&core, &ask("2", &t)).unwrap_err().0, 2);
+        assert!(core.pressed.borrow().is_empty());
+    }
+
+    #[test]
     fn a_key_that_waited_past_the_prompt_exits_4() {
         let screen = claude("ls");
         let mut core = Fake::blocked(Some("permission"), Some(4), &screen);
@@ -826,11 +861,11 @@ some earlier output
         // The agent moved on while the key waited, or stopped reporting blocked.
         for keys in [json!({ "turn": 5, "status": "blocked" }), json!({ "turn": 4, "status": "working" }), json!({ "turn": 4 }), json!({})] {
             core.keys = Some(keys.clone());
-            assert_eq!(answer(&core, &ask("1", &t)).unwrap_err().0, 4, "{keys}");
+            assert_eq!(answer(&core, &ask("3", &t)).unwrap_err().0, 4, "{keys}");
         }
         // `--wait` runs out while someone keeps typing in the pane.
         core.keys = None;
-        let mut a = ask("1", &t);
+        let mut a = ask("3", &t);
         a.wait = Some(Duration::from_millis(20));
         let (code, e) = answer(&core, &a).unwrap_err();
         assert_eq!(code, 4);
@@ -845,7 +880,7 @@ some earlier output
         for method in ["terminal.get", "terminal.read", "terminal.keys"] {
             let mut core = Fake::blocked(Some("permission"), Some(4), &screen);
             core.broken = Some(method);
-            let (code, e) = answer(&core, &ask("1", &t)).unwrap_err();
+            let (code, e) = answer(&core, &ask("3", &t)).unwrap_err();
             assert_eq!(code, 1, "{method}: {e}");
             // The core's own error reaches the message.
             assert!(e.contains("connection reset by core"), "{e}");
@@ -860,7 +895,7 @@ some earlier output
         // A failed key with time left on `--wait` is the core's failure, not a timeout.
         let mut core = Fake::blocked(Some("permission"), Some(4), &screen);
         core.broken = Some("terminal.keys");
-        let mut a = ask("1", &t);
+        let mut a = ask("3", &t);
         a.wait = Some(Duration::from_secs(60));
         assert_eq!(answer(&core, &a).unwrap_err().0, 1);
     }
@@ -870,10 +905,10 @@ some earlier output
         let screen = claude("ls");
         let core = Fake::blocked(Some("permission"), Some(4), &screen);
         let t = token("t3", 4, &current(&core, "t3").unwrap().2);
-        let mut a = ask("approve", &t);
+        let mut a = ask("deny", &t);
         a.wait = Some(Duration::from_secs(60));
-        assert_eq!(answer(&core, &a), Ok(json!({ "terminal": "t3", "answered": 1, "label": "Yes" })));
-        assert_eq!(*core.pressed.borrow(), [json!(["1"])]);
+        assert_eq!(answer(&core, &a).unwrap()["answered"], 3);
+        assert_eq!(*core.pressed.borrow(), [json!(["3"])]);
         // `--wait` is the time the key is given, and without it the default.
         a.wait = None;
         assert!(answer(&core, &a).is_ok());

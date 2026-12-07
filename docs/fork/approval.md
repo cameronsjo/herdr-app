@@ -11,9 +11,17 @@ herdr-app approval show t3
 #  "options":[{"n":1,"label":"Yes"},{"n":2,"label":"Yes, and don't ask again …"},
 #             {"n":3,"label":"No, and tell Claude what to do differently (esc)"}],
 #  "token":"9f2c4e…"}
-herdr-app approval answer t3 approve --token 9f2c4e…
-# {"terminal":"t3","answered":1,"label":"Yes"}
+herdr-app approval answer t3 deny --token 9f2c4e…
+# {"terminal":"t3","answered":3,"label":"No, and tell Claude what to do differently (esc)"}
 ```
+
+**It never approves a permission prompt** (CAM-2611). Any process running
+as you can run this command, and no session approves anything. On a
+`permission` prompt, or a menu whose program says no kind, `answer` takes
+only the prompt's one plain deny, by `deny` or by its number. `approve`, a
+yes by number, a standing grant, or any option on a prompt that isn't
+`complete` exits 2 and presses nothing. Approve in the agent's pane or on
+the Astrolabe card. A `question` still takes any option by number.
 
 - `show` works only while the terminal's program reports `blocked`, and,
   when the program says what it is blocked on (OSC 7501 `kind`), only for
@@ -44,8 +52,9 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   work it out.
 - `answer` reads the status and the screen again and presses the option's
   number key (`terminal.keys`) only if the terminal is still blocked and
-  the token still matches. The answer is a number, `approve` or `deny`.
-  `approve` is the one option whose whole label is a one-time yes: `Yes`,
+  the token still matches. The answer is a number or `deny`; `approve`
+  is refused on a permission prompt (above), and the matching rules below
+  are kept for reading a menu. `approve` is the one option whose whole label is a one-time yes: `Yes`,
   `Allow`, `Approve`, `Proceed`, `Allow once`, `Yes, proceed`, `Yes, just
   this once` and a few more (`ONCE` in the code), ignoring case, a trailing
   key hint such as `(y)` and a full stop. Any one character in parentheses
@@ -56,16 +65,16 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   counts; otherwise give the number. `deny` is the one that starts with no,
   deny or reject and sets nothing for later (not "No, and block this host
   in the future"). On a prompt
-  that isn't `complete`, `approve` and `deny` refuse: read it in its pane
-  and give the number. A `question` takes only a number.
+  that isn't `complete`, `approve` and `deny` refuse: read it in its pane.
+  A `question` takes only a number.
 - `answer --wait <secs>` stops waiting for the key after that long and
   exits 4: the key stays queued in the core (see Limits). Without it,
   `answer` waits as long as someone keeps typing in the pane.
 - It uses the core the window uses (the configured one, else the usual
   install places), and starts it if it isn't running.
 - Output is JSON on stdout, errors on stderr. Exit codes: 0 done; 1 the core
-  failed; 2 usage, or an answer that names no option (or `approve`/`deny`
-  on a question); 3 nothing to answer, a kind this doesn't answer, or a
+  failed; 2 usage, an answer that names no option (or `approve`/`deny`
+  on a question), or anything but the plain deny on a permission prompt; 3 nothing to answer, a kind this doesn't answer, or a
   stale token (run `show` again); 4 the key was pressed but the agent had
   moved on, or `--wait` ran out with the key still queued (see below).
 
@@ -78,7 +87,7 @@ herdr-app approval answer t3 approve --token 9f2c4e…
 - Codex draws its approval panel with no top edge (its source,
   `codex-rs/tui/src/bottom_pane/approval_overlay.rs`, renders a title, the
   command and the options with no rule or box), so its prompts are never
-  `complete`: `approve` and `deny` refuse, and a number works. Codex wasn't
+  `complete`: nothing on a Codex permission prompt is answered from here. Codex wasn't
   captured live.
 - A box's side comes off a line only when the line has one at each end,
   drawn with `│`, `┃` or `║`. A menu framed in ASCII `|`, or a box clipped
@@ -105,12 +114,13 @@ herdr-app approval answer t3 approve --token 9f2c4e…
   when its connection closes (as it does for `terminal.send`) and by
   pressing only if the turn still matches; it does neither today, and that
   change belongs upstream.
-- A program that reports no `kind` is read from its screen alone, so
-  `approve` and `deny` work on any numbered menu it draws, including a
-  question the model wrote to look like a permission prompt.
+- A program that reports no `kind` is read from its screen alone and is
+  treated as a permission prompt: only its plain deny goes through. A
+  question it asks has to be answered in its pane.
 - Any process running as you can call this, as it already can call
-  `hc keys`. An agent told to unblock another agent could approve that
-  agent's prompt this way; only answer prompts you've read.
+  `hc keys`. That is why `answer` never approves: an agent told to unblock
+  another agent can deny its prompt or answer its question, never say yes
+  for it. Pressing the key with `hc keys` directly is not stopped here.
 - Holding approvals in an agent's permission hook (Claude Code's
   `PermissionRequest`) until `answer` replies is not built:
   cameronsjo/herdr-app#37.
