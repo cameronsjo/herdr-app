@@ -283,15 +283,16 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   - (R3) A mod's `run()` counts as the person, so the `run` host function
     refuses `browser.copy_url` unless the calling copy is the shipped
     palette: named `frame-palette`, loaded from the frame folder, every file
-    byte-equal to the binary's copy, checked at every open. The gate stops a
-    cooperative agent's mod, or the socket, from copying the address by a
-    plain call. Closed against a plain call: a mod under any name, a user
-    folder named `frame-palette`, and the socket are refused. Closed against
-    an edited palette file: an edit while the app runs loses the grant at
-    the next open, the palette never reloads in place, and code compiled
-    from an edited palette under a refused load is not served to a later
-    granted one. The palette drops a `browser.copy_url` row that another
-    mod's `mod.json` offers.
+    byte-equal to the binary's copy, checked at every open. Scope: the gate
+    assumes cooperative mods and agents and guards against accidents, not
+    against a hostile process on your account, which can already read whole
+    addresses from disk (R1). A plain call is refused: a mod under any name,
+    a user folder named `frame-palette`, and the socket. An edited palette
+    file is refused at the next load (the log names the file that differed),
+    and the palette never reloads in place. Not caught: a file swapped
+    between Herdr's check and the engine's read (R3, also left), whose code
+    then stays cached until the mods' runtime restarts. The palette drops a
+    `browser.copy_url` row that another mod's `mod.json` offers.
   - (R3, open) **A mod that replaces a shared builtin and opens the
     palette.** Every mod in a window shares one script context, and only the
     core prototypes are frozen, so a mod that replaces a builtin the palette

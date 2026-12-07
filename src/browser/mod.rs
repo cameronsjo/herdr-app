@@ -672,7 +672,7 @@ pub fn loads_shipped_palette(name: &str) -> bool {
         let shipped: Vec<(&str, &[u8])> = crate::mods::FRAME_MODS.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("palette/")?, *bytes))).collect();
         let mismatch = if loading.dir == palette { palette_mismatch(&palette, &shipped) } else { Some("it loads from another folder".to_owned()) };
         if let Some(why) = &mismatch {
-            tracing::warn!("the palette being loaded is not the shipped one ({why}): browser.copy_url is not granted to it");
+            tracing::warn!("the palette being loaded is not the shipped one ({why}): browser.copy_url is not granted to it; a restart rewrites the frame folder from the binary");
         }
         loading.shipped_palette = Some(mismatch.is_none());
         mismatch.is_none()
@@ -772,11 +772,19 @@ impl RunCaller {
 /// calls runs its own code in the palette's frame, with this grant (the
 /// isolation follow-up; `known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
 pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str> {
-    if command == "browser.copy_url" && !(caller.name == COPY_URL_MOD && caller.shipped_palette) {
-        return Err("browser.copy_url runs only from its key or the palette");
+    if command != "browser.copy_url" || (caller.name == COPY_URL_MOD && caller.shipped_palette) {
+        return Ok(());
     }
-    Ok(())
+    Err(if caller.name == COPY_URL_MOD { COPY_REFUSED_EDITED_PALETTE } else { COPY_REFUSED_OTHER_MOD })
 }
+
+/// What a refused `run("browser.copy_url")` throws, so a mod's author can tell
+/// why without reading the source: another mod, or a `frame-palette` that did
+/// not load as the shipped one (the warning at its load says how it differs).
+pub const COPY_REFUSED_OTHER_MOD: &str =
+    "browser.copy_url is granted only to the shipped palette, not to other mods: the person copies with its key or the palette";
+pub const COPY_REFUSED_EDITED_PALETTE: &str =
+    "browser.copy_url is granted only to the palette as shipped, and this copy is not it (the log says how it differs); restarting Herdr rewrites the frame folder from the binary";
 
 /// `browser.copy_url`: what to put on the clipboard, and the reply. `person`
 /// is false on the control socket, which is refused (an agent running
@@ -1147,8 +1155,10 @@ mod tests {
     #[test]
     fn copy_url_is_refused_to_any_mod_but_the_palette() {
         assert_eq!(mod_may_run(&caller("frame-palette", true), "browser.copy_url"), Ok(()));
-        // The palette's name without its shipped bytes is refused, with the fixed error.
-        assert_eq!(mod_may_run(&caller("frame-palette", false), "browser.copy_url"), Err("browser.copy_url runs only from its key or the palette"));
+        // The palette's name without its shipped bytes is refused, and told it is not the shipped copy.
+        assert_eq!(mod_may_run(&caller("frame-palette", false), "browser.copy_url"), Err(super::COPY_REFUSED_EDITED_PALETTE));
+        // Any other mod is told the grant is the shipped palette's only.
+        assert_eq!(mod_may_run(&caller("my-mod", true), "browser.copy_url"), Err(super::COPY_REFUSED_OTHER_MOD));
         // Another frame-named mod (a user mod can take any such directory name),
         // a user mod and a near miss are refused, whatever the flag says.
         for name in ["frame-x", "frame-palettes", "my-mod", "Frame-palette", ""] {
@@ -1352,23 +1362,34 @@ mod tests {
         assert!(caller < run && run < gate && gate < lookup, "the gate runs before the command does");
     }
 
-    /// The grant follows the load: the capabilities (part of the script
-    /// cache's key) take the same answer as `run()`, the window names the
-    /// folder before it prepares the load, and the palette never reloads in
-    /// place (a hot reload keeps the policy of the load it replaces).
+    /// The load wiring of the grant. Two parts, with different authorities:
+    /// - An edit refused at the next open, and one grant answer per load, are
+    ///   pinned by the window test `window_an_edited_palette_loses_copy_url`
+    ///   (`window/fork_browser.rs`); the checks here only point a failing
+    ///   reader at the seams (the capabilities ask the same gate as `run()`,
+    ///   the window names the folder before it prepares the load).
+    /// - No hot-reload watcher and no in-place reload for the palette are
+    ///   pinned only here: the window test builds its window with test file
+    ///   events, so it reaches neither path. A reload in place keeps the grant
+    ///   of the load it replaces, so a new watch or reload call site must skip
+    ///   the palette too.
+    ///
+    /// Whitespace is ignored, so a reformat does not break it.
     #[test]
     fn the_copy_grant_is_decided_at_each_load() {
+        let squash = |s: &str| s.split_whitespace().collect::<String>();
         let mods = include_str!("../mods.rs");
-        let policy = &mods[mods.find("fn mod_policy(inst: &Instance)").unwrap()..];
-        let policy = &policy[..policy.find("\n}\n").unwrap()];
-        assert!(policy.contains(".with_capabilities(capabilities_at(home(), app_dir(), crate::browser::loads_shipped_palette(&inst.name)))"), "the capabilities differ with the grant");
+        let policy = &mods[mods.find("fn mod_policy(").unwrap()..];
+        let policy = squash(&policy[..policy.find("\n}\n").unwrap()]);
+        assert!(policy.contains("with_capabilities(") && policy.contains("crate::browser::loads_shipped_palette("), "the capabilities take the grant's answer");
         let window = include_str!("../window.rs");
-        let load = &window[window.find("    fn load(&self, inst: Instance").unwrap()..];
-        let named = load.find("let _loading = crate::browser::loading_from(&copy.inst.name, &folder.dir);").expect("the window names the folder it loads");
-        let prepared = load.find("copy.id = mods::prepare_load(&copy.inst);").unwrap();
+        let load = &window[window.find("    fn load(&self").unwrap()..];
+        let named = load.find("crate::browser::loading_from(").expect("the window names the folder it loads");
+        let prepared = load.find("mods::prepare_load(").unwrap();
         assert!(named < prepared, "the folder is named before the load is prepared");
-        assert!(load.contains("if self.file_events.is_none() && copy.inst.name != crate::browser::COPY_URL_MOD {"), "no hot-reload watcher for the palette");
-        assert!(window.contains("edited.contains(&c.inst.name) && loaded.contains(&c.id) && c.inst.name != crate::browser::COPY_URL_MOD)"), "no in-place reload for the palette");
+        let window = squash(window);
+        assert!(window.contains("self.file_events.is_none()&&copy.inst.name!=crate::browser::COPY_URL_MOD"), "no hot-reload watcher for the palette");
+        assert!(window.contains("loaded.contains(&c.id)&&c.inst.name!=crate::browser::COPY_URL_MOD"), "no in-place reload for the palette");
         assert_eq!(window.matches("runtime.watch(").count(), 1, "one watcher start");
         assert_eq!(window.matches("runtime.reload_now(").count(), 1, "one in-place reload");
         assert_eq!(window.matches("mods::prepare_load(").count(), 1, "one load path");

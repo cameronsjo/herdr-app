@@ -272,7 +272,7 @@ Open a browser's page (default: the focused browser) in the default web browser:
 
 ## `browser.copy_url`
 
-Copy the focused browser pane's page address to the clipboard, whole. Only from its key (cmd-shift-c while a page has the keyboard) or the palette: the control socket and other mods are refused.
+Copy the focused browser pane's page address to the clipboard, whole. Only from its key (cmd-shift-c while a page has the keyboard) or the palette. The control socket and another mod's plain run() are refused: a guard against accidents, not against a mod that replaces a shared builtin (docs/browser-prototype.md, the copy's R3).
 
 No arguments.
 

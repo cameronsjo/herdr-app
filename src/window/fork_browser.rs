@@ -1340,7 +1340,8 @@ mod window_tests {
         crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
         assert!(!open_and_close(cx), "an edited palette was granted");
         let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        assert!(seen.starts_with("refused") && seen.contains("runs only from its key or the palette"), "the edited palette's run() was not refused: {seen:?}");
+        // The palette's author is told why: it is not the shipped copy, and a restart rewrites the frame folder.
+        assert!(seen.starts_with("refused") && seen.contains(crate::browser::COPY_REFUSED_EDITED_PALETTE), "the edited palette's run() was not refused, or not told why: {seen:?}");
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a refusal leaves the clipboard");
         // A reload of the same edit stays refused.
         crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
@@ -1427,7 +1428,7 @@ mod window_tests {
         let text = |key: &str| crate::mods::shared(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "the mod opened the palette");
         let direct = text("cam2531.direct");
-        assert!(direct.starts_with("refused") && direct.contains("runs only from its key or the palette"), "the mod's own plain call: {direct:?}");
+        assert!(direct.starts_with("refused") && direct.contains(crate::browser::COPY_REFUSED_OTHER_MOD), "the mod's own plain call: {direct:?}");
         // Every call to the replaced builtin, from any mod's frame, made an attempt; only
         // the palette's frame is granted, so a "passed" entry is the palette's run().
         let injected = text("cam2531.injected");
