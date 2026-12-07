@@ -2495,6 +2495,58 @@ test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and
   expect(scene.row("proj-s2")).toContain("2");
 });
 
+// FORK(astrolabe): sidebar tree leftovers (CAM-2592, CAM-2593).
+test("astrolabe-agents: on the rail a parent with a blocked pane-less helper carries the blocked mark", async () => {
+  // d1 is done; its helper h1 (no pane) is blocked. The rail draws no helper rows, so d1's mark says it.
+  const rail = await treeScene({ width: 60 });
+  expect(rail.row("ag-d1")).toContain("!");
+  expect(rail.row("ag-c1")).not.toContain("!");
+  // Wide, d1 keeps its own done mark and h1 has its own row.
+  const wide = await treeScene();
+  expect(wide.row("ag-d1")).not.toContain("!");
+  expect(wide.ids).toContain("sub-h1");
+});
+
+test("astrolabe-agents: the keyboard walk reaches a nested worker right after its parent", async () => {
+  const scene = await workerScene();
+  const order = scene.orders.at(-1)!;
+  // w1 and w2 draw under d1 and walk right after it; w3 (pinned, own tab) and w4 (another project) keep their places.
+  expect(order.slice(order.indexOf("d1"), order.indexOf("d1") + 3)).toEqual(["d1", "w1", "w2"]);
+  expect(new Set(order).size).toBe(order.length);
+  for (const a of ["c1", "x1", "d1", "o1", "o2", "p1", "w1", "w2", "w3", "w4"]) expect(order).toContain(a);
+  // On the rail every agent has its own numbered row, in tree order.
+  const rail = await workerScene(60);
+  expect(rail.orders.at(-1)).toEqual(rail.ids.map((id: string) => id.replace(/^ag-/, "")));
+});
+
+test("astrolabe-agents: a folded project draws no helper count, which would open nothing there", async () => {
+  const claude = { name: "Claude Code", key: "claude", agent: true };
+  // o1 (blocked, so kept in the folded Other) has a working helper with no pane.
+  const scene = await treeScene({ helpers: [{ address: "h4", parent: "o1", state: "live", status: "working", name: "helper-d", program: claude }] });
+  expect(scene.ids).toContain("ag-o1");
+  expect(scene.nodes.some((n) => n.id === "fold-o1")).toBe(false);
+  // In the shown project the count still draws (d1's working helper h2).
+  expect(scene.nodes.some((n) => n.id === "fold-d1")).toBe(true);
+});
+
+test("astrolabe-agents tree.js: shared project names and folder tails", async () => {
+  const { sharedNames, folderTail, markStatus, treeOrder } = await treeJs();
+  expect([...sharedNames([{ name: "Projects" }, { name: "Projects" }, { name: "Work" }, { name: "" }, { name: "" }])]).toEqual(["Projects"]);
+  expect([...sharedNames(null)]).toEqual([]);
+  expect(folderTail("/home/me/code/app")).toBe("app");
+  expect(folderTail("/home/me/code/app/")).toBe("app");
+  expect(folderTail("C:\\work\\site")).toBe("site");
+  expect(folderTail("")).toBe("");
+  expect(folderTail(null)).toBe("");
+  expect(markStatus({ address: "a", status: "done" }, new Set(["a"]))).toBe("blocked");
+  expect(markStatus({ address: "a", status: "done" }, new Set())).toBe("done");
+  expect(markStatus({ address: "a", status: "idle" }, undefined)).toBe("idle");
+  // after(): each listed child right after its parent, once, even through a repeat.
+  const tree = [{ groups: [{ members: [{ address: "p" }, { address: "q" }] }, { members: [{ address: "k" }] }] }];
+  expect(treeOrder(tree, (a: string) => (a === "p" ? ["k", "g"] : a === "k" ? ["g"] : []))).toEqual(["p", "k", "g", "q"]);
+  expect(treeOrder(tree)).toEqual(["p", "q", "k"]);
+});
+
 test("astrolabe-agents: Elsewhere follows the projects only when an outside agent exists; the rail numbers rows in tree order", async () => {
   const outside = await treeScene({ outside: [{ id: "cm1", name: "cmux-agent", status: "working" }] });
   const all = outside.nodes.map((n) => n.id).filter(Boolean);
