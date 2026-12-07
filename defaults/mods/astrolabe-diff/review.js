@@ -250,20 +250,24 @@ export { agentName };
 // filler and the null notehead. The test checks every Default_Ignorable code point is caught.
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\u{16fe4}\u{1d159}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}]/gu;
 
-// East Asian wide and fullwidth characters take two columns.
-const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u;
-// Scripts a monospace font draws one column wide, and combining marks (which draw on the
-// character before them).
-const NARROW = /[\u0020-\u007e\u00a0-\u02ff\u0370-\u03ff\u0400-\u052f\u1e00-\u1fff\u2010-\u205e\u2190-\u22ff\u2500-\u257f\p{M}]/u;
-// At most how many columns one character takes: one for the narrow scripts, two for wide ones,
-// and a generous 12 for anything else, which a fallback font may draw at any width.
-const columns = (c) => NARROW.test(c) ? 1 : WIDE.test(c) ? 2 : 12;
-// At most how many columns a line takes once its tabs are expanded. An upper bound: the row's
-// box is sized from it, and text painted past that box can't be scrolled to.
+// At most how many columns one character takes. Only printable ASCII and Latin-1, which every
+// monospace font has, are sure to take one; anything else may come from a fallback font, at
+// any width (a math operator or a spacing mark can draw over two columns, U+FDFD many), so it
+// counts as 12. The row's box is sized from this, and text painted past it can't be scrolled
+// to, so it must never come up short. Non-Latin text costs more, and a long line of it is cut.
+const ONE = /[\u0020-\u007e\u00a0-\u00ff]/u;
+const columns = (c) => ONE.test(c) ? 1 : 12;
+// At most how many columns a line takes once its tabs are expanded.
 export function displayWidth(text) {
   let w = 0;
   for (const c of untab(String(text ?? ""))) w += columns(c);
   return w;
+}
+// At least how many columns hold something other than blank: one per character.
+export function inkColumns(text) {
+  let n = 0;
+  for (const c of untab(String(text ?? ""))) if (!/\s/u.test(c)) n++;
+  return n;
 }
 // Blank columns in a line, all runs together.
 export function blankColumns(text) {

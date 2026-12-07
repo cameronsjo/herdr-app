@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, untab, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
 // always a literal path, never a pattern, `refs/replace` swaps no object, and git reaches no
@@ -38,7 +38,8 @@ function lineCuts(label, lines) {
   const shown = lines.slice(0, MAX_LINES).map((l) => visible(untab(l.slice(1))));
   if (lines.some((l) => l.length > 4000) || shown.some((l) => displayWidth(l) > 4000)) cut.push(`${label}: long lines cut`);
   if (shown.some((l) => blankRun(l) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
-  if (shown.some((l) => { const w = displayWidth(l); return w > 160 && blankColumns(l) > w * 0.6; })) cut.push(`${label}: a long line that is mostly blank`);
+  // Blank columns at most, against ink at least: a few wide-counted characters can't dilute it.
+  if (shown.some((l) => { const b = blankColumns(l), ink = inkColumns(l); return b + ink > 160 && b > (b + ink) * 0.6; })) cut.push(`${label}: a long line that is mostly blank`);
   if (shown.some((l) => /\p{M}{4}/u.test(l))) cut.push(`${label}: stacked combining marks`);
   return cut;
 }

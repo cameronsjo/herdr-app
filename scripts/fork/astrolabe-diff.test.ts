@@ -639,7 +639,7 @@ test("astrolabe-diff: git is told every protocol is off; partial clones are spot
   expect(review.headerLines(["diff --git a/x b/x", "old mode 100644", "new mode 100755"])).toEqual(["old mode 100644", "new mode 100755"]);
   expect(review.headerLines(["diff --git a/x b/x", "index 1..2"])).toEqual([]);
   expect(review.subtitle(pr(), "auth-fix", "main", "me/app")).toBe("me/app · auth-fix → main · checks green");
-  expect(review.subtitle(null, "auth-fix", "main", "me/a‮pp")).toBe("me/a\\u{202e}pp · auth-fix → main · no PR yet");
+  expect(review.subtitle(null, "auth-fix", "main", "me/a\u202epp")).toBe("me/a\\u{202e}pp · auth-fix → main · no PR yet");
 });
 
 test("astrolabe-diff: a partial clone is refused before any object is read", async () => {
@@ -829,16 +829,21 @@ test("astrolabe-diff: every invisible character is drawn as an escape", () => {
   }
   expect(missed).toEqual([]);
   // The Hangul fillers are valid in a JS identifier; one must never read as nothing.
-  expect(review.visible("const { a, ﾠ } = q")).toBe("const { a, \\u{ffa0} } = q");
-  expect(review.visible("⠀")).toBe("\\u{2800}");
+  expect(review.visible("const { a, \uffa0 } = q")).toBe("const { a, \\u{ffa0} } = q");
+  expect(review.visible("\u2800")).toBe("\\u{2800}");
 });
 
 test("astrolabe-diff: a line that pushes code out of sight with blank columns keeps Merge off", async () => {
   expect(review.displayWidth("ab")).toBe(2);
-  expect(review.displayWidth("　　x")).toBe(5);
+  expect(review.displayWidth("\u3000\u3000x")).toBe(25);
+  // Only ASCII and Latin-1 are sure to be one column; a mark, a math operator or Cyrillic may
+  // come from a fallback font at any width.
+  expect(review.displayWidth("\u00e9\u0301\u0436")).toBe(25);
+  expect(review.displayWidth("\u22d8\u01c4\ufdfd")).toBe(36);
+  expect(review.inkColumns(" a\tb ")).toBe(2);
   expect(review.blankRun("x\t\ty")).toBe(7);
   const hide = (pad: string) => `diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+${pad}run()\n`;
-  for (const [pad, cuts] of [["\t".repeat(40), true], ["　".repeat(70), true], [" ".repeat(100), false]] as [string, boolean][]) {
+  for (const [pad, cuts] of [["\t".repeat(40), true], ["\u3000".repeat(70), true], [" ".repeat(100), false]] as [string, boolean][]) {
     const p = await pane({ exec: repoExec({ ghDiff: hide(pad) }) });
     p.view.init({}, p.cx);
     await p.settle();
@@ -871,6 +876,12 @@ test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Me
   const sparse = await cutsFor(one("const ok = true;" + (" ".repeat(119) + ";").repeat(30) + " run()"));
   expect(sparse.view.cut).toContain("src/a.ts: a long line that is mostly blank");
   expect(sparse.view.mergeOff()).not.toBeNull();
+  // Characters counted wide can't dilute the blank share: ink is counted one per character.
+  const diluted = await cutsFor(one("const ok = true; //" + (" ".repeat(119) + "\u0561".repeat(7)).repeat(18) + " run()"));
+  expect(diluted.view.cut).toContain("src/a.ts: a long line that is mostly blank");
+  // Characters a fallback font may draw wide size the box as 12 columns each.
+  const ops = await cutsFor(one('x = "' + "\u22d8".repeat(300) + '"; run()'));
+  expect(ops.view.longest).toBeGreaterThanOrEqual(3600);
   const marks = await cutsFor(one("x" + "\u0336\u0489\u20dd".repeat(20)));
   expect(marks.view.cut).toContain("src/a.ts: stacked combining marks");
   const path = await cutsFor(one("ok", `tests/data.txt${" ".repeat(60)}/conftest.py`));
