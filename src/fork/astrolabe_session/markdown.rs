@@ -1,0 +1,197 @@
+//! FORK(astrolabe-session): Monotonic stable-prefix Markdown chunker.
+//!
+//! Splits streaming assistant Markdown into:
+//! - `completed`: immutable top-level chunks (paragraphs, closed fenced code
+//!   blocks, completed lists) each tagged with a fast content hash so GPUI
+//!   `TextViewState` entities can be memoized and never re-parsed during
+//!   subsequent token deltas.
+//! - `streaming`: the trailing active chunk currently receiving deltas.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkdownChunk {
+    pub index: usize,
+    pub hash: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MarkdownChunks {
+    pub completed: Vec<MarkdownChunk>,
+    pub streaming: String,
+}
+
+/// Fast non-cryptographic content hash for memoizing completed Markdown chunks.
+fn hash_chunk(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Detects an opening or closing Markdown fence (3+ backticks or tildes with
+/// up to 3 leading spaces). Returns `(fence_char, fence_len, rest_of_line)`.
+fn parse_fence(line: &str) -> Option<(char, usize, &str)> {
+    let trimmed = line.strip_prefix("   ").or_else(|| line.strip_prefix("  ")).or_else(|| line.strip_prefix(' ')).unwrap_or(line);
+    let mut chars = trimmed.chars();
+    let first = chars.next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.bytes().take_while(|&b| b == first as u8).count();
+    if count < 3 {
+        return None;
+    }
+    Some((first, count, &trimmed[count..]))
+}
+
+/// Splits `text` into stable completed chunks and a trailing streaming buffer.
+///
+/// Monotonicity invariant: once a chunk boundary is closed (blank line outside
+/// a fenced code block, or closing fence followed by a newline), appending more
+/// characters to `text` never alters any earlier chunk's `text` or `hash`.
+pub fn split_markdown_chunks(text: &str) -> MarkdownChunks {
+    if text.is_empty() {
+        return MarkdownChunks::default();
+    }
+
+    let mut completed = Vec::new();
+    let mut chunk_start = 0usize;
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut has_content = false;
+
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let line_start = pos;
+        let newline_rel = bytes[pos..].iter().position(|&b| b == b'\n');
+        let (line, next_pos, has_newline) = match newline_rel {
+            Some(rel) => (&text[line_start..line_start + rel], line_start + rel + 1, true),
+            None => (&text[line_start..], bytes.len(), false),
+        };
+        let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+
+        if let Some((f_char, f_len)) = active_fence {
+            if has_newline {
+                if let Some((c, len, rest)) = parse_fence(line_no_cr) {
+                    if c == f_char && len >= f_len && rest.trim().is_empty() {
+                        active_fence = None;
+                        // Close the fenced block chunk right after its closing newline.
+                        let slice = text[chunk_start..next_pos].trim_end_matches(['\r', '\n']);
+                        if !slice.trim().is_empty() {
+                            let idx = completed.len();
+                            completed.push(MarkdownChunk {
+                                index: idx,
+                                hash: hash_chunk(slice),
+                                text: slice.to_owned(),
+                            });
+                        }
+                        chunk_start = next_pos;
+                        has_content = false;
+                    }
+                }
+            }
+            pos = next_pos;
+            continue;
+        }
+
+        // Not inside a fence.
+        if let Some((c, len, rest)) = parse_fence(line_no_cr) {
+            // Backtick info strings cannot contain backticks per CommonMark.
+            if c != '`' || !rest.contains('`') {
+                // Flush any preceding paragraph before the fence starts.
+                if has_content && line_start > chunk_start {
+                    let slice = text[chunk_start..line_start].trim_end_matches(['\r', '\n']);
+                    if !slice.trim().is_empty() {
+                        let idx = completed.len();
+                        completed.push(MarkdownChunk {
+                            index: idx,
+                            hash: hash_chunk(slice),
+                            text: slice.to_owned(),
+                        });
+                    }
+                    chunk_start = line_start;
+                }
+                active_fence = Some((c, len));
+                has_content = true;
+                pos = next_pos;
+                continue;
+            }
+        }
+
+        if line_no_cr.trim().is_empty() {
+            if has_content && has_newline {
+                let slice = text[chunk_start..line_start].trim_end_matches(['\r', '\n']);
+                if !slice.trim().is_empty() {
+                    let idx = completed.len();
+                    completed.push(MarkdownChunk {
+                        index: idx,
+                        hash: hash_chunk(slice),
+                        text: slice.to_owned(),
+                    });
+                }
+                chunk_start = next_pos;
+                has_content = false;
+            } else if !has_content && has_newline {
+                chunk_start = next_pos;
+            }
+        } else {
+            has_content = true;
+        }
+
+        pos = next_pos;
+    }
+
+    let streaming = text[chunk_start..].to_owned();
+    MarkdownChunks { completed, streaming }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paragraphs_freeze_monotonically_with_stable_hashes() {
+        let step1 = "First paragraph.\n\nSecond";
+        let c1 = split_markdown_chunks(step1);
+        assert_eq!(c1.completed.len(), 1);
+        assert_eq!(c1.completed[0].text, "First paragraph.");
+        assert_eq!(c1.streaming, "Second");
+
+        let step2 = "First paragraph.\n\nSecond paragraph.\n\nThird";
+        let c2 = split_markdown_chunks(step2);
+        assert_eq!(c2.completed.len(), 2);
+        assert_eq!(c2.completed[0], c1.completed[0], "earlier chunk must keep exact text and hash");
+        assert_eq!(c2.completed[1].text, "Second paragraph.");
+        assert_eq!(c2.streaming, "Third");
+    }
+
+    #[test]
+    fn fenced_code_blocks_stay_in_streaming_until_closing_fence_newline() {
+        let open = "Intro\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}";
+        let c_open = split_markdown_chunks(open);
+        assert_eq!(c_open.completed.len(), 1);
+        assert_eq!(c_open.completed[0].text, "Intro");
+        assert!(c_open.streaming.starts_with("```rust\n"));
+
+        let closed = format!("{open}\n```\nAfter");
+        let c_closed = split_markdown_chunks(&closed);
+        assert_eq!(c_closed.completed.len(), 2);
+        assert_eq!(c_closed.completed[0], c_open.completed[0]);
+        assert!(c_closed.completed[1].text.starts_with("```rust\n"));
+        assert!(c_closed.completed[1].text.ends_with("```"));
+        assert_eq!(c_closed.streaming, "After");
+    }
+
+    #[test]
+    fn tilde_fences_and_lists_split_cleanly() {
+        let text = "- item 1\n- item 2\n\n~~~sh\necho hi\n~~~\n\nTail";
+        let chunks = split_markdown_chunks(text);
+        assert_eq!(chunks.completed.len(), 2);
+        assert_eq!(chunks.completed[0].text, "- item 1\n- item 2");
+        assert_eq!(chunks.completed[1].text, "~~~sh\necho hi\n~~~");
+        assert_eq!(chunks.streaming, "Tail");
+    }
+}

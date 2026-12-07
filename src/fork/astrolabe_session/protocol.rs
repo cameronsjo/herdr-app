@@ -1,0 +1,476 @@
+//! FORK(astrolabe-session): Wire contract for `astrolabe-relay`'s `session.sock`.
+//!
+//! Matches `astrolabe-protocol` byte-for-byte. Approval operations (`approve`,
+//! `deny`, `answer_form`, `session_new`) are intentionally absent: approvals
+//! live exclusively on `operator.sock` via `astrolabe_card` / `astrolabe_modal`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Safe permission modes permitted from the session UI. Bypass modes are
+/// never representable or accepted here.
+pub const SAFE_PERMISSION_MODES: [&str; 4] = ["manual", "plan", "acceptEdits", "read-only"];
+
+/// Supported reasoning effort levels.
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Returns true iff `mode` is one of the safe permission modes allowed on `session.sock`.
+pub fn is_safe_permission_mode(mode: &str) -> bool {
+    SAFE_PERMISSION_MODES.contains(&mode)
+}
+
+/// Client → Relay NDJSON request on `session.sock`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SessionSocketRequest {
+    Subscribe {
+        session_id: String,
+        last_seq: u64,
+    },
+    Send {
+        session_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        behavior: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+    Interrupt {
+        session_id: String,
+        #[serde(default)]
+        cancel_queued: bool,
+    },
+    Stop {
+        session_id: String,
+    },
+    SetModel {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        model: String,
+    },
+    SetThinking {
+        session_id: String,
+        level: String,
+    },
+    SetEffort {
+        session_id: String,
+        effort: String,
+    },
+    SetPermissionMode {
+        session_id: String,
+        mode: String,
+    },
+    Handoff {
+        session_id: String,
+        target: String,
+    },
+}
+
+/// Relay → Client NDJSON frame on `session.sock`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum SessionSocketFrame {
+    Seed {
+        session_id: String,
+        earliest_seq: u64,
+        latest_seq: u64,
+        #[serde(default)]
+        events: Vec<LoggedEvent>,
+    },
+    Reseed {
+        session_id: String,
+        #[serde(default)]
+        reason: String,
+        earliest_seq: u64,
+        latest_seq: u64,
+        #[serde(default)]
+        events: Vec<LoggedEvent>,
+    },
+    Live {
+        session_id: String,
+        seq: u64,
+    },
+    Event {
+        event: LoggedEvent,
+    },
+    Ack {
+        op: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+    },
+    Error {
+        op: String,
+        error: String,
+    },
+}
+
+/// One sequenced event recorded in `events.jsonl` and streamed over `session.sock`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoggedEvent {
+    pub seq: u64,
+    #[serde(default, alias = "tsMs")]
+    pub ts_ms: u64,
+    #[serde(default, alias = "sessionId")]
+    pub session_id: String,
+    pub event: RelayEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "active_form")]
+    pub active_form: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommandInfo {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "argument_hint")]
+    pub argument_hint: Option<String>,
+}
+
+/// Normalized relay event streamed over `session.sock`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum RelayEvent {
+    #[serde(rename = "session.state", rename_all = "camelCase")]
+    SessionState {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        state: String,
+        #[serde(default)]
+        harness: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default, alias = "permission_mode")]
+        permission_mode: Option<String>,
+        #[serde(default)]
+        label: Option<String>,
+    },
+
+    #[serde(rename = "user.message", rename_all = "camelCase")]
+    UserMessage {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "message_id")]
+        message_id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, alias = "client_id")]
+        client_id: Option<String>,
+        #[serde(default)]
+        queued: bool,
+        #[serde(default)]
+        behavior: Option<String>,
+    },
+
+    #[serde(rename = "block.start", rename_all = "camelCase")]
+    BlockStart {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "message_id")]
+        message_id: String,
+        #[serde(default, alias = "block_index")]
+        block_index: usize,
+        #[serde(default)]
+        kind: String,
+        #[serde(default, alias = "tool_use_id")]
+        tool_use_id: Option<String>,
+        #[serde(default, alias = "tool_name")]
+        tool_name: Option<String>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "block.stop", rename_all = "camelCase")]
+    BlockStop {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "message_id")]
+        message_id: String,
+        #[serde(default, alias = "block_index")]
+        block_index: usize,
+        #[serde(default, alias = "duration_ms")]
+        duration_ms: Option<u64>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "turn.delta", rename_all = "camelCase")]
+    TurnDelta {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "message_id")]
+        message_id: Option<String>,
+        #[serde(default)]
+        channel: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, alias = "block_index")]
+        block_index: Option<usize>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "tool.call", rename_all = "camelCase")]
+    ToolCall {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "tool_use_id", alias = "id")]
+        tool_use_id: String,
+        #[serde(default, alias = "tool_name")]
+        name: String,
+        #[serde(default)]
+        input: Value,
+        #[serde(default, alias = "block_index")]
+        block_index: Option<usize>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "tool.progress", rename_all = "camelCase")]
+    ToolProgress {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "tool_use_id")]
+        tool_use_id: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default, alias = "elapsed_ms")]
+        elapsed_ms: Option<u64>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "tool.result", rename_all = "camelCase")]
+    ToolResult {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "tool_use_id", alias = "id")]
+        tool_use_id: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default, alias = "is_error")]
+        is_error: bool,
+        #[serde(default, alias = "duration_ms")]
+        duration_ms: Option<u64>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "approval.request", rename_all = "camelCase")]
+    ApprovalRequest {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "approval_id")]
+        id: String,
+        #[serde(default, alias = "tool_use_id")]
+        tool_use_id: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+    },
+
+    #[serde(rename = "approval.resolved", rename_all = "camelCase")]
+    ApprovalResolved {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "approval_id")]
+        id: String,
+        #[serde(default)]
+        decision: String,
+    },
+
+    #[serde(rename = "approval.refused", rename_all = "camelCase")]
+    ApprovalRefused {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "approval_id")]
+        id: String,
+        #[serde(default)]
+        reason: String,
+    },
+
+    #[serde(rename = "form.request", rename_all = "camelCase")]
+    FormRequest {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+
+    #[serde(rename = "widget.update", rename_all = "camelCase")]
+    WidgetUpdate {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        data: Value,
+    },
+
+    #[serde(rename = "usage.update", rename_all = "camelCase")]
+    UsageUpdate {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "input_tokens")]
+        input_tokens: u64,
+        #[serde(default, alias = "output_tokens")]
+        output_tokens: u64,
+        #[serde(default, alias = "cache_read_tokens")]
+        cache_read_tokens: u64,
+        #[serde(default, alias = "cache_creation_tokens")]
+        cache_creation_tokens: u64,
+        #[serde(default, alias = "cost_usd")]
+        cost_usd: Option<f64>,
+        #[serde(default, alias = "context_pct")]
+        context_pct: Option<f32>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "todo.update", rename_all = "camelCase")]
+    TodoUpdate {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        items: Vec<TodoItem>,
+    },
+
+    #[serde(rename = "system.notice", rename_all = "camelCase")]
+    SystemNotice {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        subtype: String,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+
+    #[serde(rename = "session.capabilities", rename_all = "camelCase")]
+    SessionCapabilities {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default, alias = "permission_mode")]
+        permission_mode: Option<String>,
+        #[serde(default, alias = "slash_commands")]
+        slash_commands: Vec<SlashCommandInfo>,
+        #[serde(default)]
+        models: Vec<String>,
+    },
+
+    #[serde(rename = "prompt.suggestion", rename_all = "camelCase")]
+    PromptSuggestion {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        suggestions: Vec<String>,
+    },
+
+    #[serde(rename = "turn.summary", rename_all = "camelCase")]
+    TurnSummary {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        summary: String,
+    },
+
+    #[serde(rename = "turn.end", rename_all = "camelCase")]
+    TurnEnd {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default, alias = "duration_ms")]
+        duration_ms: Option<u64>,
+        #[serde(default, alias = "cost_usd")]
+        cost_usd: Option<f64>,
+        #[serde(default, alias = "is_error")]
+        is_error: bool,
+        #[serde(default, alias = "parent_tool_use_id")]
+        parent_tool_use_id: Option<String>,
+    },
+
+    #[serde(rename = "handoff.state", rename_all = "camelCase")]
+    HandoffState {
+        #[serde(default, alias = "session_id")]
+        session_id: String,
+        #[serde(default)]
+        target: String,
+        #[serde(default)]
+        status: String,
+    },
+
+    /// Forward-compatible fallback for unrecognized relay event types.
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_socket_requests_serialize_with_exact_op_tags() {
+        let sub = SessionSocketRequest::Subscribe { session_id: "s1".into(), last_seq: 42 };
+        assert_eq!(serde_json::to_value(&sub).unwrap(), serde_json::json!({"op": "subscribe", "session_id": "s1", "last_seq": 42}));
+
+        let send = SessionSocketRequest::Send {
+            session_id: "s1".into(),
+            text: "hi".into(),
+            behavior: Some("steer".into()),
+            client_id: Some("c1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&send).unwrap(),
+            serde_json::json!({"op": "send", "session_id": "s1", "text": "hi", "behavior": "steer", "client_id": "c1"})
+        );
+
+        let mode = SessionSocketRequest::SetPermissionMode { session_id: "s1".into(), mode: "plan".into() };
+        assert_eq!(serde_json::to_value(&mode).unwrap(), serde_json::json!({"op": "set_permission_mode", "session_id": "s1", "mode": "plan"}));
+    }
+
+    #[test]
+    fn permission_mode_guard_rejects_bypass_modes() {
+        for safe in SAFE_PERMISSION_MODES {
+            assert!(is_safe_permission_mode(safe));
+        }
+        for unsafe_mode in ["bypassPermissions", "dontAsk", "yolo", ""] {
+            assert!(!is_safe_permission_mode(unsafe_mode));
+        }
+    }
+
+    #[test]
+    fn unknown_relay_event_deserializes_gracefully() {
+        let json = r#"{"frame":"event","event":{"seq":1,"ts_ms":100,"session_id":"s1","event":{"type":"future.event","foo":1}}}"#;
+        let frame: SessionSocketFrame = serde_json::from_str(json).unwrap();
+        match frame {
+            SessionSocketFrame::Event { event } => assert_eq!(event.event, RelayEvent::Unknown),
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+}

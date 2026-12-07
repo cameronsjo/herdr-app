@@ -1883,8 +1883,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
-    // FORK(astrolabe-head): fork.js's Take over turns a browser's agent access off (its test pins on: false).
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && c === "browser.agent_access") || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    // FORK(astrolabe-head, astrolabe-session): fork.js's Take over turns a browser's agent access off, and flipButton runs session.flip when astrolabe.session is set.
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && (c === "browser.agent_access" || c === "session.flip" || c === "astrolabe.session")) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");

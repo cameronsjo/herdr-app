@@ -1330,6 +1330,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
   The palette lists it as "Arrange panes: side by side" on the astrolabe layout.
+<!-- FORK(astrolabe-session): native GPUI session pane and terminal flip, in one block. -->
+- `session.flip {pane?, session?}` flips a pane (default: the focused one) in place between
+  its terminal and the native `astrolabe-session` view (`sessionView(id)` from `herdr-native`).
+  When flipping from a terminal, `session` defaults to the terminal's `astrolabe.session` label.
+  The view streams events from `astrolabe-relay`'s `session.sock` in Rust, renders Chat, Plan,
+  and Files tabs, and embeds `approvalCard(id)` directly for waiting approvals.
 - Extra environment variables for one agent (macOS and Linux): put `env` first in its
   argv, `tab.new {argv: ["env", "API_MODE=dev", "claude"]}`. Values show in the terminal's
   argv (`hc ls`), so keep secrets out.
