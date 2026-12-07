@@ -54,6 +54,16 @@ export function withMachineState(view, items, names) {
   if (!astrolabeMenu()) return items;
   view.repairs ??= load();
   const core = view.coreMachines ?? [];
+  // spaces.js's cleanup: a machine connected again (re-paired elsewhere, from the CLI) drops
+  // its stored Connect, so a healthy machine never offers a remove.
+  let repaired = false;
+  for (const m of core) {
+    const repair = view.repairs[m?.name];
+    if (m?.state !== "connected" || !repair || repair.busy) continue;
+    delete view.repairs[m.name];
+    repaired = true;
+  }
+  if (repaired) save(view.repairs);
   const rows = items.slice(0, names.length);
   const rest = items.slice(names.length);
   const out = [];
@@ -111,7 +121,8 @@ export function reconnect(view, machine, cx) {
         state.removed = true;
         save(view.repairs);
       }
-      const m = state.machine;
+      // As spaces.js: the fields of the machine clicked, the stored copy once it is gone.
+      const m = machine ?? state.machine;
       const args = ["machine", "add"];
       if (m.via) args.push("--via", m.target);
       else args.push(m.target);

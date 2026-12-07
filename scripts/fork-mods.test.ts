@@ -3810,6 +3810,14 @@ test("sheet-side machines menu: states, the login hint and Connect show on the a
   expect(copied).toBe("hc machine login box");
   expect(m.withMachineState(view, items, [null, "box", "vps", "pi"])[2].label).toBe("Copied");
 
+  // A stored Connect for a machine that is connected again is dropped, as spaces.js drops it:
+  // a healthy machine never offers a remove.
+  const healed: any = { coreMachines: [{ name: "pi", state: "connected" }], repairs: { pi: { machine: { name: "pi", target: "pi.host" }, removed: false, busy: false } } };
+  const healedOut = m.withMachineState(healed, [row("This computer"), row("pi"), row("Add machine")], [null, "pi"]);
+  expect(healedOut.map((i: any) => [i.label, i.hint ?? ""])).toEqual([["This computer", ""], ["pi", ""], ["Add machine", ""]]);
+  expect(healed.repairs.pi).toBeUndefined();
+  expect(JSON.parse(m.store.get("machines.reconnecting")!)).toEqual({});
+
   // Other layouts get upstream's menu untouched.
   const plain = await loadMachinesFork({ terminal_menu: "menu" }, []);
   expect(plain.withMachineState({ coreMachines: view.coreMachines }, items, [null, "box", "vps", "pi"])).toBe(items);
