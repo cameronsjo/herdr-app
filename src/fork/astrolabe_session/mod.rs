@@ -48,6 +48,16 @@ pub fn backing_terminal(node: &crate::layout::Node) -> Option<&str> {
     }
 }
 
+/// The session an `astrolabe-session` mod pane shows, if any.
+pub fn shown_session(node: &crate::layout::Node) -> Option<&str> {
+    match node.content() {
+        Some(crate::layout::Content::Mod { name, props }) if name == "astrolabe-session" => {
+            props.get("session").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        }
+        _ => None,
+    }
+}
+
 /// Evicts a single retained `SessionView` for `(window_id, session_id)`,
 /// releasing its GPUI entity and background socket client.
 pub fn evict_session(window_id: WindowId, session_id: &str) {

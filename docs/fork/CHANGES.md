@@ -46,6 +46,7 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 - `session.flip` command in `src/window/fork_session.rs` (one-line seams in `src/commands.rs` and `src/window.rs`), `⇄` header button in `defaults/mods/sheet-pane/fork.js`, command palette entry `"Flip pane between Chat and Terminal"` in `defaults/frame/palette/fork.js`, and sidebar/menu `"Flip to Chat"` / `"Open in Chat"` actions in `defaults/mods/astrolabe-agents/` and `defaults/mods/astrolabe-menu/` flip or open relay-backed sessions in Chat.
 - Composer power-ups in `src/fork/astrolabe_session/mentions.rs` and `view.rs`: `@` workspace file mentions (bounded scan up to depth 6 / 400 files with short per-`cwd` cache and top-8 fuzzy ranking) and `InputEvent::PasteWithoutText` file/image attachment staging strip prepending `[Attached: <path>]` lines on send.
 - Fenced code-block syntax highlighting via `herdr_shell::highlight_code_block` (`crates/herdr-shell/src/syntax.rs` and `lib.rs`, marked `FORK(code-highlight)`) wired into `TextView::shared_code_block_highlighter` in `src/fork/astrolabe_session/view.rs`.
+- Offline sends (`client.rs`): a message waits for the reconnect (at most 32); any other request goes out only on the connection it was made on. A Stop or cancel-queued Interrupt discards messages not yet written.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 

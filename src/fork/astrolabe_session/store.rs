@@ -449,6 +449,28 @@ impl ThreadStore {
         self.prompt_suggestions.clear();
     }
 
+    /// Notes a message the client refused (offline queue full); the text stays
+    /// in the composer.
+    pub fn record_not_sent(&mut self) {
+        self.push_block(BlockKind::SystemNotice {
+            subtype: "error".into(),
+            message: "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box.".into(),
+            detail: None,
+        });
+        self.reproject_incremental();
+    }
+
+    /// Notes a Stop or Interrupt the client could not send (relay offline or
+    /// the request queue full).
+    pub fn record_control_not_sent(&mut self, what: &str, discarded_waiting: bool) {
+        let mut message = format!("{what} not sent: the relay is offline or busy. Try again in a moment.");
+        if discarded_waiting {
+            message.push_str(" Any messages still waiting to send were discarded.");
+        }
+        self.push_block(BlockKind::SystemNotice { subtype: "error".into(), message, detail: None });
+        self.reproject_incremental();
+    }
+
     /// Withdraws a queued/steering message locally by `client_id`.
     pub fn withdraw_queued(&mut self, client_id: &str) -> bool {
         let before = self.queued_messages.len();
