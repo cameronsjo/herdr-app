@@ -113,24 +113,27 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     // A one-agent tab is that agent's row; a folded project draws only its blocked and pinned agents.
     assert!(!tree.contains("grp-docs"), "{tree}");
     assert!(!tree.contains("ag-o2") && !tree.contains("grp-queue"), "{tree}");
-    // Two Claude agents in one tab read their own titles; a Claude and a Codex read their harness.
+    // Every agent reads its session, also beside another harness (CAM-2610): the title, else the tab.
     assert!(node(&tree, "ag-c1").contains("\"Settle the bucket layout\""), "{tree}");
     assert!(node(&tree, "ag-c3").contains("\"Write the release notes\""), "{tree}");
-    assert!(node(&tree, "ag-c4").contains("\"Claude Code\""), "{tree}");
-    assert!(node(&tree, "ag-x1").contains("\"Codex\""), "{tree}");
+    assert!(node(&tree, "ag-c4").contains("\"Review the plan\""), "{tree}");
+    assert!(node(&tree, "ag-x1").contains("\"Mixed\""), "{tree}");
+    assert!(!node(&tree, "ag-c4").contains("\"Claude Code\"") && !node(&tree, "ag-x1").contains("\"Codex\""), "{tree}");
     assert!(node(&tree, "grp-two").contains("\"Two Claudes\""), "{tree}");
+    // A group row has no member count (CAM-2610).
+    assert!(!node(&tree, "grp-two").contains("\"2\""), "{tree}");
     // The lone agent reads its tab's name, with its task line and warm cache timer.
     assert!(node(&tree, "with-task-d1").contains("\"Docs\""), "{tree}");
     assert!(tree.contains("fix the login test"), "{tree}");
     assert!(node(&tree, "with-task-d1").contains("\u{23f1}"), "{tree}");
-    // The blocked agent in the folded project keeps its reason and its Needs you chip.
+    // The blocked agent in the folded project: its reason in words, then the Needs you chip (CAM-2610).
     assert!(node(&tree, "ag-o1").contains("\"Approval\""), "{tree}");
-    assert!(tree.contains("needs-o1"), "{tree}");
+    assert!(node(&tree, "needs-o1").contains("\"Needs you\""), "{tree}");
     // The working helper folds into a count; the blocked one keeps its own row.
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
     // Parked: h1, h2 and z1.
     assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
-    // No pin mark until hovered, no + button, no spinner, no sort button.
+    // No pin mark (CAM-2610), no + button, no spinner, no sort button.
     for gone in ["pin-", "plus.svg", "spinner.svg", "ag-sort", "sec-"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }

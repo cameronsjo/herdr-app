@@ -243,11 +243,11 @@ export default class Agents extends View {
     if (a.status === "working") return div().id("working").size(7).mx(3).flex_none().rounded(4).bg(t.working ?? t.dim);
     if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
-      // The Needs you chip says why; a click focuses the agent's pane, as the row does.
+      // The Needs you chip; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
       return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
-        .child(div().truncate().child(needsYou(a)));
+        .child(div().truncate().child("Needs you"));
     }
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
@@ -314,8 +314,6 @@ export default class Agents extends View {
     setAgentOrder(treeOrder(tree, listedKids).filter((x) => this.listed.has(x)));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
-    // FORK(agents): tabmates always pair, so a member reads its harness unless two run the same one.
-    const sec = fork.pairs(list, true, (a) => RANK[a.status] ?? 0, (a) => this.since(a));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
     const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
 
@@ -358,7 +356,8 @@ export default class Agents extends View {
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
       const more = fork.detailOf(all, a.address, tabs.get(a.tab)?.named && alone, /^\d+$/.test(own) ? null : own); // FORK(agents)
-      const name = fork.pairName(a, sec) ?? more ?? (/^\d+$/.test(own) ? a.program?.name || own : own); // FORK(agents): a pair's member reads its harness
+      // Every row reads its session's name, also in a tab it shares (CAM-2610): the mark says the harness.
+      const name = more ?? (/^\d+$/.test(own) ? a.program?.name || own : own);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
@@ -366,24 +365,6 @@ export default class Agents extends View {
       const fold = subs.length > 0 && !folded ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
-      const isPinned = a.pinned;
-      const pin = div()
-        .id(`pin-${a.address}`)
-        .flex_none()
-        .p(2)
-        .rounded(4)
-        .text_color(t.dim)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
-        .tooltip(isPinned ? "Unpin" : "Pin to the top of its tab")
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          run("terminal.pin", { terminal: a.address, pinned: !isPinned });
-          // The row moves away from under the pointer, and no hover-out comes.
-          this.hovered = null;
-          cx.notify();
-        })
-        .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -397,18 +378,17 @@ export default class Agents extends View {
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
-        .on_hover((on, cx) => {
-          if (on) this.hovered = a.address;
-          else if (this.hovered === a.address) this.hovered = null;
-          cx.notify();
-        })
         .on_click(() => go({ kind: "agent", pane: a.pane }))
+        // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
+        .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(fold), (el) => el.child(fold))
-        .when(this.hovered === a.address, (el) => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all))) // FORK(agents): a finished Claude row shows its prompt cache's time left
+        // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
+        .when(Boolean(when) && cacheShown(a, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
+        // A blocked row says why in words, then the chip (CAM-2610).
+        .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
       return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
     };
@@ -427,8 +407,7 @@ export default class Agents extends View {
       .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "group", id: g.tab.id }))
-      .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
-      .when(g.members.length > 1, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(g.members.length))));
+      .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""));
 
     const twins = sharedNames(sp);
     const letters = layoutOptions().space_marks === "letter";
@@ -585,13 +564,32 @@ export default class Agents extends View {
   }
 }
 
-// FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16).
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
 // Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
 const BREATHE = { from: 1, to: 0.6, period: 3200 };
 
-function needsYou(a) {
+// FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16), in
+// words, or null when it gave none. Drawn before the Needs you chip.
+function reasonOf(a) {
   const words = { permission: "Approval", question: "Question", auth: "Sign in", error: "Error" };
-  if (a.reason === "attention" && a.attention) return a.attention;
-  return words[a.reason] ?? "Needs you";
+  if (a.reason === "attention" && typeof a.attention === "string" && a.attention.trim()) return a.attention.trim();
+  return words[a.reason] ?? null;
+}
+
+// Whether a row shows its prompt cache's time left: a finished row (done or idle) whose status line
+// publishes `cache_until`, or whose harness has a cache lifetime (as fork.js ttlFor). Else the row
+// shows no time at all (CAM-2610: the design has no age on a row).
+function cacheShown(a, all, now) {
+  if (a.status !== "done" && a.status !== "idle") return false;
+  if (fork.cacheUntil(all.find((x) => x?.address === a.address), now) !== null) return true;
+  const set = shared("agents.cacheTtlMin");
+  const key = a.program?.key;
+  const raw = set !== null && typeof set === "object" ? set[key] : key === "claude" ? set : undefined;
+  return (Number.isFinite(Number(raw)) && Number(raw) > 0) || key === "claude";
+}
+
+// The pane's own menu (the layout's terminal menu, as a right-click on the pane opens it).
+function paneMenu(a) {
+  const name = layout()?.terminal_menu || "menu";
+  openOverlay({ mod: name, kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
 }
