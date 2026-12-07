@@ -233,6 +233,9 @@ pub struct Modal {
     /// The operator's Reduce motion setting, read when the modal opened: no
     /// fill, only the not-ready and ready looks.
     reduce_motion: bool,
+    /// The branch checked out where the agent runs, read once when the modal
+    /// opened (`astrolabe_context::branch_of`). Display only.
+    branch: Option<String>,
 }
 
 impl Modal {
@@ -257,6 +260,7 @@ impl Modal {
             early: None,
             local_refusal: false,
             reduce_motion: false,
+            branch: None,
         }
     }
 
@@ -448,6 +452,7 @@ pub fn open(card: Card, window: &mut Window, cx: &mut App) {
     let focus = cx.focus_handle();
     let mut modal = Modal::new(card, Some(window.window_handle().window_id()), Some(focus.clone()));
     modal.reduce_motion = super::a11y::reduce_motion();
+    modal.branch = modal.card.cwd.as_deref().and_then(|c| super::astrolabe_context::branch_of(std::path::Path::new(c)));
     if begin(modal) {
         window.focus(&focus, cx);
     }
@@ -492,11 +497,11 @@ fn backdrop(shown: &Rc<Card>) -> impl IntoElement {
 
 fn panel(shown: &Rc<Card>) -> impl IntoElement {
     let now = Instant::now();
-    let (focus, busy, read_all, status, looks, early, reduce_motion, reasons) = with_open(|m| {
+    let (focus, busy, read_all, status, looks, early, reduce_motion, reasons, branch) = with_open(|m| {
         let looks: Vec<Look> = (0..m.card.options.len())
             .map(|i| Look { enabled: m.approve_enabled(i), ready: m.approve_ready(i, now), progress: m.approve_progress(i, now) })
             .collect();
-        (m.focus.clone(), m.busy, m.read_all(), m.status.clone(), looks, m.early, m.reduce_motion, m.blocked.clone())
+        (m.focus.clone(), m.busy, m.read_all(), m.status.clone(), looks, m.early, m.reduce_motion, m.blocked.clone(), m.branch.clone())
     })
     .unwrap_or_default();
     // The early-click hint, until that Approve is ready.
@@ -558,6 +563,9 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(card::header(shown, false))
         .child(card::title(shown))
         .child(detail_box(shown))
+        // Where it runs and what the agent last said (CAM-2611): display only.
+        .when_some(card::runs_in(shown, branch.as_deref()), |el, row| el.child(row))
+        .when_some(card::last_from(shown), |el, b| el.child(b))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
         // The hint keeps its line once reading is done, drawn clear, so the
         // Approve row never moves as it turns on (a move restarts its wait).
