@@ -81,7 +81,7 @@ test("astrolabe-asks: a source that is down gets one quiet note; the others stil
   expect(notes).toContain("Scripts are not listed: the desk could not be read.");
   expect(notes.some((n) => n.startsWith("PRs"))).toBe(false);
   // forgectl itself missing: one note for its rows.
-  expect(R.sourceNotes(null, "forgectl is not installed or did not answer")[0]).toBe("PRs and scripts are not listed: forgectl is not installed or did not answer.");
+  expect(R.sourceNotes(null, "it exited 1")[0]).toBe("forgectl could not be read (it exited 1); any rows shown are from its last answer.");
   // The Factory has no source yet (CAM-2364), and says so.
   expect(R.sourceNotes({ desk: "ok", asks: "ok", sweep: "ok", sweepGeneratedAt: "" }, null)).toEqual(["Factory orders are not connected yet."]);
   const now = Date.parse("2026-12-07T12:00:00Z");
@@ -102,6 +102,11 @@ test("astrolabe-asks: only a full read may say all clear", () => {
   // Nothing there yet (no sweep run) is a full read of nothing.
   expect(R.complete({ raw: [], sources: { ...ok, sweep: "absent" }, failure: null })).toBe(true);
   expect(R.complete(undefined)).toBe(false);
+  // An older forgectl that omits its sources, or a status word this code doesn't know, is not a full read.
+  expect(R.complete(R.parseAttention('{"rows":[]}') && { ...R.parseAttention('{"rows":[]}')!, failure: null })).toBe(false);
+  expect(R.complete({ raw: [], sources: { ...ok, desk: "busy" }, failure: null })).toBe(false);
+  // Asks on another machine: the rest was read, and the panel names what it can't list.
+  expect(R.complete({ raw: [], sources: { ...ok, asks: "remote" }, failure: null })).toBe(true);
 });
 
 test("astrolabe-asks: text from forgectl is one clean line", () => {
@@ -126,6 +131,8 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.recapLines(before, [ag("t1", "working", 1)], now)).toEqual([]);
   expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
   expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
+  expect(R.awayLabel("x", undefined)).toBe("Since you left · 1 min");
+  expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
   expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", text: "x", wait: "", go: "Open" });

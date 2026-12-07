@@ -39,7 +39,7 @@ fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     // forgectl not answering is not all clear.
     let failed = "setShared('astrolabe.asks', { at: 1, failure: 'forgectl is not installed or did not answer', sources: null, raw: [] });";
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, failed, astrolabe_layout);
-    assert!(!tree.contains("all clear.") && tree.contains("The asks could not be read.") && tree.contains("PRs and scripts are not listed"), "{tree}");
+    assert!(!tree.contains("all clear.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
 }
 
 /// After an absence the panel opens with Since you left above the rows.

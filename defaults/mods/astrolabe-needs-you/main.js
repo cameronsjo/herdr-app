@@ -329,11 +329,16 @@ export default class NeedsYou extends View {
   // It fails open: the block hides only after a read that parsed. A state file that exists and
   // won't parse (a half-written file, say) counts as something waiting. While hidden it reads
   // the file again every REREAD_TICKS ticks, so a missed folder event can't keep it hidden.
+  // With no state file at all (no relay on this machine) it stays on screen, by the same rule.
   // A command that keeps failing (an option in Settings binds the block) is not resent more
   // than once per FIT_RETRY_MS.
+  unreadable() {
+    return typeof this.raw === "string" && this.snapshot === null;
+  }
+
   fitBlock() {
     const parsed = this.snapshot !== null;
-    const unreadable = this.raw !== undefined && this.raw !== null && !parsed;
+    const unreadable = this.unreadable();
     const count = unreadable ? 1 : dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents()).length;
     const want = blockVisibility(layout(), count, parsed || unreadable);
     if (want === "layout.hide" || find(layout(), BLOCK_ID)?.hidden) {
@@ -586,7 +591,9 @@ export default class NeedsYou extends View {
             .py(4)
             .text_size(12)
             .text_color(t.dim)
-            .child("All clear — no pending decisions."),
+            // A state file that exists and won't parse is not "all clear" (CAM-2550 shows the
+            // block for it).
+            .child(this.unreadable() ? "Could not read the relay's state." : "All clear — no pending decisions."),
         ),
       )
       .when(items.length > 0, (el) =>

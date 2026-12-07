@@ -39,7 +39,7 @@ const PANE = /^[A-Za-z0-9_-]{1,64}$/;
 // One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
 // characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
 // value another mod wrote to shared state, from drawing raw bytes.
-const UNSAFE = /[\p{Cc}\p{Cf}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 export function clean(text, max = 200) {
   const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   const chars = Array.from(s);
@@ -68,7 +68,7 @@ const DOWN = new Set(["error", "malformed", "unavailable"]);
 export function sourceNotes(sources, failure, now = Date.now()) {
   const notes = [];
   if (!sources) {
-    notes.push(`PRs and scripts are not listed: ${failure || "forgectl did not answer"}.`);
+    notes.push(`forgectl could not be read (${failure || "it did not answer"}); any rows shown are from its last answer.`);
   } else {
     if (DOWN.has(sources.desk)) notes.push("Scripts are not listed: the desk could not be read.");
     if (DOWN.has(sources.sweep)) notes.push("PRs are not listed: the last sweep could not be read.");
@@ -150,9 +150,13 @@ export function asksFrom(raw) {
 
 // Whether the rows are the whole story: forgectl answered and every source it lists PRs and
 // scripts from was read. Only then may an empty list say "all clear".
+// An allowlist: a status this code doesn't know (an older forgectl that omits one) is not a
+// full read. `remote` asks are not listed here, and the panel says so.
+const READ = new Set(["ok", "absent"]);
 export function complete(data) {
   if (!data || data.failure || !data.sources) return false;
-  return !DOWN.has(data.sources.desk) && !DOWN.has(data.sources.sweep) && !DOWN.has(data.sources.asks);
+  const s = data.sources;
+  return READ.has(s.desk) && READ.has(s.sweep) && (READ.has(s.asks) || s.asks === "remote");
 }
 
 // The rows a chip shows.
@@ -243,6 +247,7 @@ export const RECAP_TTL_MS = 12 * 3600 * 1000;
 
 // "Since you left · 47 min" for a stretch away.
 export function awayLabel(leftAt, backAt) {
-  const m = minutes(Math.max(0, backAt - leftAt));
+  const span = Number(backAt) - Number(leftAt);
+  const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
   return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
 }

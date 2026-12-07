@@ -192,12 +192,13 @@ export default class Asks extends View {
     const count = (el) => el.child(div().flex_none().h(18).px(8).rounded(4).flex().items_center().bg(t.ansi4).text_color(t.accent_foreground ?? t.background).text_size(11).font_semibold().child(String(n)));
 
     if (narrow) {
+      const tip = known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(6).flex().items_center().justify_center().cursor_pointer()
           .bg(n > 0 ? t.ansi4 : t.raised).text_color(n > 0 ? t.accent_foreground ?? t.background : t.dim).text_size(11).font_semibold()
-          .tooltip(n > 0 ? `Asks: ${n}` : "Asks: all clear")
+          .tooltip(tip)
           .on_click(() => togglePanel())
-          .child(String(n)),
+          .child(known || n > 0 ? String(n) : "?"),
       );
     }
 
@@ -238,7 +239,9 @@ export default class Asks extends View {
     const data = shared(ASKS);
     const recap = shared(RECAP);
     const rows = asksFrom(data?.raw);
-    const lines = Array.isArray(recap?.lines) ? recap.lines.map(recapLine) : [];
+    // A recap past its age is not drawn, even before the background copy drops it.
+    const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
+    const lines = fresh && Array.isArray(recap.lines) ? recap.lines.map(recapLine) : [];
     const known = complete(data);
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
     const mono = settings()?.font ?? "JetBrains Mono";
@@ -320,7 +323,11 @@ export default class Asks extends View {
         .child(div().w(80).flex_none().font_semibold().truncate().child(l.name))
         .child(h_flex().flex_1().min_w(0).gap(4).child(div().child(l.text)).when(Boolean(l.wait), (el) => el.child(div().text_color(t.dim).child(l.wait))))
         .when(Boolean(l.pane), (el) => el.child(div().id(`asks-go-${l.address}`).text_color(t.accent).cursor_pointer()
-          .on_click(() => { this.closePanel(); run("pane.focus", { pane: l.pane }); }).child(l.go)))))
+          .on_click(() => {
+            this.closePanel();
+            // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
+            if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
+          }).child(l.go)))))
       .when(Number.isFinite(recap.spend), (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${recap.spend.toFixed(2)}`)));
   }
 
