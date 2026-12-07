@@ -17,7 +17,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -70,10 +70,12 @@ export function commandAction(command) {
 // sidebar leaves the sheet an 8 px margin on the left.
 export function panelSpot(tree, zoom = 1) {
   const side = find(tree, "sidebar");
-  const x = !side || side.hidden ? INSET : (side.size?.px ?? 268) + INSET;
+  // Layout sizes are any mod's to set (layout.resize): kept to sane bounds.
+  const px = (v, max) => Math.min(max, Math.max(0, Number(v) || 0));
+  const x = !side || side.hidden ? INSET : px(side.size?.px ?? 268, 1200) + INSET;
   // The offline banner (astrolabe-trouble, CAM-2391) sits over the sheet while it shows.
   const banner = find(tree, "trouble-banner");
-  const drop = banner && !banner.hidden ? Number(banner.size?.px) || 0 : 0;
+  const drop = banner && !banner.hidden ? px(banner.size?.px, 200) : 0;
   return { x: x * zoom, y: (SHEET_TOP + drop + INSET) * zoom };
 }
 
@@ -193,11 +195,10 @@ export default class Asks extends View {
       const now = Date.now();
       if (now - this.leftAt >= AWAY_MS) {
         // Each absence replaces the last one's recap, even with nothing to say.
-        const lines = recapLines(this.before, agents(), now);
+        const lines = recapLines(this.before, agents(), now, shared("astrolabe.trouble")?.crashed);
         // Spend while away: today's total now less what it was at the leave, the same day only
         // (the ledger starts over at midnight). The ledger is the cost mod's (CAM-2386).
-        const spentNow = spentToday(shared(LEDGER_KEY), now);
-        const spend = Number.isFinite(spentNow) && Number.isFinite(this.spentAtLeave) ? Math.max(0, spentNow - this.spentAtLeave) : null;
+        const spend = awaySpend(this.spentAtLeave, spentToday(shared(LEDGER_KEY), now), this.leftAt, now);
         setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend } : null);
       }
       this.leftAt = null;
@@ -518,7 +519,7 @@ export default class Asks extends View {
             // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
             if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
           }).child(l.go)))))
-      .when(Number.isFinite(recap.spend), (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${recap.spend.toFixed(2)}`)));
+      .when(spendShown(recap.spend) !== null, (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${spendShown(recap.spend).toFixed(2)}`)));
   }
 
   sploot(t, mono) {
