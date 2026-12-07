@@ -41,9 +41,9 @@ const STATUS_TIMEOUT_MS = 10000;
 const SHEET_TOP = 46;
 const INSET = 8;
 
-// Sploot the corgi, standing, from the all-clear screen: a body layer and a scarf layer.
-const SPLOOT_BODY = ["         ▗▙▗▙", "▗▄▄▄▄▄▄▄▄▟▛██▄", "█████████████▀▀", "▝▜▛▜▛▀▀▀▀▜▛▜▖"];
-const SPLOOT_SCARF = [" ", "      ▀▀▀▙▖", "         █▌", " "];
+// The mascot, standing, from the all-clear screen: a body layer and a scarf layer.
+const MASCOT_BODY = ["         ▗▙▗▙", "▗▄▄▄▄▄▄▄▄▟▛██▄", "█████████████▀▀", "▝▜▛▜▛▀▀▀▀▜▛▜▖"];
+const MASCOT_SCARF = [" ", "      ▀▀▀▙▖", "         █▌", " "];
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -449,7 +449,7 @@ export default class Asks extends View {
       return frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
-          .child(this.sploot(t, mono))
+          .child(this.mascot(t, mono))
           .child(div().font_family(mono).text_size(48).font_bold().text_color(t.accent).child("all clear."))
           .child(div().text_size(14).text_color(t.muted).child("Nothing is waiting on you."))
           .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n))));
@@ -522,10 +522,10 @@ export default class Asks extends View {
       .when(spendShown(recap.spend) !== null, (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${spendShown(recap.spend).toFixed(2)}`)));
   }
 
-  sploot(t, mono) {
+  mascot(t, mono) {
     const layer = (lines, color) => v_flex().children(lines.map((s, i) => div().id(`sp-${color}-${i}`).h(26).whitespace_nowrap().text_color(color).child(s.replace(/ /g, " "))));
     return div().relative().font_family(mono).text_size(20).line_height(26)
-      .child(layer(SPLOOT_BODY, t.accent))
-      .child(div().absolute().top_0().left_0().child(layer(SPLOOT_SCARF, t.ansi5)));
+      .child(layer(MASCOT_BODY, t.accent))
+      .child(div().absolute().top_0().left_0().child(layer(MASCOT_SCARF, t.ansi5)));
   }
 }
