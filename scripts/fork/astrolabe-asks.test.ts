@@ -128,7 +128,12 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
     ["t1", "Finished.", "", "Open"],
     ["t4", "Started.", "", "Peek"],
   ]);
-  expect(R.recapLines(before, [ag("t1", "working", 1)], now)).toEqual([]);
+  expect(R.recapLines(before, [ag("t1", "working", 1), ag("t2", "working", 2), ag("t3", "working", 3)], now)).toEqual([]);
+  // An agent that was working and is gone now stopped reporting (a crash): a line, no link.
+  const gone = R.recapLines(before, [ag("t1", "working", 1), ag("t3", "blocked", 5)], now);
+  expect(gone.map((l) => [l.name, l.status, l.text, l.pane])).toEqual([["t3", "blocked", "Asked for you.", "p-t3"], ["t2", "gone", "Stopped reporting.", null]]);
+  // One that had finished before the person left is not news.
+  expect(R.recapLines(R.snapshot([ag("t9", "done", 1)]), [], now)).toEqual([]);
   expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
   expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
   expect(R.awayLabel("x", undefined)).toBe("Since you left · 1 min");
@@ -151,6 +156,10 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(panelSpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 54 });
   expect(panelSpot(tree({ size: { px: 268 }, hidden: true }))).toEqual({ x: 8, y: 54 });
   expect(panelSpot(tree({ size: { px: 76 } }), 2)).toEqual({ x: 168, y: 108 });
+  // Below the offline banner while it shows.
+  const banner = (hidden: boolean) => ({ id: "root", children: [{ id: "sidebar", size: { px: 268 } }, { id: "work", children: [{ id: "trouble-banner", size: { px: 52 }, hidden }] }] });
+  expect(panelSpot(banner(false))).toEqual({ x: 276, y: 106 });
+  expect(panelSpot(banner(true))).toEqual({ x: 276, y: 54 });
   expect(panelOpen({ id: "o3" })).toBe("o3");
   expect(panelOpen({ closedAt: 5 })).toBeNull();
   expect(panelOpen(null)).toBeNull();

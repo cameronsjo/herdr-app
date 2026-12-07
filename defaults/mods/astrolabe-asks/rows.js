@@ -191,7 +191,7 @@ export function agentName(a) {
 export function snapshot(agents) {
   const out = {};
   for (const a of Array.isArray(agents) ? agents : []) {
-    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "" };
+    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "", name: agentName(a) };
   }
   return out;
 }
@@ -225,7 +225,14 @@ export function recapLines(before, agents, now = Date.now()) {
     }
     lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), status: a.status, text, wait, go });
   }
-  const rank = { blocked: 0, done: 1, working: 2 };
+  // An agent that was here when the person left and is gone now stopped reporting: a crash,
+  // or a pane someone closed. It has no pane left to open.
+  const here = new Set((Array.isArray(agents) ? agents : []).map((a) => a?.address));
+  for (const [address, prev] of Object.entries(was)) {
+    if (here.has(address) || !prev || prev.status === "done" || prev.status === "idle") continue;
+    lines.push({ address, pane: null, name: clean(prev.name, 40) || "agent", status: "gone", text: "Stopped reporting.", wait: "", go: "" });
+  }
+  const rank = { blocked: 0, gone: 1, done: 2, working: 3 };
   lines.sort((x, y) => (rank[x.status] ?? 3) - (rank[y.status] ?? 3));
   return lines;
 }

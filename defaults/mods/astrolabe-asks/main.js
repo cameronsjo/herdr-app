@@ -18,6 +18,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
 import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName } from "./rows.js";
+import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -70,7 +71,10 @@ export function commandAction(command) {
 export function panelSpot(tree, zoom = 1) {
   const side = find(tree, "sidebar");
   const x = !side || side.hidden ? INSET : (side.size?.px ?? 268) + INSET;
-  return { x: x * zoom, y: (SHEET_TOP + INSET) * zoom };
+  // The offline banner (astrolabe-trouble, CAM-2391) sits over the sheet while it shows.
+  const banner = find(tree, "trouble-banner");
+  const drop = banner && !banner.hidden ? Number(banner.size?.px) || 0 : 0;
+  return { x: x * zoom, y: (SHEET_TOP + drop + INSET) * zoom };
 }
 
 // A click on the Asks row while the panel is open first closes the panel (a click beside a
@@ -184,15 +188,21 @@ export default class Asks extends View {
     if (gone && this.leftAt === null) {
       this.leftAt = Date.now();
       this.before = snapshot(agents());
+      this.spentAtLeave = spentToday(shared(LEDGER_KEY), this.leftAt);
     } else if (!gone && this.leftAt !== null) {
       const now = Date.now();
       if (now - this.leftAt >= AWAY_MS) {
         // Each absence replaces the last one's recap, even with nothing to say.
         const lines = recapLines(this.before, agents(), now);
-        setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend: null } : null);
+        // Spend while away: today's total now less what it was at the leave, the same day only
+        // (the ledger starts over at midnight). The ledger is the cost mod's (CAM-2386).
+        const spentNow = spentToday(shared(LEDGER_KEY), now);
+        const spend = Number.isFinite(spentNow) && Number.isFinite(this.spentAtLeave) ? Math.max(0, spentNow - this.spentAtLeave) : null;
+        setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend } : null);
       }
       this.leftAt = null;
       this.before = null;
+      this.spentAtLeave = null;
     }
   }
 
