@@ -48,7 +48,7 @@ export function troubleHead(view, t, p, name, pic, kind) {
       .child(kind === "crashed" ? `${program} · stopped unexpectedly · its work is in this folder` : `${program} · stalled · no new output for a while`));
   const actions = kind === "crashed"
     ? [
-      action(t, `tr-restart-${pane}`, "Restart where it left off", "Start it again in a new tab, in this folder, with the same settings, continuing its last session", true,
+      action(t, `tr-restart-${pane}`, "Restart where it left off", `Start it again in a new tab in ${crash?.cwd ?? "its folder"}, with the same settings, continuing its last session`, true,
         () => run(`astrolabe-trouble.restart:${pane}`, {})),
       action(t, `tr-log-${pane}`, "Read the log", "Scroll back to its last output", false,
         () => { run("pane.focus", { pane }); run("terminal.scroll", { pages: -1, terminal: p.terminal }); }),
@@ -56,8 +56,8 @@ export function troubleHead(view, t, p, name, pic, kind) {
         () => run(`astrolabe-trouble.dismiss:${pane}`, {})),
     ]
     : [
-      action(t, `tr-stop-${pane}`, "Stop it", "Press Escape in it: ends its turn, keeps the session", false,
-        () => run("terminal.send_key", { keys: "escape", terminal: p.terminal })),
+      action(t, `tr-stop-${pane}`, "Stop it", "Press Escape in it: ends its turn and keeps the session (it also refuses a question it is asking)", false,
+        () => { if (troubleOf(p) === "stalled") run("terminal.send_key", { keys: "escape", terminal: p.terminal }); }),
     ];
   return head.children(actions)
     .when(view.hovered, (el) => el

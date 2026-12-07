@@ -59,7 +59,6 @@ export default class AstrolabeTrouble extends View {
   async command(text) {
     const c = commandOf(text);
     if (!c) return;
-    console.log(`astrolabe-trouble: ${c.action} ${c.id}`);
     if (c.action === "restart") return this.restart(c.id);
     if (c.action === "dismiss") return this.forget(c.id);
     if (c.action === "retry") return this.retry(c.id);
@@ -67,6 +66,7 @@ export default class AstrolabeTrouble extends View {
 
   forget(pane) {
     if (!this.crashed[pane]) return;
+    console.log(`astrolabe-trouble: crash in ${pane} forgotten`);
     const { [pane]: _, ...rest } = this.crashed;
     this.crashed = rest;
     setShared(KEY, { crashed: this.crashed, offline: this.offline ?? [], at: Date.now() });
@@ -76,7 +76,10 @@ export default class AstrolabeTrouble extends View {
   // new tab starts, so a second press finds nothing to restart.
   restart(pane) {
     const c = this.crashed[pane];
-    const fail = (why) => notify({ title: "Restart", body: why, level: "error" });
+    const fail = (why) => {
+      console.log(`astrolabe-trouble: restart ${pane} refused: ${why}`);
+      notify({ title: "Restart", body: why, level: "error" });
+    };
     if (!c) return fail("That agent is not stopped, so there is nothing to restart.");
     const p = (panes() ?? []).find((x) => x.pane === pane);
     if (!p || p.terminal !== c.terminal || c.terminal.includes("/")) return fail("Its pane has closed. Nothing started.");
@@ -87,6 +90,7 @@ export default class AstrolabeTrouble extends View {
     if (r.why) return fail(r.why);
     this.forget(pane);
     const name = Array.from(`${c.name || c.program || "agent"} (restarted)`).slice(0, 40).join("");
+    console.log(`astrolabe-trouble: restart ${pane} started in space ${c.space}, folder ${c.cwd}: ${JSON.stringify(r.argv)}`);
     run("tab.new", { space: c.space, folder: c.cwd, name, argv: r.argv });
     notify({ title: "Restart", body: "Picking up where it left off, in a new tab. Its old pane keeps the log.", level: "success" });
   }
