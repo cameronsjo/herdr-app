@@ -2,9 +2,11 @@
 // Watches ~/.local/state/astrolabe/state.json via watchFolder and deduplicates relay
 // approvals/egress/forms against herdr-app agents() (FORK(attention)) and Factory gates.
 // Three kinds of copy (copyRole): the background copy (src/window/fork_mods.rs, on every layout)
-// owns the macOS Dock setBadge count and shared "astrolabe.state", and takes astrolabe-needs-you.open and
-// astrolabe-needs-you.refresh; a layout block (the astrolabe sidebar) and a pane (astrolabe-needs-you.open) only draw
-// the queue, so no two copies badge. A relay approval is drawn by the app's native
+// owns the macOS Dock setBadge count, shared "astrolabe.state" and a toast for each new relay approval,
+// and takes astrolabe-needs-you.open, .refresh, .oldest-ask and .form; a layout block (a person's own
+// layout may name one) and a pane (astrolabe-needs-you.open) only draw the queue, so no two copies badge.
+// The astrolabe layout has no block since CAM-2541: its Asks row and panel (astrolabe-asks) draw the
+// relay's approvals and forms from shared "astrolabe.state". A relay approval is drawn by the app's native
 // approvalCard (src/fork/astrolabe_card.rs), given only the item's id: a read-only summary with Review
 // and Deny. Approve exists only in the review window the app draws itself. No mod API approves or denies.
 
@@ -68,13 +70,23 @@ function openNeedsPane(all, tab) {
 // "oldest-ask" (Linear CAM-2380) ignores any payload: it only ever picks by age.
 function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
-  return name === "open" || name === "refresh" || name === "oldest-ask" ? name : null;
+  return name === "open" || name === "refresh" || name === "oldest-ask" || name === "form" ? name : null;
+}
+
+// The session a "form:<session>" command names, or null. Only a relay session id's characters.
+const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
+function commandSession(command) {
+  const s = String(command ?? "");
+  const at = s.indexOf(":");
+  const id = at < 0 ? "" : s.slice(at + 1);
+  return SESSION.test(id) ? id : null;
 }
 
 // astrolabe-needs-you.oldest-ask: the blocked agent waiting longest, or null. Oldest core `since`
 // first; an agent with no time goes after every timed one; ties go to the lower `seq`. Agents
-// outside Herdr's terminals have no pane and are not in agents(). Relay asks are not reached
-// yet: nothing joins a relay session to a pane until CAM-2395 (the follow-up is CAM-2541).
+// outside Herdr's terminals have no pane and are not in agents(). A relay approval goes before
+// any of these (jumpToOldest): an unanswered one times out as a no, and the relay gives no time
+// it was asked.
 function oldestAsk(list) {
   const blocked = (Array.isArray(list) ? list : []).filter((a) => a && a.status === "blocked" && (a.pane || a.address));
   const time = (a) => (Number.isFinite(a.since) ? a.since : Infinity);
@@ -82,27 +94,9 @@ function oldestAsk(list) {
   return blocked[0] ?? null;
 }
 
-// The astrolabe sidebar's block (defaults/layouts/astrolabe.json): the one place a relay
-// approval card is drawn in that layout.
-const BLOCK_ID = "needs-you";
-
-// While hidden, the background copy reads state.json again every this many badge ticks.
+// The background copy reads state.json again every this many badge ticks, so a missed folder
+// event can't keep a new approval from the badge, the toast and the Asks row (CAM-2541).
 const REREAD_TICKS = 5;
-// A layout command that did not take is sent again at most this often.
-const FIT_RETRY_MS = 30000;
-
-// The command that makes the block match `count` ("layout.hide" with nothing waiting,
-// "layout.show" with something), or null when it already does or the layout on screen has no
-// such block of this mod (the main layout's needs-you block is an agents copy). `read`: the
-// state file was read and parsed (or exists and won't parse, counted as waiting); before that
-// the block may show but never hide.
-function blockVisibility(tree, count, read = true) {
-  const node = find(tree, BLOCK_ID);
-  if (!node || node.content?.mod !== "astrolabe-needs-you") return null;
-  const hide = read && !(count > 0);
-  if (Boolean(node.hidden) === hide) return null;
-  return hide ? "layout.hide" : "layout.show";
-}
 
 // The background copy is never drawn, so live data doesn't wake it: it recounts on this tick
 // for agents that turn blocked (it publishes only when the count or the file changed).
@@ -247,21 +241,24 @@ export default class NeedsYou extends View {
     this.raw = undefined; // the state.json text last parsed; undefined before the first read
     this.reads = 0; // reload() calls started, so an older read never overwrites a newer one
     this.published = null; // what the background copy last published
+    this.toasted = null; // relay approval ids already toasted; null before the first publish
 
     if (checking()) return;
 
     if (this.role === "background") {
       cx.spawn(async (cx) => {
         for (;;) {
-          const action = commandAction(await nextCommand());
+          const command = await nextCommand();
+          const action = commandAction(command);
           if (action === "open") this.openPane(cx);
           else if (action === "refresh") await this.reload();
-          else if (action === "oldest-ask") this.jumpToOldest();
+          else if (action === "oldest-ask") this.jumpToOldest(cx);
+          else if (action === "form") await this.openForm(commandSession(command));
         }
       });
-      // fitBlock first and on its own: a throw in publish never leaves the block hidden.
       cx.timer.every(BADGE_TICK_MS, () => {
-        try { this.fitBlock(); } catch { /* the next tick tries again */ }
+        this.ticks = ((this.ticks ?? 0) + 1) % REREAD_TICKS;
+        if (this.ticks === 0) void this.reload();
         this.publish();
       });
     }
@@ -307,31 +304,44 @@ export default class NeedsYou extends View {
   }
 
   // Only the background copy publishes and badges; the copies on screen only draw.
+  //
+  // It fails open: a state file that is there and won't parse (a half-written file, say) counts
+  // as one waiting item on the badge, and is published as `unreadable` so the Asks row never
+  // says "all clear" over it.
   publish() {
     if (this.role !== "background") return;
     const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
-    if (this.published && this.published.count === items.length && this.published.raw === this.raw) return;
-    this.published = { count: items.length, raw: this.raw };
+    const unreadable = this.unreadable();
+    const count = items.length + (unreadable ? 1 : 0);
+    if (this.published && this.published.count === count && this.published.raw === this.raw) return;
+    this.published = { count, raw: this.raw };
     const merged = {
       ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
-      pendingCount: items.length,
+      pendingCount: count,
+      unreadable,
     };
     setShared("astrolabe.state", merged);
     // The sole macOS Dock badge owner, on every layout.
-    setBadge(badgeTextForCount(items.length));
+    setBadge(badgeTextForCount(count));
+    this.toastNew(items);
   }
 
-  // Linear CAM-2550: the astrolabe sidebar's block takes no room while nothing waits, and
-  // comes back at its floor, cards and buttons showing, when something does. Only the
-  // background copy does this: it runs on every layout, so the block's own copy, hidden,
-  // still has someone to show it again.
-  //
-  // It fails open: the block hides only after a read that parsed. A state file that exists and
-  // won't parse (a half-written file, say) counts as something waiting. While hidden it reads
-  // the file again every REREAD_TICKS ticks, so a missed folder event can't keep it hidden.
-  // With no state file at all (no relay on this machine) it stays on screen, by the same rule.
-  // A command that keeps failing (an option in Settings binds the block) is not resent more
-  // than once per FIT_RETRY_MS.
+  // A toast for each relay approval not seen before, so one waiting while the sidebar is
+  // hidden or another layout shows is still seen before it times out as a no. The first
+  // read after start toasts what is already waiting, once.
+  toastNew(items) {
+    const ids = items.filter((i) => i.source === "relay").map((i) => i.id);
+    const fresh = ids.filter((id) => !this.toasted?.has(id));
+    this.toasted = new Set(ids);
+    if (fresh.length === 0) return;
+    const one = fresh.length === 1 ? items.find((i) => i.source === "relay" && i.id === fresh[0]) : null;
+    const what = one ? Array.from(cleanLine(one.title)).slice(0, 80).join("") || "a tool call" : "";
+    const body = one ? `Approval waiting: ${what}` : `${fresh.length} approvals waiting`;
+    notify({ title: "Needs you", body, level: "warning" });
+  }
+
+  // What the block says with nothing to list. Only a state file that was read and parsed can
+  // say "all clear" (CAM-2550).
   idleText() {
     if (this.raw === undefined) return "Reading the relay's state…";
     if (this.raw === null) return "No relay state found.";
@@ -341,22 +351,6 @@ export default class NeedsYou extends View {
 
   unreadable() {
     return typeof this.raw === "string" && this.snapshot === null;
-  }
-
-  fitBlock() {
-    const parsed = this.snapshot !== null;
-    const unreadable = this.unreadable();
-    const count = unreadable ? 1 : dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents()).length;
-    const want = blockVisibility(layout(), count, parsed || unreadable);
-    if (want === "layout.hide" || find(layout(), BLOCK_ID)?.hidden) {
-      this.fitTicks = ((this.fitTicks ?? 0) + 1) % REREAD_TICKS;
-      if (this.fitTicks === 0) void this.reload();
-    }
-    if (!want) return;
-    const now = Date.now();
-    if (this.lastFit?.want === want && now - this.lastFit.at < FIT_RETRY_MS) return;
-    this.lastFit = { want, at: now };
-    run(want, { id: BLOCK_ID });
   }
 
   // Focuses the visible tab's needs-you pane, else splits one and names it once it lands.
@@ -376,13 +370,28 @@ export default class NeedsYou extends View {
     cx.timer.after(0, name);
   }
 
-  // astrolabe-needs-you.oldest-ask: focus the blocked agent waiting longest. It only moves focus:
-  // on a terminal showing a permission prompt, the person's next Enter answers that prompt.
-  jumpToOldest() {
+  // astrolabe-needs-you.oldest-ask: a relay approval first, then the blocked agent waiting longest.
+  // A relay approval opens where its card is: the Asks panel on a layout with the Asks row, else
+  // the needs-you pane. A blocked agent only gets focus: on a terminal showing a permission
+  // prompt, the person's next Enter answers that prompt.
+  jumpToOldest(cx) {
+    const relay = dedupeNeedsYou(this.snapshot?.needsYou, [], []).length > 0 || this.unreadable();
+    if (relay) {
+      if (find(layout(), "asks")?.content?.mod === "astrolabe-asks") return run("astrolabe-asks.show", {});
+      return this.openPane(cx);
+    }
     const target = oldestAsk(agents());
     const cmd = target ? buildFocusCommand({ pane: target.pane, address: target.address }) : null;
     if (!cmd) return notify({ title: "Needs you", body: "Nothing needs you.", level: "info" });
     run(cmd.command, cmd.args);
+  }
+
+  // astrolabe-needs-you.form:<session> (the Asks panel's Open on a form): the relay's page for
+  // that session, only when the state file this copy read lists a form for it.
+  async openForm(sessionId) {
+    const forms = this.snapshot?.forms ?? [];
+    if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) return;
+    await this.openSessionPane(sessionId);
   }
 
   async openSessionPane(sessionId) {

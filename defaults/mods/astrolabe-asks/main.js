@@ -6,23 +6,29 @@
 //   Since you left recap as shared "astrolabe.recap", and takes astrolabe-asks.open and
 //   astrolabe-asks.refresh;
 // - the sidebar block (props {part: "row"}): one Asks row with the count, which opens the panel;
-// - the panel (an overlay): the rows, the filter chips, the recap and the all-clear state;
+// - the panel (an overlay): the relay's waiting approvals and forms first (CAM-2541), then the
+//   rows, the filter chips, the recap and the all-clear state;
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
-// Every row opens where the yes happens; nothing here approves, runs or merges anything.
+// Every row opens where the yes happens; nothing here approves, runs or merges anything. A relay
+// approval is the app's native card (Review and Deny), named by id: Approve is only in the
+// review window the app draws itself.
 // The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 
 import { View, div } from "gpui-kit";
+import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
 const OPEN = "astrolabe.asks.open";
+// The relay's state, as the background needs-you copy publishes it (CAM-2541).
+const RELAY = "astrolabe.state";
 const ROW_NODE = "asks";
 
 // forgectl is polled this often while the astrolabe layout shows and the window is up.
@@ -60,10 +66,11 @@ export function copyRole(p) {
   return "row";
 }
 
-// What an astrolabe-asks.<command> asks of the background copy, or null.
+// What an astrolabe-asks.<command> asks of the background copy, or null. "show" opens the panel
+// and never closes it (the oldest-ask jump, CAM-2541); "open" toggles it.
 export function commandAction(command) {
   const name = String(command ?? "").split(":")[0];
-  return name === "open" || name === "refresh" ? name : null;
+  return name === "open" || name === "refresh" || name === "show" ? name : null;
 }
 
 // Where the panel opens: the sheet's top left corner, in window px. A folded or hidden
@@ -88,10 +95,11 @@ export function panelOpen(value) {
   return typeof value?.id === "string" && value.id ? value.id : null;
 }
 
-// Opens the panel, or closes it when it is open.
-function togglePanel(now = Date.now()) {
+// Opens the panel, or closes it when it is open. `keep`: an open panel stays open.
+function togglePanel(now = Date.now(), keep = false) {
   const state = shared(OPEN);
   const open = panelOpen(state);
+  if (open && keep) return;
   if (open) {
     closeOverlay(open);
     setShared(OPEN, { closedAt: now });
@@ -148,6 +156,7 @@ export default class Asks extends View {
       for (;;) {
         const action = commandAction(await nextCommand());
         if (action === "open") togglePanel();
+        else if (action === "show") togglePanel(Date.now(), true);
         else if (action === "refresh") await this.poll(true);
       }
     });
@@ -219,20 +228,26 @@ export default class Asks extends View {
   row(t) {
     const data = shared(ASKS);
     const recap = shared(RECAP);
-    const n = asksFrom(data?.raw).length;
-    const known = complete(data);
+    // The relay's approvals and forms count too, and a relay file that won't parse is never
+    // "all clear" (CAM-2541).
+    const relay = relayAsks(shared(RELAY));
+    const urgent = relay.approvals.length > 0 || relay.unreadable;
+    const n = asksFrom(data?.raw).length + relayCount(relay);
+    const known = complete(data) && !relay.unreadable;
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
     const changes = fresh && Array.isArray(recap.lines) ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
     const narrow = (side?.size?.px ?? Infinity) < 160;
     const open = Boolean(panelOpen(shared(OPEN)));
-    const count = (el) => el.child(div().flex_none().h(18).px(8).rounded(4).flex().items_center().bg(t.ansi4).text_color(t.accent_foreground ?? t.background).text_size(11).font_semibold().child(String(n)));
+    // An approval times out as a deny: while one waits, the count takes the blocked color.
+    const fill = urgent ? t.blocked : t.ansi4;
+    const count = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(4).flex().items_center().bg(fill).text_color(t.accent_foreground ?? t.background).text_size(11).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
+      const tip = relay.approvals.length > 0 ? `Asks: ${n}, ${relay.approvals.length} ${relay.approvals.length === 1 ? "approval" : "approvals"} waiting` : known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(6).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? t.ansi4 : t.raised).text_color(n > 0 ? t.accent_foreground ?? t.background : t.dim).text_size(11).font_semibold()
+          .bg(n > 0 ? fill : t.raised).text_color(n > 0 ? t.accent_foreground ?? t.background : t.dim).text_size(11).font_semibold()
           .tooltip(tip)
           .on_click(() => togglePanel())
           .child(known || n > 0 ? String(n) : "?"),
@@ -253,7 +268,7 @@ export default class Asks extends View {
       // it could not read rather than "all clear".
       const base = row.bg(open ? t.selected ?? t.hover : t.hover).child(div().font_medium().text_color(t.foreground).child("Asks"));
       styled = n > 0
-        ? count(base.when(!known, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child("· partly read"))).when(known, (el) => el.child(div().flex_1())))
+        ? count(base.when(!known, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(relay.unreadable ? "· relay state unreadable" : "· partly read"))).when(known, (el) => el.child(div().flex_1())))
         : base.child(div().flex_1().text_color(t.dim).child(data ? "· could not read" : "· reading…"));
     } else {
       styled = row.when(open, (el) => el.bg(t.hover))
@@ -435,6 +450,10 @@ export default class Asks extends View {
     const lines = fresh && Array.isArray(recap.lines) ? recap.lines.map(recapLine) : [];
     const known = complete(data);
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
+    // The relay's approvals and forms (CAM-2541): above every other row, never filtered by a
+    // chip and never folded into "N more", since an unseen approval times out as a deny.
+    const relay = relayAsks(shared(RELAY));
+    const waiting = relayCount(relay);
     const mono = settings()?.font ?? "JetBrains Mono";
 
     const frame = v_flex().id("asks-panel").w(PANEL_W).h(PANEL_H).p(24).gap(8)
@@ -445,7 +464,7 @@ export default class Asks extends View {
     const close = this.button(t, "asks-close", "Close", () => this.closePanel());
     const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).child(close);
 
-    if (rows.length === 0 && lines.length === 0 && known) {
+    if (rows.length === 0 && lines.length === 0 && known && waiting === 0) {
       return frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -463,11 +482,12 @@ export default class Asks extends View {
     const counts = chipCounts(rows);
 
     return frame
-      .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length}`)))
+      .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
       .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
       .when(rows.length === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
       .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
+        .children(this.relayEls(t, relay))
         .children(first.map((r) => this.rowEl(t, r)))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)
@@ -475,6 +495,26 @@ export default class Asks extends View {
             .child(div().id("asks-show").text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.ansi11 ?? t.accent))
               .on_click((_e, cx) => { this.all = true; cx.notify(); }).child("Show")))))
       .children(notes.map((n, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.dim).child(n)));
+  }
+
+  // The relay's part of the list: each approval as the app's own card, named by id and nothing
+  // else; each form as a row whose Open asks the background needs-you copy to open the relay's
+  // page for that session (it checks the session against the file it read); a line when the
+  // relay's file won't parse.
+  relayEls(t, relay) {
+    const out = [];
+    if (relay.approvals.length > 0) {
+      out.push(div().id("asks-approvals").flex_none().child(this.eyebrow(t, `Approvals · ${relay.approvals.length}`)));
+      for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().child(approvalCard(a.id)));
+    }
+    for (const f of relay.forms) {
+      out.push(h_flex().id(`asks-form-${f.id}`).flex_none().gap(16).items_center().pl(16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
+        .child(div().w(96).flex_none().font_semibold().child("Form"))
+        .child(div().flex_1().min_w(0).truncate().child(f.title))
+        .when(Boolean(f.session), (el) => el.child(this.button(t, `asks-form-open-${f.id}`, "Open", () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); }))));
+    }
+    if (relay.unreadable) out.push(div().id("asks-relay-unreadable").flex_none().text_color(t.blocked).child("The relay's state file could not be read, so an approval may be waiting that is not listed here."));
+    return out;
   }
 
   eyebrow(t, text) {

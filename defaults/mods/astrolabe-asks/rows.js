@@ -377,3 +377,43 @@ export function awaySpend(atLeave, atReturn, leftAt, backAt) {
 export function spendShown(v) {
   return Number.isFinite(v) && v >= 0 && v < 1e7 ? v : null;
 }
+
+// ── Relay approvals and forms (Linear CAM-2541) ──────────────────────────────
+// The relay's waiting approvals and forms, from shared "astrolabe.state" (the background
+// needs-you copy reads the relay's state.json on every layout and publishes it there). An
+// unseen approval times out as a deny, so every item with an id is listed: none is dropped
+// for its kind, its harness or a session the app can't place.
+//
+// An approval is drawn only as the app's native card, named by its id: the card reads the
+// relay's file itself, and only its Review window approves. A form opens the relay's page.
+//
+// → { approvals: [{ id }], forms: [{ id, session, title }], read, unreadable }
+//   read: the background copy has read the file at least once (or found none);
+//   unreadable: the file is there and won't parse, so nothing here may say "all clear".
+const ID_MAX = 256;
+const ok = (v) => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
+// A relay session id, as the needs-you copy takes it in astrolabe-needs-you.form:<session>.
+const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
+export function relayAsks(state) {
+  const s = state && typeof state === "object" ? state : null;
+  const approvals = [];
+  const forms = [];
+  const seen = new Set();
+  for (const i of Array.isArray(s?.needsYou) ? s.needsYou : []) {
+    if (!ok(i?.id) || seen.has(`a:${i.id}`)) continue;
+    seen.add(`a:${i.id}`);
+    approvals.push({ id: i.id });
+  }
+  for (const f of Array.isArray(s?.forms) ? s.forms : []) {
+    if (!ok(f?.id) || seen.has(`f:${f.id}`)) continue;
+    seen.add(`f:${f.id}`);
+    forms.push({ id: f.id, session: SESSION.test(String(f.sessionId ?? "")) ? f.sessionId : null, title: clean(f.title, 120) || "Input needed" });
+  }
+  return { approvals, forms, read: s !== null, unreadable: s?.unreadable === true };
+}
+
+// How many relay items the Asks row counts: approvals and forms, and one for a state file
+// that won't parse (something may be waiting in it).
+export function relayCount(relay) {
+  return (relay?.approvals?.length ?? 0) + (relay?.forms?.length ?? 0) + (relay?.unreadable ? 1 : 0);
+}
