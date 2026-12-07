@@ -2,14 +2,16 @@
 // That layout has no spaces list, so the menu takes over what the list's machine headers
 // offered: each machine's state, the login command with Copy for a machine that needs a
 // login, and Connect for one that was rebuilt or replaced. Connect is the list's own
-// (spaces.js reconnect): `hc machine rm`, then `hc machine add` with the old target, kept
-// under the same storage key, so a Connect cut short in either place resumes in the other.
+// (spaces.js reconnect): `hc machine rm`, then `hc machine add` with the old target. Its
+// progress is kept in shared state, not the popup's localStorage (keyed by the popup's
+// props, which carry a new overlay id each time), so a Connect cut short after the remove
+// still has a row to finish from when the menu opens again, after a restart too.
 // Other layouts get upstream's menu unchanged. Reached from menus.js by marked seams.
 
-import { checking, hc, layout } from "herdr";
+import { checking, hc, layout, setShared, shared } from "herdr";
 import { coreMachines } from "./spaces.js";
 
-const KEY = "machines.reconnecting";
+const KEY = "astrolabe.machines.reconnecting";
 
 export function astrolabeMenu(shown = layout()) {
   return shown?.terminal_menu === "astrolabe-menu";
@@ -33,17 +35,23 @@ export function stateWords(machine, repair) {
   return String(machine.state ?? "asleep").replace(/_/g, " ");
 }
 
+// Read once per menu: a Connect still marked busy was cut off when an earlier menu closed
+// (its task ends with the popup), so it can run again. Only plain records with a machine
+// that has a name and a target are kept.
 function load() {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
-    for (const state of Object.values(v)) if (state && typeof state === "object") state.busy = false;
-    return v;
-  } catch { return {}; }
+  const v = shared(KEY);
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  const out = {};
+  for (const [name, state] of Object.entries(v)) {
+    const m = state?.machine;
+    if (!m || typeof m !== "object" || m.name !== name || typeof m.target !== "string" || !m.target) continue;
+    out[name] = { machine: m, removed: state.removed === true, busy: false, error: typeof state.error === "string" ? state.error : null };
+  }
+  return out;
 }
 
 function save(repairs) {
-  if (!checking()) localStorage.setItem(KEY, JSON.stringify(repairs));
+  if (!checking()) setShared(KEY, JSON.parse(JSON.stringify(repairs)));
 }
 
 // The machine rows come first in upstream's list, one per name in `names` (null is this
@@ -102,6 +110,7 @@ export function reconnect(view, machine, cx) {
   view.repairs ??= load();
   if (view.repairs[name]?.busy) return;
   const state = view.repairs[name] ??= { machine, removed: false };
+  state.machine = machine; // the fields of the latest click, kept for a retry once it is gone
   state.busy = true;
   state.error = null;
   save(view.repairs);
@@ -121,8 +130,7 @@ export function reconnect(view, machine, cx) {
         state.removed = true;
         save(view.repairs);
       }
-      // As spaces.js: the fields of the machine clicked, the stored copy once it is gone.
-      const m = machine ?? state.machine;
+      const m = state.machine;
       const args = ["machine", "add"];
       if (m.via) args.push("--via", m.target);
       else args.push(m.target);

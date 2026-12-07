@@ -107,6 +107,7 @@ export function stillMarks(shown = layout()) {
 
 export function workingMark(t) {
   return stillMarks()
-    ? div().id("ph-working").size(7).mx(2).flex_none().rounded(4).bg(t.working)
+    // A short bar, not a dot: a program-colored header gives working and done one ink.
+    ? div().id("ph-working").w(12).h(5).flex_none().rounded(3).bg(t.working)
     : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
 }

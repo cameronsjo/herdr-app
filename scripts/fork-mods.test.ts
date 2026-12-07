@@ -3820,13 +3820,15 @@ test("sheet-pane: a working agent's mark is a still dot on the astrolabe layout 
 async function loadMachinesFork(shown: unknown, hcCalls: string[][], answers: { code: number; stdout?: string; stderr?: string }[] = []) {
   const source = (await readFile(new URL("../defaults/mods/sheet-side/machines-fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
-  const store = new Map<string, string>();
-  const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) };
+  // Shared state, as the app keeps it: one value per key for every mod, across menus.
+  const store = new Map<string, unknown>();
+  const shared = (k: string) => store.get(k);
+  const setShared = (k: string, v: unknown) => store.set(k, v);
   const hc = async (args: string[]) => { hcCalls.push(args); return answers.shift() ?? { code: 0, stdout: "{}" }; };
   const coreMachines = async () => [];
-  const api = new Function("checking", "hc", "layout", "coreMachines", "localStorage", "console",
+  const api = new Function("checking", "hc", "layout", "setShared", "shared", "coreMachines", "console",
     `${source}; return { astrolabeMenu, rebuilt, stateWords, withMachineState, reconnect, loginCommand };`)(
-    () => false, hc, () => shown, coreMachines, localStorage, { log: () => {} });
+    () => false, hc, () => shown, setShared, shared, coreMachines, { log: () => {} });
   return { ...api, store };
 }
 
@@ -3866,11 +3868,17 @@ test("sheet-side machines menu: states, the login hint and Connect show on the a
 
   // A stored Connect for a machine that is connected again is dropped, as spaces.js drops it:
   // a healthy machine never offers a remove.
+  // A stored record without a usable machine is ignored, and one left busy by a closed menu can run again.
+  m.store.set("astrolabe.machines.reconnecting", { x: { machine: { name: "y", target: "h" } }, z: { machine: { name: "z" } }, w: { machine: { name: "w", target: "w.host" }, busy: true, removed: true } });
+  const fresh: any = {};
+  expect(m.withMachineState(fresh, [row("This computer")], [null]).map((i: any) => i.label)).toEqual(["This computer", "w", "Connect to the new w"]);
+  expect(fresh.repairs.w.busy).toBe(false);
+  m.store.delete("astrolabe.machines.reconnecting");
   const healed: any = { coreMachines: [{ name: "pi", state: "connected" }], repairs: { pi: { machine: { name: "pi", target: "pi.host" }, removed: false, busy: false } } };
   const healedOut = m.withMachineState(healed, [row("This computer"), row("pi"), row("Add machine")], [null, "pi"]);
   expect(healedOut.map((i: any) => [i.label, i.hint ?? ""])).toEqual([["This computer", ""], ["pi", ""], ["Add machine", ""]]);
   expect(healed.repairs.pi).toBeUndefined();
-  expect(JSON.parse(m.store.get("machines.reconnecting")!)).toEqual({});
+  expect(m.store.get("astrolabe.machines.reconnecting")).toEqual({});
 
   // Other layouts get upstream's menu untouched.
   const plain = await loadMachinesFork({ terminal_menu: "menu" }, []);
@@ -3893,7 +3901,10 @@ test("sheet-side machines menu: Connect is spaces.js's remove-then-add, with wor
   expect(notified).toBe(1);
   // The add failed after the remove: the repair is kept, marked removed, with the error.
   expect(view.repairs.vps).toMatchObject({ removed: true, busy: false, error: "host key changed" });
-  expect(JSON.parse(m.store.get("machines.reconnecting")!).vps.removed).toBe(true);
+  expect((m.store.get("astrolabe.machines.reconnecting") as any).vps.removed).toBe(true);
+  // A new menu (a new popup, or after a restart) still has the row: the state is shared, not the popup's.
+  const reopened = m.withMachineState({}, [{ label: "This computer" }, { label: "Add machine" }], [null]);
+  expect(reopened.map((i: any) => i.label)).toEqual(["This computer", "vps", "Connect failed: host key changed", "Add machine"]);
   // The machine is gone from the core, yet the menu keeps a row to finish it.
   const out = m.withMachineState(view, [{ label: "This computer" }, { label: "Add machine" }], [null]);
   expect(out.map((i: any) => [i.label, i.hint ?? ""])).toEqual([
