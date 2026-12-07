@@ -212,3 +212,20 @@ fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppC
     })), None);
     assert!(!tree.contains("ph-net-p1"), "{tree}");
 }
+
+/// FORK(astrolabe-still): on the astrolabe layout a working agent's header mark is a
+/// still dot; the default layout keeps upstream's spinner (CAM-2542).
+#[gpui::test]
+fn a_working_agent_on_the_astrolabe_layout_gets_a_still_mark(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let working = |p: &mut Value| p["status"] = json!("working");
+    let mut values = with_p1(working);
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+    let tree = head(cx, values, None);
+    assert!(tree.contains("ph-working"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "no spinner on the astrolabe layout: {tree}");
+
+    let tree = head(cx, with_p1(working), None);
+    assert!(tree.contains("spinner.svg"), "the default layout keeps the spinner: {tree}");
+    assert!(!tree.contains("ph-working"), "{tree}");
+}

@@ -5,6 +5,7 @@
 //   browserHead(view, t, p, cx) a browser pane's header: the bar, then split, zoom and close on hover
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog
 //   netPill(t, p)              FORK(astrolabe-net): an agent pane's network pill (a list of zero or one), astrolabe layout only
+//   workingMark(t)             FORK(astrolabe-still): a working agent's mark; still on the astrolabe layout
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
@@ -96,4 +97,16 @@ export function netPill(t, p) {
     .text_color(color)
     .child(svg("mods/pane/globe.svg").size(11))
     .child(n.label)];
+}
+
+// FORK(astrolabe-still): nothing turns on the astrolabe layout (CAM-2542): a working agent's mark is
+// a still dot there, as the sidebar's is. Other layouts keep upstream's spinner.
+export function stillMarks(shown = layout()) {
+  return shown?.terminal_menu === "astrolabe-menu";
+}
+
+export function workingMark(t) {
+  return stillMarks()
+    ? div().id("ph-working").size(7).mx(2).flex_none().rounded(4).bg(t.working)
+    : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
 }
