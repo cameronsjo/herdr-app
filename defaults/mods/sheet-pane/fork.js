@@ -6,11 +6,14 @@
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog
 //   netPill(t, p)              FORK(astrolabe-net): an agent pane's network pill (a list of zero or one), astrolabe layout only
 //   workingMark(t)             FORK(astrolabe-still): a working agent's mark; still on the astrolabe layout
+//   sessionName(p)             FORK(astrolabe-head): an agent pane's session name on the astrolabe layout, else null
+//   hoverButtons()             FORK(astrolabe-head): false on the astrolabe layout (no hover buttons there)
+//   takeOver(t, p)             FORK(astrolabe-head): a browser pane's Take over (a list of zero or one)
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { props, run, openOverlay, layout } from "herdr";
+import { props, run, openOverlay, layout, terminals, spaces, browsers } from "herdr";
 import BrowserBar from "./browser.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
@@ -32,7 +35,8 @@ export function browserHead(view, t, p, cx) {
     .on_hover((hovered, cx) => { view.hovered = hovered; cx.notify(); })
     .on_click(() => run("pane.focus", { pane }))
     .child(view.bar.render(t, p, cx, view.hovered))
-    .when(view.hovered, el => el
+    .children(takeOver(t, p)) // FORK(astrolabe-head)
+    .when(view.hovered && hoverButtons(), el => el
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(view.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
       .child(view.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
@@ -110,4 +114,58 @@ export function workingMark(t) {
     // A short bar, not a dot: a program-colored header gives working and done one ink.
     ? div().id("ph-working").w(12).h(5).flex_none().rounded(3).bg(t.working)
     : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
+}
+
+// FORK(astrolabe-head): the pane header as the design draws it (CAM-2609), astrolabe layout only.
+//
+// An agent pane reads its session's name, not its program's: the name someone gave the pane,
+// else the name its terminal was started with (`hc run --name`), else its tab's name when
+// someone named the tab (a tab is named from its first task, CAM-2382), else its branch. Null
+// when none is set, and on other layouts: the header then names it as upstream does. Shells,
+// browsers and mod panes keep upstream's name.
+export function sessionName(p, shown = layout(), all = terminals, list = spaces) {
+  if (!stillMarks(shown) || !p?.terminal || p?.program?.agent !== true) return null;
+  const clean = (v) => {
+    const s = typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() : "";
+    return s || null;
+  };
+  const term = (all() ?? []).find((x) => x?.address === p.terminal);
+  const tab = (list() ?? []).flatMap((sp) => sp?.tabs ?? []).find((x) => x?.id === p.tab);
+  return clean(p.name) ?? clean(term?.name) ?? (tab?.named ? clean(tab.name) : null) ?? clean(p.branch);
+}
+
+// No hover buttons on the astrolabe layout: split, zoom and close have keys, and move is in the
+// pane's right-click menu (decision: a control with a key or a palette entry gets no button).
+export function hoverButtons(shown = layout()) {
+  return !stillMarks(shown);
+}
+
+// Take over: on the astrolabe layout, a browser pane an agent may drive gets one button that
+// turns agent access off (browser.agent_access on: false), the same act as the agent bar's
+// Stop agent. Nothing here turns access on: only the person, in the app's own dialog, can.
+export function takeOver(t, p, shown = layout(), list = browsers) {
+  if (!stillMarks(shown) || !p?.browser) return [];
+  const b = (list() ?? []).find((x) => x?.browser === p.browser);
+  if (b?.agent_access !== true) return [];
+  return [div()
+    .id(`ph-take-${p.pane}`)
+    .flex_none()
+    .h(22)
+    .px(8)
+    .flex()
+    .items_center()
+    .rounded(4)
+    .border_1()
+    .border_color(t.accent)
+    .text_size(11)
+    .font_medium()
+    .text_color(t.accent)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover))
+    .tooltip("Stop the agent driving this page and use it yourself")
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      run("browser.agent_access", { browser: p.browser, on: false });
+    })
+    .child("Take over")];
 }

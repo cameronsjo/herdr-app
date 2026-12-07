@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, run, shared } from "herdr";
-import { moveButton, netPill } from "./fork.js";
+import { moveButton, netPill, hoverButtons } from "./fork.js";
 
 export function troubleOf(p) {
   if (!p?.terminal) return null;
@@ -68,7 +68,7 @@ export function troubleHead(view, t, p, name, pic, kind) {
     ];
   // A stalled agent still runs under its network posture: its pill stays (CAM-2607).
   return head.children(zoomed).when(kind === "stalled", (el) => el.children(netPill(t, p))).children(actions)
-    .when(view.hovered, (el) => el
+    .when(view.hovered && hoverButtons(), (el) => el // FORK(astrolabe-head): none on the astrolabe layout
       .child(moveButton(t, pane, p.terminal))
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(view.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
