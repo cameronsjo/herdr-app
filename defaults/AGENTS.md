@@ -1280,8 +1280,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
   typed thought to an inbox, a task list or a new note (places in
-  `<app home>/astrolabe/capture.json`, else beside it), or hands it to the agent the person was
-  in while that agent is done or idle. Focus goes back to the pane it was opened from.
+  `<app home>/astrolabe/capture.json`, else beside it). Its "Hand to an agent" refuses for
+  now. Focus goes back to the pane it was opened from.
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
