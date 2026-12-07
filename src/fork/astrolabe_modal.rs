@@ -508,7 +508,8 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
     let choosable: Vec<usize> = (0..shown.options.len()).filter(|&i| card::approves(shown, i)).collect();
     let blocked = choosable.iter().find_map(|&i| reasons.get(i).cloned().flatten());
     // One row, as the design draws it: Deny first, then the approve choices.
-    // Deny never moves an Approve: it is drawn first and keeps its size.
+    // Deny never moves an Approve: it is drawn first and keeps its size. The
+    // spacer (with the gaps, 30 px) keeps a click aimed at Deny off Allow.
     let (mut choices, mut denies) = (Vec::new(), Vec::new());
     for (n, b) in card::buttons(shown).into_iter().enumerate() {
         let label = card::visible(&b.label, false);
@@ -530,7 +531,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
     }
     let has_choice = !choosable.is_empty();
     let help = help_line(&shown.harness, &shown.kind, has_choice, blocked.is_some());
-    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(denies).children(choices);
+    let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(denies).child(div().w(px(18.)).flex_none()).children(choices);
     // Esc or a click outside closes it; the item stays pending. A control with a key gets no button.
     let top = div().flex().flex_row().items_start().gap(px(6.)).child(card::header(shown, false).flex_1().min_w(px(0.))).child(card::small("Esc decide later".to_owned()).flex_none());
     card::frame()

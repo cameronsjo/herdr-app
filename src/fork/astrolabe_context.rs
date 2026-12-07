@@ -61,6 +61,28 @@ pub fn runs_in_full(cwd: &str, home: Option<&Path>) -> String {
     }
 }
 
+/// Longest folder an Approve can vouch for: drawn in full, a longer one
+/// would push the buttons out of the panel, so Approve says why instead.
+pub const CWD_VOUCH_CHARS: usize = 1024;
+
+/// `s` with every space but a plain inner one written as an escape
+/// (`\u{a0}`, the form `astrolabe_card::visible` uses): a no-break space,
+/// a wide space or a trailing space would look like a plain one, or like
+/// nothing.
+pub fn plain_spaces(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    let last = s.char_indices().last().map(|(i, _)| i);
+    for (i, c) in s.char_indices() {
+        if c.is_whitespace() && (c != ' ' || Some(i) == last) {
+            let _ = write!(out, "\\u{{{:x}}}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// [`runs_in_full`] on one line: a long path is cut at its start so its end stays.
 pub fn runs_in(cwd: &str, home: Option<&Path>) -> String {
     let short = runs_in_full(cwd, home);
@@ -125,6 +147,13 @@ mod tests {
         let got = runs_in(&deep, None);
         assert_eq!(got.chars().count(), CWD_CHARS);
         assert!(got.starts_with('…') && got.ends_with("/end"));
+    }
+
+    #[test]
+    fn odd_spaces_are_escaped() {
+        assert_eq!(plain_spaces("/w/my app"), "/w/my app");
+        assert_eq!(plain_spaces("/w/app "), "/w/app\\u{20}");
+        assert_eq!(plain_spaces("/w/a\u{a0}b\u{3000}"), "/w/a\\u{a0}b\\u{3000}");
     }
 
     #[test]
