@@ -1735,7 +1735,7 @@ mod tests {
 
     #[test]
     fn reseed_after_relay_restart_ingests_lower_seqs() {
-        let mut store = ThreadStore::new("cc-1".into());
+        let mut store = ThreadStore::new("cc-1");
         store.last_seq = 500;
         store.apply_frame(SessionSocketFrame::Reseed {
             session_id: "cc-1".into(),

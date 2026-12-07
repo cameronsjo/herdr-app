@@ -236,7 +236,7 @@ impl SessionView {
             return;
         }
         let current = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
-        let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(0);
+        let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(SAFE_PERMISSION_MODES.len() - 1);
         let next = SAFE_PERMISSION_MODES[(idx + 1) % SAFE_PERMISSION_MODES.len()];
         if is_safe_permission_mode(next) {
             self.store.plan.permission_mode = Some(next.to_owned());
