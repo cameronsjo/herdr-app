@@ -650,7 +650,6 @@ export default class Projects extends View {
 
   // ---- the first-open view (a layout block) ----
 
-  // A click on a project: its space, or a new one there (a shell; nothing starts).
   // A project by name from this process's own read of the file, never from shared state.
   openNamed(name) {
     const p = this.parsed?.projects.find((x) => x.openable && x.name === name);
@@ -658,6 +657,7 @@ export default class Projects extends View {
     this.open(p);
   }
 
+  // A click on a project: its space, or a new one there (a shell; nothing starts).
   open(p) {
     if (!p.openable) return;
     const homeDir = home();

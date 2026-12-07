@@ -2658,23 +2658,26 @@ test("astrolabe-agents: on the rail a blocked helper with its own row doesn't al
 test("astrolabe-agents tree.js: projects in the projects file with no space yet (CAM-2610)", async () => {
   const { spacelessProjects, projectRows } = await treeJs();
   const sp = [
-    { id: "s1", name: "Work", folder: "/home/me/work", machine: null },
-    { id: "s2", name: "Other", folder: "/srv/far", machine: "vps" },
+    { id: "s1", name: "Work", folder: "/home/me/work", machine: null, tabs: [] },
+    { id: "s2", name: "Other", folder: "/srv/far", machine: "vps", tabs: [] },
+    { id: "s3", name: "renamed", folder: "/tmp/start", machine: null, tabs: [{ id: "t3" }] },
   ];
+  const panes = [{ tab: "t3", cwd: "/home/me/lib" }];
   const p = (name: string, folder: string, extra = {}) => ({ name, folder, machine: null, openable: true, ...extra });
   const shown = { projects: [
-    p("work", "/elsewhere"), // a space has its name (any case)
     p("site", "~/work/"), // a space has its folder (~ and a trailing / ignored)
-    p("relay", "~/relay"), // no space: listed
+    p("lib", "~/lib"), // a space's first terminal is in its folder
+    p("Work", "~/relay"), // a space has its name but not its folder: listed (as belongs())
     p("far", "/srv/far"), // the space with that folder is on another machine: listed
-    p("vps-far", "/srv/far", { machine: "vps" }), // same machine and folder: has a space
+    p("vps-far", "/srv/far/", { machine: "vps" }), // same machine and folder: has a space
+    p("vps-home", "~/x", { machine: "vps" }), // ~ is not this computer's home on another machine
     p("gone", "~/gone", { openable: false }), // not openable: left out
     p("a:b", "~/x"), // a name the projects file can't hold: left out
     p(" pad", "~/y"),
   ] };
-  expect(spacelessProjects(shown, sp, "/home/me/")).toEqual([{ name: "relay", machine: null }, { name: "far", machine: null }]);
-  expect(spacelessProjects(null, sp, "/home/me")).toEqual([]);
-  expect(spacelessProjects({ projects: "x" }, null, null)).toEqual([]);
+  expect(spacelessProjects(shown, sp, panes, "/home/me/")).toEqual([{ name: "Work" }, { name: "far" }, { name: "vps-home" }]);
+  expect(spacelessProjects(null, sp, panes, "/home/me")).toEqual([]);
+  expect(spacelessProjects({ projects: "x" }, null, null, null)).toEqual([]);
   // An open project with no agent says so; one whose agents all nest elsewhere doesn't.
   const g = (members: unknown[], away = false) => ({ tab: { id: "t" }, shown: false, members, away });
   expect(projectRows({ open: true, kept: [], groups: [g([]), g([])] })).toEqual([{ kind: "empty" }]);
@@ -2683,12 +2686,12 @@ test("astrolabe-agents tree.js: projects in the projects file with no space yet 
 });
 
 test("astrolabe-agents: a project with no space draws a row that opens it by name; an empty open project says so", async () => {
-  const scene = await treeScene({ projects: { projects: [{ name: "relay", folder: "~/relay", machine: null, openable: true }, { name: "Work", folder: "/x", machine: null, openable: true }] } });
-  // Listed after the projects that have a space; Work has one.
-  expect(scene.ids.indexOf("proj-new-0")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
-  expect(scene.row("proj-new-0")).toContain("relay");
-  expect(scene.ids).not.toContain("proj-new-1");
-  scene.nodes.find((n) => n.id === "proj-new-0").handlers.on_click({}, { stop_propagation() {}, notify() {} });
+  const scene = await treeScene({ projects: { projects: [{ name: "relay", folder: "~/relay", machine: null, openable: true }, { name: "work", folder: "/fixture/work", machine: null, openable: true }] } });
+  // Listed after the projects that have a space; "work" has one (its folder).
+  expect(scene.ids.indexOf("proj-new-relay")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
+  expect(scene.row("proj-new-relay")).toContain("relay");
+  expect(scene.ids).not.toContain("proj-new-work");
+  scene.nodes.find((n) => n.id === "proj-new-relay").handlers.on_click({}, { stop_propagation() {}, notify() {} });
   expect(scene.runs.at(-1)).toEqual(["astrolabe-projects.open:relay", {}]);
   // The fixture's open project has agents: no empty line.
   expect(scene.nodes.some((n) => /^empty-/.test(n.id))).toBe(false);

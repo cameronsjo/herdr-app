@@ -473,9 +473,9 @@ export default class Agents extends View {
       }
       // Projects in the projects file with no space yet (CAM-2610): a click opens one, a shell
       // only; the projects mod looks the name up in its own read of the file.
-      for (const [i, q] of spacelessProjects(shared("astrolabe.projects"), sp, home()).entries()) {
+      for (const q of spacelessProjects(shared("astrolabe.projects"), sp, panes(), home())) {
         rows.push(h_flex()
-          .id(`proj-new-${i}`)
+          .id(`proj-new-${q.name}`)
           .px(8)
           .pt(4)
           .h(30)
@@ -488,8 +488,7 @@ export default class Agents extends View {
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
           .child(div().size(12).flex_none().rounded(4).border(1.5).border_color(t.dim))
-          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name))
-          .when(Boolean(q.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(q.machine))));
+          .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
