@@ -225,6 +225,11 @@ fn sheet_pane_says_a_stalled_agent_is_stalled(cx: &mut TestAppContext) {
     assert!(tree.contains("stalled · no new output for a while"), "{tree}");
     assert!(tree.contains("tr-stop-p1"), "{tree}");
     assert!(!tree.contains("spinner.svg"), "a stalled agent draws no spinner: {tree}");
+    // On hover it keeps the stock controls, the move button first.
+    let mut values = with_p1(|_| {});
+    values.get_mut("agents").unwrap()[0]["stalled"] = json!(true);
+    let tree = head(cx, values, Some(HOVERED));
+    assert!(tree.contains("ph-m-p1") && tree.contains("ph-x-p1"), "{tree}");
 
     // Stalled with a reason to need you (a prompt may be up): no Escape that could answer it.
     let mut values = with_p1(|_| {});

@@ -12,7 +12,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, run, shared } from "herdr";
-import { netPill } from "./fork.js";
+import { moveButton, netPill } from "./fork.js";
 
 export function troubleOf(p) {
   if (!p?.terminal) return null;
@@ -47,6 +47,12 @@ export function troubleHead(view, t, p, name, pic, kind) {
     .child(div().flex_none().truncate().max_w(200).font_medium().text_color(kind === "crashed" ? t.blocked : t.foreground).child(name))
     .child(div().flex_1().min_w(0).truncate().text_color(kind === "crashed" ? t.blocked : t.muted)
       .child(kind === "crashed" ? `${program} · stopped unexpectedly · its work is in this folder` : `${program} · stalled · no new output for a while`));
+  // Zoomed: say so, as the stock header does; a click shows every pane again.
+  const zoomed = p.zoomed ? [h_flex().id(`ph-zoomed-${pane}`).flex_none().h(20).px(7).items_center().rounded(6)
+    .bg(t.accent + "24").text_size(11).font_medium().text_color(t.accent).cursor_pointer()
+    .hover((s) => s.bg(t.accent + "38")).tooltip("Show all panes")
+    .on_click((_e, cx) => { cx.stop_propagation(); run("pane.zoom", { pane }); })
+    .child("Zoomed")] : [];
   const actions = kind === "crashed"
     ? [
       action(t, `tr-restart-${pane}`, "Restart where it left off", `Start it again in a new tab in ${crash?.cwd ?? "its folder"}, with the same settings, continuing its last session`, true,
@@ -57,12 +63,13 @@ export function troubleHead(view, t, p, name, pic, kind) {
         () => run(`astrolabe-trouble.dismiss:${pane}`, {})),
     ]
     : [
-      action(t, `tr-stop-${pane}`, "Stop it", "Press Escape in it: ends its turn and keeps the session (it also refuses a question it is asking)", false,
+      action(t, `tr-stop-${pane}`, "Stop it", "Press Escape in it: ends its turn and keeps the session. Shown only while it is not asking you anything.", false,
         () => { if (troubleOf(p) === "stalled") run("terminal.send_key", { keys: "escape", terminal: p.terminal }); }),
     ];
   // A stalled agent still runs under its network posture: its pill stays (CAM-2607).
-  return head.when(kind === "stalled", (el) => el.children(netPill(t, p))).children(actions)
+  return head.children(zoomed).when(kind === "stalled", (el) => el.children(netPill(t, p))).children(actions)
     .when(view.hovered, (el) => el
+      .child(moveButton(t, pane, p.terminal))
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(view.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
       .child(view.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
