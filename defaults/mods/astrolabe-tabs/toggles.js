@@ -1,9 +1,11 @@
 // FORK(astrolabe-tabs): the tab row's pane toggles (CAM-2381). Pure: no herdr import, so the
 // table and every action it can return are tested in bun without a host.
 //
-// Only toggles whose pane exists have a row. Doc, Queue and Factory add theirs with their panes.
+// Only toggles whose pane exists have a row. Queue and Factory add theirs with their panes.
+// `agent`: the pane reports to an agent, so it opens tied to the tab's agent (CAM-2389).
 export const TOGGLES = [
   { key: "web", label: "Web", icon: "mods/workspace-chrome/monitor.svg", kind: "browser", width: 62 },
+  { key: "doc", label: "Doc", icon: "mods/astrolabe-doc/doc.svg", kind: "mod", mod: "astrolabe-doc", agent: true, width: 62 },
   { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "changes", width: 62 },
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
 ];
@@ -44,6 +46,8 @@ export function toggleAction(key, panes, browsers, space, tab) {
   // folder (the focused terminal, else the first), else the space's.
   const terminal = inTab.find((p) => p.focused && p.terminal) ?? inTab.find((p) => p.terminal);
   const props = { bare: true, folder: terminal?.cwd || space?.folder || null, on: space?.machine ?? null };
+  // The tab's agent: the focused agent pane, else the first. A comment from the Doc pane goes there.
+  if (toggle.agent) props.agent = (inTab.find((p) => p.focused && p.terminal && p.program?.agent) ?? inTab.find((p) => p.terminal && p.program?.agent))?.terminal ?? null;
   return { command: "pane.split", args: { direction: "right", pane: target.pane, mod: toggle.mod, props } };
 }
 

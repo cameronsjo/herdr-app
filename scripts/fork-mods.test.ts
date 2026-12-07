@@ -1944,10 +1944,11 @@ const person = (browser: string) => ({ browser, profile: "person", chrome: "full
 
 test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
   const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
-  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
-  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
-  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["diff", "files"]);
-  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["diff", "files"]);
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files"]);
+  expect(TOGGLES.find((t: any) => t.key === "doc").mod).toBe("astrolabe-doc");
   expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("changes");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
 });
@@ -1983,8 +1984,18 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   expect(toggleAction("files", [tp("p1", "t1", { terminal: "1", cwd: "", focused: true })], [], space, "t1")?.args.props.folder).toBe("/space");
   // No shown tab (the first-open view) or an unknown toggle: nothing to do.
   expect(toggleAction("files", panes, [], space, undefined)).toBeNull();
-  expect(toggleAction("doc", panes, [], space, "t1")).toBeNull();
+  expect(toggleAction("queue", panes, [], space, "t1")).toBeNull();
   expect(toggleAction("files", panes, [], space, "t-empty")).toBeNull();
+});
+
+test("astrolabe-tabs: Doc opens tied to the tab's focused agent, else its first, and only Doc carries one", async () => {
+  const { toggleAction } = await tabsModule("toggles.js");
+  const claude = { agent: true, key: "claude" }, shell = { agent: false, key: "shell" };
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", program: shell, focused: true }), tp("p2", "t1", { terminal: "2", cwd: "/a", program: claude }), tp("p3", "t1", { terminal: "3", program: claude })];
+  expect(toggleAction("doc", panes, [], { folder: "/s", machine: null }, "t1")).toEqual({ command: "pane.split", args: { direction: "right", pane: "p1", mod: "astrolabe-doc", props: { bare: true, folder: "/a", on: null, agent: "2" } } });
+  expect(toggleAction("doc", panes.map((p) => ({ ...p, focused: p.pane === "p3" })), [], null, "t1")?.args.props.agent).toBe("3");
+  expect(toggleAction("doc", [tp("p1", "t1", { terminal: "1", program: shell, focused: true })], [], null, "t1")?.args.props.agent).toBeNull();
+  expect(toggleAction("files", panes, [], null, "t1")?.args.props).not.toHaveProperty("agent");
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
@@ -2260,7 +2271,7 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {
@@ -3812,6 +3823,199 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     new NeedsYou().init(null, cx);
     expect(ticks).toEqual([...want]);
   }
+});
+
+// FORK(astrolabe-doc): the Doc pane's rules and its reach (CAM-2389).
+const docModule = () => import(new URL("../defaults/mods/astrolabe-doc/doc.js", import.meta.url).href);
+
+test("astrolabe-doc: the outline lists headings with offsets, skipping front matter and fenced code", async () => {
+  const { outline } = await docModule();
+  const md = "---\ntitle: x\n---\n# Fix the refresh race\n\n## Problem\n```sh\n# not a heading\n```\n## [Steps](a.md) ##\n~~~\n## nor this\n~~~\n### Risks";
+  const heads = outline(md);
+  expect(heads.map((h: any) => [h.level, h.text])).toEqual([[1, "Fix the refresh race"], [2, "Problem"], [2, "Steps"], [3, "Risks"]]);
+  expect(md.slice(heads[0].offset).startsWith("# Fix")).toBe(true);
+  expect(md.slice(heads[3].offset).startsWith("### Risks")).toBe(true);
+});
+
+test("astrolabe-doc: wikilinks become links the pane catches, outside code; embeds stay", async () => {
+  const { withWikilinks, linkTarget } = await docModule();
+  expect(withWikilinks("See [[session-tokens]] and [[ADR-014 token storage|ADR-014]].")).toBe("See [session-tokens](<wikilink:session-tokens>) and [ADR-014](<wikilink:ADR-014%20token%20storage>).");
+  expect(withWikilinks("`[[code]]` ![[pic.png]] [[note#Part]]")).toBe("`[[code]]` ![[pic.png]] [note](<wikilink:note>)");
+  expect(withWikilinks("```\n[[fenced]]\n```")).toBe("```\n[[fenced]]\n```");
+  expect(linkTarget("wikilink:ADR-014%20token%20storage", "/v/plans/a.md")).toEqual({ note: "ADR-014 token storage" });
+});
+
+test("astrolabe-doc: a link opens a markdown note here, a web address outside, and nothing else", async () => {
+  const { linkTarget, noteFile } = await docModule();
+  const file = "/vault/plans/auth-fix.md";
+  expect(linkTarget("session-tokens.md", file)).toEqual({ file: "/vault/plans/session-tokens.md" });
+  expect(linkTarget("../adr/ADR-014.md#why", file)).toEqual({ file: "/vault/adr/ADR-014.md" });
+  expect(linkTarget("file:///vault/x%20y.md", file)).toEqual({ file: "/vault/x y.md" });
+  expect(linkTarget("https://example.com/a", file)).toEqual({ url: "https://example.com/a" });
+  for (const bad of ["javascript:alert(1)", "mailto:a@b", "notes.txt", "", "wikilink:../../etc/passwd", "wikilink:%E0%A4%A", "data:text/plain,x.md"]) expect(`${bad}: ${JSON.stringify(linkTarget(bad, file))}`).toBe(`${bad}: null`);
+  // A note name is a whole file name: no folder, no pattern.
+  expect(noteFile("ADR-014 token storage")).toBe("ADR-014 token storage.md");
+  expect(noteFile("sub/thing.md")).toBe("thing.md");
+});
+
+test("astrolabe-doc: the root is the nearest vault, else the project folder, else the file's folder", async () => {
+  const { vaultRoot, upFrom, shown } = await docModule();
+  expect(vaultRoot("/h/Work/plans/a.md", ["/h/Work", "/h"], "/h/code")).toEqual({ root: "/h/Work", vault: "Work" });
+  expect(vaultRoot("/h/code/app/plans/a.md", [], "/h/code/app")).toEqual({ root: "/h/code/app", vault: null });
+  expect(vaultRoot("/tmp/x/a.md", [], "/h/code/app")).toEqual({ root: "/tmp/x", vault: null });
+  expect(upFrom("/h/me/v/plans/a.md", "/h/me")).toEqual(["/h/me/v/plans", "/h/me/v", "/h/me"]);
+  expect(upFrom("/a/b.md", null)).toEqual(["/a", "/"]);
+  expect(shown("/h/Work/plans/a.md", "/h/Work")).toBe("plans/a.md");
+  expect(shown("/elsewhere/a.md", "/h/Work")).toBe("/elsewhere/a.md");
+  const { tilde } = await docModule();
+  expect(tilde("/h/me/Work", "/h/me")).toBe("~/Work");
+  expect(tilde("/h/me", "/h/me/")).toBe("~");
+  expect(tilde("/h/meow", "/h/me")).toBe("/h/meow");
+});
+
+test("astrolabe-doc: text goes to the agent only while it waits for a message", async () => {
+  const { sendRefusal, agentOf } = await docModule();
+  const agent = (status: string, reason: string | null = null) => agentOf([{ address: "t7", tab_name: "auth-fix", pane_name: null, status, reason, program: { name: "Claude Code" } }], "t7");
+  expect(sendRefusal(agent("idle"))).toBeNull();
+  expect(sendRefusal(agent("done"))).toBeNull();
+  // A prompt on screen, or one that may come mid-turn: the Enter would answer it.
+  expect(sendRefusal(agent("blocked"))).toContain("waiting on a prompt");
+  expect(sendRefusal(agent("idle", "permission"))).toContain("waiting on a prompt");
+  expect(sendRefusal(agent("working"))).toContain("is working");
+  expect(sendRefusal(agent("unknown"))).toContain("isn't ready");
+  expect(sendRefusal(null)).toContain("has ended");
+  expect(agentOf([], "t7")).toBeNull();
+  expect(agent("idle")?.name).toBe("auth-fix");
+  // A numbered tab is no name: the terminal title stands in.
+  expect(agentOf([{ address: "t1", tab_name: "3", pane_name: null, title: "Review", status: "idle", program: { name: "Claude Code" } }], "t1").name).toBe("Review");
+});
+
+test("astrolabe-doc: a send needs the same agent in the same state as at the click", async () => {
+  const { sameAgent, agentOf } = await docModule();
+  const a = (over: Record<string, unknown> = {}) => agentOf([{ address: "t7", tab_name: "x", status: "idle", app: "claude-code", since: 5, ...over }], "t7");
+  expect(sameAgent(a(), a())).toBe(true);
+  expect(sameAgent(a(), a({ since: 6 }))).toBe(false);
+  expect(sameAgent(a(), a({ app: "pi" }))).toBe(false);
+  expect(sameAgent(a(), a({ status: "done" }))).toBe(false);
+  expect(sameAgent(a(), null)).toBe(false);
+});
+
+test("astrolabe-doc: a message drops control bytes and invisible marks; containment is by whole folder", async () => {
+  const { clean, commentMessage, approveMessage, inside } = await docModule();
+  expect(clean("a\u001b[201~\r!rm\u0007 b\u202ec\u200bd\u0085e\n\tf")).toBe("a[201~!rm bcde\n\tf");
+  expect(commentMessage("p\u001b.md", "x\u001b", "y\r")).toBe("Comment on p.md:\n> x\n\ny");
+  expect(approveMessage("plans/\u001b[201~a.md")).toBe("Plan approved: plans/[201~a.md. Go ahead.");
+  expect(clean("a\u{E0041}\u{E007F}b\u00adc\u3164d")).toBe("abcd");
+  expect(inside("/v/a.md", "/v")).toBe(true);
+  expect(inside("/v", "/v")).toBe(true);
+  expect(inside("/vault2/a.md", "/v")).toBe(false);
+  expect(inside("/etc/passwd", "/v")).toBe(false);
+  expect(inside("", "/v")).toBe(false);
+});
+
+test("astrolabe-doc: a comment quotes the highlight; Approve plan is a plain message; plans are found by place or front matter", async () => {
+  const { commentMessage, approveMessage, isPlan, tabAgent } = await docModule();
+  expect(commentMessage("plans/auth-fix.md", "Cover the logout path.", " Step 3 first. ")).toBe("Comment on plans/auth-fix.md:\n> Cover the logout path.\n\nStep 3 first.");
+  expect(commentMessage("a.md", "one\ntwo", "x")).toBe("Comment on a.md:\n> one\n> two\n\nx");
+  expect(commentMessage("a.md", null, "x")).toBe("Comment on a.md:\n\nx");
+  expect(commentMessage("a.md", "quote", "   ")).toBeNull();
+  expect(approveMessage("plans/a.md")).toBe("Plan approved: plans/a.md. Go ahead.");
+  expect(isPlan("/r/plans/a.md", "")).toBe(true);
+  expect(isPlan("/r/docs/2026-12-04-plan-auth.md", "")).toBe(true);
+  expect(isPlan("/r/docs/a.md", "---\ntype: plan\n---\n# A")).toBe(true);
+  expect(isPlan("/r/docs/planet.md", "# A")).toBe(false);
+  expect(tabAgent([{ address: "t1", tab: "a" }, { address: "t2", tab: "a", focused: true }, { address: "t3", tab: "b" }], "a")).toBe("t2");
+  expect(tabAgent([], "a")).toBeNull();
+});
+
+test("astrolabe-doc: a bare pane lists markdown files newest first", async () => {
+  const { recentDocs } = await docModule();
+  expect(recentDocs("10.5 /r/a.md\n2000 /r/b c.markdown\n3 /r/x.txt\njunk\n")).toEqual(["/r/b c.markdown", "/r/a.md"]);
+});
+
+// The Doc pane may type into an agent's terminal, so its reach is an allowlist: `hc send` only
+// (never `hc keys`, which presses keys on a prompt), behind sendRefusal, and no approval command.
+test("astrolabe-doc: the pane uses only its allowed imports, commands and hc verbs", async () => {
+  const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const files: Record<string, string> = {};
+  for (const f of ["main.js", "doc.js", "link.js"]) files[f] = code(await read(f));
+  const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
+  expect(imports(files["doc.js"])).toEqual([]);
+  expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
+  const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "theme", "watchFolder", "writeTextFile"]);
+  const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
+  expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open"]);
+  expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
+  expect(files["main.js"]).toContain('hc(["send", agent.terminal, message])');
+  for (const [f, s] of Object.entries(files)) for (const banned of ['"keys"', "send_key", "approval", "terminal.paste"]) expect(`${f}: ${s.includes(banned)}`).toBe(`${f}: false`);
+  // The send sits behind the refusal, checked again inside the task.
+  const deliver = files["main.js"].slice(files["main.js"].indexOf("deliver(message"), files["main.js"].indexOf("send(cx) {"));
+  const at = (needle: string) => { const i = deliver.indexOf(needle); expect(`${needle}: ${i > -1}`).toBe(`${needle}: true`); return i; };
+  const send = at('hc(["send"');
+  expect(at("if (refusal)")).toBeLessThan(send);
+  expect(at("sendRefusal(now)")).toBeLessThan(send);
+  expect(at("sameAgent(agent, now)")).toBeLessThan(send);
+  expect(at("if (again)")).toBeLessThan(send);
+});
+
+test("astrolabe-doc: only the astrolabe layout routes markdown clicks to the Doc pane", async () => {
+  const layouts = ["astrolabe", "main", "terminals", "win98"];
+  for (const name of layouts) {
+    let json: any;
+    try { json = JSON.parse(await readFile(new URL(`../defaults/layouts/${name}.json`, import.meta.url), "utf8")); } catch { continue; }
+    expect(`${name}: ${JSON.stringify(json.link_handlers ?? [])}`).toBe(`${name}: ${name === "astrolabe" ? '["astrolabe-doc"]' : "[]"}`);
+  }
+  const manifest = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-doc/mod.json", import.meta.url), "utf8"));
+  expect(manifest.link_handlers).toEqual([{ kind: "file", pattern: "(?i)\\.(md|markdown)$" }]);
+});
+
+test("astrolabe-doc: a click on a local markdown path splits a Doc pane beside its agent; anything else passes", async () => {
+  const source = (await readFile(new URL("../defaults/mods/astrolabe-doc/link.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export function/g, "function");
+  const calls: any[] = [];
+  const { handleLink } = new Function("run", `${source}; return { handleLink };`)((command: string, args: unknown) => calls.push({ command, args }));
+  const src = { terminal: "t7", machine: null, cwd: "/repo", pane: "p7", tab: "tab1", space: "s1" };
+  expect(handleLink({ link: { kind: "file", raw: "plans/a.md", path: "/repo/plans/a.md" }, source: src })).toBe("handled");
+  expect(calls).toEqual([{ command: "pane.split", args: { direction: "right", pane: "p7", mod: "astrolabe-doc", props: { file: "/repo/plans/a.md", agent: "t7", folder: "/repo", on: null } } }]);
+  expect(handleLink({ link: { kind: "file", raw: "x.md", path: null }, source: src })).toBe("pass");
+  expect(handleLink({ link: { kind: "url", raw: "https://a", url: "https://a" }, source: src })).toBe("pass");
+  expect(handleLink({ link: { kind: "file", raw: "x.md", path: "/x.md" }, source: { ...src, pane: null } })).toBe("pass");
+  expect(calls.length).toBe(1);
+});
+
+// The Doc pane's state: opening another doc drops the editor and goes back to Read.
+test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops the editor", async () => {
+  const doc = await docModule();
+  const source = (await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
+  const ui = { View: class {}, div: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+  const env = { ...ui, ...herdr, ...doc };
+  const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
+  const view = new Doc();
+  let released = 0;
+  const cx = { spawn: () => {}, notify: () => {}, timer: { every: () => {} } };
+  view.init({}, cx);
+  Object.assign(view, { file: "/r/a.md", text: "# A", mode: "Edit", editor: { release: () => released++ }, history: [] });
+  view.show("/r/b.md", cx, true, false);
+  expect([view.file, view.mode, view.editor, released, view.history]).toEqual(["/r/b.md", "Read", null, 1, ["/r/a.md"]]);
+  view.show("/r/a.md", cx, false, true);
+  expect([view.file, view.history]).toEqual(["/r/a.md", []]);
+  // A relative path never opens.
+  view.open("notes.md", cx);
+  expect(view.file).toBe("/r/a.md");
+});
+
+// Upstream enrolls any mod with link rules into personal layouts; the fork keeps astrolabe-doc out.
+test("astrolabe-doc: link enrollment skips the Doc pane (the window.rs seam)", async () => {
+  const window = await readFile(new URL("../src/window.rs", import.meta.url), "utf8");
+  const forkMods = await readFile(new URL("../src/window/fork_mods.rs", import.meta.url), "utf8");
+  const fn = window.slice(window.indexOf("fn unseen_link_handlers"), window.indexOf("fn enroll_link_handlers"));
+  expect(fn).toContain("!fork_mods::LINKS_WHERE_NAMED.contains(&id.as_str())");
+  expect(forkMods).toContain('pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];');
 });
 
 // FORK(astrolabe-trouble): crashed, stalled and offline states (Linear CAM-2391).
