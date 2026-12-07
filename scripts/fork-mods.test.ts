@@ -3702,6 +3702,10 @@ test("astrolabe-doc: the root is the nearest vault, else the project folder, els
   expect(upFrom("/a/b.md", null)).toEqual(["/a", "/"]);
   expect(shown("/h/Work/plans/a.md", "/h/Work")).toBe("plans/a.md");
   expect(shown("/elsewhere/a.md", "/h/Work")).toBe("/elsewhere/a.md");
+  const { tilde } = await docModule();
+  expect(tilde("/h/me/Work", "/h/me")).toBe("~/Work");
+  expect(tilde("/h/me", "/h/me/")).toBe("~");
+  expect(tilde("/h/meow", "/h/me")).toBe("/h/meow");
 });
 
 test("astrolabe-doc: text goes to the agent only while it waits for a message", async () => {

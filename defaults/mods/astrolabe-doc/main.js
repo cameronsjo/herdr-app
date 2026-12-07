@@ -10,7 +10,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
 import {
-  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, inside, isPlan, agentOf,
+  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs,
 } from "./doc.js";
 
@@ -233,7 +233,7 @@ export default class Doc extends View {
           const r = await exec("sh", ["-c", 'find "$1" \\( -name .git -o -name node_modules \\) -prune -o -type f -iname "$2" -print | head -n 1', "doc", root, noteFile(target.note).replace(/[[\]*?\\]/g, "\\$&")], { on: this.on, timeout: 8000 });
           hit = r.stdout.split("\n")[0] || null;
         } catch { /* not found */ }
-        if (!hit) { this.status = { level: "info", text: `No note named "${target.note}" under ${shown(root, home())}.` }; cx.notify(); return; }
+        if (!hit) { this.status = { level: "info", text: `No note named "${target.note}" under ${tilde(root, home())}.` }; cx.notify(); return; }
       }
       // A link opens only a file whose real path is under the root: a doc can't point the pane at
       // a file elsewhere, or through a symlink, and an edit can't write there.
@@ -244,7 +244,7 @@ export default class Doc extends View {
         if (r.code === 0 && inside(realHit, realRoot)) real = hit;
       } catch { /* refused below */ }
       if (real) this.open(real, cx);
-      else { this.status = { level: "info", text: `Not opened: ${hit} is outside ${shown(root, home())}.` }; cx.notify(); }
+      else { this.status = { level: "info", text: `Not opened: ${hit} is outside ${tilde(root, home())}.` }; cx.notify(); }
     });
   }
 
@@ -355,7 +355,7 @@ export default class Doc extends View {
   picker(t) {
     const rows = this.recent;
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(13).overflow_y_scrollbar()
-      .child(div().text_color(t.dim).text_size(12).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${shown(this.folder, home())}, newest first` : `No markdown files in ${shown(this.folder, home())}`))
+      .child(div().text_color(t.dim).text_size(12).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${tilde(this.folder, home())}, newest first` : `No markdown files in ${tilde(this.folder, home())}`))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(4).cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(f, cx, false))
         .child(div().truncate().text_color(t.foreground).child(shown(f, this.folder)))));

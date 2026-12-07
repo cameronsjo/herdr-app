@@ -111,6 +111,12 @@ export const inside = (path, root) => Boolean(path && root) && (path === root ||
 // The doc's path as the header shows it: relative to the root when inside it.
 export const shown = (file, root) => root && file.startsWith(root.endsWith("/") ? root : root + "/") ? file.slice(root.replace(/\/$/, "").length + 1) : file;
 
+// A folder for people to read: the home written as ~.
+export function tilde(path, home) {
+  const h = (home ?? "").replace(/\/$/, "");
+  return h && (path === h || path.startsWith(h + "/")) ? "~" + path.slice(h.length) : path;
+}
+
 // A doc is a plan when it sits in a plans folder or says so in its front matter.
 export function isPlan(file, markdown) {
   if (/(^|\/)plans?\//i.test(file) || /(^|[-_./])plan[-_.]/i.test(file.split("/").pop() ?? "")) return true;
