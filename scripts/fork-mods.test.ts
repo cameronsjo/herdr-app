@@ -2245,6 +2245,26 @@ async function astrolabeAgents(names: string[]) {
   return load("astrolabe-agents", names, { fork, shared: () => undefined, setShared: () => {} });
 }
 
+// FORK(astrolabe): the search-or-run field in a windowed app (CAM-2608).
+test("astrolabe-agents: the tree draws the search field only where sheet-side's top row can't", async () => {
+  const { searchInTree, paletteHint } = await astrolabeAgents(["searchInTree", "paletteHint"]);
+  expect(searchInTree({ platform: "macos", fullscreen: false }, false)).toBe(true);
+  expect(searchInTree({ platform: "macos", fullscreen: true }, false)).toBe(false);
+  expect(searchInTree({ platform: "macos", fullscreen: false }, true)).toBe(false); // the rail
+  expect(searchInTree({ platform: "linux", fullscreen: false }, false)).toBe(false);
+  expect(searchInTree(null, false)).toBe(false);
+  const bind = (keys: string) => [{ section: "global", action: "app.palette", keys }];
+  expect(paletteHint(bind("cmd-shift-p"))).toBe("⇧⌘P");
+  expect(paletteHint(bind("secondary-k"))).toBe("⌘K");
+  expect(paletteHint(bind("win-alt-k"))).toBe("⌥⌘K");
+  expect(paletteHint(bind("cmd-k cmd-p"))).toBeNull();
+  expect(paletteHint([])).toBeNull();
+  // The macOS key file is what the hint reads there.
+  const mac = JSON.parse(await readFile(new URL("../defaults/keys.macos.json", import.meta.url), "utf8"));
+  const key = Object.entries(mac.global ?? mac).find(([, a]) => a === "app.palette")?.[0];
+  expect(paletteHint(bind(String(key)))).toBe("⇧⌘P");
+});
+
 test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", async () => {
   const { paneLabel } = await astrolabeAgents(["paneLabel"]);
   const a = { address: "t1", title: "Settle the layout", program: { key: "claude", name: "Claude Code" }, pane_name: null };
@@ -2718,9 +2738,11 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js"]);
-  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
+  // keys: the search field's hint reads the palette's binding (CAM-2608).
+  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open"];
+  // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette"];
   const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
