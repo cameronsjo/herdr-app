@@ -51,6 +51,9 @@ impl AppWindow {
                     let Some(session) = session else {
                         return self.fail("session.flip: terminal has no astrolabe.session label and no session argument was given");
                     };
+                    if !crate::fork::astrolabe_session::is_valid_session_id(&session) {
+                        return self.fail("session.flip: session id must be 1-64 letters, digits, '-' or '_'");
+                    }
                     *content = Content::Mod {
                         name: "astrolabe-session".into(),
                         props: json!({ "session": session, "terminal": terminal }),

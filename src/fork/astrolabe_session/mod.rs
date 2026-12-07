@@ -53,13 +53,19 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     Ok(())
 }
 
+/// The relay's session id rule: 1-64 ASCII letters, digits, `-` or `_`. Checked before an id
+/// reaches the socket client, so a bad id fails once here instead of reconnecting forever.
+pub fn is_valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 struct Named {
     id: String,
 }
 
 fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
     match args {
-        [ComponentArgument::String(id)] => Ok(ComponentPayload::new(Named { id: id.clone() })),
+        [ComponentArgument::String(id)] if is_valid_session_id(id) => Ok(ComponentPayload::new(Named { id: id.clone() })),
         _ => Err("sessionView(id): id is the Astrolabe session id, a string".into()),
     }
 }

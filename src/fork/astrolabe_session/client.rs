@@ -37,7 +37,7 @@ impl SessionClient {
         let stop = shutdown.clone();
 
         std::thread::Builder::new()
-            .name(format!("astrolabe-session-{session_id}"))
+            .name("astrolabe-session".into())
             .spawn(move || run_loop(session_id, cmd_rx, ev_tx, stop))
             .ok();
 
@@ -85,6 +85,25 @@ fn run_loop(
     let last_seq = Arc::new(AtomicU64::new(0));
     let mut attempt: u32 = 0;
 
+    // One long-lived dispatcher owns `cmd_rx` and forwards each request to the current
+    // connection's writer. Requests made while disconnected are dropped, so a stale Stop or
+    // Interrupt never fires minutes after the click on a later connection.
+    let current: Arc<std::sync::Mutex<Option<async_channel::Sender<SessionSocketRequest>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    {
+        let current = current.clone();
+        let _ = std::thread::Builder::new().name("astrolabe-session-cmd".into()).spawn(move || {
+            while let Ok(req) = cmd_rx.recv_blocking() {
+                let tx = current.lock().ok().and_then(|g| g.clone());
+                if let Some(tx) = tx {
+                    let _ = tx.try_send(req);
+                }
+            }
+        });
+    }
+
+    let backoff = |attempt: u32| Duration::from_millis((200u64 << attempt.min(5)).min(5000));
+
     while !shutdown.load(Ordering::Relaxed) {
         match UnixStream::connect(&sock) {
             Ok(stream) => {
@@ -95,63 +114,61 @@ fn run_loop(
                 {
                     attempt = attempt.saturating_add(1);
                     let _ = ev_tx.send_blocking(ClientEvent::Reconnecting { attempt, error: Some(e) });
-                    let delay = Duration::from_millis((200u64 << attempt.min(5)).min(5000));
-                    std::thread::sleep(delay);
+                    std::thread::sleep(backoff(attempt));
                     continue;
                 }
 
-                attempt = 0;
                 let sub = SessionSocketRequest::Subscribe {
                     session_id: session_id.clone(),
                     last_seq: last_seq.load(Ordering::Relaxed),
                 };
-                if let Ok(line) = serde_json::to_string(&sub) {
-                    if (&stream).write_all(format!("{line}\n").as_bytes()).is_err() {
-                        continue;
-                    }
-                }
+                let subscribed = serde_json::to_string(&sub)
+                    .map(|line| (&stream).write_all(format!("{line}\n").as_bytes()).is_ok())
+                    .unwrap_or(false);
 
-                // Spawn a writer helper on a cloned fd so outbound commands flush
-                // immediately while this thread blocks on inbound NDJSON reads.
-                let writer_stop = Arc::new(AtomicBool::new(false));
-                let writer_handle = stream.try_clone().ok().map(|mut wstream| {
-                    let rx = cmd_rx.clone();
-                    let wstop = writer_stop.clone();
-                    let gstop = shutdown.clone();
-                    std::thread::spawn(move || {
-                        while !wstop.load(Ordering::Relaxed) && !gstop.load(Ordering::Relaxed) {
-                            match rx.recv_blocking() {
-                                Ok(req) => {
-                                    if let Ok(line) = serde_json::to_string(&req) {
-                                        if wstream.write_all(format!("{line}\n").as_bytes()).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                                Err(_) => break,
+                // Per-connection writer on a cloned fd, so outbound commands flush while this
+                // thread blocks on reads. Closing `conn_tx` below ends it with the connection.
+                let (conn_tx, conn_rx) = async_channel::bounded::<SessionSocketRequest>(128);
+                if subscribed && let Ok(mut wstream) = stream.try_clone() {
+                    if let Ok(mut slot) = current.lock() {
+                        *slot = Some(conn_tx.clone());
+                    }
+                    let _ = std::thread::Builder::new().name("astrolabe-session-write".into()).spawn(move || {
+                        while let Ok(req) = conn_rx.recv_blocking() {
+                            if let Ok(line) = serde_json::to_string(&req)
+                                && wstream.write_all(format!("{line}\n").as_bytes()).is_err()
+                            {
+                                break;
                             }
                         }
-                    })
-                });
+                    });
 
-                let mut reader = BufReader::new(stream);
-                let mut buf = String::new();
-                loop {
-                    buf.clear();
-                    match reader.read_line(&mut buf) {
-                        Ok(0) => break, // EOF
-                        Ok(_) => {
-                            let trimmed = buf.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            if let Ok(frame) = serde_json::from_str::<SessionSocketFrame>(trimmed) {
+                    let mut reader = BufReader::new(&stream);
+                    let mut buf = String::new();
+                    loop {
+                        buf.clear();
+                        match reader.read_line(&mut buf) {
+                            Ok(0) => break, // EOF
+                            Ok(_) => {
+                                let trimmed = buf.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let frame = match serde_json::from_str::<SessionSocketFrame>(trimmed) {
+                                    Ok(frame) => frame,
+                                    Err(e) => {
+                                        tracing::warn!("astrolabe session: unreadable session.sock frame ({e})");
+                                        continue;
+                                    }
+                                };
                                 match &frame {
                                     SessionSocketFrame::Seed { latest_seq, .. }
                                     | SessionSocketFrame::Reseed { latest_seq, .. } => {
                                         last_seq.store(*latest_seq, Ordering::Relaxed);
                                     }
                                     SessionSocketFrame::Live { seq, .. } => {
+                                        // A subscription that reached live counts as a success.
+                                        attempt = 0;
                                         last_seq.fetch_max(*seq, Ordering::Relaxed);
                                     }
                                     SessionSocketFrame::Event { event } => {
@@ -164,14 +181,28 @@ fn run_loop(
                                     break;
                                 }
                             }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
                         }
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
                     }
                 }
 
-                writer_stop.store(true, Ordering::Relaxed);
-                drop(writer_handle);
+                if let Ok(mut slot) = current.lock() {
+                    *slot = None;
+                }
+                conn_tx.close();
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Back off after every lost connection too: a relay that refuses the peer or
+                // the request closes right away, and an instant retry would spin.
+                attempt = attempt.saturating_add(1);
+                let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
+                    attempt,
+                    error: Some("session.sock connection closed".into()),
+                });
+                std::thread::sleep(backoff(attempt));
             }
             Err(e) => {
                 attempt = attempt.saturating_add(1);
@@ -179,8 +210,7 @@ fn run_loop(
                     attempt,
                     error: Some(format!("session.sock unavailable: {e}")),
                 });
-                let delay = Duration::from_millis((200u64 << attempt.min(5)).min(5000));
-                std::thread::sleep(delay);
+                std::thread::sleep(backoff(attempt));
             }
         }
     }

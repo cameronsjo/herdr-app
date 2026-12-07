@@ -514,6 +514,9 @@ impl ThreadStore {
                 }
                 SessionSocketFrame::Reseed { earliest_seq, latest_seq, events, .. } => {
                     self.reset_arena_for_reseed();
+                    // A reseed after a relay restart replays seqs at or below the old
+                    // `last_seq`; start over so they are not dropped as already seen.
+                    self.last_seq = 0;
                     self.earliest_seq = earliest_seq;
                     for ev in events {
                         self.ingest_logged_event(ev);
@@ -715,6 +718,11 @@ impl ThreadStore {
             }
 
             RelayEvent::TurnDelta { message_id, channel, text, block_index, parent_tool_use_id, .. } => {
+                // The relay's `kind` also carries `input_json` (tool input) and `error`; only
+                // text and thinking belong in a message.
+                if channel != "text" && channel != "thinking" {
+                    return;
+                }
                 if let Some(parent_id) = parent_tool_use_id {
                     self.ingest_subagent_delta(&parent_id, message_id.as_deref(), &channel, &text, block_index, ts_ms);
                     return;

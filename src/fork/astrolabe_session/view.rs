@@ -231,6 +231,10 @@ impl SessionView {
     }
 
     fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
+        // The relay takes permission modes for Claude Code sessions only.
+        if self.store.plan.harness.as_deref() != Some("claude-code") {
+            return;
+        }
         let current = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
         let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(0);
         let next = SAFE_PERMISSION_MODES[(idx + 1) % SAFE_PERMISSION_MODES.len()];
@@ -295,7 +299,8 @@ impl SessionView {
         if let Some(existing) = self.markdown_cache.get(&key) {
             return existing.clone();
         }
-        let entity = cx.new(|cx| TextViewState::markdown(text, cx));
+        let text = strip_invisible(text);
+        let entity = cx.new(|cx| TextViewState::markdown(&text, cx));
         self.markdown_cache.insert(key, entity.clone());
         entity
     }
@@ -386,7 +391,7 @@ impl SessionView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .truncate()
-                            .child(SharedString::from(title.to_owned())),
+                            .child(SharedString::from(vis(title))),
                     )
                     .child(
                         div()
@@ -509,14 +514,23 @@ impl SessionView {
         let mut container = div().w_full().flex().flex_col().gap(px(4.));
         for chunk in completed {
             let state = self.cached_markdown_entity(block_id, chunk.index, chunk.hash, &chunk.text, cx);
-            container = container.child(TextView::new(&state).style(style.clone()).scrollable(false).selectable(true));
+            container = container.child(
+                TextView::new(&state)
+                    .style(style.clone())
+                    .scrollable(false)
+                    .selectable(true)
+                    .markdown_raw_html(false)
+                    .on_link_click(open_link),
+            );
         }
         if !streaming.trim().is_empty() {
             container = container.child(
-                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), streaming)
+                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&streaming))
                     .style(style)
                     .scrollable(false)
-                    .selectable(true),
+                    .selectable(true)
+                    .markdown_raw_html(false)
+                    .on_link_click(open_link),
             );
         }
         container.into_any_element()
@@ -665,8 +679,8 @@ impl SessionView {
                             .gap(px(6.))
                             .text_size(px(11.5))
                             .child(div().text_color(dim).child(status))
-                            .child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(node.name.clone())))
-                            .child(div().flex_1().min_w(px(0.)).truncate().text_color(dim).child(SharedString::from(target))),
+                            .child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(vis(&node.name))))
+                            .child(div().flex_1().min_w(px(0.)).truncate().text_color(dim).child(SharedString::from(vis(&target)))),
                     );
                 }
             }
@@ -738,8 +752,8 @@ impl SessionView {
                         cx.notify();
                     }))
                     .child(div().text_size(px(11.5)).text_color(status_color).child(status_mark))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(node.name.clone())))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(target)))
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(vis(&node.name))))
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(vis(&target))))
                     .when_some(node.diff.as_ref(), |d, diff| {
                         d.child(
                             div()
@@ -804,8 +818,8 @@ impl SessionView {
                                     .gap(px(6.))
                                     .text_size(px(11.))
                                     .text_color(dim)
-                                    .child(SharedString::from(ct.name.clone()))
-                                    .child(SharedString::from(ctarget)),
+                                    .child(SharedString::from(vis(&ct.name)))
+                                    .child(SharedString::from(vis(&ctarget))),
                             );
                         }
                         _ => {}
@@ -1182,7 +1196,7 @@ impl SessionView {
                             });
                             this.submit_composer(None, window, cx);
                         }))
-                        .child(SharedString::from(suggestion.clone())),
+                        .child(SharedString::from(vis(suggestion))),
                 );
             }
             box_el = box_el.child(chips);
@@ -1419,5 +1433,62 @@ impl Render for SessionView {
             .child(self.render_header(cx))
             .child(body)
             .child(self.render_composer(cx))
+    }
+}
+
+/// Agent text drawn as a single-line label: hidden and bidi characters shown as escapes,
+/// as on the approval card, so a label cannot read differently from what it names.
+fn vis(text: &str) -> String {
+    crate::fork::astrolabe_card::visible(text, false)
+}
+
+/// Drops bidi overrides, zero-width and tag characters from agent Markdown before it is
+/// parsed, so rendered text cannot hide or reorder what the agent wrote.
+fn strip_invisible(text: &str) -> String {
+    text.chars()
+        .filter(|&c| {
+            !matches!(c,
+                '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}')
+        })
+        .collect()
+}
+
+/// A link in agent Markdown opens only as an http(s) URL with a host, the app's rule for
+/// every route out (`herdr-shell` `capability::is_openable_url`). Anything else is ignored.
+fn open_link(url: &SharedString, _: &gpui::ClickEvent, _: &mut Window, cx: &mut App) {
+    if is_openable_link(url) {
+        cx.open_url(url);
+    }
+}
+
+fn is_openable_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|r| r.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '['))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{is_openable_link, strip_invisible};
+
+    #[test]
+    fn only_http_links_with_a_host_open() {
+        assert!(is_openable_link("https://example.com/x"));
+        assert!(is_openable_link("HTTP://example.com"));
+        assert!(!is_openable_link("file:///etc/passwd"));
+        assert!(!is_openable_link("javascript:alert(1)"));
+        assert!(!is_openable_link("https:///nohost"));
+        assert!(!is_openable_link("x-custom://do"));
+    }
+
+    #[test]
+    fn markdown_loses_bidi_and_tag_characters() {
+        assert_eq!(strip_invisible("a\u{202E}b\u{E0041}c\u{200B}d"), "abcd");
+        assert_eq!(strip_invisible("line\n\tcode"), "line\n\tcode");
     }
 }
