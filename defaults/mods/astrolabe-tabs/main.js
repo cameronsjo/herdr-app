@@ -114,7 +114,7 @@ export default class Tabs extends View {
     const hot = limit !== null && limit.pct >= PACE_WARN;
     const click = () => this.act(costAction(panes(), selected), "Cost and limits");
     return h_flex().id("cost-chip").h(28).px(8).gap(8).flex_none().items_center().rounded(7).text_size(12.5).font_medium()
-      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected))
+      .bg(open ? t.selected : t.hover).text_color(open ? t.foreground : t.muted).hover(s => s.bg(t.selected)).active((s) => s.bg("#0000001f"))
       .tooltip("Cost and limits").accessibility_label(`Cost and limits: pace ${text.replace(" · ", ", spend today ")}`)
       .on_mouse_down("left", stop).on_click(click)
       .child(div().id("cost-pace").w(44).h(4).rounded(2).flex_none().bg(t.border)
@@ -165,7 +165,7 @@ export default class Tabs extends View {
 
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
-      .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .rounded(round ? size / 2 : 6).when(round, el => el.bg(t.raised)).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
     // A full-screen program that paints its own background (black, say) fills the sheet under the
     // active tab: the tab takes that color too, so it still reads as part of the sheet.
@@ -183,7 +183,7 @@ export default class Tabs extends View {
       const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(12.5)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
           .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
-        .when(!programSheet, el => el.hover(s => s.bg(t.hover)))
+        .when(!programSheet, el => el.hover(s => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
@@ -217,7 +217,7 @@ export default class Tabs extends View {
         .accessibility_label(last ? tip : on ? `${toggle.label}, open` : toggle.label).when(!toggleLabels || last, el => el.tooltip(tip))
         .text_size(12.5).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
-        .when(!on, el => el.hover(s => s.bg(t.hover))).on_mouse_down("left", stop)
+        .when(!on, el => el.hover(s => s.bg(t.hover)).active((s) => s.bg("#0000001f"))).on_mouse_down("left", stop)
         .when(!last, el => el.on_click(() => this.toggle(toggle, space, selected)))
         .child(svg(toggle.icon).size(14)).when(toggleLabels, el => el.child(toggle.label));
     };
@@ -233,8 +233,8 @@ export default class Tabs extends View {
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .when(Boolean(sidebar?.hidden), el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
-        .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6)
-          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.bg(t.selected))
+        .child(Button.new("restore-sidebar").size(28).flex_none().flex().items_center().justify_center().rounded(6).border(1).border_color("#00000000")
+          .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f")).focus(s => s.bg(t.selected).border_color(t.ring)) /* CAM-2392: the keyboard ring is gold */
           .accessibility_label("Show sidebar").tooltip("Show sidebar").on_mouse_down("left", stop)
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .child(div().relative().flex_initial().min_w(0).h_full()

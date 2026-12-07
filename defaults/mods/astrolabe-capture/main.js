@@ -25,6 +25,12 @@ const ENTER_GUARD_MS = 250;
 const ENTER_QUIET_MS = 150;
 const ENTER_QUIET_NO_KEY_UP_MS = 2000;
 
+// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
+// true on a timer just after the first render, and `transition` eases the change natively.
+const RISE_MS = 200;
+const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
+const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
+
 export default class Capture extends View {
   init(_props, cx) {
     const f = focused();
@@ -53,6 +59,7 @@ export default class Capture extends View {
     });
     if (checking()) return;
     this.input.focus();
+    RISE_TIMER(this, cx);
   }
 
   // The agent the person was in, read fresh: its status can change while the box is open.
@@ -190,6 +197,10 @@ export default class Capture extends View {
   }
 
   render(_props, cx) {
+    return rise(this.draw(cx), this.risen);
+  }
+
+  draw(cx) {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
@@ -213,7 +224,7 @@ export default class Capture extends View {
         .when(!off, (el) =>
           el
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
+            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
             .on_click((_e, cx) => {
               this.dest = d.id;
               this.problem = null;
@@ -236,7 +247,7 @@ export default class Capture extends View {
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
-        .when(!primary, (el) => el.text_color(t.accent).hover((s) => s.bg(t.hover)))
+        .when(!primary, (el) => el.text_color(t.accent).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
         .on_click(onClick)
         .child(label)
         .child(key(k));

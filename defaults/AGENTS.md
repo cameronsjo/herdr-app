@@ -353,7 +353,7 @@ Properties any node can have:
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
   is optional). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`.
+  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) -->
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.

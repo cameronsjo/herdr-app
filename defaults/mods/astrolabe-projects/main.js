@@ -174,6 +174,12 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
+// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
+// true on a timer just after the first render, and `transition` eases the change natively.
+const RISE_MS = 200;
+const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
+const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
+
 export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
@@ -529,6 +535,7 @@ export default class Projects extends View {
     const p = props() ?? {};
     this.terminal = typeof p.terminal === "string" ? p.terminal : "";
     this.opened = Date.now();
+    RISE_TIMER(this, cx);
     this.sel = 0;
     this.cover = null; // {start, projects} once the folders are probed
     this.problem = null;
@@ -616,7 +623,7 @@ export default class Projects extends View {
         .rounded(7)
         .cursor_pointer()
         .when(i === this.sel, (el) => el.bg(t.selected))
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => this.pick(i))
         .child(line(`Start ${HARNESSES[p.harness].label} in ${clip(p.name, 40)} · ${modeWords(p)}${model}`, t.foreground))
         .child(line(`in ${clip(start, 200)}`, t.dim, 11.5));
@@ -689,7 +696,7 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
-    if (this.role === "handoff") return this.renderHandoff(t);
+    if (this.role === "handoff") return rise(this.renderHandoff(t), this.risen);
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const last = parseLast(JSON.stringify(shared(LAST) ?? null));
@@ -707,7 +714,7 @@ export default class Projects extends View {
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
-        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click(onClick))
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).active((s) => s.bg("#0000001f")).on_click(onClick))
         .when(!enabled, (el) => el.opacity(0.7));
     const named = (p) =>
       h_flex()
@@ -784,7 +791,7 @@ export default class Projects extends View {
             .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, Date.now())].filter(Boolean).join(" · ")))
             .child(div().flex_1())
             .when(Boolean(last.folder), (el) =>
-              el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover((s) => s.text_color(t.foreground)).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
+              el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f")).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
             );
         })()
       : null;

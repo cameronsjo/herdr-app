@@ -29,16 +29,16 @@
     "raised": "#f5ead0",
     "foreground": "#20203e",
     "muted": "#4a3f2a",
-    "dim": "#406278",
-    "accent": "#7a5a10",
+    "dim": "#3e5f74",
+    "accent": "#75560f",
     "accent_foreground": "#f5ead0",
-    "working": "#7a5a10",
+    "working": "#75560f",
     "blocked": "#8a2418",
-    "done": "#3a7050",
-    "idle": "#406278",
-    "unknown": "#406278",
+    "done": "#346548",
+    "idle": "#3e5f74",
+    "unknown": "#3e5f74",
     "solid": "#20203e",
     "solid_foreground": "#f5ead0",
-    "ring": "#7a5a10"
+    "ring": "#75560f"
   }
 }
