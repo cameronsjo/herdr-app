@@ -9,7 +9,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped } from "./tree.js";
+import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -300,11 +300,17 @@ export default class Agents extends View {
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
+    // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
+    const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
     const sp = spaces();
     const colors = this.keepColors(sp);
     const tree = buildTree(sp, list, urgent, away);
-    setAgentOrder(treeOrder(tree).filter((x) => this.listed.has(x)));
+    // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
+    // helper has no pane to walk to. On the rail each has its own row.
+    const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
+    // A crashed row is not a live agent, so the walk skips it (CAM-2391).
+    setAgentOrder(treeOrder(tree, listedKids).filter((x) => this.listed.has(x)));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     // FORK(agents): tabmates always pair, so a member reads its harness unless two run the same one.
@@ -355,7 +361,8 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       const subs = subsOf(a);
-      const fold = subs.length > 0 ? count(a, subs, folded) : null;
+      // A folded project draws only blocked helpers and opens nothing more: no count to click (CAM-2593).
+      const fold = subs.length > 0 && !folded ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
@@ -422,6 +429,7 @@ export default class Agents extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
       .when(g.members.length > 1, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(g.members.length))));
 
+    const twins = sharedNames(sp);
     const letters = layoutOptions().space_marks === "letter";
     const mark = (p) => {
       const m = projectMark(p.space, letters, colors);
@@ -445,6 +453,7 @@ export default class Agents extends View {
       .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }))
       .child(mark(p))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.open ? t.foreground : t.muted).child(p.space.name || ""))
+      .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(folderTail(p.space.folder))))
       .when(Boolean(p.space.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(p.space.machine)))
       .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(11).text_color(t.blocked).child(String(p.needs))))
       .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)));
@@ -467,7 +476,8 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover))
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
-        .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true))));
+        // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
+        .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, railUrgent) }, true))));
     } else {
       rows = [];
       for (const p of tree) {
