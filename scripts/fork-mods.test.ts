@@ -3699,6 +3699,25 @@ test("astrolabe-queue: a placeholder fills only with a value that can't read as 
   expect(fill(["q", "{id}"], { id: "CAM 1" })).toBeNull();
   // A placeholder with no value refuses the command rather than send the braces.
   expect(fill(["q", "{id}"], { project: "x" })).toBeNull();
+  // Only the placeholders the command names are checked: a start that takes {id} runs in a folder named "-x".
+  expect(fill(["q", "start", "{id}"], { id: "CAM-1", project: "-x" })).toEqual(["q", "start", "CAM-1"]);
+  expect(fill(["q", "{id}"], { id: "CAM-1", project: "" })).toEqual(["q", "CAM-1"]);
+});
+
+test("astrolabe-queue: the project is the repo the pane's folder is in, even from src/ or a linked checkout", async () => {
+  const { projectFrom } = await queueModule();
+  expect(projectFrom("/w/herdr-app/src", "/w/herdr-app\n/w/herdr-app/.git\n")).toEqual({ folder: "/w/herdr-app", project: "herdr-app" });
+  expect(projectFrom("/wt/herdr-app/fix", "/wt/herdr-app/fix\n/w/herdr-app/.git\n")).toEqual({ folder: "/wt/herdr-app/fix", project: "herdr-app" });
+  // A bare or odd git dir: the checkout's own name.
+  expect(projectFrom("/w/x", "/w/x\n/srv/x.git\n")).toEqual({ folder: "/w/x", project: "x" });
+  expect(projectFrom("/w/notes", "")).toEqual({ folder: "/w/notes", project: "notes" });
+  expect(projectFrom("/w/notes", "fatal: not a git repository")).toEqual({ folder: "/w/notes", project: "notes" });
+});
+
+test("astrolabe-queue: tracker text loses invisible marks and keeps whole characters", async () => {
+  const { tidy } = await queueModule();
+  expect(tidy("a\u061Cb\uFE0Fc\u{E0101}d\u206Ae")).toBe("a b c d e");
+  expect(tidy("x\u{1F600}y", 2)).toBe("x\u{1F600}");
 });
 
 test("astrolabe-queue: tasks need an id and a known state; a PR must be a GitHub pull URL", async () => {
@@ -3709,26 +3728,33 @@ test("astrolabe-queue: tasks need an id and a known state; a PR must be a GitHub
     { id: "CAM-3", title: "Review me", state: "in_review", pr: { number: 210, url: "https://github.com/o/r/pull/210" } },
     { id: "CAM-1", title: "Ready​ one\n", state: "ready", needs_spec: true },
     { id: "CAM-2", title: "Going", state: "in_progress", pr: { url: "javascript:alert(1)" } },
+    { id: "CAM-4", title: "Odd PR", state: "in_progress", pr: { url: "https://github.com/login/oauth/authorize?x=1#/pull/1" } },
     { id: "-x", title: "bad id", state: "ready" },
     { id: "CAM-9", title: "done", state: "done" },
   ] }));
   expect(out.dropped).toBe(2);
   expect(out.tasks.map((t: any) => [t.id, t.title, t.needsSpec, t.pr?.number ?? null])).toEqual([
-    ["CAM-3", "Review me", false, 210], ["CAM-1", "Ready one", true, null], ["CAM-2", "Going", false, null],
+    ["CAM-3", "Review me", false, 210], ["CAM-1", "Ready one", true, null], ["CAM-2", "Going", false, null], ["CAM-4", "Odd PR", false, null],
   ]);
-  expect(counts(out.tasks)).toEqual({ ready: 1, in_progress: 1, in_review: 1 });
-  expect(ordered(out.tasks).map((t: any) => t.id)).toEqual(["CAM-1", "CAM-2", "CAM-3"]);
+  expect(counts(out.tasks)).toEqual({ ready: 1, in_progress: 2, in_review: 1 });
+  expect(ordered(out.tasks).map((t: any) => t.id)).toEqual(["CAM-1", "CAM-2", "CAM-4", "CAM-3"]);
   expect(ordered(out.tasks, "in_review").map((t: any) => t.id)).toEqual(["CAM-3"]);
 });
 
 test("astrolabe-queue: a hand-off is one tab.new with an allowed harness, the folder and the task", async () => {
-  const { handOff, HARNESS_ARGV, SPEC_ARGV } = await queueModule();
+  const { handOff, HARNESS_ARGV, SPEC_ARGV, HARNESS_MODE } = await queueModule();
   const PJ = await import("../defaults/mods/astrolabe-projects/projects.js");
   // The same argv a project start sends, so a hand-off never reaches a mode the projects file refuses.
   expect(HARNESS_ARGV.claude).toEqual(PJ.startArgv({ harness: "claude", mode: "manual" }));
   expect(HARNESS_ARGV.codex).toEqual(PJ.startArgv({ harness: "codex", mode: "workspace-write" }));
   expect(HARNESS_ARGV.pi).toEqual(PJ.startArgv({ harness: "pi" }));
   expect(SPEC_ARGV).toEqual(PJ.startArgv({ harness: "claude", mode: "plan" }));
+  // Each button says what its start may do, in the projects file's words: Pi has no permission control.
+  expect(HARNESS_MODE.pi).toBe(PJ.modeShown({ harness: "pi" }));
+  expect(HARNESS_MODE.codex).toBe(PJ.modeShown({ harness: "codex", mode: "workspace-write" }));
+  expect(HARNESS_MODE.claude).toBe(PJ.modeShown({ harness: "claude", mode: "manual" }));
+  expect(HARNESS_MODE.spec).toBe(PJ.modeShown({ harness: "claude", mode: "plan" }));
+  expect(Object.isFrozen(HARNESS_ARGV) && Object.isFrozen(HARNESS_ARGV.claude) && Object.isFrozen(SPEC_ARGV)).toBe(true);
   const ready = { id: "CAM-7", title: "Group asks", state: "ready", needsSpec: false };
   expect(handOff(ready, "pi", "s1", "/w/herdr-app")).toEqual({
     name: "CAM-7 Group asks", space: "s1", folder: "/w/herdr-app", argv: ["command", "pi"], task: "Work on CAM-7: Group asks. Read the task in the tracker first.",
@@ -3771,11 +3797,17 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
   expect(sources).toEqual(["./queue.js", "gpui-base", "gpui-kit", "herdr"]);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
-  expect(herdr).toEqual(["agents", "appHome", "checking", "exec", "focused", "notify", "props", "readTextFile", "run", "theme"]);
+  expect(herdr).toEqual(["agents", "appHome", "checking", "exec", "focused", "props", "readTextFile", "run", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
   // No key, token or fetch here: the tracker is read by the person's own command.
   expect(main).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
-  // Every exec runs an argv that went through fill().
-  for (const m of main.matchAll(/exec\(([a-z]+)\[0\]/g)) expect(main).toContain(`const ${m[1]} = `);
+  // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
+  const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
+  expect(execs.length).toBe(4);
+  for (const first of execs) {
+    if (first === '"git"') continue;
+    const name = first.match(/^([a-z]+)\[0\]$/)?.[1];
+    expect(name && new RegExp(`const ${name} = [^\n]*\\bfill\\(`).test(main)).toBe(true);
+  }
 });

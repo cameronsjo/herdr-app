@@ -9,10 +9,10 @@
 // so each reads its own tracker, and the tracker's key stays with that command.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, appHome, checking, exec, focused, notify, props, readTextFile, run, theme } from "herdr";
+import { agents, appHome, checking, exec, focused, props, readTextFile, run, theme } from "herdr";
 import {
-  HARNESS_LABEL, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
-  prWords, projectOf, stateWords, tidy,
+  HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
+  prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
 
 const ABSOLUTE = /^\//;
@@ -22,7 +22,9 @@ export default class Queue extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
+    this.on = typeof p.on === "string" && p.on ? p.on : null;
     this.project = projectOf(this.folder);
+    this.rooted = false;
     this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
     this.only = null; this.busy = new Set(); this.status = null; this.reading = false;
     if (checking()) return;
@@ -41,6 +43,7 @@ export default class Queue extends View {
         const parsed = parseConfig(await readTextFile(this.path()).catch(() => null));
         this.config = parsed.config ?? null;
         if (parsed.error) { this.error = parsed.error === "missing" ? null : parsed.error; this.tasks = null; return; }
+        if (!this.rooted && this.folder) await this.root();
         if (!this.project) { this.error = "This pane has no project folder."; this.tasks = null; return; }
         const argv = fill(this.config.list, { project: this.project });
         if (!argv) { this.error = `The project name "${tidy(this.project, 40)}" can't go in the tracker command.`; return; }
@@ -58,18 +61,31 @@ export default class Queue extends View {
     });
   }
 
+  // Once: the repo the pane's folder is in, so a terminal in src/ or a linked checkout still
+  // names its project and hands off at the checkout's root.
+  async root() {
+    this.rooted = true;
+    const res = await exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd: this.folder, on: this.on, timeout: 10000 }).catch(() => null);
+    if (res?.code === 0) ({ folder: this.folder, project: this.project } = projectFrom(this.folder, res.stdout));
+  }
+
   // One click: a new tab in this space, in the project folder, with the task as its first
   // message. Then the tracker's start command marks it started, and the list reads again.
   hand(task, harness, cx) {
     const space = focused()?.space ?? null;
     const args = handOff(task, harness, space, this.folder);
-    if (!args || this.busy.has(task.id)) return;
+    if (this.busy.has(task.id)) return;
+    if (!args) {
+      this.status = { text: `Couldn't hand off ${task.id}: ${space ? "this pane has no project folder" : "no space is shown"}.`, level: "error" };
+      cx.notify();
+      return;
+    }
     this.busy.add(task.id);
     run("tab.new", args);
-    const who = harness === "spec" ? "Claude (plan mode)" : HARNESS_LABEL[harness];
-    this.status = { text: `Started ${who} on ${task.id} in a new tab.`, level: "info" };
+    this.status = { text: `Started ${HARNESS_LABEL[harness]} (${HARNESS_MODE[harness]}) on ${task.id} in a new tab.`, level: "info" };
     cx.notify();
-    const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project, harness }) : null;
+    const start = this.config?.start ? fill(this.config.start, { id: task.id, project: this.project ?? "", harness }) : null;
+    if (this.config?.start && !start) this.status = { text: `${task.id} started, but the tracker's start command can't take these values; the tracker wasn't updated.`, level: "error" };
     cx.spawn(async (cx) => {
       try {
         if (start) {
@@ -86,7 +102,7 @@ export default class Queue extends View {
 
   // Factory (CAM-2364) has no pane yet: a configured command takes the task instead.
   factory(task, cx) {
-    const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project }) : null;
+    const argv = this.config?.factory ? fill(this.config.factory, { id: task.id, project: this.project ?? "" }) : null;
     if (!argv || this.busy.has(task.id)) return;
     this.busy.add(task.id);
     cx.notify();
@@ -107,8 +123,8 @@ export default class Queue extends View {
     return div().id(id).truncate().cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
-  button(t, id, text, enabled, onClick) {
-    return h_flex().id(id).h(32).px(12).flex_none().items_center().rounded(4).border_1().border_color(t.border).text_size(12).font_medium()
+  button(t, id, text, enabled, onClick, tip) {
+    return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(4).border_1().border_color(t.border).text_size(12).font_medium()
       .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
       .child(text);
@@ -146,9 +162,9 @@ export default class Queue extends View {
     const state = stateWords(task, agent);
     const busy = this.busy.has(task.id);
     let hand = [];
-    if (task.state === "ready" && task.needsSpec) hand = [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx))];
+    if (task.state === "ready" && task.needsSpec) hand = [this.button(t, `${id}-spec`, "Write the spec first", !busy, (cx) => this.hand(task, "spec", cx), `Claude, ${HARNESS_MODE.spec}`)];
     else if (task.state === "ready") {
-      hand = HARNESSES.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx)));
+      hand = HARNESSES.map((h) => this.button(t, `${id}-${h}`, HARNESS_LABEL[h], !busy, (cx) => this.hand(task, h, cx), `${HARNESS_LABEL[h]}, ${HARNESS_MODE[h]}`));
       if (this.config?.factory) hand.push(this.button(t, `${id}-factory`, "Factory", !busy, (cx) => this.factory(task, cx)));
     } else if (task.state === "in_review" && task.pr) {
       hand = [this.link(t, `${id}-pr`, prWords(task, agent), () => run("browser.open", { url: task.pr.url, place: "right" }))];

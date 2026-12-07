@@ -10,20 +10,25 @@ export const STATE_LABEL = { ready: "Ready", in_progress: "In progress", in_revi
 // What each harness button starts. Only flags the projects file also allows (astrolabe-projects
 // HARNESSES): a hand-off never reaches bypass. `command` keeps a shell function named like the
 // harness from running instead.
-export const HARNESS_ARGV = {
-  claude: ["command", "claude", "--permission-mode", "manual"],
-  pi: ["command", "pi"],
-  codex: ["command", "codex", "--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
-};
-export const SPEC_ARGV = ["command", "claude", "--permission-mode", "plan"];
-export const HARNESS_LABEL = { claude: "Claude", pi: "Pi", codex: "Codex" };
+export const HARNESS_ARGV = Object.freeze({
+  claude: Object.freeze(["command", "claude", "--permission-mode", "manual"]),
+  pi: Object.freeze(["command", "pi"]),
+  codex: Object.freeze(["command", "codex", "--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"]),
+});
+export const SPEC_ARGV = Object.freeze(["command", "claude", "--permission-mode", "plan"]);
+export const HARNESS_LABEL = { claude: "Claude", pi: "Pi", codex: "Codex", spec: "Claude" };
+// What each start may do without asking, in the projects file's words (astrolabe-projects
+// modeShown): the button's hover and the status line say it, above all Pi's.
+export const HARNESS_MODE = { claude: "asks first", pi: "no permission control", codex: "writes as Codex config allows", spec: "plan only" };
 
 const ID = /^[A-Za-z][A-Za-z0-9_]{0,15}-\d{1,7}$/;
 const PLACEHOLDER = /\{(project|id|harness)\}/g;
 
 // Text from the tracker shows in the pane and goes into a first message and a tab name:
 // one line, no control bytes or invisible marks, bounded.
-export const tidy = (s, max = 200) => String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+// The set astrolabe-projects drops (control, format, bidi, invisible), plus variation selectors.
+const INVISIBLE = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{180e}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{2064}\u{2066}-\u{206f}\u{3164}\u{fe00}-\u{fe0f}\u{feff}\u{ffa0}\u{fff9}-\u{fffb}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+export const tidy = (s, max = 200) => [...String(s ?? "").replace(INVISIBLE, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("");
 
 // queue.json: {tracker?, list: argv, start?: argv, factory?: argv}. Each argv is an array of
 // strings; `{project}`, `{id}` and `{harness}` fill whole or part words. Returns {config} or {error}.
@@ -48,11 +53,16 @@ export function parseConfig(text) {
 
 // The argv with its placeholders filled. A value that could read as an option, or an id that
 // isn't one, refuses the whole command (null).
+// Only the placeholders the argv names are checked, so a start that names only {id} runs
+// whatever the project folder is called.
 export function fill(argv, values) {
-  if (values.id != null && !ID.test(values.id)) return null;
-  for (const v of Object.values(values)) if (typeof v !== "string" || !v || v.startsWith("-") || /[\0\n]/.test(v)) return null;
-  const out = argv.map((w) => w.replace(PLACEHOLDER, (_, k) => values[k] ?? `{${k}}`));
-  return out.some((w) => /\{(project|id|harness)\}/.test(w)) ? null : out;
+  const used = new Set(argv.flatMap((w) => [...w.matchAll(PLACEHOLDER)].map((m) => m[1])));
+  for (const k of used) {
+    const v = values[k];
+    if (typeof v !== "string" || !v || v.startsWith("-") || /[\0\n]/.test(v)) return null;
+    if (k === "id" && !ID.test(v)) return null;
+  }
+  return argv.map((w) => w.replace(PLACEHOLDER, (_, k) => values[k]));
 }
 
 // The list command's output: {"tasks": [{id, title, state, needs_spec?, pr?: {number, url}}]}.
@@ -66,7 +76,7 @@ export function parseTasks(stdout) {
   let dropped = 0;
   for (const t of list.slice(0, 500)) {
     if (!t || typeof t !== "object" || typeof t.id !== "string" || !ID.test(t.id) || !STATES.includes(t.state)) { dropped++; continue; }
-    const pr = t.pr && typeof t.pr.url === "string" && /^https:\/\/github\.com\/[^\s]+\/pull\/\d+$/.test(t.pr.url)
+    const pr = t.pr && typeof t.pr.url === "string" && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+$/.test(t.pr.url)
       ? { number: Number.isInteger(t.pr.number) ? t.pr.number : Number(t.pr.url.split("/").pop()), url: t.pr.url } : null;
     tasks.push({ id: t.id, title: tidy(t.title) || t.id, state: t.state, needsSpec: t.needs_spec === true, pr });
   }
@@ -106,6 +116,16 @@ export function handOff(task, harness, space, folder) {
 
 // The project name a tracker command is asked for: the space's folder name.
 export const projectOf = (folder) => (folder ?? "").replace(/\/+$/, "").split("/").pop() || null;
+
+// The project folder and name from `git rev-parse --show-toplevel --git-common-dir` run in the
+// pane's folder: the checkout's root, named after the main repo (so a linked checkout or a
+// terminal in src/ still asks for its repo). Not a repo: the folder as it is.
+export function projectFrom(folder, gitOut) {
+  const [top, common] = String(gitOut ?? "").split("\n").map((l) => l.trim());
+  if (!top || !top.startsWith("/")) return { folder, project: projectOf(folder) };
+  const main = common && common.startsWith("/") && /\/\.git\/?$/.test(common) ? common.replace(/\/\.git\/?$/, "") : top;
+  return { folder: top, project: projectOf(main) };
+}
 
 const APP_LABEL = { "claude-code": "Claude Code", claude: "Claude Code", codex: "Codex", pi: "Pi" };
 export const appLabel = (agent) => APP_LABEL[agent?.app] ?? (agent?.app ? tidy(agent.app, 20) : "agent");
