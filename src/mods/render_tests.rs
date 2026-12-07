@@ -15,6 +15,8 @@ mod fork_pane_header;
 mod fork_tab_row;
 // FORK(astrolabe): the astrolabe sidebar's one tree, in render_tests/fork_sidebar_tree.rs.
 mod fork_sidebar_tree;
+// FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
+mod fork_doc_pane;
 use super::*;
 use gpui::TestAppContext;
 use herdr_shell::{ShellRuntime, plugin::DescriptionSession, policy::Policy};
