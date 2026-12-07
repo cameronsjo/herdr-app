@@ -1,13 +1,14 @@
 // FORK(astrolabe-tabs): the tab row's pane toggles (CAM-2381). Pure: no herdr import, so the
 // table and every action it can return are tested in bun without a host.
 //
-// Only toggles whose pane exists have a row. Queue and Factory add theirs with their panes.
+// Only toggles whose pane exists have a row. Factory adds its own with its pane.
 // `agent`: the pane reports to an agent, so it opens tied to the tab's agent (CAM-2389).
 export const TOGGLES = [
   { key: "web", label: "Web", icon: "mods/workspace-chrome/monitor.svg", kind: "browser", width: 62 },
   { key: "doc", label: "Doc", icon: "mods/astrolabe-doc/doc.svg", kind: "mod", mod: "astrolabe-doc", agent: true, width: 62 },
   { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "changes", width: 62 },
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
+  { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
 ];
 export const ICON_WIDTH = 32;
 
@@ -49,4 +50,13 @@ export function toggleAction(key, panes, browsers, space, tab) {
   // The tab's agent: the focused agent pane, else the first. A comment from the Doc pane goes there.
   if (toggle.agent) props.agent = (inTab.find((p) => p.focused && p.terminal && p.program?.agent) ?? inTab.find((p) => p.terminal && p.program?.agent))?.terminal ?? null;
   return { command: "pane.split", args: { direction: "right", pane: target.pane, mod: toggle.mod, props } };
+}
+
+// The cost chip's one command (CAM-2386): close this tab's Cost pane when one is open (never the
+// tab's only pane), else ask the background astrolabe-cost copy to open one. Null: nothing to do.
+export const costPane = (panes, tab) => (tab ? panes.find((p) => p.tab === tab && p.mod === "astrolabe-cost") ?? null : null);
+export function costAction(panes, tab) {
+  const open = costPane(panes, tab);
+  if (!open) return { command: "astrolabe-cost.open", args: {} };
+  return lonePane(panes, tab) ? null : { command: "pane.close", args: { pane: open.pane } };
 }
