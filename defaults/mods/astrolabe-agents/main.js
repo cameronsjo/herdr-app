@@ -232,8 +232,9 @@ export default class Agents extends View {
   }
 
   // One status per row. compact: a ! for blocked on the narrow rail. Working is a still dot. The
-  // Needs you chip is the one thing that moves: it breathes (BREATHE, CAM-2392). `loop` runs in
-  // native code and never re-runs render, so the view stays asleep while it breathes.
+  // Needs you chip is the one thing that moves: it breathes (BREATHE, CAM-2392, by the design).
+  // `loop` runs natively, so this render doesn't re-run, but the host redraws the view about 30
+  // times a second while a chip is on screen: the cost CAM-2380 avoided with a still chip.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(5).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)

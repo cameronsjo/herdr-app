@@ -4454,9 +4454,15 @@ test("astrolabe press: every hover on an astrolabe mod has a press state", async
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
       if (`${mod}/${file}` === "astrolabe-agents/fork.js") continue; // upstream's agents/fork.js, byte for byte
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
-      const hovers = src.split(".hover(").length - 1;
-      const presses = src.split(".active(").length - 1;
-      expect(presses, `${mod}/${file}: ${hovers} hovers, ${presses} presses`).toBe(hovers);
+      // Each hover call is followed, in the same chain, by its press.
+      const missing: string[] = [];
+      for (let at = src.indexOf(".hover("); at >= 0; at = src.indexOf(".hover(", at + 1)) {
+        let i = at + ".hover(".length;
+        for (let depth = 1; depth > 0; i++) depth += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;
+        if (!src.startsWith(".active(", i)) missing.push(src.slice(at, i));
+      }
+      expect(missing, `${mod}/${file}`).toEqual([]);
+      expect(src.split(".active(").length, `${mod}/${file}: a press with no hover`).toBe(src.split(".hover(").length);
     }
   }
 });

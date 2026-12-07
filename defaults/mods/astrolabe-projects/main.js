@@ -174,10 +174,11 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
-// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
-// true on a timer just after the first render, and `transition` eases the change natively.
+// The enter move (Linear CAM-2392). The hand-off dialog fills its overlay, so moving it would bare a
+// strip: it only fades in, over 200 ms. `risen` turns true on a timer just after the first render,
+// and `transition` eases the change natively.
 const RISE_MS = 200;
-const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
+const fadeIn = (el, risen) => el.opacity(risen ? 1 : 0).transition("opacity", RISE_MS);
 const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
 
 export default class Projects extends View {
@@ -696,7 +697,7 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
-    if (this.role === "handoff") return rise(this.renderHandoff(t), this.risen);
+    if (this.role === "handoff") return fadeIn(this.renderHandoff(t), this.risen);
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const last = parseLast(JSON.stringify(shared(LAST) ?? null));

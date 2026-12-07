@@ -21,6 +21,7 @@ export default class Toast extends View {
   // The first render draws it clear; the timer's render sets full opacity, which `transition` eases in.
   init(_props, cx) {
     const p = props() ?? {};
+    if (!cx.timer) return void (this.shown = true);
     cx.timer.after(16, (cx) => { this.shown = true; cx.notify(); });
     if (closesEarly(p)) cx.timer.after(GONE_MS, () => closeOverlay(p.overlay));
   }

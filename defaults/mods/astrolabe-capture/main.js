@@ -197,10 +197,6 @@ export default class Capture extends View {
   }
 
   render(_props, cx) {
-    return rise(this.draw(cx), this.risen);
-  }
-
-  draw(cx) {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
@@ -305,7 +301,7 @@ export default class Capture extends View {
           this.leave();
         }
       })
-      .child(box);
+      .child(rise(box, this.risen));
   }
 }
 
