@@ -271,13 +271,15 @@ export default class Agents extends View {
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
+    // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
+    const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
     const sp = spaces();
     const colors = this.keepColors(sp);
     const tree = buildTree(sp, list, urgent, away);
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
-    const listedKids = (address) => (collapsed ? [] : (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k)));
+    const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     setAgentOrder(treeOrder(tree, listedKids));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
@@ -445,7 +447,7 @@ export default class Agents extends View {
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
-        .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, urgent) }, true))));
+        .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, railUrgent) }, true))));
     } else {
       rows = [];
       for (const p of tree) {

@@ -2293,7 +2293,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 // `opts.workers`: sub-agents with a pane, each in a tab of its own (CAM-2577); `parent` reaches terminals() only.
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2319,8 +2319,8 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
-    { id: "s1", name: "Work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
-    { id: "s2", name: "Other", machine: null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
+    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
+    { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
   ];
   const parentOf = new Map(workers.map((w) => [w.address, w.parent]));
   // d1 has two helpers with no pane: one blocked (always its own row), one working (folds into the count).
@@ -2526,6 +2526,22 @@ test("astrolabe-agents: a folded project draws no helper count, which would open
   expect(scene.nodes.some((n) => n.id === "fold-o1")).toBe(false);
   // In the shown project the count still draws (d1's working helper h2).
   expect(scene.nodes.some((n) => n.id === "fold-d1")).toBe(true);
+});
+
+test("astrolabe-agents: two projects with one name each show their folder's last part", async () => {
+  const twins = await treeScene({ otherName: "Work" });
+  expect(twins.row("proj-s1")).toContain("work");
+  expect(twins.row("proj-s2")).toContain("other");
+  const plain = await treeScene();
+  expect(plain.row("proj-s1")).not.toContain("work");
+  expect(plain.row("proj-s2")).not.toContain("other");
+});
+
+test("astrolabe-agents: on the rail a blocked helper with its own row doesn't also mark its parent", async () => {
+  // w4 is blocked with its own pane (in Other); on the rail it has its own numbered row with the mark.
+  const rail = await treeScene({ width: 60, helpers: [], workers: [{ address: "w4", space: "s2", tab: "tW4", parent: "o2", status: "blocked" }] });
+  expect(rail.row("ag-w4")).toContain("!");
+  expect(rail.row("ag-o2")).not.toContain("!");
 });
 
 test("astrolabe-agents tree.js: shared project names and folder tails", async () => {
