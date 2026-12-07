@@ -502,7 +502,8 @@ export function captureCommand(rest) {
 // write the published list, and FNV-1a can be aimed at a chosen value). The palette's
 // `projectShown` is the same (a test pins the two equal).
 export const shownField = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
-const SHOWN = /^=[A-Za-z0-9%._~!*'()-]{1,2000}$/;
+// Long enough for the longest folder (LIMITS.folder UTF-16 units, at most 9 encoded characters each).
+const SHOWN = /^=[A-Za-z0-9%._~!*'()-]{1,12000}$/;
 
 // `start:<name>:<grant>[:<shown>]` without its `start:`: {name, grant, shown} or null
 // (shown: a shownField, or null for a key binding, which shows nothing).

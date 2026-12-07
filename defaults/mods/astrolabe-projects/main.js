@@ -431,6 +431,7 @@ export default class Projects extends View {
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+    else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
 
   // Hands an agent's work to a new agent: only a project from this process's own parse

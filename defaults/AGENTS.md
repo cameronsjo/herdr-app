@@ -1249,7 +1249,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `no permission control`. The schema and a sample sit beside the file, and so does
   `last-session.json`, the last agent session that finished here, which the first-open view
   offers to reopen as a shell in its folder.
-  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` starts project
+  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` (`<shown>`
+  as for start; the dialog always sends it) starts project
   `<name>`'s harness in a new tab in that agent's space, in the project's folder or the other
   checkout of its repo the agent is in, with a first message quoting the agent's `task` and
   `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the

@@ -442,6 +442,7 @@ test("astrolabe-projects: start refuses when the grant differs from the one show
     "Can't start app: projects.json changed since the palette opened, or the palette showed other settings; open it again.",
     "Can't start nope: no project of that name in projects.json.",
     "Can't start far: starts on another machine are not supported yet.",
+    "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.",
   ]);
   expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd", shown: null });
   expect(h.mod.commandOf("open:x")).toBeNull();
@@ -1327,4 +1328,17 @@ test("projects: the start command splits only its own shape", () => {
   expect(P.startCommand("a.b c:0123abcd")).toEqual({ name: "a.b c", grant: "0123abcd", shown: null });
   expect(P.startCommand(`app:0123abcd:${shown}`)).toEqual({ name: "app", grant: "0123abcd", shown });
   for (const bad of ["app", "app:0123ABCD", ":0123abcd", "app:0123abcd:nope", "app:0123abcd:=a:b", `app:0123abcd:${shown}:x`]) expect(P.startCommand(bad)).toBeNull();
+});
+
+test("projects: the longest folder still fits a start and a hand-off, and a malformed start says so", async () => {
+  const folder = "/" + "界".repeat(1023);
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "opus", folder });
+  expect(P.startCommand(`app:0123abcd:${shown}`)?.shown).toBe(shown);
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}:docs/p.md`)?.shown).toBe(shown);
+  const h = await harness(world().over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  await v.command("start:app:nothex");
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("not one the palette sends");
 });
