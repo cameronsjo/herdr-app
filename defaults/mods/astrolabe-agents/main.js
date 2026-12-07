@@ -37,20 +37,19 @@ function toggleSidebar() {
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared(key) ?? shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-// The palette's key as the field's hint ("⇧⌘P" on macOS, "Ctrl+Shift+P" elsewhere), or null.
-function paletteHint(bindings, mac) {
+// The palette's key as the field's macOS hint ("⇧⌘P"), or null. The field shows only on macOS
+// (searchInTree), so there is no other platform's spelling here.
+function paletteHint(bindings) {
   const b = (bindings ?? []).find((k) => k.section === "global" && k.action === "app.palette");
-  if (!b?.keys || /\s/.test(b.keys.trim())) return null; // a chord of two strokes: no short hint
-  const parts = b.keys.trim().endsWith("--") ? [...b.keys.trim().slice(0, -2).split("-"), "-"] : b.keys.trim().split("-");
+  const keys = b?.keys?.trim();
+  if (!keys || /\s/.test(keys)) return null; // a chord of two strokes: no short hint
+  const parts = keys.endsWith("--") ? [...keys.slice(0, -2).split("-"), "-"] : keys.split("-");
   const key = parts.pop();
   const held = new Set(parts.map((p) => p.toLowerCase()));
   const keyText = key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1);
-  if (mac) {
-    const order = [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["cmd", "⌘"]];
-    return order.filter(([m]) => held.has(m) || (m === "cmd" && (held.has("super") || held.has("secondary")))).map(([, g]) => g).join("") + keyText;
-  }
-  const order = [["ctrl", "Ctrl"], ["alt", "Alt"], ["shift", "Shift"], ["super", "Super"]];
-  return [...order.filter(([m]) => held.has(m) || (m === "ctrl" && held.has("secondary"))).map(([, g]) => g), keyText].join("+");
+  const order = [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["cmd", "⌘"]];
+  const cmd = (m) => m === "cmd" && ["super", "win", "secondary"].some((x) => held.has(x));
+  return order.filter(([m]) => held.has(m) || cmd(m)).map(([, g]) => g).join("") + keyText;
 }
 
 // Where the search-or-run field goes in a windowed app (CAM-2608). On macOS outside full screen
@@ -490,7 +489,8 @@ export default class Agents extends View {
     const parked = collapsed ? 0 : parkedCount(all, panes());
 
     const search = searchInTree(window(), collapsed);
-    const hint = search ? paletteHint(keys(), true) : null;
+    // As sheet-side's field: the hint shows only where the sidebar has room for it.
+    const hint = search && (find(layout(), "sidebar")?.size?.px ?? 268) >= 210 ? paletteHint(keys()) : null;
 
     return v_flex()
       .size_full()

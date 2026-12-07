@@ -2255,15 +2255,15 @@ test("astrolabe-agents: the tree draws the search field only where sheet-side's 
   expect(searchInTree({ platform: "linux", fullscreen: false }, false)).toBe(false);
   expect(searchInTree(null, false)).toBe(false);
   const bind = (keys: string) => [{ section: "global", action: "app.palette", keys }];
-  expect(paletteHint(bind("cmd-shift-p"), true)).toBe("⇧⌘P");
-  expect(paletteHint(bind("ctrl-shift-p"), false)).toBe("Ctrl+Shift+P");
-  expect(paletteHint(bind("secondary-k"), true)).toBe("⌘K");
-  expect(paletteHint(bind("cmd-k cmd-p"), true)).toBeNull();
-  expect(paletteHint([], true)).toBeNull();
+  expect(paletteHint(bind("cmd-shift-p"))).toBe("⇧⌘P");
+  expect(paletteHint(bind("secondary-k"))).toBe("⌘K");
+  expect(paletteHint(bind("win-alt-k"))).toBe("⌥⌘K");
+  expect(paletteHint(bind("cmd-k cmd-p"))).toBeNull();
+  expect(paletteHint([])).toBeNull();
   // The macOS key file is what the hint reads there.
   const mac = JSON.parse(await readFile(new URL("../defaults/keys.macos.json", import.meta.url), "utf8"));
   const key = Object.entries(mac.global ?? mac).find(([, a]) => a === "app.palette")?.[0];
-  expect(paletteHint(bind(String(key)), true)).toBe("⇧⌘P");
+  expect(paletteHint(bind(String(key)))).toBe("⇧⌘P");
 });
 
 test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", async () => {
