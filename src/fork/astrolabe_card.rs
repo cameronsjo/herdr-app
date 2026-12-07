@@ -234,7 +234,7 @@ pub fn approve_blocked(card: &Card, index: usize) -> Option<String> {
 /// unassigned code points, and the blank-looking letters, marks and symbols
 /// listed below (Hangul fillers, variation selectors, the braille blank, the
 /// object replacement character).
-fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     matches!(
         c.general_category(),
         GeneralCategory::Control

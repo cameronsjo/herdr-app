@@ -1442,26 +1442,24 @@ fn vis(text: &str) -> String {
     crate::fork::astrolabe_card::visible(text, false)
 }
 
-/// Drops bidi overrides, zero-width and tag characters from agent Markdown before it is
-/// parsed, so rendered text cannot hide or reorder what the agent wrote.
+/// Drops the approval card's hidden characters (bidi controls, zero-width, tag characters,
+/// fillers) from agent Markdown before it is parsed, keeping newlines and tabs, so rendered
+/// text cannot hide or reorder what the agent wrote.
 fn strip_invisible(text: &str) -> String {
     text.chars()
-        .filter(|&c| {
-            !matches!(c,
-                '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-                | '\u{E0000}'..='\u{E007F}')
-        })
+        .filter(|&c| c == '\n' || c == '\t' || !crate::fork::astrolabe_card::hidden(c))
         .collect()
 }
 
 /// A link in agent Markdown opens only as an http(s) URL with a host, the app's rule for
 /// every route out (`herdr-shell` `capability::is_openable_url`). Anything else is ignored.
-fn open_link(url: &SharedString, _: &gpui::ClickEvent, _: &mut Window, cx: &mut App) {
-    if is_openable_link(url) {
+fn open_link(url: &SharedString, event: &gpui::ClickEvent, _: &mut Window, cx: &mut App) {
+    let pressed = match event {
+        gpui::ClickEvent::Mouse(click) => matches!(click.up.button, gpui::MouseButton::Left | gpui::MouseButton::Middle),
+        gpui::ClickEvent::Keyboard(_) => true,
+        gpui::ClickEvent::Touch(click) => !click.long_press,
+    };
+    if pressed && is_openable_link(url) {
         cx.open_url(url);
     }
 }

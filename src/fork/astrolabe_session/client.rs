@@ -86,17 +86,23 @@ fn run_loop(
     let mut attempt: u32 = 0;
 
     // One long-lived dispatcher owns `cmd_rx` and forwards each request to the current
-    // connection's writer. Requests made while disconnected are dropped, so a stale Stop or
-    // Interrupt never fires minutes after the click on a later connection.
-    let current: Arc<std::sync::Mutex<Option<async_channel::Sender<SessionSocketRequest>>>> =
-        Arc::new(std::sync::Mutex::new(None));
+    // connection's writer. While disconnected, a `send` (the user's message) waits for the
+    // next connection; every other request is dropped, so a stale Stop or Interrupt never
+    // fires minutes after the click.
+    let current: Arc<std::sync::Mutex<Outbox>> = Arc::new(std::sync::Mutex::new(Outbox::default()));
     {
         let current = current.clone();
         let _ = std::thread::Builder::new().name("astrolabe-session-cmd".into()).spawn(move || {
             while let Ok(req) = cmd_rx.recv_blocking() {
-                let tx = current.lock().ok().and_then(|g| g.clone());
-                if let Some(tx) = tx {
-                    let _ = tx.try_send(req);
+                let Ok(mut outbox) = current.lock() else { break };
+                match &outbox.tx {
+                    Some(tx) => {
+                        let _ = tx.try_send(req);
+                    }
+                    None if matches!(req, SessionSocketRequest::Send { .. }) && outbox.pending.len() < 32 => {
+                        outbox.pending.push(req);
+                    }
+                    None => {}
                 }
             }
         });
@@ -130,8 +136,11 @@ fn run_loop(
                 // thread blocks on reads. Closing `conn_tx` below ends it with the connection.
                 let (conn_tx, conn_rx) = async_channel::bounded::<SessionSocketRequest>(128);
                 if subscribed && let Ok(mut wstream) = stream.try_clone() {
-                    if let Ok(mut slot) = current.lock() {
-                        *slot = Some(conn_tx.clone());
+                    if let Ok(mut outbox) = current.lock() {
+                        for req in outbox.pending.drain(..) {
+                            let _ = conn_tx.try_send(req);
+                        }
+                        outbox.tx = Some(conn_tx.clone());
                     }
                     let _ = std::thread::Builder::new().name("astrolabe-session-write".into()).spawn(move || {
                         while let Ok(req) = conn_rx.recv_blocking() {
@@ -187,8 +196,8 @@ fn run_loop(
                     }
                 }
 
-                if let Ok(mut slot) = current.lock() {
-                    *slot = None;
+                if let Ok(mut outbox) = current.lock() {
+                    outbox.tx = None;
                 }
                 conn_tx.close();
                 let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -214,6 +223,14 @@ fn run_loop(
             }
         }
     }
+}
+
+/// Where the dispatcher sends requests: the live connection's writer, or, while
+/// disconnected, a short queue of the user's messages.
+#[derive(Default)]
+struct Outbox {
+    tx: Option<async_channel::Sender<SessionSocketRequest>>,
+    pending: Vec<SessionSocketRequest>,
 }
 
 #[cfg(not(unix))]

@@ -11,7 +11,6 @@ use super::diff::{DiffSummary, diff_from_tool_input};
 use super::markdown::{MarkdownChunks, split_markdown_chunks};
 use super::protocol::{
     LoggedEvent, RelayEvent, SessionSocketFrame, SlashCommandInfo, TodoItem,
-    is_safe_permission_mode,
 };
 
 /// Active tab in the session pane (Chat is the default; Plan and Files surface
@@ -461,45 +460,9 @@ impl ThreadStore {
     /// incremental timeline projection.
     #[cfg(test)]
     pub fn apply_frame(&mut self, frame: SessionSocketFrame) {
-        match frame {
-            SessionSocketFrame::Seed { earliest_seq, latest_seq, events, .. } => {
-                self.earliest_seq = earliest_seq;
-                for ev in events {
-                    self.ingest_logged_event(ev);
-                }
-                self.last_seq = self.last_seq.max(latest_seq);
-                self.reproject_incremental();
-            }
-            SessionSocketFrame::Reseed { earliest_seq, latest_seq, events, .. } => {
-                // Atomically reset the turn/block arena while preserving
-                // user_toggled, force_expand_all, scroll_mode, active_tab, and composer_draft!
-                self.reset_arena_for_reseed();
-                self.earliest_seq = earliest_seq;
-                for ev in events {
-                    self.ingest_logged_event(ev);
-                }
-                self.last_seq = latest_seq;
-                self.reproject_incremental();
-            }
-            SessionSocketFrame::Live { seq, .. } => {
-                self.connection = ConnectionState::Live;
-                self.last_seq = self.last_seq.max(seq);
-            }
-            SessionSocketFrame::Event { event } => {
-                self.ingest_logged_event(event);
-                self.reproject_incremental();
-            }
-            SessionSocketFrame::Ack { .. } => {
-                self.last_error = None;
-            }
-            SessionSocketFrame::Error { op, error } => {
-                self.last_error = Some(format!("{op}: {error}"));
-            }
-        }
+        self.apply_frames([frame]);
     }
 
-    /// Applies a batch of frames in one pass and runs a single incremental
-    /// projection at the end (used for 16ms frame coalescing).
     pub fn apply_frames(&mut self, frames: impl IntoIterator<Item = SessionSocketFrame>) {
         let mut any = false;
         for frame in frames {
@@ -599,8 +562,8 @@ impl ThreadStore {
                 if effort.is_some() {
                     self.plan.effort = effort;
                 }
-                if let Some(pm) = permission_mode.filter(|m| is_safe_permission_mode(m)) {
-                    self.plan.permission_mode = Some(pm);
+                if let Some(pm) = permission_mode {
+                    self.plan.permission_mode = Some(reported_mode(pm));
                 }
                 if label.is_some() {
                     self.plan.label = label;
@@ -718,8 +681,13 @@ impl ThreadStore {
             }
 
             RelayEvent::TurnDelta { message_id, channel, text, block_index, parent_tool_use_id, .. } => {
-                // The relay's `kind` also carries `input_json` (tool input) and `error`; only
-                // text and thinking belong in a message.
+                // The relay's `kind` also carries `input_json` (tool input) and `error`. Errors
+                // (spawn failure, handed off, harness errors) show as a notice; tool input is
+                // not message text.
+                if channel == "error" {
+                    self.push_block(BlockKind::SystemNotice { subtype: "error".into(), message: text, detail: None });
+                    return;
+                }
                 if channel != "text" && channel != "thinking" {
                     return;
                 }
@@ -950,8 +918,8 @@ impl ThreadStore {
                 if effort.is_some() {
                     self.plan.effort = effort;
                 }
-                if let Some(pm) = permission_mode.filter(|m| is_safe_permission_mode(m)) {
-                    self.plan.permission_mode = Some(pm);
+                if let Some(pm) = permission_mode {
+                    self.plan.permission_mode = Some(reported_mode(pm));
                 }
                 if !slash_commands.is_empty() {
                     self.capabilities.slash_commands = slash_commands;
@@ -1398,6 +1366,13 @@ fn project_slice(blocks: &[BlockState], start: usize) -> Vec<TimelineRow> {
     rows
 }
 
+/// The mode a relay reports, kept for display even when it skips approvals (the pill only
+/// ever sends a safe mode, but the operator must see `acceptEdits` or `auto` if a session runs
+/// in one). Claude Code's `default` is shown as `manual`.
+fn reported_mode(mode: String) -> String {
+    if mode == "default" { "manual".into() } else { mode }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -1756,5 +1731,32 @@ mod tests {
         );
         assert!(p99_ms < 16.0, "p99 incremental projection {p99_ms:.3}ms exceeded 16ms frame budget");
         assert!(max_ms < 16.0, "max incremental projection {max_ms:.3}ms exceeded 16ms frame budget");
+    }
+
+    #[test]
+    fn reseed_after_relay_restart_ingests_lower_seqs() {
+        let mut store = ThreadStore::new("cc-1".into());
+        store.last_seq = 500;
+        store.apply_frame(SessionSocketFrame::Reseed {
+            session_id: "cc-1".into(),
+            reason: "seq_ahead_of_head".into(),
+            earliest_seq: 1,
+            latest_seq: 2,
+            events: vec![LoggedEvent {
+                seq: 2,
+                ts_ms: 1,
+                session_id: "cc-1".into(),
+                event: RelayEvent::TurnDelta {
+                    session_id: "cc-1".into(),
+                    message_id: Some("m-1".into()),
+                    channel: "text".into(),
+                    text: "after restart".into(),
+                    block_index: Some(0),
+                    parent_tool_use_id: None,
+                },
+            }],
+        });
+        assert_eq!(store.last_seq, 2);
+        assert!(!store.blocks.is_empty(), "reseed events at or below the old last_seq must be ingested");
     }
 }

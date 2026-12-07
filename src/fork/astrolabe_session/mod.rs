@@ -65,8 +65,11 @@ struct Named {
 
 fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
     match args {
-        [ComponentArgument::String(id)] if is_valid_session_id(id) => Ok(ComponentPayload::new(Named { id: id.clone() })),
-        _ => Err("sessionView(id): id is the Astrolabe session id, a string".into()),
+        // An empty id draws the "no session selected" placeholder.
+        [ComponentArgument::String(id)] if id.is_empty() || is_valid_session_id(id) => {
+            Ok(ComponentPayload::new(Named { id: id.clone() }))
+        }
+        _ => Err("sessionView(id): id is an Astrolabe session id, 1-64 letters, digits, '-' or '_'".into()),
     }
 }
 
