@@ -21,7 +21,8 @@ const READ = ["--no-optional-locks", "--literal-pathspecs", "--no-replace-object
 // two commits whatever `diff.submodule` says (`log` hides it in a line with no hunk; `diff` runs
 // git inside the submodule). The pane never fetches: the repo's config could steer a fetch.
 const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color"];
-const SHA = /^[0-9a-f]{40}$/, REPO = /^[\w.-]+\/[\w.-]+$/;
+// owner/name; a part of only dots (`..`) could walk an API path.
+const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
@@ -395,7 +396,7 @@ export default class Diff extends View {
         const r = await pending;
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "hc send failed").trim());
         for (const n of sent) n.sent = true;
-        this.status = left ? `Sent ${sent.length} notes to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
+        this.status = left ? `Sent ${sent.length} ${sent.length === 1 ? "note" : "notes"} to ${agentName(agent)}; ${left} more didn't fit, click again` : `Sent to ${agentName(agent)}`;
       } catch (e) { this.status = `Couldn't send: ${visible(String(e?.message ?? e)).slice(0, 200)}`; }
       finally { this.busy = false; cx.notify(); }
     });
@@ -451,7 +452,8 @@ export default class Diff extends View {
   // What the list draws: diff rows, each line's notes under it, and the open editor.
   listItems() {
     const key = this.rangeKey();
-    const notes = this.notes.filter((n) => n.path === this.open && n.range === key);
+    const target = this.targetKey();
+    const notes = this.notes.filter((n) => n.path === this.open && n.range === key && n.target === target);
     const ed = this.editing && this.editing.path === this.open && this.editing.range === key ? this.editing : null;
     const items = [];
     for (const row of this.rows) {

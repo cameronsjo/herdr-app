@@ -248,6 +248,8 @@ test("astrolabe-diff: a note written on other work is never sent, nor offered in
   const note = { id: 1, path: "a.ts", line: 1, side: "new", text: "x", sent: false, target: "[\"other\"]" };
   p.view.notes = [note];
   expect(p.view.unsent()).toEqual([]);
+  p.view.open = "a.ts"; p.view.range = null;
+  expect(p.view.listItems().some((it: any) => it.note)).toBe(false);
   p.view.send(review.noteMessage(note, null), [note], p.cx);
   await p.settle();
   expect(p.calls.hc).toEqual([]);
@@ -557,6 +559,7 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
     notes: [{ id: 1, path: "src/a.ts", line: 89, side: "new", text: "why?", sent: false, range: `${SHA_A}..${SHA_B}` }, { id: 2, path: "src/a.ts", line: 89, side: "old", text: "gone", sent: true, range: `${SHA_A}..${SHA_B}` }],
     editing: { path: "src/a.ts", line: 90, side: "new", range: `${SHA_A}..${SHA_B}` }, armed: { until: Date.now() + 5000, pr: v.shown }, status: "hello", cut: ["x"],
   });
+  for (const n of v.notes) n.target = v.targetKey();
   v.setLines(["@@ -88,3 +88,4 @@ f()", " keep", "-old", "+new", "+more"]);
   // The view's state, drawn by a copy of the class whose builders are the strict ones.
   const strict = await strictPane(el, (count: number, render: any) => { rowsDrawn += render({ start: 0, end: count }).length; });
