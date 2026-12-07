@@ -449,6 +449,17 @@ impl ThreadStore {
         self.prompt_suggestions.clear();
     }
 
+    /// Notes a message the client refused (offline queue full); the text stays
+    /// in the composer.
+    pub fn record_not_sent(&mut self) {
+        self.push_block(BlockKind::SystemNotice {
+            subtype: "error".into(),
+            message: "Not sent: too many messages are waiting for the relay. Your text is still in the box.".into(),
+            detail: None,
+        });
+        self.reproject_incremental();
+    }
+
     /// Withdraws a queued/steering message locally by `client_id`.
     pub fn withdraw_queued(&mut self, client_id: &str) -> bool {
         let before = self.queued_messages.len();

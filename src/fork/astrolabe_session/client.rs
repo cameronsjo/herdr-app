@@ -26,20 +26,25 @@ struct StreamSlot {
     stream: Option<std::os::unix::net::UnixStream>,
     generation: u64,
     shutdown: bool,
-    /// User messages queued while disconnected and not yet handled.
+    /// User messages of the current `offline_epoch` queued while
+    /// disconnected and not yet handled.
     offline_sends: usize,
+    /// Bumped by a Stop or a cancel-queued Interrupt clicked while
+    /// disconnected; a `Send` from an older epoch is dropped, not written.
+    offline_epoch: u64,
 }
 
 /// Most user messages kept while disconnected; later ones are dropped.
 #[cfg(unix)]
 const MAX_OFFLINE_SENDS: usize = 32;
 
-/// A request plus the connection generation it was made on. `None` marks a
-/// `Send` queued while disconnected.
+/// A request plus the connection generation it was made on (`None`: a
+/// `Send` queued while disconnected) and the offline epoch at that time.
 #[cfg(unix)]
 struct Outgoing {
     req: SessionSocketRequest,
     made_on: Option<u64>,
+    epoch: u64,
 }
 
 /// Handle held by `SessionView` to send requests and receive streamed frames.
@@ -88,7 +93,7 @@ impl SessionClient {
         let (cmd_tx, cmd_rx) = async_channel::bounded::<Outgoing>(128);
         let (ev_tx, ev_rx) = async_channel::bounded::<ClientEvent>(2048);
         let stream_state = Arc::new((
-            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false, offline_sends: 0 }),
+            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false, offline_sends: 0, offline_epoch: 0 }),
             Condvar::new(),
         ));
 
@@ -123,12 +128,15 @@ impl SessionClient {
         std::mem::take(&mut self.handles)
     }
 
-    /// Enqueues a `SessionSocketRequest`. While disconnected, a `Send` (the
-    /// user's message) waits for the next connection, up to
-    /// `MAX_OFFLINE_SENDS`; any other request is dropped here, so a Stop or a
-    /// mode change clicked offline never fires after a reconnect.
+    /// Enqueues a `SessionSocketRequest`; `false` when it was dropped.
+    ///
+    /// While disconnected, a `Send` (the user's message) waits for the next
+    /// connection, up to `MAX_OFFLINE_SENDS`. Any other request is dropped
+    /// here, so a mode change clicked offline never fires after a reconnect.
+    /// A Stop or a cancel-queued Interrupt clicked offline also discards the
+    /// messages still waiting, so they don't start a turn the user halted.
     #[cfg(unix)]
-    pub fn send(&self, req: SessionSocketRequest) {
+    pub fn send(&self, req: SessionSocketRequest) -> bool {
         let is_send = matches!(req, SessionSocketRequest::Send { .. });
         let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
         let made_on = if guard.stream.is_some() {
@@ -136,17 +144,28 @@ impl SessionClient {
         } else if is_send && guard.offline_sends < MAX_OFFLINE_SENDS {
             None
         } else {
-            return;
+            if matches!(
+                req,
+                SessionSocketRequest::Stop { .. }
+                    | SessionSocketRequest::Interrupt { cancel_queued: true, .. }
+            ) {
+                guard.offline_epoch = guard.offline_epoch.wrapping_add(1);
+                guard.offline_sends = 0;
+            }
+            return false;
         };
-        if self.cmd_tx.try_send(Outgoing { req, made_on }).is_ok() && made_on.is_none() {
+        let epoch = guard.offline_epoch;
+        let queued = self.cmd_tx.try_send(Outgoing { req, made_on, epoch }).is_ok();
+        if queued && made_on.is_none() {
             guard.offline_sends += 1;
         }
+        queued
     }
 
     /// Enqueues a `SessionSocketRequest` (no transport off unix).
     #[cfg(not(unix))]
-    pub fn send(&self, req: SessionSocketRequest) {
-        let _ = self.cmd_tx.try_send(req);
+    pub fn send(&self, req: SessionSocketRequest) -> bool {
+        self.cmd_tx.try_send(req).is_ok()
     }
 }
 
@@ -213,17 +232,20 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 /// never leak zombie writer threads that could steal prompts. A `Send` waits
 /// for the next connection. Any other request is written only on the
 /// connection it was made on: one queued behind a waiting `Send`, or made just
-/// before the socket died, is dropped so a stale click never fires later.
+/// before the socket died, is dropped so a stale click never fires later. A
+/// `Send` from an older offline epoch is dropped too.
 #[cfg(unix)]
 fn run_writer_loop(
     cmd_rx: async_channel::Receiver<Outgoing>,
     stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
 ) {
-    while let Ok(Outgoing { req, made_on }) = cmd_rx.recv_blocking() {
-        let running = write_one(&req, made_on, &stream_state);
+    while let Ok(Outgoing { req, made_on, epoch }) = cmd_rx.recv_blocking() {
+        let running = write_one(&req, made_on, epoch, &stream_state);
         if made_on.is_none() {
             let mut guard = stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
-            guard.offline_sends = guard.offline_sends.saturating_sub(1);
+            if guard.offline_epoch == epoch {
+                guard.offline_sends = guard.offline_sends.saturating_sub(1);
+            }
         }
         if !running {
             return;
@@ -237,6 +259,7 @@ fn run_writer_loop(
 fn write_one(
     req: &SessionSocketRequest,
     made_on: Option<u64>,
+    epoch: u64,
     stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>,
 ) -> bool {
     use std::io::Write;
@@ -262,6 +285,10 @@ fn write_one(
             }
             // A non-Send request only goes out on the connection it was made on.
             if !wait_for_reconnect && made_on != Some(guard.generation) {
+                return true;
+            }
+            // A message the user stopped or cancelled while offline is dropped.
+            if wait_for_reconnect && epoch != guard.offline_epoch {
                 return true;
             }
             match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
@@ -621,9 +648,20 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
     }
 
-    #[test]
-    fn offline_keeps_capped_messages_and_drops_other_requests() {
-        let sock = temp_sock_path("offline");
+    fn offline_send(client: &SessionClient, text: String) -> bool {
+        client.send(SessionSocketRequest::Send {
+            session_id: "s-off".into(),
+            text,
+            behavior: None,
+            client_id: None,
+        })
+    }
+
+    /// Connects, takes the relay away, runs `offline` while disconnected, brings
+    /// the relay back and returns the request lines it receives after the
+    /// re-subscribe.
+    fn lines_after_offline(tag: &str, offline: impl FnOnce(&SessionClient)) -> Vec<String> {
+        let sock = temp_sock_path(tag);
         let listener = UnixListener::bind(&sock).unwrap();
         let (offline_tx, offline_rx) = std::sync::mpsc::channel::<()>();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
@@ -632,6 +670,10 @@ mod tests {
         let server = std::thread::spawn(move || {
             {
                 let (mut conn1, _) = listener.accept().unwrap();
+                // Go away entirely before closing conn1, so the client stays
+                // disconnected until `resume`.
+                drop(listener);
+                let _ = std::fs::remove_file(&server_sock);
                 let mut reader = BufReader::new(conn1.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -643,9 +685,6 @@ mod tests {
                 writeln!(conn1, "{live}").unwrap();
                 conn1.flush().unwrap();
             }
-            // Go away entirely so the client stays disconnected.
-            drop(listener);
-            let _ = std::fs::remove_file(&server_sock);
             offline_tx.send(()).unwrap();
             resume_rx.recv().unwrap();
 
@@ -679,32 +718,53 @@ mod tests {
             }
         }
 
-        client.send(SessionSocketRequest::Stop { session_id: "s-off".into() });
-        for i in 0..(MAX_OFFLINE_SENDS + 8) {
-            client.send(SessionSocketRequest::Send {
-                session_id: "s-off".into(),
-                text: format!("msg-{i}"),
-                behavior: None,
-                client_id: None,
-            });
-        }
-        client.send(SessionSocketRequest::Interrupt {
-            session_id: "s-off".into(),
-            cancel_queued: false,
-        });
+        offline(&client);
         resume_tx.send(()).unwrap();
 
         let received = server.join().expect("server thread panicked");
-        assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
-        for (i, line) in received.iter().enumerate() {
-            assert!(line.contains("\"op\":\"send\""), "non-send request leaked: {line}");
-            assert!(line.contains(&format!("\"msg-{i}\"")), "out of order: {line}");
-        }
-
         drop(client);
         for h in handles {
             h.join().expect("client thread panicked");
         }
         let _ = std::fs::remove_file(&sock);
+        received
+    }
+
+    #[test]
+    fn offline_keeps_capped_messages_and_drops_other_requests() {
+        let received = lines_after_offline("offline", |client| {
+            assert!(!client.send(SessionSocketRequest::Stop { session_id: "s-off".into() }));
+            for i in 0..(MAX_OFFLINE_SENDS + 8) {
+                assert_eq!(offline_send(client, format!("msg-{i}")), i < MAX_OFFLINE_SENDS);
+            }
+            assert!(!client.send(SessionSocketRequest::Interrupt {
+                session_id: "s-off".into(),
+                cancel_queued: false,
+            }));
+        });
+        assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
+        for (i, line) in received.iter().enumerate() {
+            assert!(line.contains("\"op\":\"send\""), "non-send request leaked: {line}");
+            assert!(line.contains(&format!("\"msg-{i}\"")), "out of order: {line}");
+        }
+    }
+
+    #[test]
+    fn offline_stop_discards_waiting_messages() {
+        let received = lines_after_offline("offstop", |client| {
+            assert!(offline_send(client, "before-stop".into()));
+            assert!(!client.send(SessionSocketRequest::Interrupt {
+                session_id: "s-off".into(),
+                cancel_queued: true,
+            }));
+            assert!(offline_send(client, "after-cancel".into()));
+            assert!(!client.send(SessionSocketRequest::Stop { session_id: "s-off".into() }));
+            // The cap counts only messages still waiting.
+            for i in 0..MAX_OFFLINE_SENDS {
+                assert!(offline_send(client, format!("msg-{i}")), "cap counted discarded messages");
+            }
+        });
+        assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
+        assert!(received.iter().all(|l| !l.contains("before-stop") && !l.contains("after-cancel")), "got {received:?}");
     }
 }

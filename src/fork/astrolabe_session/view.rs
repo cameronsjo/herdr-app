@@ -186,10 +186,6 @@ impl SessionView {
         if text.is_empty() {
             return;
         }
-        self.composer.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
-        self.store.composer_draft.clear();
 
         let client_id = format!("cli-{}-{}", self.store.session_id, self.next_client_id);
         self.next_client_id += 1;
@@ -198,13 +194,24 @@ impl SessionView {
             .map(str::to_owned)
             .or_else(|| self.store.is_busy().then(|| "steer".to_owned()));
 
-        self.store.record_local_send(client_id.clone(), text.clone(), behavior.clone());
-        self.client.send(SessionSocketRequest::Send {
+        let queued = self.client.send(SessionSocketRequest::Send {
             session_id: self.store.session_id.clone(),
-            text,
-            behavior,
-            client_id: Some(client_id),
+            text: text.clone(),
+            behavior: behavior.clone(),
+            client_id: Some(client_id.clone()),
         });
+        if !queued {
+            // Keep the text in the composer so nothing typed is lost.
+            self.store.record_not_sent();
+            self.sync_list_state();
+            cx.notify();
+            return;
+        }
+        self.composer.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.store.composer_draft.clear();
+        self.store.record_local_send(client_id, text, behavior);
         self.store.scroll_mode = ScrollMode::PinnedBottom;
         self.list_state.set_follow_mode(FollowMode::Tail);
         self.sync_list_state();
@@ -233,11 +240,12 @@ impl SessionView {
         let current = self.store.plan.effort.as_deref().unwrap_or("medium");
         let idx = EFFORT_LEVELS.iter().position(|&e| e == current).unwrap_or(1);
         let next = EFFORT_LEVELS[(idx + 1) % EFFORT_LEVELS.len()];
-        self.store.plan.effort = Some(next.to_owned());
-        self.client.send(SessionSocketRequest::SetEffort {
+        if self.client.send(SessionSocketRequest::SetEffort {
             session_id: self.store.session_id.clone(),
             effort: next.to_owned(),
-        });
+        }) {
+            self.store.plan.effort = Some(next.to_owned());
+        }
         cx.notify();
     }
 
@@ -254,11 +262,12 @@ impl SessionView {
         let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(SAFE_PERMISSION_MODES.len() - 1);
         let next = SAFE_PERMISSION_MODES[(idx + 1) % SAFE_PERMISSION_MODES.len()];
         if is_safe_permission_mode(next) {
-            self.pending_permission_mode = Some(next.to_owned());
-            self.client.send(SessionSocketRequest::SetPermissionMode {
+            if self.client.send(SessionSocketRequest::SetPermissionMode {
                 session_id: self.store.session_id.clone(),
                 mode: next.to_owned(),
-            });
+            }) {
+                self.pending_permission_mode = Some(next.to_owned());
+            }
             cx.notify();
         }
     }
@@ -277,21 +286,23 @@ impl SessionView {
             .map(|i| (i + 1) % self.store.capabilities.models.len())
             .unwrap_or(0);
         let next = self.store.capabilities.models[idx].clone();
-        self.store.plan.model = Some(next.clone());
-        self.client.send(SessionSocketRequest::SetModel {
+        if self.client.send(SessionSocketRequest::SetModel {
             session_id: self.store.session_id.clone(),
             provider: None,
-            model: next,
-        });
+            model: next.clone(),
+        }) {
+            self.store.plan.model = Some(next);
+        }
         cx.notify();
     }
 
     fn request_terminal_handoff(&mut self, cx: &mut Context<Self>) {
-        self.store.handoff_status = Some("terminal: requested".into());
-        self.client.send(SessionSocketRequest::Handoff {
+        if self.client.send(SessionSocketRequest::Handoff {
             session_id: self.store.session_id.clone(),
             target: "terminal".into(),
-        });
+        }) {
+            self.store.handoff_status = Some("terminal: requested".into());
+        }
         cx.notify();
     }
 
