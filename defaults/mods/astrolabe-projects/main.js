@@ -10,7 +10,8 @@
 //   astrolabe-projects.start:<name>:<grant>[:<shown>] and
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>] and
 //   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> (the Capture box), the only paths
-//   that start anything;
+//   that start anything, and astrolabe-projects.open:<name> (the sidebar's row for a project
+//   with no space: opens a space in its folder, a shell only);
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
 // - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
@@ -90,6 +91,11 @@ function commandOf(text) {
   if (s.startsWith("capture:")) {
     const c = captureCommand(s.slice("capture:".length));
     return c && { action: "capture", ...c };
+  }
+  // The sidebar's row for a project with no space yet (CAM-2610): open it, a shell only.
+  if (s.startsWith("open:")) {
+    const name = s.slice("open:".length);
+    return /^[A-Za-z0-9._ -]{1,64}$/.test(name) ? { action: "open", name } : null;
   }
   if (s.startsWith("handoff:")) {
     const h = handoffCommand(s.slice("handoff:".length));
@@ -437,6 +443,7 @@ export default class Projects extends View {
     if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
+    else if (c?.action === "open") this.openNamed(c.name);
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
@@ -642,6 +649,13 @@ export default class Projects extends View {
   }
 
   // ---- the first-open view (a layout block) ----
+
+  // A project by name from this process's own read of the file, never from shared state.
+  openNamed(name) {
+    const p = this.parsed?.projects.find((x) => x.openable && x.name === name);
+    if (!p) return notify({ title: "Projects", body: `Can't open ${clip(name, 64)}: no project of that name in projects.json.`, level: "error" });
+    this.open(p);
+  }
 
   // A click on a project: its space, or a new one there (a shell; nothing starts).
   open(p) {

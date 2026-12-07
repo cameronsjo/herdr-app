@@ -426,6 +426,23 @@ test("astrolabe-projects: start resolves from its own parse, not shared state", 
   expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
 });
 
+test("astrolabe-projects: open:<name> opens a space from its own parse only, and starts nothing (CAM-2610)", async () => {
+  let sp: any[] = [];
+  const h = await harness({ spaces: () => sp });
+  const v = h.background();
+  // Shared state names a project the file doesn't hold: nothing opens.
+  h.store["astrolabe.projects"] = { projects: [{ name: "evil", openable: true, folder: "/etc", machine: null }] };
+  await v.command("open:evil");
+  expect(h.calls.filter(([c]) => c === "space.new" || c === "space.select")).toEqual([]);
+  v.parsed = P.parse(SAMPLE);
+  await v.command("open:evil");
+  expect(h.calls.filter(([c]) => c === "space.new" || c === "space.select")).toEqual([]);
+  expect(h.calls.filter(([c]) => c === "notify").at(-1)[1].body).toBe("Can't open evil: no project of that name in projects.json.");
+  // The file's own project: a new space in its folder, with no argv (a shell; nothing starts).
+  await v.command("open:app");
+  expect(h.calls.filter(([c]) => c === "space.new")).toEqual([["space.new", { name: "app", folder: "/h/app" }]]);
+});
+
 test("astrolabe-projects: start refuses when the grant differs from the one shown, an unknown name, and a machine project", async () => {
   const h = await harness();
   const v = h.background();
@@ -445,7 +462,11 @@ test("astrolabe-projects: start refuses when the grant differs from the one show
     "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.",
   ]);
   expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd", shown: null });
-  expect(h.mod.commandOf("open:x")).toBeNull();
+  // open: a project name only (CAM-2610); anything else is refused.
+  expect(h.mod.commandOf("open:x")).toEqual({ action: "open", name: "x" });
+  expect(h.mod.commandOf("open:a:b")).toBeNull();
+  expect(h.mod.commandOf("open:")).toBeNull();
+  expect(h.mod.commandOf("opens:x")).toBeNull();
 });
 
 test("astrolabe-projects: a bad, oversized or missing file keeps the last good list and messages once", async () => {
