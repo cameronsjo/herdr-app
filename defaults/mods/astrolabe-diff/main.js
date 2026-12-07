@@ -6,17 +6,19 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, partialClone, headerLines, SETTLED } from "./review.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
-// always a literal path, never a pattern. From changes, plus --literal-pathspecs.
-const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+// always a literal path, never a pattern, and git reaches no remote (NO_FETCH, review.js). From
+// changes, plus --literal-pathspecs and NO_FETCH.
+const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", ...NO_FETCH];
 // Every diff compares two commits (never the work tree, whose filters the repo's attributes
 // pick), with submodule changes shown. A patch is drawn as text even where the repo's attributes
 // say binary (`--numstat` still counts such a file as "bin", but opening it shows its lines), so
-// attributes an agent wrote can't hide a change or run a program. The pane never fetches: the
-// repo's config could steer a fetch.
-const DIFF = ["--text", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv", "--no-color"];
+// attributes an agent wrote can't hide a change or run a program. A submodule bump is drawn as its
+// two commits whatever `diff.submodule` says (`log` hides it in a line with no hunk; `diff` runs
+// git inside the submodule). The pane never fetches: the repo's config could steer a fetch.
+const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color"];
 const SHA = /^[0-9a-f]{40}$/, REPO = /^[\w.-]+\/[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86;
@@ -41,7 +43,12 @@ export default class Diff extends View {
     this.load(cx);
     cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
-    cx.timer.every(1000, (cx) => { if (this.armed && Date.now() > this.armed.until) { this.armed = null; cx.notify(); } });
+    // Send stays off until the agent has been idle for SETTLED; this redraws when that passes.
+    cx.timer.every(1000, (cx) => {
+      if (this.armed && Date.now() > this.armed.until) { this.armed = null; cx.notify(); }
+      const since = this.notes.length ? this.owner()?.since : null;
+      if (typeof since === "number" && Date.now() - since < SETTLED + 1000) cx.notify();
+    });
   }
 
   git(args) { return exec("git", [...READ, ...args], { cwd: this.root, on: this.on }); }
@@ -72,11 +79,15 @@ export default class Diff extends View {
     cx.spawn(async (cx) => {
       try {
         const { cwd, on } = location();
-        if (!cwd) { this.message = "No folder: open this pane beside a terminal"; return; }
+        if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return; }
+        // Reads no object, so no fetch can start here; render tests answer this exact call.
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        if (top.code !== 0) { this.message = "Not a git repository"; this.files = []; this.setLines([]); this.shown = null; return; }
+        if (top.code !== 0) { this.clear("Not a git repository"); return; }
         const next = { root: top.stdout.trim(), on };
         this.root = next.root; this.on = on;
+        // NO_FETCH already stops a promisor fetch; a partial clone is refused outright as well.
+        const promisor = await this.git(["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
+        if (promisor.code === 0 && partialClone(promisor.stdout)) { this.clear("This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones"); return; }
         next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
         const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
         next.localHead = SHA.test(head) ? head : null;
@@ -101,6 +112,7 @@ export default class Diff extends View {
         if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
         // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
         await this.loadFiles(++this.gen);
+        if (this.status !== GITHUB_DOWN) this.status = null;
       } catch (e) {
         this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
       } finally {
@@ -108,6 +120,12 @@ export default class Diff extends View {
         cx.notify();
       }
     });
+  }
+
+  // Nothing on screen but the reason: the folder isn't one this pane can read.
+  clear(message) {
+    this.message = message; this.pr = null; this.files = []; this.commits = []; this.range = null; this.cut = [];
+    this.open = null; this.editing = null; this.shown = null; this.armed = null; this.setLines([]);
   }
 
   async have(oid) { return (await this.git(["cat-file", "-e", `${oid}^{commit}`])).code === 0; }
@@ -160,8 +178,10 @@ export default class Diff extends View {
   // mode change (a higher `gen`) wins: an older one's result is dropped.
   async loadFiles(gen) {
     if (this.lastLook && this.lastLookKnown === undefined) {
-      const head = this.headNow;
-      this.lastLookKnown = (await this.have(this.lastLook)) && (await this.git(["merge-base", "--is-ancestor", "--end-of-options", this.lastLook, head])).code === 0;
+      const head = this.headNow, look = this.lastLook;
+      const known = (await this.have(look)) && (await this.git(["merge-base", "--is-ancestor", "--end-of-options", look, head])).code === 0;
+      // A newer load for another head may have reset it meanwhile: that head's answer isn't this.
+      if (this.headNow === head && this.lastLook === look) this.lastLookKnown = known;
     }
     const range = this.missing ? { empty: this.missing } : rangeFor(this.mode, this.state());
     let files = [];
@@ -190,13 +210,15 @@ export default class Diff extends View {
       const r = await this.git(["diff", ...DIFF, "--end-of-options", range.from, range.to, "--", path]);
       if (r.code !== 0) throw new Error(r.stderr);
       const all = r.stdout.replace(/\n$/, "").split("\n"), start = all.findIndex((l) => l.startsWith("@@"));
-      lines = start < 0 ? ["No text diff available"] : all.slice(start);
+      lines = start >= 0 ? all.slice(start) : headerLines(all);
+      // Nothing this pane can draw: say so, and count it as cut so Merge stays off.
+      if (!lines.length) { lines = ["No text diff available"]; failed = true; }
     } catch {
       lines = ["Cannot preview this diff (too large or unreadable)"]; failed = true;
     }
     if (diffGen !== this.diffGen || this.open !== path || this.range !== range) return;
     const label = visible(path), cut = this.cut.filter((c) => !c.startsWith(`${label}:`));
-    if (failed) cut.push(`${label}: not readable`);
+    if (failed) cut.push(`${label}: not shown`);
     if (lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${lines.length} lines`);
     if (lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
     this.cut = cut;
@@ -311,7 +333,7 @@ export default class Diff extends View {
     const shown = this.shown;
     const same = (a) => a && a.repo === shown.repo && a.number === shown.number && a.headOid === shown.headOid && a.base === shown.base;
     if (!this.armed || Date.now() > this.armed.until || !same(this.armed.pr)) { this.armed = { until: Date.now() + 5000, pr: { ...shown } }; cx.notify(); return; }
-    this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number}…`;
+    this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number} in ${visible(shown.repo)}…`;
     cx.spawn(async (cx) => {
       try {
         const now = await this.fetchPr(shown.number);
@@ -406,7 +428,7 @@ export default class Diff extends View {
       .track_focus(this.handle)
       .child(h_flex().h(32).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
         .child(div().flex_none().max_w(420).truncate().child(title(this.pr, this.branch)))
-        .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.muted).child(subtitle(this.pr, this.branch, this.base))))
+        .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.muted).child(subtitle(this.pr, this.branch, this.base, this.repo))))
       .child(h_flex().flex_1().min_h(0)
         .child(v_flex().id("diff-nav").w(250).flex_none().h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(12)
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
@@ -443,6 +465,6 @@ export default class Diff extends View {
             .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
             .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(unsent, this.pr), unsent, cx) }))
             .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
-            .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
+            .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
   }
 }

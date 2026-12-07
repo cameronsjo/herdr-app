@@ -16,6 +16,29 @@ export function diffRows(lines) {
   });
 }
 
+// Git may not reach a remote. Reading an object a checkout lacks makes git fetch it from a
+// "promisor" remote (a partial clone, or config alone: `remote.<name>.promisor`), and that fetch
+// obeys the repo's config (`core.sshCommand`, `http.<url>.proxy`, `ext::` URLs), which an agent can
+// write. A command-line `-c` beats the repo's config for the same key, and a protocol's own key
+// beats `protocol.allow`, so each protocol git knows is named. Herdr's `exec` sets no environment,
+// so `GIT_NO_LAZY_FETCH` can't be used.
+export const NO_FETCH = ["-c", "protocol.allow=never", ...["file", "git", "ssh", "http", "https", "ext"].flatMap((p) => ["-c", `protocol.${p}.allow=never`])];
+
+// `git config --get-regexp` output for partial-clone keys: true when git would fetch missing
+// objects on demand. A key with no value is a true boolean.
+export function partialClone(stdout) {
+  return (stdout ?? "").split("\n").some((line) => {
+    const [key, ...rest] = line.trim().split(" "), value = rest.join(" ").trim();
+    if (!key) return false;
+    if (key.toLowerCase() === "extensions.partialclone") return value !== "";
+    return !/^(false|no|off|0)$/i.test(value);
+  });
+}
+
+// A file diff with no hunk (a mode change, an empty file, a submodule): the header lines that say
+// what changed. Empty when git said nothing this pane knows how to draw.
+export const headerLines = (lines) => lines.filter((l) => /^(old mode|new mode|new file mode|deleted file mode|Binary files|Submodule |Subproject commit)/.test(l));
+
 // `git diff --numstat -z --no-renames`: "add\tdel\tpath\0" per file; "-" counts mean binary.
 export function parseNumstat(stdout) {
   const files = [];
@@ -56,12 +79,15 @@ export function parsePr(raw) {
 export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup";
 
 const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending: "checks running", none: "no checks" };
-export function subtitle(pr, branch, base) {
+// `repo` (owner/name), when given, leads: it is the repo Merge acts on, and the repo's own config
+// (origin's URL, insteadOf) picks it, so the person must see it.
+export function subtitle(pr, branch, base, repo) {
+  const where = repo ? `${visible(repo)} · ` : "";
   if (pr) {
     const state = pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : pr.draft ? "draft" : CHECK_WORDS[pr.checks];
-    return `${visible(pr.head)} → ${visible(pr.base)} · ${state}`;
+    return `${where}${visible(pr.head)} → ${visible(pr.base)} · ${state}`;
   }
-  return branch ? `${visible(branch)} → ${visible(base) || "?"} · no PR yet` : "";
+  return branch ? `${where}${visible(branch)} → ${visible(base) || "?"} · no PR yet` : "";
 }
 export const title = (pr, branch) => pr ? `PR ${pr.number} · ${visible(pr.title).slice(0, 300)}` : visible(branch) || "Changes";
 
