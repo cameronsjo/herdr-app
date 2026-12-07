@@ -85,6 +85,8 @@ pub struct Card {
     /// `shownVersions`): an Approve sends v3, and "Runs in" is drawn in full.
     /// Without it the folder is marked unchecked.
     pub shown_v3: bool,
+    /// The relay passes a Deny's reason on (`state.json` `denyReason: true`, CAM-2385).
+    pub deny_reason: bool,
 }
 
 /// What looking an id up in `state.json` found.
@@ -125,7 +127,7 @@ fn choice_from(option: &Value) -> Result<Choice, String> {
     Ok(Choice { id: field("id")?, label: field("label")?, scope })
 }
 
-fn card_from(item: &Value, id: &str, shown_v3: bool) -> Result<Card, String> {
+fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Result<Card, String> {
     let options = item.get("options").and_then(Value::as_array).ok_or("its \"options\" is not a list")?.iter().map(choice_from).collect::<Result<Vec<_>, String>>()?;
     Ok(Card {
         id: id.to_owned(),
@@ -140,6 +142,7 @@ fn card_from(item: &Value, id: &str, shown_v3: bool) -> Result<Card, String> {
         cwd: super::astrolabe_context::cwd_of(item),
         last_lines: super::astrolabe_context::last_lines_of(item),
         shown_v3,
+        deny_reason,
     })
 }
 
@@ -166,7 +169,8 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     }
     // Any shape other than a list holding the number 3 reads as v2 only.
     let shown_v3 = state.get("shownVersions").and_then(Value::as_array).is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
-    card_from(item, id, shown_v3).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
+    let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
+    card_from(item, id, shown_v3, deny_reason).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
 /// The relay's id for the "no" option it lists itself (Claude's Deny).
@@ -175,6 +179,7 @@ pub const DENY_ID: &str = "deny";
 pub const KIND_PI_SELECT: &str = "pi_select";
 pub const KIND_PI_CONFIRM: &str = "pi_confirm";
 pub const HARNESS_PI: &str = "pi";
+pub const HARNESS_CLAUDE: &str = "claude-code";
 /// The allow scopes the relay writes (`ApprovalScope`, serialized lowercase).
 /// Any other value, the empty string included, is not an allow mark.
 pub const ALLOW_SCOPES: [&str; 3] = ["once", "session", "space"];
@@ -386,7 +391,7 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
 /// down, and that must not close the modal or undo the reading.
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3).hash(&mut h);
+    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3, card.deny_reason).hash(&mut h);
     h.finish()
 }
 
@@ -499,12 +504,26 @@ pub(super) fn send(line: String, id: String, window: &mut Window, cx: &mut App, 
         .detach();
 }
 
+/// Whether the modal offers a reason field for `card`: the relay passes
+/// reasons on, and the agent is Claude Code, whose deny takes text (Pi's and
+/// egress answers carry none).
+pub fn takes_reason(card: &Card) -> bool {
+    card.deny_reason && card.harness == HARNESS_CLAUDE
+}
+
 /// Sends a Deny for `card` (from the summary card or the modal).
 pub(super) fn deny(card: &Card, window: &mut Window, cx: &mut App) {
+    deny_with(card, None, window, cx);
+}
+
+/// Sends a Deny for `card` with the operator's `reason` for the agent, when
+/// the card [`takes_reason`]; any other card's reason is not sent.
+pub(super) fn deny_with(card: &Card, reason: Option<&str>, window: &mut Window, cx: &mut App) {
     if status_of(&card.id).busy {
         return;
     }
-    let line = match request(card, &Action::Deny) {
+    let reason = reason.filter(|_| takes_reason(card));
+    let line = match reason.map_or_else(|| request(card, &Action::Deny), |r| astrolabe::deny_line(&card.id, Some(r))) {
         Ok(line) => line,
         Err(e) => return set_status(&card.id, false, Some(Err(e))),
     };

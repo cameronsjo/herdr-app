@@ -115,6 +115,26 @@ pub fn request_line(decision: Decision, id: &str, option_id: Option<&str>, shown
     }
 }
 
+/// Longest deny reason sent, in characters (astrolabe `DENY_REASON_MAX`).
+pub const DENY_REASON_MAX: usize = 2000;
+
+/// The Deny line with the operator's `reason` for the agent (CAM-2385): the
+/// plain deny line when the reason is empty after trimming. Over
+/// [`DENY_REASON_MAX`] characters is refused here, never cut; the relay
+/// checks the rest (control and invisible characters) and says why.
+pub fn deny_line(id: &str, reason: Option<&str>) -> Result<String, String> {
+    let plain = request_line(Decision::Deny, id, None, None)?;
+    let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(plain);
+    };
+    let chars = reason.chars().count();
+    if chars > DENY_REASON_MAX {
+        return Err(format!("the reason is {chars} characters, over the {DENY_REASON_MAX}-character limit"));
+    }
+    // Field order as serde writes `OperatorRequest::Deny`: tag, id, then reason.
+    Ok(format!("{{\"op\":\"deny\",\"id\":{},\"reason\":{}}}\n", Value::from(id), Value::from(reason)))
+}
+
 /// This account's home directory, from the password database, never `$HOME`:
 /// an environment variable would let whatever started this app point the card
 /// at another `state.json` or approvals at another socket.
@@ -315,6 +335,12 @@ mod tests {
         );
         let long_cwd = Shown { v: Some(SHOWN_V3), cwd: Some("/".repeat(SHOWN_MAX + 1)), ..shown("t", "d", "l") };
         assert!(request_line(Decision::Approve, "apr_x", Some("allow"), Some(&long_cwd)).unwrap_err().contains("shown.cwd"));
+        assert_eq!(deny_line("apr_1", None).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
+        assert_eq!(deny_line("apr_1", Some("  \n")).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\"}\n");
+        assert_eq!(deny_line("apr_1", Some(" use \"test\" db ")).unwrap(), "{\"op\":\"deny\",\"id\":\"apr_1\",\"reason\":\"use \\\"test\\\" db\"}\n");
+        assert!(deny_line("apr_1", Some(&"é".repeat(DENY_REASON_MAX))).is_ok());
+        assert!(deny_line("apr_1", Some(&"é".repeat(DENY_REASON_MAX + 1))).unwrap_err().contains("2000"));
+        assert!(deny_line("bad id", Some("x")).is_err());
         // A deny never carries shown, even when one is passed.
         assert_eq!(request_line(Decision::Deny, "eg:1.a-b", None, Some(&shown("t", "d", "l"))).unwrap(), "{\"op\":\"deny\",\"id\":\"eg:1.a-b\"}\n");
     }
