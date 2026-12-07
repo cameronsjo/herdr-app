@@ -303,16 +303,25 @@ export default class Projects extends View {
 
   // Reads LAST_FILE once at start: what the first-open view shows before any agent finishes here.
   async loadLast() {
-    const text = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => undefined);
-    this.lastFileText = text ?? null;
-    this.last = parseLast(text);
+    try {
+      const text = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => null);
+      this.lastFileText = text ?? null;
+      this.last = parseLast(text);
+    } catch {
+      this.lastFileText = null;
+      this.last = null;
+    }
     setShared(LAST, this.last);
   }
 
   // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
-  // finished session. Only a newer one is written (compare-and-swap) and published.
+  // finished session. Only a newer one is written (compare-and-swap, once more after losing to
+  // another window's write) and published.
   async sessionTick() {
     if (this.lastFileText === undefined || this.writingLast) return;
+    // While this computer's layout loads, agents are missing, not gone.
+    const local = (machines() ?? []).find((m) => m.name == null);
+    if (local && local.layout !== "ready") return;
     const ps = panes() ?? [];
     const now = (agents() ?? [])
       .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
@@ -320,19 +329,26 @@ export default class Projects extends View {
     const { seen, latest } = lookAt(this.seen, now, Date.now());
     this.seen = seen;
     if (!latest || (this.last && latest.at <= this.last.at)) return;
-    this.last = latest;
-    setShared(LAST, latest);
     this.writingLast = true;
     try {
-      const text = lastText(latest);
-      await writeTextFile(`${this.dir}/${LAST_FILE}`, text, this.lastFileText);
-      this.lastFileText = text;
-    } catch {
-      // Another write got there first: read it again, keep whichever is newer next look.
-      this.lastFileText = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => null);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const text = lastText(latest);
+        try {
+          await writeTextFile(`${this.dir}/${LAST_FILE}`, text, this.lastFileText);
+          this.lastFileText = text;
+          this.last = latest;
+          break;
+        } catch {
+          // Another write got there first: keep the newer of the two.
+          this.lastFileText = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => null);
+          const theirs = parseLast(this.lastFileText);
+          if (theirs && theirs.at >= latest.at) { this.last = theirs; break; }
+        }
+      }
     } finally {
       this.writingLast = false;
     }
+    if (this.last) setShared(LAST, this.last);
   }
 
   // The toast for a file problem, once, after it has lasted TOAST_AFTER_MS, on the astrolabe layout
@@ -609,7 +625,9 @@ export default class Projects extends View {
   }
 
   // The last session's Reopen: its space, or a new one in its folder (a shell; nothing starts).
-  reopen(last) {
+  reopen(shown) {
+    // Shared state is any mod's to write: only a record that passes the file's checks opens.
+    const last = parseLast(JSON.stringify(shown ?? null));
     if (!last?.folder) return;
     this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
   }
@@ -620,7 +638,7 @@ export default class Projects extends View {
     if (this.role === "handoff") return this.renderHandoff(t);
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
-    const last = shared(LAST);
+    const last = parseLast(JSON.stringify(shared(LAST) ?? null));
     const line = (text, color, size = 12) => div().text_size(size).text_color(color).truncate().child(text);
     const mono = "JetBrains Mono";
     // One project: its color dot and name on top, where it lives below (Linear CAM-2612, screen 2).

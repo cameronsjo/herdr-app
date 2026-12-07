@@ -579,6 +579,9 @@ test("astrolabe-projects: Reopen opens the last session's folder as a shell, and
   const v = h.block();
   v.reopen({ name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: 1 });
   v.reopen({ name: "gone", program: "Codex", key: "codex", folder: null, at: 1 });
+  // Shared state is any mod's: a record the file's checks refuse opens nothing.
+  v.reopen({ name: "odd", program: "Codex", key: "codex", folder: "../x", at: 1 });
+  v.reopen({ name: "odd", program: "Codex", key: "codex", folder: "/h/x", at: "x" });
   expect(h.calls.filter(([c]) => c === "space.new")).toEqual([["space.new", { name: "docs-pass", folder: "/h/docs" }]]);
   expect(argvCalls(h.calls)).toEqual([]);
 });
@@ -590,6 +593,8 @@ test("astrolabe-projects: a session's record names its pane or tab, never the te
   expect(F.sessionOf({ ...a, tab_name: "" }, "relative")).toEqual({ name: "Codex", program: "Codex", key: "codex", folder: null });
   expect(JSON.stringify(F.sessionOf({ ...a, tab_name: "" }, null))).not.toContain("example.test");
   expect(F.sessionOf({ address: "t2", program: null, app: null, tab_name: "", title: "x" }, null)).toBeNull();
+  // A tab named from the title is the title.
+  expect(F.sessionOf({ ...a, tab_name: "fix https://x.test", title: "fix https://x.test" }, null)?.name).toBe("Codex");
 });
 
 test("astrolabe-projects: the newest finished session is an agent that left, or one done or idle at its since", () => {
@@ -635,6 +640,30 @@ test("astrolabe-projects: the background copy writes a newer finished session on
   expect(h.writes[0].path).toBe("/h/app/astrolabe/last-session.json");
   expect(JSON.parse(h.writes[0].text)).toEqual({ name: "docs-pass", program: "Codex", key: "codex", folder: null, at: 500 });
   expect(h.store["astrolabe.lastSession"]?.name).toBe("docs-pass");
+});
+
+test("astrolabe-projects: a lost write keeps the newer record, a remote agent never counts, and a loading layout waits", async () => {
+  let list: any[] = [{ address: "t2", status: "done", since: 500, program: { key: "codex", name: "Codex" }, tab_name: "docs-pass" }, { address: "vps/t9", status: "done", since: 900, program: { key: "pi", name: "pi" }, tab_name: "far" }];
+  let file: string | null = null;
+  let fail = 1;
+  let ms = [{ name: null, layout: "loading" }];
+  const h = await harness({
+    agents: () => list, machines: () => ms,
+    readTextFile: async () => file,
+    writeTextFile: async (path: string, text: string, expected: any) => { if (fail-- > 0) { file = F.lastText({ name: "other", program: "", key: "", folder: null, at: 100 }); throw new Error("changed"); } h.writes.push({ path, text, expected }); file = text; },
+  });
+  const v = Object.assign(h.background(), { seen: null, last: null, lastFileText: null });
+  await v.sessionTick();
+  expect(h.writes).toEqual([]);
+  ms = [{ name: null, layout: "ready" }];
+  // The first write loses to another window's older record: written again over it.
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(JSON.parse(h.writes[0].text).name).toBe("docs-pass");
+  expect(h.writes[0].expected).toContain("other");
+  expect(v.last.name).toBe("docs-pass");
+  expect(h.store["astrolabe.lastSession"].name).toBe("docs-pass");
+  list = [];
 });
 
 test("astrolabe-projects: a project's dot follows its position through the space palette", () => {

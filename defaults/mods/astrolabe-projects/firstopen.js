@@ -28,7 +28,9 @@ const clip = (v, n) => {
 // `cwd`: its pane's folder, or null. → {name, program, key, folder} or null.
 export function sessionOf(a, cwd) {
   const program = clip(a?.program?.name, 40) || clip(a?.app, 40);
-  const name = clip(a?.pane_name, 40) || clip(a?.tab_name, 40) || program;
+  // A tab named from the title (name-sync does that for Claude Code) counts as the title.
+  const tab = clip(a?.tab_name, 40);
+  const name = clip(a?.pane_name, 40) || (tab && tab !== clip(a?.title, 40) ? tab : "") || program;
   if (!name) return null;
   return { name, program, key: clip(a?.program?.key ?? a?.app, 20), folder: typeof cwd === "string" && cwd.startsWith("/") ? clip(cwd, 400) : null };
 }
