@@ -842,7 +842,7 @@ test("astrolabe-diff: a line that pushes code out of sight with blank columns ke
     const p = await pane({ exec: repoExec({ ghDiff: hide(pad) }) });
     p.view.init({}, p.cx);
     await p.settle();
-    expect(`${JSON.stringify(pad.slice(0, 1))}: ${p.view.cut.join("; ")}`).toBe(`${JSON.stringify(pad.slice(0, 1))}: ${cuts ? "src/a.ts: a line with 120+ blank columns" : ""}`);
+    expect(`${JSON.stringify(pad.slice(0, 1))}: ${p.view.cut.includes("src/a.ts: a line with 120+ blank columns")}`).toBe(`${JSON.stringify(pad.slice(0, 1))}: ${cuts}`);
     expect(p.view.mergeOff() === null).toBe(!cuts);
   }
 });
@@ -858,4 +858,28 @@ test("astrolabe-diff: Merge refuses when the base branch moved after the pane dr
   await p.settle();
   expect(p.calls.exec.some((c) => c[0] === "gh" && c[2] === "merge")).toBe(false);
   expect(p.view.status).toMatch(/main moved since this pane drew the PR/);
+});
+
+test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Merge off; the row box is an upper bound", async () => {
+  const one = (line: string, path = "src/a.ts") => `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,2 @@\n x\n+${line}\n`;
+  const cutsFor = async (diff: string) => {
+    const p = await pane({ exec: repoExec({ ghDiff: diff }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    return p;
+  };
+  const sparse = await cutsFor(one("const ok = true;" + (" ".repeat(119) + ";").repeat(30) + " run()"));
+  expect(sparse.view.cut).toContain("src/a.ts: a long line that is mostly blank");
+  expect(sparse.view.mergeOff()).not.toBeNull();
+  const marks = await cutsFor(one("x" + "\u0336\u0489\u20dd".repeat(20)));
+  expect(marks.view.cut).toContain("src/a.ts: stacked combining marks");
+  const path = await cutsFor(one("ok", `tests/data.txt${" ".repeat(60)}/conftest.py`));
+  expect(path.view.cut.some((c: string) => c.endsWith("a path with a hidden end"))).toBe(true);
+  // A wide glyph: the box is sized for 12 columns each, so nothing lands past it.
+  const wide = await cutsFor(one("/*" + "\ufdfd".repeat(100) + "*/ run()"));
+  expect(wide.view.cut).toEqual([]);
+  expect(wide.view.longest).toBeGreaterThanOrEqual(1200);
+  // Ordinary long prose, like this repo's changelog lines, still merges.
+  const prose = await cutsFor(one("- **Merge** is drawn off, with the reason as a tooltip, unless ".repeat(25)));
+  expect(prose.view.cut).toEqual([]);
 });
