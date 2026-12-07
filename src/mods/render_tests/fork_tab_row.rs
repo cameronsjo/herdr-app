@@ -137,5 +137,7 @@ fn astrolabe_tabs_mark_a_background_tab_that_holds_a_blocked_agent(cx: &mut Test
     for quiet in ["tab-tab1", "tab-tabD"] {
         let tab = subtree(&tree, quiet).join("\n");
         assert!(!tab.contains("tab-blocked-"), "{quiet} holds no blocked agent: {tab}");
+        // CAM-2591: no 6 px dot under any other id either (a done dot would be one).
+        assert!(!tab.contains(".size[Number(6.0)]"), "{quiet} has a dot: {tab}");
     }
 }
