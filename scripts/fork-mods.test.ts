@@ -1597,7 +1597,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
   // The frame's order: lookups by id find a node anywhere, so pin each container's children.
   const ids = (id: string) => (id === "root" ? doc : find(doc, id)).children.map((c: any) => c.id);  expect(ids("root")).toEqual(["sidebar", "work"]);
-  expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "sidebar-footer"]);
+  expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "asks", "sidebar-footer"]);
   expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
   // FORK(astrolabe-projects): main shares a stack with the projects view shown while no space has a tab (CAM-2352).
   expect(ids("sheet")).toEqual(["work-main"]);
