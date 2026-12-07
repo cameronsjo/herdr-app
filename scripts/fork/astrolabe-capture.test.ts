@@ -1,0 +1,185 @@
+// FORK(astrolabe-capture): the Capture box (Linear CAM-2387): what it writes, where, how it hands
+// a thought to an agent, and that the pane gets the keyboard back.
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import * as C from "../../defaults/mods/astrolabe-capture/capture.js";
+
+const here = (p: string) => new URL(`../../defaults/mods/astrolabe-capture/${p}`, import.meta.url);
+const AT = new Date(2026, 11, 7, 14, 5).getTime();
+
+test("capture: the typed thought keeps its lines and loses control and bidi characters", () => {
+  expect(C.thoughtOf("  Asks panel should group by repo  ")).toBe("  Asks panel should group by repo");
+  expect(C.thoughtOf("one\r\ntwo\u202e\u0007\n\n")).toBe("one\ntwo");
+  expect(C.thoughtOf("\x1b[201~ end paste")).toBe("[201~ end paste");
+  expect(C.thoughtOf("   \n\t")).toBeNull();
+  expect(C.thoughtOf(null)).toBeNull();
+  expect(Array.from(C.thoughtOf("x".repeat(9000))!).length).toBe(C.MAX_CHARS);
+});
+
+test("capture: Enter's line break comes back out at the cursor only", () => {
+  expect(C.withoutEnter("abc\n", 4)).toBe("abc");
+  expect(C.withoutEnter("ab\nc", 3)).toBe("abc");
+  expect(C.withoutEnter("abc", 3)).toBe("abc");
+  expect(C.withoutEnter("a\nbc", 4)).toBe("a\nbc");
+});
+
+test("capture: inbox and task entries are one list item, with where it came from and when", () => {
+  expect(C.entryOf("inbox", "Group asks by repo", "auth-fix", AT)).toBe("- Group asks by repo (from auth-fix, 2026-12-07 14:05)\n");
+  expect(C.entryOf("task", "Ship it", "", AT)).toBe("- [ ] Ship it (2026-12-07 14:05)\n");
+  expect(C.entryOf("inbox", "first\nsecond\n\nthird", "", AT)).toBe("- first (2026-12-07 14:05)\n  second\n\n  third\n");
+});
+
+test("capture: a vault note gets a safe dated name and front matter", () => {
+  const n = C.noteOf("Asks panel: should group by repo / once there are more than ten", "auth-fix", AT);
+  expect(n.name).toBe("2026-12-07 1405 Asks panel should group by repo once there are m.md");
+  expect(n.name).not.toContain("/");
+  expect(n.text).toBe('---\ncaptured: 2026-12-07 14:05\nfrom: "auth-fix"\n---\n\nAsks panel: should group by repo / once there are more than ten\n');
+  expect(C.noteOf("///", "", AT).name).toBe("2026-12-07 1405 capture.md");
+  expect(C.noteOf("../../etc", "", AT).name).not.toContain("/");
+});
+
+test("capture: capture.json picks places per Mac and refuses anything odd", () => {
+  const d = C.settingsOf(null, "/h/app/");
+  expect(d).toEqual({ inbox: "/h/app/astrolabe/inbox.md", tasks: "/h/app/astrolabe/tasks.md", notes: "/h/app/astrolabe/notes", problem: null });
+  expect(C.settingsOf(JSON.stringify({ inbox: "~/vault/Inbox.md", notes: "/v/Notes/" }), "/h/app")).toMatchObject({ inbox: "~/vault/Inbox.md", notes: "/v/Notes", tasks: "/h/app/astrolabe/tasks.md" });
+  for (const bad of ["{", "[]", JSON.stringify({ inbox: "rel.md" }), JSON.stringify({ inbox: "/a/../b" }), JSON.stringify({ other: "/x" }), JSON.stringify({ inbox: 3 })]) {
+    const r = C.settingsOf(bad, "/h/app");
+    expect(r.problem).toBeTruthy();
+    expect(r.inbox).toBe("/h/app/astrolabe/inbox.md");
+  }
+  expect(C.expandHome("~/v/x.md", "/h/")).toBe("/h/v/x.md");
+});
+
+test("capture: an agent is handed a thought only while it waits for its next message", () => {
+  const a = (status: string, address = "t1") => ({ address, status, pane_name: "auth-fix" });
+  expect(C.handRefusal(a("idle"))).toBeNull();
+  expect(C.handRefusal(a("done"))).toBeNull();
+  expect(C.handRefusal(a("blocked"))).toContain("waiting on you");
+  expect(C.handRefusal(a("working"))).toContain("working");
+  expect(C.handRefusal(a("unknown"))).toBeTruthy();
+  expect(C.handRefusal(a("idle", "vps/t1"))).toContain("another machine");
+  expect(C.handRefusal(null)).toBeTruthy();
+});
+
+// ---- main.js with stand-ins for its herdr imports ----
+
+async function box(over: Record<string, unknown> = {}) {
+  const calls: any[] = [];
+  const writes: any[] = [];
+  const files: Record<string, string> = {};
+  const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
+  let value = "";
+  let cursor = 0;
+  const handlers: Record<string, Function> = {};
+  const textarea = { set_soft_wrap() {}, on: (e: string, f: Function) => { handlers[e] = f; return true; }, focus() {}, release() {}, value: () => value, set_value: (v: string) => { value = v; }, selected_range: () => ({ start: cursor, end: cursor }) };
+  const env: Record<string, unknown> = {
+    ...C,
+    TextareaState: { new: () => textarea }, Textarea: { new: () => el },
+    agents: () => [{ address: "t1", status: "idle", pane_name: "auth-fix" }],
+    appHome: () => "/h/app", checking: () => false, closeOverlay: (id: unknown) => calls.push(["closeOverlay", id]),
+    exec: async (cmd: string, args: string[]) => { calls.push(["exec", cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
+    focused: () => ({ pane: "p1", terminal: "t1" }),
+    hc: async (args: string[]) => { calls.push(["hc", args]); return { code: 0, stdout: "", stderr: "" }; },
+    home: () => "/h", notify: (o: any) => calls.push(["notify", o]), props: () => ({ overlay: "mod-astrolabe-capture" }),
+    readTextFile: async (p: string) => files[p] ?? null, run: (c: string, a: any) => calls.push([c, a]),
+    theme: () => ({}), window: () => ({ platform: "macos" }),
+    writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); files[path] = text; },
+    ...over,
+  };
+  const source = (await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const Capture = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return Capture;`)(class {}, () => el, () => el, () => el, ...Object.values(env));
+  const v = new Capture();
+  v.init({}, {});
+  v.opened = 0;
+  const cx = { notify() {}, spawn: (f: Function) => f(cx) };
+  const type = (s: string) => { value = s; cursor = s.length; };
+  const enter = async (shift = false) => { value += "\n"; cursor = value.length; handlers.submit({ shift, secondary: false }, cx); await new Promise((r) => setTimeout(r, 0)); };
+  return { v, calls, writes, files, cx, type, enter, get value() { return value; } };
+}
+
+test("capture: Enter files to the inbox in the app home and gives the pane the keyboard back", async () => {
+  const b = await box();
+  b.v.render({}, b.cx);
+  b.files["/h/app/astrolabe/inbox.md"] = "- older";
+  b.type("Group asks by repo");
+  await b.enter();
+  expect(b.writes.length).toBe(1);
+  expect(b.writes[0].path).toBe("/h/app/astrolabe/inbox.md");
+  expect(b.writes[0].expected).toBe("- older");
+  expect(b.writes[0].text).toMatch(/^- older\n- Group asks by repo \(from auth-fix, \d{4}-\d\d-\d\d \d\d:\d\d\)\n$/);
+  expect(b.calls).toContainEqual(["closeOverlay", "mod-astrolabe-capture"]);
+  expect(b.calls).toContainEqual(["pane.focus", { pane: "p1" }]);
+  // Nothing ran a program.
+  expect(b.calls.filter(([c]) => c === "exec" || c === "hc")).toEqual([]);
+});
+
+test("capture: Shift+Enter keeps the line; an empty box files nothing", async () => {
+  const b = await box();
+  b.type("one");
+  await b.enter(true);
+  expect(b.value).toBe("one\n");
+  expect(b.writes).toEqual([]);
+  b.type("   ");
+  await b.enter();
+  expect(b.writes).toEqual([]);
+  expect(b.calls.filter(([c]) => c === "closeOverlay")).toEqual([]);
+});
+
+test("capture: outside the app home the text and path reach /bin/sh only as parameters", async () => {
+  const b = await box({ readTextFile: async (p: string) => (p.endsWith("capture.json") ? JSON.stringify({ tasks: "~/vault/Tasks.md", notes: "/v/Notes" }) : null) });
+  b.v.dest = "task";
+  b.type('$(rm -rf ~) "quoted"');
+  await b.enter();
+  const ex = b.calls.find(([c]) => c === "exec");
+  expect(ex[1]).toBe("/bin/sh");
+  expect(ex[2][0]).toBe("-c");
+  expect(ex[2][1]).toBe(C.APPEND);
+  expect(ex[2].slice(2)).toEqual(["sh", expect.stringContaining('- [ ] $(rm -rf ~) "quoted"'), "/h/vault/Tasks.md"]);
+  const n = await box({ readTextFile: async (p: string) => (p.endsWith("capture.json") ? JSON.stringify({ notes: "/v/Notes" }) : null) });
+  n.v.dest = "note";
+  n.type("A note");
+  await n.enter();
+  const nx = n.calls.find(([c]) => c === "exec");
+  expect(nx[2][1]).toBe(C.NEW);
+  expect(nx[2][4]).toMatch(/ A note\.md$/);
+  expect(nx[2][5]).toBe("/v/Notes");
+});
+
+test("capture: Hand to an agent sends to the agent you were in only while it is idle or done", async () => {
+  const b = await box();
+  b.v.dest = "agent";
+  b.type("-look at the asks panel");
+  await b.enter();
+  expect(b.calls).toContainEqual(["hc", ["send", "t1", "--", "-look at the asks panel"]]);
+  for (const status of ["blocked", "working"]) {
+    const x = await box({ agents: () => [{ address: "t1", status, pane_name: "auth-fix" }] });
+    x.v.dest = "agent";
+    x.type("approve it");
+    await x.enter();
+    expect(x.calls.filter(([c]) => c === "hc")).toEqual([]);
+    // The box stays open and says why.
+    expect(x.calls.filter(([c]) => c === "closeOverlay")).toEqual([]);
+    expect(x.v.problem).toContain("Can't hand it over");
+  }
+});
+
+test("capture: Cancel and Esc close without filing and still give the pane back", async () => {
+  const b = await box();
+  b.type("never mind");
+  b.v.leave();
+  expect(b.writes).toEqual([]);
+  expect(b.calls).toEqual([["closeOverlay", "mod-astrolabe-capture"], ["pane.focus", { pane: "p1" }]]);
+  const e = await box();
+  await e.v.close();
+  expect(e.calls).toEqual([["pane.focus", { pane: "p1" }]]);
+});
+
+test("capture: one key opens it, and the palette lists it", async () => {
+  const mod = JSON.parse(await readFile(here("mod.json"), "utf8"));
+  expect(mod.overlay).toMatchObject({ kind: "popup", frame: "none" });
+  expect(mod.palette[0]).toMatchObject({ command: "mod.open", args: { name: "astrolabe-capture" } });
+  const mac = JSON.parse(await readFile(new URL("../../defaults/keys.macos.json", import.meta.url), "utf8"));
+  const other = JSON.parse(await readFile(new URL("../../defaults/keys.json", import.meta.url), "utf8"));
+  expect(mac.global["cmd-shift-k"]).toBe("mod.open:astrolabe-capture");
+  expect(other.global["ctrl-shift-i"]).toBe("mod.open:astrolabe-capture");
+});

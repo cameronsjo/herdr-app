@@ -26,7 +26,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
-- `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380).
+- `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 
 ## Widened upstream types
@@ -331,6 +331,16 @@ Added 2026-12-06 (Linear CAM-2381): the astrolabe tab row. `astrolabe-tabs` is a
 - **Upgrade.** An installed `astrolabe` layout nobody edited is replaced by the shipped one at the next start (right-edge panel gone, this row in place); an edited one moves aside as `astrolabe-edited` (or the next free name), and one with no install record as `astrolabe.json.before-<version>` (`sync_layouts` in `src/mods.rs`); a copy moved aside keeps naming `sheet-tabs` and the `panel` contents, which still exist.
 - **Caption buttons** stay at the right end on Windows and Linux, the one control beyond tabs, toggles and the cost place.
 - Seams: `defaults/mods/files/main.js` and `defaults/mods/changes/main.js`, one line each in `location()`, so a pane a toggle opened stays on its folder (`props().folder`); `scripts/changes.test.ts` (upstream's), a `props` stand-in; `src/mods/render_tests.rs`, the `mod fork_tab_row` line. `scripts/fork-mods.test.ts` pins the toggles, the marks, the clone and an allowlist of the row's imports, commands, layout ids and shared keys; `src/mods/render_tests/fork_tab_row.rs` pins what the row draws.
+
+### Capture box
+
+Added 2026-12-07 (Linear CAM-2387): the fork-only mod `astrolabe-capture`. `cmd-shift-k` (`ctrl-shift-i` off macOS; a new or unedited key file only) or the palette's "Capture a thought" opens it (`mod.open`) as a full-window popup with no frame: a light veil and a 620 px box 150 px below the top. It names the agent the person was in (pane name, tab name, else title), takes one thought in a three-row textarea, and offers Inbox (the default), Task, Vault note and Hand to an agent. Enter files (Shift+Enter keeps a line break); Esc, Cancel or a click beside it closes; either way the pane they were in gets the keyboard back (`pane.focus`).
+
+- Where things go is per Mac: `<app home>/astrolabe/capture.json` (`inbox`, `tasks`, `notes`; each an absolute or `~/` path, no `..`), else `inbox.md`, `tasks.md` and `notes/` there. Inbox and Task append one Markdown list item with the agent's name and the time; Vault note writes a new dated file with front matter and never replaces one (`set -C`).
+- Inside the app home it writes with `writeTextFile` (compare-and-swap, one retry). Outside it, or for a missing folder, through `/bin/sh` (`capture.js` `APPEND`, `NEW`), with the text and paths as positional parameters only. Off on Windows outside the app home.
+- Hand to an agent runs `hc send <terminal> <thought>` (paste, then Enter) only to the local agent the person was in, and only while it is `done` or `idle`. A `blocked` agent shows a prompt that typed text could answer, so the box refuses and stays open. Control and bidi characters are dropped from the thought first (a pasted end-of-paste sequence can't break out).
+- Not built: dictation status ("Listening…"). Typing works; system dictation into the textarea is unchecked.
+- Pins: `scripts/fork/astrolabe-capture.test.ts`, `src/mods/render_tests/fork_capture.rs`. Seams: `src/mods/render_tests.rs` (the `mod fork_capture` line); the two key files (§ Unmarked seams); `defaults/AGENTS.md`, the `FORK(astrolabe-capture)` block.
 
 ## Astrolabe approvals
 
