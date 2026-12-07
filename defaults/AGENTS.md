@@ -949,7 +949,9 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this.
+  Other unreachable machines don't offer this. On the astrolabe layout, which has no
+  spaces list, the footer's machines menu shows each machine's state, the login command
+  with Copy, and Connect. <!-- FORK(astrolabe) -->
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 

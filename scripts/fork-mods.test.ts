@@ -3048,7 +3048,7 @@ async function loadSheetPaneFork(shown: unknown) {
     return proxy;
   };
   return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "BrowserBar",
-    `${source}; return { netLabel, showsNet, netPill };`)(el, el, el, () => null, () => {}, () => {}, () => shown, class {});
+    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark };`)(el, el, el, () => null, () => {}, () => {}, () => shown, class {});
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -3824,6 +3824,134 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     new NeedsYou().init(null, cx);
     expect(ticks).toEqual([...want]);
   }
+});
+
+// FORK(astrolabe-still): nothing turns on the astrolabe layout (CAM-2542).
+test("sheet-pane: a working agent's mark is a still dot on the astrolabe layout and upstream's spinner elsewhere", async () => {
+  const t = { working: "#w", dim: "#d" };
+  const names = (el: any) => el.calls.map((c: unknown[]) => String(c[0]));
+  const astro = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" });
+  expect(astro.stillMarks()).toBe(true);
+  const still = names(astro.workingMark(t));
+  expect(still).not.toContain("spin");
+  expect(still).toContain("bg");
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" });
+  expect(other.stillMarks()).toBe(false);
+  expect(names(other.workingMark(t))).toContain("spin");
+  // The header reaches it by its seam, and no spinner is left in main.js for the astrolabe layout.
+  const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
+  expect(main).toContain('.when(st === "working", el => el.child(workingMark(t))) // FORK(astrolabe-still)');
+  expect(main).not.toContain(".spin(");
+  // The browser bar's loading mark is still on the astrolabe layout too.
+  const browser = await readFile(new URL("../defaults/mods/sheet-pane/browser.js", import.meta.url), "utf8");
+  const loading = browser.slice(browser.indexOf("Boolean(b?.loading)"), browser.indexOf(".spin(900)", browser.indexOf("Boolean(b?.loading)")));
+  expect(loading).toContain('layout()?.terminal_menu === "astrolabe-menu"');
+  expect(loading).toContain("pb-loading-");
+});
+
+// FORK(astrolabe-machines): the footer's machines menu (CAM-2542).
+async function loadMachinesFork(shown: unknown, hcCalls: string[][], answers: { code: number; stdout?: string; stderr?: string }[] = []) {
+  const source = (await readFile(new URL("../defaults/mods/sheet-side/machines-fork.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
+  // Shared state, as the app keeps it: one value per key for every mod, across menus.
+  const store = new Map<string, unknown>();
+  const shared = (k: string) => store.get(k);
+  const setShared = (k: string, v: unknown) => store.set(k, v);
+  const hc = async (args: string[]) => { hcCalls.push(args); return answers.shift() ?? { code: 0, stdout: "{}" }; };
+  const coreMachines = async () => [];
+  const api = new Function("checking", "hc", "layout", "setShared", "shared", "coreMachines", "console",
+    `${source}; return { astrolabeMenu, rebuilt, stateWords, withMachineState, reconnect, loginCommand };`)(
+    () => false, hc, () => shown, setShared, shared, coreMachines, { log: () => {} });
+  return { ...api, store };
+}
+
+test("sheet-side machines menu: states, the login hint and Connect show on the astrolabe layout only", async () => {
+  const astro = { terminal_menu: "astrolabe-menu" };
+  const calls: string[][] = [];
+  const m = await loadMachinesFork(astro, calls);
+  const replaced = { name: "vps", state: "unreachable", why: 'a different core answers there ("abc")', target: "vps.host" };
+  expect(m.rebuilt(replaced)).toBe(true);
+  expect(m.rebuilt({ ...replaced, why: "no route to host" })).toBe(false);
+  expect(m.stateWords({ state: "connected" })).toBe(null);
+  expect(m.stateWords({ state: "needs_login" })).toBe("needs a login");
+  expect(m.stateWords(replaced)).toBe("rebuilt");
+  expect(m.stateWords({ state: "unreachable", why: "timeout" })).toBe("unreachable");
+  expect(m.stateWords(undefined)).toBe("asleep");
+  expect(m.stateWords(null, { removed: true })).toBe("removed");
+
+  const row = (label: string) => ({ label, icon: "server", action: () => {} });
+  const items = [row("This computer"), row("box"), row("vps"), row("pi"), row("Add machine"), row("Manage machines")];
+  const view: any = { coreMachines: [{ name: "box", state: "needs_login" }, replaced, { name: "pi", state: "connected" }] };
+  const out = m.withMachineState(view, items, [null, "box", "vps", "pi"]);
+  expect(out.map((i: any) => [i.label, i.hint ?? ""])).toEqual([
+    ["This computer", ""],
+    ["box", "needs a login"],
+    ["Copy: hc machine login box", ""],
+    ["vps", "rebuilt"],
+    ["Connect to the new vps", ""],
+    ["pi", ""],
+    ["Add machine", ""],
+    ["Manage machines", ""],
+  ]);
+  // Copy writes the command and says so; it doesn't close the menu.
+  let copied = "";
+  out[2].action({ write_to_clipboard: (s: string) => { copied = s; } });
+  expect(copied).toBe("hc machine login box");
+  expect(m.withMachineState(view, items, [null, "box", "vps", "pi"])[2].label).toBe("Copied");
+
+  // A stored Connect for a machine that is connected again is dropped, as spaces.js drops it:
+  // a healthy machine never offers a remove.
+  // A stored record without a usable machine is ignored, and one left busy by a closed menu can run again.
+  m.store.set("astrolabe.machines.reconnecting", { x: { machine: { name: "y", target: "h" } }, z: { machine: { name: "z" } }, w: { machine: { name: "w", target: "w.host" }, busy: true, removed: true } });
+  const fresh: any = {};
+  expect(m.withMachineState(fresh, [row("This computer")], [null]).map((i: any) => i.label)).toEqual(["This computer", "w", "Connect to the new w"]);
+  expect(fresh.repairs.w.busy).toBe(false);
+  m.store.delete("astrolabe.machines.reconnecting");
+  const healed: any = { coreMachines: [{ name: "pi", state: "connected" }], repairs: { pi: { machine: { name: "pi", target: "pi.host" }, removed: false, busy: false } } };
+  const healedOut = m.withMachineState(healed, [row("This computer"), row("pi"), row("Add machine")], [null, "pi"]);
+  expect(healedOut.map((i: any) => [i.label, i.hint ?? ""])).toEqual([["This computer", ""], ["pi", ""], ["Add machine", ""]]);
+  expect(healed.repairs.pi).toBeUndefined();
+  expect(m.store.get("astrolabe.machines.reconnecting")).toEqual({});
+
+  // Other layouts get upstream's menu untouched.
+  const plain = await loadMachinesFork({ terminal_menu: "menu" }, []);
+  expect(plain.withMachineState({ coreMachines: view.coreMachines }, items, [null, "box", "vps", "pi"])).toBe(items);
+});
+
+test("sheet-side machines menu: Connect is spaces.js's remove-then-add, with words passed to hc, resumable", async () => {
+  const astro = { terminal_menu: "astrolabe-menu" };
+  const calls: string[][] = [];
+  const m = await loadMachinesFork(astro, calls, [{ code: 0 }, { code: 1, stdout: '{"error":{"message":"host key changed"}}' }]);
+  const machine = { name: "vps", state: "unreachable", why: 'a different core answers there ("abc")', target: "me@vps; rm -rf ~", via: false, session: "s1" };
+  const view: any = {};
+  let notified = 0;
+  const spawn = (body: (cx: any) => Promise<void>) => body({ notify: () => { notified++; } });
+  await new Promise<void>((done) => m.reconnect(view, machine, { spawn: (b: any) => spawn(b).then(done) }));
+  expect(calls).toEqual([
+    ["machine", "rm", "vps", "--json"],
+    ["machine", "add", "me@vps; rm -rf ~", "--name", "vps", "--session", "s1", "--json"],
+  ]);
+  expect(notified).toBe(1);
+  // The add failed after the remove: the repair is kept, marked removed, with the error.
+  expect(view.repairs.vps).toMatchObject({ removed: true, busy: false, error: "host key changed" });
+  expect((m.store.get("astrolabe.machines.reconnecting") as any).vps.removed).toBe(true);
+  // A new menu (a new popup, or after a restart) still has the row: the state is shared, not the popup's.
+  const reopened = m.withMachineState({}, [{ label: "This computer" }, { label: "Add machine" }], [null]);
+  expect(reopened.map((i: any) => i.label)).toEqual(["This computer", "vps", "Connect failed: host key changed", "Add machine"]);
+  // The machine is gone from the core, yet the menu keeps a row to finish it.
+  const out = m.withMachineState(view, [{ label: "This computer" }, { label: "Add machine" }], [null]);
+  expect(out.map((i: any) => [i.label, i.hint ?? ""])).toEqual([
+    ["This computer", ""], ["vps", "removed"], ["Connect failed: host key changed", ""], ["Add machine", ""],
+  ]);
+  // Retrying skips the remove.
+  calls.length = 0;
+  await new Promise<void>((done) => out[2].action({ spawn: (b: any) => spawn(b).then(done) }));
+  expect(calls).toEqual([["machine", "add", "me@vps; rm -rf ~", "--name", "vps", "--session", "s1", "--json"]]);
+  expect(view.repairs.vps).toBeUndefined();
+  // The menu file reaches hc for machine rm and add only, and runs no shell.
+  const src = await readFile(new URL("../defaults/mods/sheet-side/machines-fork.js", import.meta.url), "utf8");
+  expect(src).not.toMatch(/\bexec\(|\brun\(|hc send|"send"/);
+  expect([...src.matchAll(/\["machine", "([a-z]+)"/g)].map((x) => x[1]).sort()).toEqual(["add", "rm"]);
 });
 
 // FORK(astrolabe-doc): the Doc pane's rules and its reach (CAM-2389).
