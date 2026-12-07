@@ -160,6 +160,8 @@ fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }
     assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
+    // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
+    assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
     assert!(rail.contains("\"»\""), "{rail}");
 }
 
