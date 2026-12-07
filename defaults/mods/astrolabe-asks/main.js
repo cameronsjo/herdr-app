@@ -233,7 +233,8 @@ export default class Asks extends View {
     const relay = relayAsks(shared(RELAY));
     const urgent = relay.approvals.length > 0 || relay.unreadable;
     const n = asksFrom(data?.raw).length + relayCount(relay);
-    const known = complete(data) && !relay.unreadable;
+    // Before the relay's file is first read, nothing may say "all clear" either.
+    const known = complete(data) && relay.read && !relay.unreadable;
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
     const changes = fresh && Array.isArray(recap.lines) ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
@@ -267,9 +268,12 @@ export default class Asks extends View {
       // Rows read before a failed poll still count; with none and no full read, the row says
       // it could not read rather than "all clear".
       const base = row.bg(open ? t.selected ?? t.hover : t.hover).child(div().font_medium().text_color(t.foreground).child("Asks"));
+      // While approvals wait, the row says so in words, not only by the count's color.
+      const apr = relay.approvals.length;
+      const why = relay.unreadable ? "· relay state unreadable" : apr > 0 ? `· ${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "· reading…" : !known ? "· partly read" : "";
       styled = n > 0
-        ? count(base.when(!known, (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(relay.unreadable ? "· relay state unreadable" : "· partly read"))).when(known, (el) => el.child(div().flex_1())))
-        : base.child(div().flex_1().text_color(t.dim).child(data ? "· could not read" : "· reading…"));
+        ? count(base.child(div().flex_1().min_w(0).truncate().text_color(urgent ? t.blocked : t.dim).child(why)))
+        : base.child(div().flex_1().text_color(t.dim).child(data && relay.read ? "· could not read" : "· reading…"));
     } else {
       styled = row.when(open, (el) => el.bg(t.hover))
         .child(div().font_medium().text_color(t.muted).child("Asks"))
@@ -464,7 +468,7 @@ export default class Asks extends View {
     const close = this.button(t, "asks-close", "Close", () => this.closePanel());
     const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).child(close);
 
-    if (rows.length === 0 && lines.length === 0 && known && waiting === 0) {
+    if (rows.length === 0 && lines.length === 0 && known && relay.read && waiting === 0) {
       return frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
@@ -485,6 +489,7 @@ export default class Asks extends View {
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
       .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
       .when(rows.length === 0, (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
+      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
       .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children(this.relayEls(t, relay))

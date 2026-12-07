@@ -3759,15 +3759,15 @@ test("needs-you: commandAction reads open and refresh, payload or not", async ()
   // form's payload is a relay session id and nothing else.
   const { commandSession } = await load("astrolabe-needs-you", ["commandSession"]);
   expect(commandSession("form:ses_1")).toBe("ses_1");
-  for (const bad of ["form", "form:", "form:a b", "form:../x", "form:a:b", `form:${"a".repeat(129)}`]) expect(commandSession(bad)).toBeNull();
+  for (const bad of ["form", "form:", "form:a b", "form:../x", "form:a:b", "form:-h", "form:--x", `form:${"a".repeat(129)}`]) expect(commandSession(bad)).toBeNull();
 });
 
 // A copy with stand-ins for the host: reads come from `files` in order, badges are recorded.
-async function needsYouCopy(role: string, files: Array<string | null | Promise<string | null>>, agentsNow: () => unknown[] = () => []) {
+async function needsYouCopy(role: string, files: Array<string | null | Promise<string | null> | (() => Promise<string | null>)>, agentsNow: () => unknown[] = () => []) {
   const badges: unknown[] = [];
   const shared: Record<string, unknown> = {};
   const env = {
-    readTextFile: async () => files.shift() ?? null,
+    readTextFile: async () => { const f = files.shift(); return (typeof f === "function" ? await f() : await f) ?? null; },
     agents: () => agentsNow(),
     setBadge: (t: unknown) => badges.push(t),
     setShared: (k: string, v: unknown) => { shared[k] = v; },
@@ -3798,13 +3798,42 @@ test("needs-you: a new relay approval is badged, toasted once and published; an 
   await c.reload();
   expect(toasts.length).toBe(2);
   expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1", "a2"]);
-  // Half-written: one on the badge, unreadable for Asks, never zero.
+  // Half-written: the last good read's two, plus one for the file, unreadable for Asks.
   await c.reload();
-  expect(badges.at(-1)).toBe("1");
-  expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 1, unreadable: true });
+  expect(badges.at(-1)).toBe("3");
+  expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 3, unreadable: true });
   await c.reload();
   expect(badges.at(-1)).toBeNull();
   expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 0, unreadable: false });
+});
+
+test("needs-you: a read that fails keeps the last good items, marked unreadable, and re-toasts nothing", async () => {
+  const one = JSON.stringify({ needsYou: [{ id: "a1", kind: "tool", title: "Bash" }] });
+  const { c, badges, shared, toasts } = await needsYouCopy("background", [one, async () => { throw new Error("EIO"); }, "{half", one]);
+  await c.reload();
+  expect(toasts.length).toBe(1);
+  // The read throws: still one approval, plus one for the read, and never "all clear".
+  await c.reload();
+  expect(badges.at(-1)).toBe("2");
+  expect(shared["astrolabe.state"]).toMatchObject({ unreadable: true, pendingCount: 2 });
+  expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1"]);
+  // Half-written: the same.
+  await c.reload();
+  expect((shared["astrolabe.state"] as any).needsYou.map((i: any) => i.id)).toEqual(["a1"]);
+  // Good again: no second toast for the same approval.
+  await c.reload();
+  expect(shared["astrolabe.state"]).toMatchObject({ unreadable: false, pendingCount: 1 });
+  expect(toasts.length).toBe(1);
+});
+
+test("needs-you: nothing is published before the first read, and a toast shows no hidden characters", async () => {
+  const { c, shared, toasts } = await needsYouCopy("background", [JSON.stringify({ needsYou: [{ id: "a1", title: "rm \u202e-rf\u200b /tmp/x" }, { id: "" }] })]);
+  c.publish();
+  expect(shared).toEqual({});
+  await c.reload();
+  expect(toasts).toEqual([{ title: "Needs you", body: "Approval waiting: rm -rf /tmp/x", level: "warning" }]);
+  // An empty id is no approval.
+  expect((shared["astrolabe.state"] as any).pendingCount).toBe(1);
 });
 
 test("needs-you: several approvals at once get one toast with the count", async () => {
@@ -3831,18 +3860,27 @@ test("needs-you: the background copy reads state.json again every few ticks, so 
 test("needs-you: a form opens the relay's page only for a session the state file lists", async () => {
   const execs: unknown[][] = [];
   const runs: unknown[][] = [];
+  const toasts: unknown[] = [];
+  let out = "http://127.0.0.1:48110/session/ses_2\n";
   const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
-    exec: async (...a: unknown[]) => (execs.push(a), { code: 0, stdout: "http://127.0.0.1:48110/session/ses_2\n" }),
+    exec: async (...a: unknown[]) => (execs.push(a), { code: 0, stdout: out }),
     run: (...a: unknown[]) => runs.push(a),
+    notify: (n: unknown) => toasts.push(n),
   });
   const c = new NeedsYou();
   c.snapshot = { needsYou: [], forms: [{ id: "frm_1", sessionId: "ses_2" }] };
   await c.openForm("ses_other");
   await c.openForm(null);
   expect(execs).toEqual([]);
+  expect(toasts.length).toBe(2);
   await c.openForm("ses_2");
   expect(execs).toEqual([["astrolabe-ctl", ["pane-url", "session", "ses_2"]]]);
   expect(runs).toEqual([["browser.open", { url: "http://127.0.0.1:48110/session/ses_2", profile: "agent" }]]);
+  // Only the relay's own loopback page opens; anything else says it could not.
+  out = "http://127.0.0.1:1@example.com/x";
+  await c.openForm("ses_2");
+  expect(runs.length).toBe(1);
+  expect(toasts.at(-1)).toMatchObject({ level: "warning" });
 });
 
 test("needs-you: an unchanged state.json skips the parse, the redraw and the badge", async () => {

@@ -74,7 +74,8 @@ function commandAction(command) {
 }
 
 // The session a "form:<session>" command names, or null. Only a relay session id's characters.
-const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
+// No leading "-", so astrolabe-ctl never reads one as an option.
+const SESSION = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
 function commandSession(command) {
   const s = String(command ?? "");
   const at = s.indexOf(":");
@@ -104,8 +105,11 @@ const BADGE_TICK_MS = 2000;
 // A missing state folder (no relay yet) rejects the watch: try again, backing off to the second.
 const WATCH_RETRY_MS = [5000, 60000];
 
+// One line with no control, format (bidi, zero-width, tag) or filler characters: a title is
+// the agent's text, and the toast and the cards must read as the native card does.
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
 function cleanLine(text) {
-  return String(text ?? "").replace(/\s+/g, " ").trim();
+  return String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
 }
 
 function formatReason(reason, attention) {
@@ -140,7 +144,7 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   const seenKeys = new Set();
 
   for (const item of relayItems ?? []) {
-    if (!item || typeof item.id !== "string") continue;
+    if (!item || typeof item.id !== "string" || !item.id) continue;
     const key = `${item.sessionId ?? ""}::${item.kind ?? "tool"}::${item.id}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
@@ -203,6 +207,13 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
 function badgeTextForCount(count) {
   if (!Number.isFinite(count) || count <= 0) return null;
   return count > 99 ? "99+" : String(Math.floor(count));
+}
+
+// The relay's own page: http on 127.0.0.1 with a port and no user part, else null.
+function loopbackUrl(text) {
+  let u;
+  try { u = new URL(text); } catch { return null; }
+  return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port && !u.username && !u.password ? u.href : null;
 }
 
 function buildCtlArgs(action, id) {
@@ -290,40 +301,56 @@ export default class NeedsYou extends View {
   async reload() {
     const read = ++this.reads;
     let raw;
+    let failed = false;
     try {
       raw = await readTextFile(this.statePath);
     } catch {
-      raw = null;
+      // A read that failed is not "no relay": the last good read stays, marked unreadable.
+      failed = true;
     }
     if (read !== this.reads) return false;
-    if (raw === this.raw) return false;
+    if (failed) {
+      if (this.failed) return false;
+      this.failed = true;
+      this.publish();
+      return true;
+    }
+    const was = this.failed;
+    this.failed = false;
+    if (raw === this.raw && !was) return false;
     this.raw = raw;
     this.snapshot = parseStateSnapshot(raw);
+    if (this.snapshot) this.good = this.snapshot;
+    else if (raw === null) this.good = null; // no file: no relay, nothing waiting
     this.publish();
     return true;
   }
 
   // Only the background copy publishes and badges; the copies on screen only draw.
   //
-  // It fails open: a state file that is there and won't parse (a half-written file, say) counts
-  // as one waiting item on the badge, and is published as `unreadable` so the Asks row never
-  // says "all clear" over it.
+  // It fails open: a state file that is there and won't parse (a half-written file, say), or a
+  // read that failed, counts as one waiting item on the badge, keeps the last good read's items,
+  // and is published as `unreadable` so the Asks row never says "all clear" over it. Nothing is
+  // published before the first read: Asks says it is still reading.
   publish() {
     if (this.role !== "background") return;
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
+    if (this.raw === undefined && !this.failed) return;
     const unreadable = this.unreadable();
+    const snap = unreadable ? this.good ?? null : this.snapshot;
+    const items = dedupeNeedsYou(snap?.needsYou, snap?.forms, agents());
     const count = items.length + (unreadable ? 1 : 0);
-    if (this.published && this.published.count === count && this.published.raw === this.raw) return;
-    this.published = { count, raw: this.raw };
+    if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable) return;
+    this.published = { count, raw: this.raw, unreadable };
     const merged = {
-      ...(this.snapshot ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
+      ...(snap ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
       pendingCount: count,
       unreadable,
     };
     setShared("astrolabe.state", merged);
     // The sole macOS Dock badge owner, on every layout.
     setBadge(badgeTextForCount(count));
-    this.toastNew(items);
+    // A bad read neither toasts nor forgets what was toasted, so the next good one re-toasts nothing.
+    if (!unreadable) this.toastNew(items);
   }
 
   // A toast for each relay approval not seen before, so one waiting while the sidebar is
@@ -336,7 +363,7 @@ export default class NeedsYou extends View {
     if (fresh.length === 0) return;
     const one = fresh.length === 1 ? items.find((i) => i.source === "relay" && i.id === fresh[0]) : null;
     const what = one ? Array.from(cleanLine(one.title)).slice(0, 80).join("") || "a tool call" : "";
-    const body = one ? `Approval waiting: ${what}` : `${fresh.length} approvals waiting`;
+    const body = one ? `Approval waiting: ${what}` : `${new Set(fresh).size} approvals waiting`;
     notify({ title: "Needs you", body, level: "warning" });
   }
 
@@ -350,7 +377,7 @@ export default class NeedsYou extends View {
   }
 
   unreadable() {
-    return typeof this.raw === "string" && this.snapshot === null;
+    return this.failed === true || (typeof this.raw === "string" && this.snapshot === null);
   }
 
   // Focuses the visible tab's needs-you pane, else splits one and names it once it lands.
@@ -375,7 +402,8 @@ export default class NeedsYou extends View {
   // the needs-you pane. A blocked agent only gets focus: on a terminal showing a permission
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
-    const relay = dedupeNeedsYou(this.snapshot?.needsYou, [], []).length > 0 || this.unreadable();
+    // Forms are listed in Asks too.
+    const relay = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, []).length > 0 || this.unreadable();
     if (relay) {
       if (find(layout(), "asks")?.content?.mod === "astrolabe-asks") return run("astrolabe-asks.show", {});
       return this.openPane(cx);
@@ -390,20 +418,25 @@ export default class NeedsYou extends View {
   // that session, only when the state file this copy read lists a form for it.
   async openForm(sessionId) {
     const forms = this.snapshot?.forms ?? [];
-    if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) return;
-    await this.openSessionPane(sessionId);
+    if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) {
+      return notify({ title: "Needs you", body: "That form is no longer waiting.", level: "info" });
+    }
+    if (!(await this.openSessionPane(sessionId))) {
+      notify({ title: "Needs you", body: "The relay's form page could not be opened: astrolabe-ctl did not answer.", level: "warning" });
+    }
   }
 
+  // Opens the relay's page for a session in a browser pane; false when it could not.
   async openSessionPane(sessionId) {
-    if (!sessionId) return;
+    if (!sessionId) return false;
     try {
       const res = await exec("astrolabe-ctl", buildCtlArgs("pane-url", sessionId));
-      const url = (res.stdout || "").trim();
-      if (res.code === 0 && url.startsWith("http://127.0.0.1:")) {
-        run("browser.open", { url, profile: "agent" });
-      }
+      const url = loopbackUrl((res.stdout || "").trim());
+      if (res.code !== 0 || !url) return false;
+      run("browser.open", { url, profile: "agent" });
+      return true;
     } catch {
-      // Relay unreachable; keep silent in UI.
+      return false;
     }
   }
 

@@ -1231,7 +1231,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
   needs-you queue in a pane beside the focused one, an `agents` copy with props
   `{"view":"needs-you"}`; this copy owns the Dock badge and toasts each new relay approval; the
-  astrolabe layout's Asks row and panel draw the relay's approvals and forms; the main layout's Needs you panel,
+  astrolabe layout's Asks row and panel draw the relay's approvals and forms, a form's Open runs
+  `astrolabe-needs-you.form:<session>`, and `astrolabe-asks.show` opens the panel without
+  closing it; the main layout's Needs you panel,
   beside Files and Changes, is the same `agents` view and shows once it is turned on in the
   welcome screen's panel list or added to `workspace.panels`;
   `astrolabe-needs-you.oldest-ask`, in the palette as "Astrolabe: Jump to the oldest ask"
