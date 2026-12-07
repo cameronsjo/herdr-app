@@ -1285,8 +1285,10 @@ test("palette: project starts list only startable projects, on the astrolabe lay
   const rows = projectStarts(data, lay);
   expect(rows.map((r: any) => r.title)).toEqual([
     "Start Claude Code in app (~/code/app-v2) · plan only · opus",
+    "Start Claude Code in app (~/code/app-v2) (Chat) · plan only · opus",
     "Start Codex in lib · writes as Codex config allows",
     "Start Claude Code in lying (~/real/place) · accepts edits · opus",
+    "Start Claude Code in lying (~/real/place) (Chat) · accepts edits · opus",
   ]);
   const [, , g, shown] = rows[0].name.split(":");
   expect(rows[0]).toMatchObject({ name: `astrolabe-projects.start:app:${g}:${shown}`, args: {}, group: "Projects", id: `astrolabe-projects.start:app:${g}:${shown}:{}` });
@@ -1297,7 +1299,45 @@ test("palette: project starts list only startable projects, on the astrolabe lay
   expect(projectStarts(null, lay)).toEqual([]);
   // entries() adds them from shared state and the layout.
   const withRows = await loadPalette([], { shared: (k: string) => (k === "astrolabe.projects" ? data : k === "layout" ? lay : null) });
-  expect(withRows.entries([entry("pane.split")], "", []).filter((e: any) => e.group === "Projects").length).toBe(3);
+  expect(withRows.entries([entry("pane.split")], "", []).filter((e: any) => e.group === "Projects").length).toBe(5);
+});
+
+// FORK(astrolabe-session): one-step Chat start rows in palette.
+test("palette: Chat start rows emit for local Claude Code and Pi projects, skip remote/Codex, and refuse bypass modes", async () => {
+  const { projectStarts, projectGrant } = await loadPalette();
+  const make = (o: any) => {
+    const r = { startable: true, name: "proj", harness: "claude", mode: "manual", model: "sonnet", folder: "~/Projects/proj", machine: null, ...o };
+    return { ...r, grant: projectGrant(r) };
+  };
+  const data = { projects: [
+    make({ name: "web", harness: "claude", mode: "acceptEdits", model: "opus", folder: "~/Projects/web" }),
+    make({ name: "lab", harness: "pi", mode: null, model: null, folder: "/Users/me/lab" }),
+    make({ name: "cdx", harness: "codex", mode: "read-only", model: null, folder: "~/Projects/cdx" }),
+    make({ name: "rem", harness: "claude", mode: "plan", model: "opus", folder: "/srv/rem", machine: "remote-box" }),
+    make({ name: "unsafe1", harness: "claude", mode: "bypassPermissions", model: "opus", folder: "~/Projects/u1" }),
+    make({ name: "unsafe2", harness: "claude", mode: "dontAsk", model: "opus", folder: "~/Projects/u2" }),
+    make({ name: "pi-mode", harness: "pi", mode: "manual", model: null, folder: "~/Projects/pi-mode" }),
+  ] };
+  const chatRows = projectStarts(data, "astrolabe").filter((r: any) => r.name === "session.start");
+  expect(chatRows).toHaveLength(2);
+  expect(chatRows[0]).toMatchObject({
+    name: "session.start",
+    group: "Projects",
+    title: "Start Claude Code in web (Chat) · accepts edits · opus",
+    args: { harness: "claude-code", folder: "~/Projects/web", model: "opus", permission_mode: "acceptEdits" },
+  });
+  expect(chatRows[1]).toMatchObject({
+    name: "session.start",
+    group: "Projects",
+    title: "Start Pi in lab (Chat) · no permission control",
+    args: { harness: "pi", folder: "/Users/me/lab" },
+  });
+  expect(chatRows[1].args).not.toHaveProperty("permission_mode");
+  expect(chatRows[1].args).not.toHaveProperty("model");
+  for (const r of chatRows) {
+    expect(r.args.permission_mode).not.toBe("bypassPermissions");
+    expect(r.args.permission_mode).not.toBe("dontAsk");
+  }
 });
 
 test("palette: a command name over 80 characters is refused, not cut to another", async () => {
