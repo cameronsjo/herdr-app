@@ -12,6 +12,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, run, shared } from "herdr";
+import { netPill } from "./fork.js";
 
 export function troubleOf(p) {
   if (!p?.terminal) return null;
@@ -59,7 +60,8 @@ export function troubleHead(view, t, p, name, pic, kind) {
       action(t, `tr-stop-${pane}`, "Stop it", "Press Escape in it: ends its turn and keeps the session (it also refuses a question it is asking)", false,
         () => { if (troubleOf(p) === "stalled") run("terminal.send_key", { keys: "escape", terminal: p.terminal }); }),
     ];
-  return head.children(actions)
+  // A stalled agent still runs under its network posture: its pill stays (CAM-2607).
+  return head.when(kind === "stalled", (el) => el.children(netPill(t, p))).children(actions)
     .when(view.hovered, (el) => el
       .child(view.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(view.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))

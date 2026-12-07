@@ -7,7 +7,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines } from "herdr";
+import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
@@ -36,6 +36,29 @@ function toggleSidebar() {
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared(key) ?? shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
+}
+
+// The palette's key as the field's macOS hint ("⇧⌘P"), or null. The field shows only on macOS
+// (searchInTree), so there is no other platform's spelling here.
+function paletteHint(bindings) {
+  const b = (bindings ?? []).find((k) => k.section === "global" && k.action === "app.palette");
+  const keys = b?.keys?.trim();
+  if (!keys || /\s/.test(keys)) return null; // a chord of two strokes: no short hint
+  const parts = keys.endsWith("--") ? [...keys.slice(0, -2).split("-"), "-"] : keys.split("-");
+  const key = parts.pop();
+  const held = new Set(parts.map((p) => p.toLowerCase()));
+  const keyText = key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1);
+  const order = [["ctrl", "⌃"], ["alt", "⌥"], ["shift", "⇧"], ["cmd", "⌘"]];
+  const cmd = (m) => m === "cmd" && ["super", "win", "secondary"].some((x) => held.has(x));
+  return order.filter(([m]) => held.has(m) || cmd(m)).map(([, g]) => g).join("") + keyText;
+}
+
+// Where the search-or-run field goes in a windowed app (CAM-2608). On macOS outside full screen
+// the window buttons take sheet-side's top row, so it draws the field nowhere on this layout
+// (upstream puts it atop its spaces list, which this layout doesn't have). Here it sits in its
+// own 28 px row at the tree's top. In full screen, and on Windows and Linux, the top row has it.
+function searchInTree(win, collapsed) {
+  return !collapsed && win?.platform === "macos" && !win?.fullscreen;
 }
 
 const go = (node) => {
@@ -473,13 +496,42 @@ export default class Agents extends View {
 
     const parked = collapsed ? 0 : parkedCount(all, panes());
 
+    const search = searchInTree(window(), collapsed);
+    // As sheet-side's field: the hint shows only where the sidebar has room for it.
+    const hint = search && (find(layout(), "sidebar")?.size?.px ?? 268) >= 210 ? paletteHint(keys()) : null;
+
     return v_flex()
       .size_full()
       .min_h(0)
       .bg(t.chrome)
-      .border_t(1)
-      .border_color(t.border)
+      // The field's row takes the top edge's place: the rule went where nothing sat above the tree.
+      .when(!search, (el) => el.border_t(1).border_color(t.border))
       .text_size(13)
+      .when(search, (el) => el.child(
+        h_flex()
+          .flex_none()
+          .px(8)
+          .child(
+            h_flex()
+              .id("ag-search")
+              .h(28)
+              .flex_1()
+              .min_w(0)
+              .px(8)
+              .gap(8)
+              .items_center()
+              .rounded(4)
+              .bg(t.hover)
+              .text_size(12)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.selected).text_color(t.foreground))
+              .on_click(() => run("app.palette"))
+              .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
+              .child(div().flex_1().min_w(0).truncate().child("Search or run"))
+              .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))),
+          ),
+      ))
       .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 6).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       .when(parked > 0, (el) => el.child(
         h_flex()
