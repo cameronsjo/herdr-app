@@ -92,7 +92,7 @@ export default class Diff extends View {
         this.root = next.root; this.on = on;
         // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
         // refused before any object is read. Exit 1 means no such key; any other failure refuses.
-        const risky = await this.git(["config", "--show-scope", "--get-regexp", RISKY_CONFIG]);
+        const risky = await this.git(["config", "-z", "--show-scope", "--get-regexp", RISKY_CONFIG]);
         const refusal = risky.code === 0 ? configRefusal(risky.stdout) : risky.code === 1 ? null : "Couldn't read this repo's git config";
         if (refusal) { this.clear(refusal); return; }
         next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
@@ -211,21 +211,33 @@ export default class Diff extends View {
     const cut = [];
     if (fromGithub) {
       // Every file is checked here, not just the open one: Merge needs all of it drawable.
-      files = await this.githubDiff(pr);
+      try { files = await this.githubDiff(pr); } catch (e) {
+        // Nothing of the last head stays under this one's header; Merge says why it's off.
+        if (gen === this.gen) { this.diffError = "GitHub's diff couldn't be read"; this.files = []; this.range = null; this.cut = []; this.open = null; this.shown = null; this.setLines([]); }
+        throw e;
+      }
       range = files.length ? { from: `github:${pr.baseOid}`, to: pr.headOid, github: true } : { empty: "This PR has no changes" };
       for (const f of files.slice(0, MAX_FILES)) {
         const label = visible(f.path);
-        if (!f.lines.length) cut.push(`${label}: not shown`);
+        // GitHub can't be made to draw a binary-looking file as text (a NUL byte is enough, and a
+        // script with one past its first line still runs), so it is never counted as seen.
+        if (f.binary) cut.push(`${label}: binary, not shown`);
+        else if (!f.lines.length) cut.push(`${label}: not shown`);
         if (f.lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${f.lines.length} lines`);
         if (f.lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
       }
+      // A diff cut short in transit (herdr's exec keeps 8 MiB) loses files or hunks: the counts
+      // GitHub gives for the PR must match what was read.
       if (pr.changedFiles !== null && files.length !== pr.changedFiles) cut.push(`GitHub's diff lists ${files.length} of ${pr.changedFiles} files`);
+      const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
+      if ((pr.additions !== null && add !== pr.additions) || (pr.deletions !== null && del !== pr.deletions)) cut.push(`GitHub's diff shows +${add} -${del} of +${pr.additions} -${pr.deletions}`);
     } else {
       range = this.missing ? { empty: this.missing } : rangeFor(this.mode, this.state());
       if (!range.empty && range.from && range.to) files = parseNumstat(await this.ok(["diff", "--numstat", "-z", "--no-renames", ...DIFF, "--end-of-options", range.from, range.to]));
     }
     if (files.length > MAX_FILES) cut.push(`showing ${MAX_FILES} of ${files.length} files`);
     if (gen !== this.gen) return;
+    this.diffError = null;
     this.range = range; this.message = range.empty ?? range.note ?? null; this.cut = cut;
     this.files = files.slice(0, MAX_FILES);
     if (this.open && !this.files.some((f) => f.path === this.open)) this.open = null;
@@ -361,8 +373,9 @@ export default class Diff extends View {
     const block = mergeBlock(this.pr);
     if (block) return block;
     if (this.mode !== "whole") return "Review the whole PR to merge it";
+    if (this.diffError) return this.diffError;
     if (!this.files.length) return "No changes to merge";
-    if (!this.shown || this.shown.headOid !== this.pr.headOid) return "Loading";
+    if (!this.shown || this.shown.number !== this.pr.number || this.shown.headOid !== this.pr.headOid) return "Loading";
     if (this.cut.length) return `Part of the PR isn't shown (${this.cut[0]})`;
     return null;
   }

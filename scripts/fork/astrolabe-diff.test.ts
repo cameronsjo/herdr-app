@@ -598,19 +598,34 @@ test("astrolabe-diff: git is told every protocol is off; partial clones are spot
   const on = review.NO_FETCH.filter((x: string) => x !== "-c");
   expect(on).toEqual(["protocol.allow=never", ...["file", "git", "ssh", "http", "https", "ftp", "ftps", "ext", "fd"].map((p) => `protocol.${p}.allow=never`), "credential.helper="]);
   expect(review.NO_FETCH.filter((x: string) => x === "-c").length).toBe(on.length);
-  const pc = /partial clone/;
+  const pc = /partial clone/, z = (...e: string[][]) => e.map(([sc, k, v]) => `${sc}\0${k}${v === undefined ? "" : `\n${v}`}\0`).join("");
   expect(review.configRefusal("")).toBeNull();
-  expect(review.configRefusal("local\textensions.partialclone origin\n")).toMatch(pc);
-  expect(review.configRefusal("local\tremote.origin.promisor true\n")).toMatch(pc);
-  expect(review.configRefusal("local\tremote.origin.promisor\n")).toMatch(pc);
-  expect(review.configRefusal("local\tremote.origin.promisor false\nlocal\tremote.up.promisor off\n")).toBeNull();
-  expect(review.configRefusal("local\tremote.origin.promisor false\nglobal\tremote.up.promisor yes\n")).toMatch(pc);
-  expect(review.configRefusal("local\tremote.origin.vcs foo\n")).toMatch(/remote helper/);
-  expect(review.configRefusal("local\tprotocol.ftp.allow always\n")).toMatch(/allows a network protocol/);
-  expect(review.configRefusal("worktree\tprotocol.foo.allow user\n")).toMatch(/allows a network protocol/);
-  expect(review.configRefusal("local\tprotocol.ssh.allow never\n")).toBeNull();
+  expect(review.configRefusal(z(["local", "extensions.partialclone", "origin"]))).toMatch(pc);
+  expect(review.configRefusal(z(["local", "remote.origin.promisor", "true"]))).toMatch(pc);
+  expect(review.configRefusal(z(["local", "remote.origin.promisor"]))).toMatch(pc);
+  // A promisor key refuses whatever its value: there's no reason for one in a checkout this reads.
+  expect(review.configRefusal(z(["local", "remote.origin.promisor", "false"]))).toMatch(pc);
+  // A remote name may hold spaces; -z keeps key and value apart.
+  expect(review.configRefusal(z(["local", "remote.a b.vcs", "foo"]))).toMatch(/remote helper/);
+  expect(review.configRefusal(z(["local", "remote.a b.promisor", "true"]))).toMatch(pc);
+  expect(review.configRefusal(z(["local", "protocol.ftp.allow", "always"]))).toMatch(/allows a network protocol/);
+  expect(review.configRefusal(z(["worktree", "protocol.foo.allow", "user"]))).toMatch(/allows a network protocol/);
+  expect(review.configRefusal(z(["local", "protocol.ssh.allow", "never"], ["command", "protocol.allow", "never"]))).toBeNull();
   // The person's own settings are theirs: a global protocol.file.allow is fine.
-  expect(review.configRefusal("global\tprotocol.file.allow always\n")).toBeNull();
+  expect(review.configRefusal(z(["global", "protocol.file.allow", "always"]))).toBeNull();
+  // An astral character in a quoted path, and the tab git puts after a path with a space.
+  expect(review.unquotePath('"a\\"\u{1F600}"')).toBe('a"\u{1F600}');
+  const spaced = review.parseUnified("diff --git a/my f.txt b/my f.txt\nindex 1..2 100644\n--- a/my f.txt\t\n+++ b/my f.txt\t\n@@ -1 +1 @@\n-x\n+y\n");
+  expect(spaced.map((f: any) => f.path)).toEqual(["my f.txt"]);
+  // A type change is two sections with one path: one entry, both drawn.
+  const typed = review.parseUnified("diff --git a/x b/x\ndeleted file mode 100644\nindex 1..0\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\ndiff --git a/x b/x\nnew file mode 120000\nindex 0..2\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n");
+  expect(typed.map((f: any) => [f.path, f.add, f.del])).toEqual([["x", 1, 1]]);
+  expect(typed[0].lines).toContain("+/etc/passwd");
+  expect(typed[0].lines).toContain("new file mode 120000");
+  // A hunk cut short (a diff truncated in transit) can't be drawn faithfully.
+  expect(review.parseUnified("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n a\n-b\n")[0].lines).toEqual([]);
+  expect(review.hunksWhole(["@@ -1,2 +1,2 @@", " a", "-b", "+c", "\\ No newline at end of file"])).toBe(true);
+  expect(review.hunksWhole(["@@ -1 +1 @@", "-a", "+b", "+extra"])).toBe(false);
   expect(review.unquotePath('"caf\\303\\251 \\"x\\""')).toBe('café "x"');
   expect(review.unquotePath("plain")).toBe("plain");
   const parsed = review.parseUnified("diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\nindex 1..2\n--- a/s.sh\n+++ b/s.sh\n@@ -1 +1 @@\n-a\n+b\n"
@@ -628,7 +643,7 @@ test("astrolabe-diff: git is told every protocol is off; partial clones are spot
 });
 
 test("astrolabe-diff: a partial clone is refused before any object is read", async () => {
-  for (const promisor of ["remote.origin.promisor true\n", "extensions.partialclone origin\n"]) {
+  for (const promisor of ["local\0remote.origin.promisor\ntrue\0", "local\0extensions.partialclone\norigin\0"]) {
     const p = await pane({ exec: repoExec({ promisor }) });
     p.view.init({}, p.cx);
     await p.settle();
@@ -639,7 +654,7 @@ test("astrolabe-diff: a partial clone is refused before any object is read", asy
     const subs = p.calls.exec.filter((c) => c[0] === "git").map((c) => c.slice(1).filter((x: string) => !x.startsWith("-") && !x.includes("="))[0]);
     expect(subs).toEqual(["rev-parse", "config"]);
   }
-  const ok = await pane({ exec: repoExec({ promisor: "remote.origin.promisor false\n" }) });
+  const ok = await pane({ exec: repoExec({ promisor: "global\0protocol.file.allow\nalways\0" }) });
   ok.view.init({}, ok.cx);
   await ok.settle();
   expect(ok.view.pr?.number).toBe(212);
@@ -681,7 +696,7 @@ test("astrolabe-diff: a refused repo leaves nothing of the last one on screen", 
   p.view.init({}, p.cx);
   await p.settle();
   expect(p.view.repo).toBe("me/app");
-  promisor = "local\tremote.origin.vcs foo\n";
+  promisor = "local\0remote.origin.vcs\nfoo\0";
   p.view.load(p.cx);
   await p.settle();
   expect(p.view.message).toMatch(/remote helper/);
@@ -721,6 +736,81 @@ test.skipIf(process.platform === "win32")("astrolabe-diff: with NO_FETCH, a miss
     for (const [k, v] of [["remote.origin.url", "ftp://127.0.0.1:9/x"], ["protocol.ftp.allow", "always"], ["http.proxy", "http://u@127.0.0.1:9"], ["credential.helper", `!touch '${marker}'`]]) git(["config", k, v]);
     git([...review.NO_FETCH, "cat-file", "-e", missing]);
     expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("astrolabe-diff: GitHub's diff blocks Merge for a binary file, short totals, or a failed read, and the old view goes", async () => {
+  const bin = GH_DIFF + "diff --git a/deploy.sh b/deploy.sh\nindex 1..2 100755\nBinary files a/deploy.sh and b/deploy.sh differ\n";
+  const withPr = (state: Record<string, unknown>, opts = {}) => (cmd: string, args: string[]) => cmd === "gh" && args[1] === "view" ? ghView(state)(cmd, args) : repoExec(opts)(cmd, args);
+  const b = await pane({ exec: withPr({}, { ghDiff: bin }) });
+  b.view.init({}, b.cx);
+  await b.settle();
+  expect(b.view.cut).toEqual(["deploy.sh: binary, not shown"]);
+  expect(b.view.mergeOff()).toMatch(/binary, not shown/);
+  const totals = await pane({ exec: withPr({ additions: 5, deletions: 0 }) });
+  totals.view.init({}, totals.cx);
+  await totals.settle();
+  expect(totals.view.cut).toEqual(["GitHub's diff shows +1 -0 of +5 -0"]);
+  const whole = await pane({ exec: withPr({ changedFiles: 1, additions: 1, deletions: 0 }) });
+  whole.view.init({}, whole.cx);
+  await whole.settle();
+  expect(whole.view.mergeOff()).toBeNull();
+  // A new head whose diff GitHub won't give: nothing of the old head stays, and Merge says why.
+  let head = SHA_B, down = false;
+  const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[0] === "api" && down ? { code: 1, stdout: "", stderr: "HTTP 502" } : withPr({ headRefOid: head })(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.files.length).toBe(1);
+  head = "c".repeat(40); down = true;
+  p.view.load(p.cx);
+  await p.settle();
+  expect([p.view.files.length, p.view.rows.length, p.view.shown ?? null]).toEqual([0, 0, null]);
+  expect(p.view.mergeOff()).toBe("GitHub's diff couldn't be read");
+  down = false;
+  p.view.load(p.cx);
+  await p.settle();
+  expect(p.view.mergeOff()).toBeNull();
+});
+
+test("astrolabe-diff: Merge stays off when the drawn PR isn't the PR in the header", async () => {
+  const p = await pane({ exec: repoExec() });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.mergeOff()).toBeNull();
+  p.view.pr = { ...p.view.pr, number: 213 };
+  expect(p.view.mergeOff()).toBe("Loading");
+});
+
+// The parser against real git output: a path with a space, a non-ASCII path, a rename, a mode
+// change, a type change and a binary file, as GitHub's diff (plain `git diff`) writes them.
+test("astrolabe-diff: GitHub-style diffs parse as git counts them", async () => {
+  const { mkdtempSync, writeFileSync, rmSync, symlinkSync, unlinkSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "astrolabe-diff-parse-"));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, "no-global"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const git = (args: string[]) => Bun.spawnSync(["git", ...args], { cwd: root, env }).stdout.toString();
+  try {
+    git(["init", "-q"]); git(["config", "core.quotePath", "true"]);
+    writeFileSync(join(root, "my f.txt"), "a\n"); writeFileSync(join(root, "café.ts"), "a\n"); writeFileSync(join(root, "old name.md"), "same\nsame\nsame\n");
+    writeFileSync(join(root, "run.sh"), "echo a\n"); writeFileSync(join(root, "data.bin"), "x\n"); writeFileSync(join(root, "link"), "plain\n");
+    git(["add", "."]); git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]).trim();
+    writeFileSync(join(root, "my f.txt"), "b\n"); writeFileSync(join(root, "café.ts"), "b\nc\n");
+    git(["mv", "old name.md", "new name.md"]);
+    writeFileSync(join(root, "data.bin"), "x\0y\n");
+    const posix = process.platform !== "win32";
+    if (posix) { unlinkSync(join(root, "link")); symlinkSync("/etc/passwd", join(root, "link")); }
+    git(["add", "-A"]); git(["update-index", "--chmod=+x", "run.sh"]); git(["commit", "-qm", "head"]);
+    const files = review.parseUnified(git(["diff", "-M", `${base}...HEAD`]));
+    const want: any[] = [["café.ts", 2, 1, false], ["data.bin", 0, 0, true]];
+    if (posix) want.push(["link", 1, 1, false]);
+    want.push(["my f.txt", 1, 1, false], ["new name.md", 0, 0, false], ["run.sh", 0, 0, false]);
+    expect(files.map((f: any) => [f.path, f.add, f.del, f.binary])).toEqual(want);
+    for (const f of files) expect(`${f.path}: ${f.lines.length > 0}`).toBe(`${f.path}: true`);
+    expect(files.find((f: any) => f.path === "run.sh").lines).toEqual(["old mode 100644", "new mode 100755"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

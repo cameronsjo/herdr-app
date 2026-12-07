@@ -31,16 +31,18 @@ export const NO_FETCH = ["-c", "protocol.allow=never",
 
 // The config keys configRefusal reads, for `git config --show-scope --get-regexp`.
 export const RISKY_CONFIG = "^(extensions\\.partialclone|remote\\..*\\.promisor|remote\\..*\\.vcs|protocol\\..*\\.allow)$";
-// Why this repo's config is refused, or null. Lines are "<scope>\t<key> <value>"; a key with no
-// value is a true boolean. A partial clone fetches missing objects on demand; a `remote.<n>.vcs`
-// or a repo-level `protocol.<name>.allow` can open a transport NO_FETCH doesn't name.
+// Why this repo's config is refused, or null. Input is `git config -z --show-scope --get-regexp`:
+// "<scope>\0<key>\n<value>\0" per entry (no "\n<value>" for a key with no value); a subsection
+// name may hold spaces. A partial-clone or remote-helper key refuses whatever its value: a
+// partial clone fetches missing objects on demand, and `remote.<n>.vcs` picks a helper NO_FETCH
+// may not name. A `protocol.<name>.allow` the repo's own config sets (not the person's global or
+// system one) refuses unless it is `never`.
 export function configRefusal(stdout) {
-  for (const raw of (stdout ?? "").split("\n")) {
-    const tab = raw.indexOf("\t"), scope = tab < 0 ? "" : raw.slice(0, tab), line = (tab < 0 ? raw : raw.slice(tab + 1)).trim();
-    const [k, ...rest] = line.split(" "), key = (k ?? "").toLowerCase(), value = rest.join(" ").trim();
-    if (!key) continue;
-    if (key === "extensions.partialclone" && value !== "") return "This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
-    if (/^remote\..*\.promisor$/.test(key) && !/^(false|no|off|0)$/i.test(value)) return "This checkout is a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
+  const parts = String(stdout ?? "").split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const scope = parts[i], entry = parts[i + 1], nl = entry.indexOf("\n");
+    const key = (nl < 0 ? entry : entry.slice(0, nl)).toLowerCase(), value = nl < 0 ? "" : entry.slice(nl + 1).trim();
+    if (key === "extensions.partialclone" || /^remote\..*\.promisor$/.test(key)) return "This checkout is set up as a partial clone, which fetches missing files on demand. The pane doesn't read partial clones";
     if (/^remote\..*\.vcs$/.test(key)) return "This repo's git config names a remote helper (remote.<name>.vcs). The pane doesn't read it";
     if (/^protocol\..*\.allow$/.test(key) && scope !== "global" && scope !== "system" && value.toLowerCase() !== "never") return "This repo's own git config allows a network protocol (protocol.<name>.allow). The pane doesn't read it";
   }
@@ -51,14 +53,15 @@ export function configRefusal(stdout) {
 export function unquotePath(s) {
   if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
   // Built as percent-encoded UTF-8, then decoded (the mod runtime has no TextDecoder).
-  const body = s.slice(1, -1), esc = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, "\\": 92, '"': 34 };
+  const esc = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, "\\": 92, '"': 34 };
   const hex = (n) => "%" + n.toString(16).padStart(2, "0");
+  const chars = Array.from(s.slice(1, -1));
   let out = "";
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
     if (c !== "\\") { out += encodeURIComponent(c); continue; }
-    const n = body[i + 1] ?? "";
-    if (/[0-7]/.test(n)) { out += hex(parseInt(body.slice(i + 1, i + 4), 8) & 255); i += 3; }
+    const n = chars[i + 1] ?? "";
+    if (/[0-7]/.test(n)) { out += hex(parseInt(chars.slice(i + 1, i + 4).join(""), 8) & 255); i += 3; }
     else { out += n in esc ? hex(esc[n]) : encodeURIComponent(n); i += 1; }
   }
   try { return decodeURIComponent(out); } catch { return s; }
@@ -67,7 +70,8 @@ export function unquotePath(s) {
 // One file's path in a unified diff section: the new side, else the old (a deleted file), else
 // the rename target, else the `diff --git a/X b/X` header split in half.
 function sectionPath(head) {
-  const side = (prefix, l) => { const v = unquotePath(l.slice(4)); return v.startsWith(prefix) ? v.slice(2) : null; };
+  // git ends an unquoted path that holds a space with a tab, so the name's end is clear.
+  const side = (prefix, l) => { const raw = l.slice(4), v = unquotePath(raw.startsWith('"') ? raw : raw.replace(/\t$/, "")); return v.startsWith(prefix) ? v.slice(2) : null; };
   const plus = head.find((l) => l.startsWith("+++ ")), minus = head.find((l) => l.startsWith("--- "));
   if (plus && plus !== "+++ /dev/null") return side("b/", plus);
   if (minus && minus !== "--- /dev/null") return side("a/", minus);
@@ -79,19 +83,46 @@ function sectionPath(head) {
   return Number.isInteger(half) && first.slice(half + 1).startsWith("b/") ? first.slice(half + 3) : null;
 }
 
+// Hunks whose line counts match their `@@ -a,b +c,d @@` headers; false for a hunk cut short or
+// run long (a diff truncated in transit), or text before the first hunk.
+export function hunksWhole(hunks) {
+  let old = 0, nu = 0;
+  for (const l of hunks) {
+    const m = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
+    if (m) { if (old || nu) return false; old = m[1] === undefined ? 1 : +m[1]; nu = m[2] === undefined ? 1 : +m[2]; continue; }
+    if (l.startsWith("\\")) continue;
+    if (l[0] === "-" && old) old--;
+    else if (l[0] === "+" && nu) nu--;
+    else if (l[0] === " " && old && nu) { old--; nu--; }
+    else return false;
+  }
+  return old === 0 && nu === 0;
+}
+
 // GitHub's unified diff for a compare (base...head), per file: { path, add, del, binary, lines },
 // `lines` being what the pane draws: the header lines that say what changed, then the hunks.
+// `lines` is empty when the pane can't draw the file faithfully (an unknown path, a hunk whose
+// counts don't add up). Sections with the same path (git writes a type change, such as a file
+// becoming a symlink or a submodule, as a deletion and an addition) are one entry.
 export function parseUnified(text) {
-  const files = [];
+  const files = [], byPath = new Map();
   let cur = null;
   const flush = () => {
     if (!cur) return;
     const start = cur.all.findIndex((l) => l.startsWith("@@")), head = start < 0 ? cur.all : cur.all.slice(0, start), hunks = start < 0 ? [] : cur.all.slice(start);
-    const path = sectionPath(head);
-    files.push({
-      path: path ?? visible(head[0]), add: hunks.filter((l) => l[0] === "+").length, del: hunks.filter((l) => l[0] === "-").length,
-      binary: head.some((l) => l.startsWith("Binary files ")), lines: path === null ? [] : [...headerLines(head), ...hunks],
-    });
+    const path = sectionPath(head), ok = path !== null && hunksWhole(hunks);
+    const add = hunks.filter((l) => l[0] === "+").length, del = hunks.filter((l) => l[0] === "-").length;
+    const binary = head.some((l) => l.startsWith("Binary files ") || l.startsWith("GIT binary patch"));
+    const lines = ok ? [...headerLines(head), ...hunks] : [];
+    const same = path !== null ? byPath.get(path) : undefined;
+    if (same) {
+      same.add += add; same.del += del; same.binary ||= binary;
+      same.lines = same.lines.length && lines.length ? [...same.lines, ...lines] : [];
+    } else {
+      const f = { path: path ?? visible(head[0]), add, del, binary, lines };
+      files.push(f);
+      if (path !== null) byPath.set(path, f);
+    }
     cur = null;
   };
   for (const line of String(text ?? "").replace(/\n$/, "").split("\n")) {
@@ -141,9 +172,10 @@ export function parsePr(raw) {
     state: String(j.state ?? ""), draft: j.isDraft === true, mergeable: String(j.mergeable ?? ""),
     checks: checksState(j.statusCheckRollup),
     changedFiles: Number.isInteger(j.changedFiles) ? j.changedFiles : null,
+    additions: Number.isInteger(j.additions) ? j.additions : null, deletions: Number.isInteger(j.deletions) ? j.deletions : null,
   };
 }
-export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup,changedFiles";
+export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup,changedFiles,additions,deletions";
 
 const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending: "checks running", none: "no checks" };
 // `repo` (owner/name), when given, leads: it is the repo Merge acts on, and the repo's own config
