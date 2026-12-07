@@ -483,7 +483,12 @@ mod tests {
 
     #[test]
     fn parse_start_args_validates_inputs_and_expands_tilde() {
+        #[cfg(windows)]
+        let home = std::path::Path::new(r"C:\Users\tester");
+        #[cfg(not(windows))]
         let home = std::path::Path::new("/Users/tester");
+        let work = home.join("work").to_string_lossy().into_owned();
+
         let (req, space) = super::parse_start_args(
             &json!({
                 "harness": "claude-code",
@@ -496,14 +501,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(req.harness, "claude-code");
-        assert_eq!(req.folder, "/Users/tester/Projects/app");
+        assert_eq!(req.folder, home.join("Projects/app").to_string_lossy());
         assert_eq!(req.model.as_deref(), Some("opus"));
         assert_eq!(req.permission_mode.as_deref(), Some("plan"));
         assert_eq!(space.as_deref(), Some("sp1"));
 
         // Pi with no permission mode succeeds; Pi with any permission mode fails.
         let (pi_req, _) = super::parse_start_args(
-            &json!({ "harness": "pi", "folder": "/tmp/work" }),
+            &json!({ "harness": "pi", "folder": work }),
             Some(home),
         )
         .unwrap();
@@ -511,7 +516,7 @@ mod tests {
         assert_eq!(pi_req.permission_mode, None);
 
         let err = super::parse_start_args(
-            &json!({ "harness": "pi", "folder": "/tmp/work", "permission_mode": "manual" }),
+            &json!({ "harness": "pi", "folder": work, "permission_mode": "manual" }),
             Some(home),
         )
         .unwrap_err();
@@ -520,7 +525,7 @@ mod tests {
         // Unsafe modes and unsupported harnesses are rejected.
         for bad in ["bypassPermissions", "dontAsk"] {
             let err = super::parse_start_args(
-                &json!({ "harness": "claude-code", "folder": "/tmp/work", "permission_mode": bad }),
+                &json!({ "harness": "claude-code", "folder": work, "permission_mode": bad }),
                 Some(home),
             )
             .unwrap_err();
@@ -528,7 +533,7 @@ mod tests {
         }
         assert!(
             super::parse_start_args(
-                &json!({ "harness": "codex", "folder": "/tmp/work" }),
+                &json!({ "harness": "codex", "folder": work }),
                 Some(home),
             )
             .is_err()
