@@ -1304,6 +1304,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
+- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
   lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with
