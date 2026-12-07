@@ -4,7 +4,7 @@
 // Only toggles whose pane exists have a row. Doc, Queue and Factory add theirs with their panes.
 export const TOGGLES = [
   { key: "web", label: "Web", icon: "mods/workspace-chrome/monitor.svg", kind: "browser", width: 62 },
-  { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "changes", width: 62 },
+  { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "astrolabe-diff", width: 62 }, // the Diff and PR pane (CAM-2390)
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
 ];
 export const ICON_WIDTH = 32;

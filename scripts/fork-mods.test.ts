@@ -1929,14 +1929,14 @@ test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on m
   expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "diff", "files"]);
   expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["diff", "files"]);
   expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["diff", "files"]);
-  expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("changes");
+  expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("astrolabe-diff");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
 });
 
 test("astrolabe-tabs: a toggle is lit by its own kind of pane in the shown tab, and Web only by a person's browser", async () => {
   const { TOGGLES, litToggles } = await tabsModule("toggles.js");
   const panes = [
-    tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t2", { mod: "changes" }),
+    tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t2", { mod: "astrolabe-diff" }),
     tp("p4", "t1", { browser: "b1" }), tp("p5", "t2", { browser: "b2" }), tp("p6", "t2", { browser: "b3" }),
   ];
   const browsers = [person("b1"), { browser: "b2", profile: "agent", chrome: "full" }, { browser: "b3", profile: "person", chrome: "none" }];
@@ -1951,7 +1951,7 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   const space = { folder: "/space", machine: "vps" };
   const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b", focused: true }), tp("p9", "t2", { terminal: "9" })];
   expect(toggleAction("files", panes, [], space, "t1")).toEqual({ command: "pane.split", args: { direction: "right", pane: "p2", mod: "files", props: { bare: true, folder: "/b", on: "vps" } } });
-  expect(toggleAction("diff", panes, [], space, "t1")?.args.mod).toBe("changes");
+  expect(toggleAction("diff", panes, [], space, "t1")?.args.mod).toBe("astrolabe-diff");
   // A focused layout block (no pane focused in the tab): the tab's first terminal pane.
   const unfocused = panes.map((p) => ({ ...p, focused: false }));
   expect(toggleAction("files", unfocused, [], space, "t1")?.args.pane).toBe("p1");
@@ -1996,7 +1996,7 @@ test("astrolabe-tabs: every command a toggle can send is one of four", async () 
   const { TOGGLES, toggleAction } = await tabsModule("toggles.js");
   const tabs = [
     [tp("p1", "t1", { terminal: "1", focused: true })],
-    [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t1", { mod: "changes" }), tp("p4", "t1", { browser: "b1" })],
+    [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { mod: "files" }), tp("p3", "t1", { mod: "astrolabe-diff" }), tp("p4", "t1", { browser: "b1" })],
     [tp("p2", "t1", { mod: "files" })],
     [tp("m1", "t1", { mod: "astrolabe-needs-you" }), tp("p4", "t1", { browser: "b2" })],
   ];
@@ -2151,14 +2151,14 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
   const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
-  const MOD = { files: "files", diff: "changes" } as Record<string, string>;
+  const MOD = { files: "files", diff: "astrolabe-diff" } as Record<string, string>;
   const agent = { agent: true, key: "claude" };
   const scenes = [
     // Every toggle off; the focused pane is an agent's terminal (what a bare close would take).
     { name: "off", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("p9", "t2", { terminal: "9", program: agent })],
       want: { "toggle-web": ["browser.open", "p1"], "toggle-diff": ["pane.split", "p1"], "toggle-files": ["pane.split", "p1"] } },
     // Every toggle on, beside an agent's terminal and an agent's browser.
-    { name: "on", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("f1", "t1", { mod: "files" }), tp("c1", "t1", { mod: "changes" }), tp("w1", "t1", { browser: "b1" }), tp("w2", "t1", { browser: "b2" })],
+    { name: "on", panes: [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true, program: agent }), tp("f1", "t1", { mod: "files" }), tp("c1", "t1", { mod: "astrolabe-diff" }), tp("w1", "t1", { browser: "b1" }), tp("w2", "t1", { browser: "b2" })],
       browsers: [person("b1"), { browser: "b2", profile: "agent", chrome: "full" }],
       want: { "toggle-web": ["browser.close", "b1"], "toggle-diff": ["pane.close", "c1"], "toggle-files": ["pane.close", "f1"] } },
     // The tab's only pane is a Files pane: its toggle has no click; the others still open.

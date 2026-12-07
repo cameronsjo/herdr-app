@@ -1,0 +1,165 @@
+// FORK(astrolabe-diff): the Diff and PR pane's pure parts (Linear CAM-2390). No herdr import, so
+// every rule here (what a note sends, who may get it, when Merge is allowed) is tested in bun.
+
+// Numbers each diff line once, so a frame only draws the rows on screen. From upstream's changes mod.
+const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+export function diffRows(lines) {
+  let old = 0, next = 0;
+  return lines.map((line) => {
+    const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
+    const kind = line[0];
+    if (kind === "-") return { kind, side: "old", number: old++, text: untab(line.slice(1)) || " " };
+    if (kind === "+") return { kind, side: "new", number: next++, text: untab(line.slice(1)) || " " };
+    if (kind === " ") { old++; return { kind, side: "new", number: next++, text: untab(line.slice(1)) || " " }; }
+    return { kind: "", text: line };
+  });
+}
+
+// `git diff --numstat -z --no-renames`: "add\tdel\tpath\0" per file; "-" counts mean binary.
+export function parseNumstat(stdout) {
+  const files = [];
+  for (const entry of (stdout ?? "").split("\0")) {
+    const [a, d, ...parts] = entry.split("\t");
+    if (!parts.length) continue;
+    files.push({ path: parts.join("\t"), add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" });
+  }
+  return files;
+}
+
+// One word for a PR's checks. A cancelled or timed-out run counts as failing, as the merge gate reads it.
+const RED = new Set(["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR", "STARTUP_FAILURE", "STALE"]);
+const GREEN = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+export function checksState(rollup) {
+  if (!Array.isArray(rollup) || !rollup.length) return "none";
+  let pending = false;
+  for (const c of rollup) {
+    const word = String(c?.conclusion || c?.state || "").toUpperCase();
+    if (RED.has(word)) return "failing";
+    if (!GREEN.has(word) || (c?.status && c.status !== "COMPLETED")) pending = true;
+  }
+  return pending ? "pending" : "green";
+}
+
+// `gh pr view --json ...` into what the pane draws. Anything missing reads as not mergeable.
+export function parsePr(raw) {
+  const j = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!j || typeof j.number !== "number") return null;
+  return {
+    number: j.number, title: String(j.title ?? ""), url: String(j.url ?? ""),
+    head: String(j.headRefName ?? ""), base: String(j.baseRefName ?? ""),
+    headOid: String(j.headRefOid ?? ""), baseOid: String(j.baseRefOid ?? ""),
+    state: String(j.state ?? ""), draft: j.isDraft === true, mergeable: String(j.mergeable ?? ""),
+    checks: checksState(j.statusCheckRollup),
+  };
+}
+export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup";
+
+const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending: "checks running", none: "no checks" };
+export function subtitle(pr, branch, base) {
+  if (pr) {
+    const state = pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : pr.draft ? "draft" : CHECK_WORDS[pr.checks];
+    return `${pr.head} → ${pr.base} · ${state}`;
+  }
+  return branch ? `${branch} → ${base || "?"} · no PR yet` : "";
+}
+export const title = (pr, branch) => pr ? `PR ${pr.number} · ${clean(pr.title, 300).replace(/\n/g, " ")}` : branch || "Changes";
+
+// Why Merge is off, or null. Merge also binds to the head this pane showed (--match-head-commit).
+export function mergeBlock(pr) {
+  if (!pr) return "No PR for this branch";
+  if (pr.state === "MERGED") return "Already merged";
+  if (pr.state !== "OPEN") return "The PR is closed";
+  if (pr.draft) return "The PR is a draft";
+  if (pr.checks === "failing") return "Checks are failing";
+  if (pr.checks === "pending") return "Checks are still running";
+  if (pr.mergeable === "CONFLICTING") return "The PR has conflicts";
+  if (pr.mergeable !== "MERGEABLE") return "GitHub hasn't said the PR can merge yet";
+  if (!/^[0-9a-f]{40}$/.test(pr.headOid)) return "No head commit to bind the merge to";
+  return null;
+}
+
+// Only a github.com PR page opens: the address comes from gh, which reads the repo's remote.
+export const githubUrl = (url) => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url ?? "") ? url : null;
+
+// owner/name from a remote address (https or ssh), or null.
+export function remoteRepo(url) {
+  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec((url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+// The agent that owns a branch: an agent whose pane has that branch checked out, in this tab first.
+export function ownerAgent(agents, panes, branch, tab) {
+  if (!branch) return null;
+  const onBranch = (agents ?? []).filter((a) => (panes ?? []).some((p) => p.pane === a.pane && p.branch === branch));
+  return onBranch.find((a) => a.tab === tab) ?? onBranch[0] ?? null;
+}
+
+const agentName = (a) => a?.pane_name || a?.tab_name || a?.program?.name || "the agent";
+
+// Why a note can't go to this agent now, or null. A note is pasted and then Enter is pressed
+// (`hc send`), so it goes only to an agent sitting at its own prompt. A blocked agent shows a
+// question or an approval, and that Enter would answer it: no note ever approves anything.
+export function sendBlock(agent) {
+  if (!agent) return "No agent here has this branch checked out";
+  if (agent.status === "blocked") return `${agentName(agent)} is waiting on you. Answer it in its pane first`;
+  if (agent.status === "working") return `${agentName(agent)} is working. Send when it stops`;
+  if (agent.status !== "idle" && agent.status !== "done") return `${agentName(agent)} isn't at its prompt`;
+  return null;
+}
+export { agentName };
+
+// Text that reaches a terminal as a paste. Control characters (ESC above all, which could end a
+// bracketed paste and type keys) become spaces; line breaks stay; the length is capped.
+export function clean(text, max = 2000) {
+  const s = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+  return s.length > max ? s.slice(0, max) + "…" : s;
+}
+
+const where = (n) => `${clean(n.path, 300)} ${n.side === "old" ? "removed line" : "line"} ${n.line}`;
+
+// Every message starts with fixed words, so a note can never start with "/" or "!" (a slash
+// command or a shell escape at Claude Code's prompt).
+export function noteMessage(note, pr) {
+  const about = pr ? ` on PR ${pr.number}` : "";
+  return `Review note${about}, ${where(note)}: ${clean(note.text)}`;
+}
+export function fixMessage(notes, pr) {
+  const about = pr ? `PR ${pr.number}` : "this branch";
+  const lines = notes.map((n) => `- ${where(n)}: ${clean(n.text)}`);
+  return clean(`Please fix these review notes on ${about}, then commit:\n${lines.join("\n")}`, 8000);
+}
+
+// Review by: the commits a mode compares. `to: null` is the working tree (an agent's uncommitted
+// work shows when there is no PR). Returns { from, to, note } or { empty } when nothing is new.
+export const MODES = [
+  { key: "whole", label: "Whole PR" },
+  { key: "since", label: "Since your last look" },
+  { key: "commits", label: "One commit at a time" },
+];
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export function rangeFor(mode, s) {
+  const head = s.pr ? s.headOid : null;
+  if (mode === "since") {
+    if (!s.lastLook) return { from: s.mergeBase, to: head, note: "First look: this is the whole change" };
+    if (s.lastLook === (s.headOid ?? s.localHead) && s.pr) return { empty: "Nothing new since your last look" };
+    if (!s.lastLookKnown) return { from: s.mergeBase, to: head, note: "Your last look is gone from the history (a force-push?): this is the whole change" };
+    return { from: s.lastLook, to: head };
+  }
+  if (mode === "commits") {
+    const c = s.commits?.[s.commitIndex ?? 0];
+    if (!c) return { empty: "No commits yet" };
+    return { from: c.parent || EMPTY_TREE, to: c.sha };
+  }
+  return { from: s.mergeBase, to: head };
+}
+
+// `git log --format=%H%x00%P%x00%s` oldest first: { sha, parent, subject }.
+export function parseLog(stdout) {
+  return (stdout ?? "").split("\n").filter(Boolean).map((line) => {
+    const [sha, parents, ...rest] = line.split("\0");
+    return { sha, parent: (parents ?? "").split(" ")[0] || null, subject: rest.join(" ") };
+  }).filter((c) => /^[0-9a-f]{40}$/.test(c.sha));
+}
+
+export const lastLookKey = (repo, branch) => `astrolabe-diff.look:${repo}:${branch}`;
