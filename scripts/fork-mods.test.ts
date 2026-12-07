@@ -3869,6 +3869,7 @@ test("sheet-pane: on the astrolabe layout an agent pane reads its session name, 
   expect(sessionName(agent({}))).toBeNull();
   // One line, no hidden characters.
   expect(sessionName(agent({ name: "a\u202eb\nc" }))).toBe("a b c");
+  expect(sessionName(agent({ name: "\u3164\u2800", branch: "real" }))).toBe("real");
   // Shells, browsers and mod panes, and other layouts: null, so upstream names them.
   expect(sessionName(agent({ name: "x", program: { agent: false, shell: true, name: "zsh" } }))).toBeNull();
   expect(sessionName(agent({ name: "x", terminal: null }))).toBeNull();

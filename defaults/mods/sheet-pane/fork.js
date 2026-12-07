@@ -126,12 +126,19 @@ export function workingMark(t) {
 export function sessionName(p, shown = layout(), all = terminals, list = spaces) {
   if (!stillMarks(shown) || !p?.terminal || p?.program?.agent !== true) return null;
   const clean = (v) => {
-    const s = typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() : "";
+    // Fillers (Hangul, braille blank) draw as nothing but are neither control nor format characters.
+    const s = typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim() : "";
     return s || null;
   };
-  const term = (all() ?? []).find((x) => x?.address === p.terminal);
-  const tab = (list() ?? []).flatMap((sp) => sp?.tabs ?? []).find((x) => x?.id === p.tab);
-  return clean(p.name) ?? clean(term?.name) ?? (tab?.named ? clean(tab.name) : null) ?? clean(p.branch);
+  // Look the terminal and tab up only when the pane has no name of its own.
+  const tabName = () => {
+    const tab = (list() ?? []).flatMap((sp) => sp?.tabs ?? []).find((x) => x?.id === p.tab);
+    return tab?.named ? clean(tab.name) : null;
+  };
+  return clean(p.name)
+    ?? clean((all() ?? []).find((x) => x?.address === p.terminal)?.name)
+    ?? tabName()
+    ?? clean(p.branch);
 }
 
 // No hover buttons on the astrolabe layout: split, zoom and close have keys, and move is in the
