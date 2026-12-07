@@ -1615,9 +1615,12 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // The two fork lists draw their own top rules, so the lists column has no divider.
   expect(find(doc, "sidebar-lists").divider).toBeUndefined();
 
-  // Work column: one 46 px tab row, the sheet, and an 8 px bottom margin. No status row (CAM-2607).
+  // Work column: one 46 px tab row, the offline banner (hidden until a machine is offline,
+  // CAM-2391), the sheet, and an 8 px bottom margin. No status row (CAM-2607).
   const work = find(doc, "work");
-  expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "work-body", "work-bottom"]);
+  expect(work.children.map((c: any) => c.id)).toEqual(["tabs", "trouble-banner", "work-body", "work-bottom"]);
+  expect(content("trouble-banner")).toEqual({ mod: "astrolabe-trouble", props: { part: "banner" } });
+  expect(find(doc, "trouble-banner").hidden).toBe(true);
   expect(content("tabs")).toEqual({ mod: "astrolabe-tabs" });
   expect(px("tabs")).toBe(46);
   expect(px("work-bottom")).toBe(8);
@@ -1852,15 +1855,21 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // eat code after a "//" inside a string, and leaving it only makes the checks stricter.
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "fork.js", "browser.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "fork.js", "browser.js", "trouble.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
+  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./trouble.js"];
+  // FORK(astrolabe-trouble): trouble.js reads agents() for a stall and shared state for a crash.
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "agents", "shared"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
     "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
   ];
+  // FORK(astrolabe-trouble): only trouble.js may scroll (Read the log) and send a key (Stop it).
+  const TROUBLE_COMMANDS = ["terminal.scroll", "terminal.send_key"];
+  // FORK(astrolabe-trouble): the only templates run() takes are the two astrolabe-trouble commands,
+  // whose background copy checks the pane or terminal again before it types anything.
+  const TEMPLATES = ["`astrolabe-trouble.restart:${pane}`", "`astrolabe-trouble.dismiss:${pane}`"];
   for (const [f, src] of Object.entries(files)) {
     // Only static `import { … }` / `import X` lines: no namespace import, dynamic import or re-export.
     expect(`${f}: ${src.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe(`${f}: none`);
@@ -1873,12 +1882,16 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${HERDR.includes(n) ? n : "<not allowed>"}`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) ? c : "<not allowed>"}`);
-    for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(arg.startsWith('"') || arg === "command").toBe(true);
+    // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
+    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${COMMANDS.includes(c) || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c))) ? c : "<not allowed>"}`);
+    for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
+    if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
     for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"move-pane"/);
   }
+  // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
+  expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);
   // main.js keeps upstream's herdr imports exactly; the fork's reach comes in through fork.js.
   // An upstream sync that adds a herdr import to sheet-pane fails here on purpose: check the
   // new name is upstream's, then add it to this list.
@@ -2827,10 +2840,10 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "tree.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "tree.js", "trouble.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
-  const [main, tree, fork] = await Promise.all(["main.js", "tree.js", "fork.js"].map(read));
+  const [main, tree, fork, trouble] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js"].map(read));
   const imports = (s: string) => (s.match(/^\s*import\b[^;]*;/gm) ?? []).map((l) => l.trim());
   const herdrNames = (s: string) => [...s.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   for (const [f, src] of Object.entries({ main, tree })) {
@@ -2841,17 +2854,18 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
     // herdr's exec and hc as calls (a regex's own .exec() is fine).
     expect(`${f}: ${src.match(/(?<![.\w])(exec|hc)\s*\(/)?.[0] ?? "clean"}`).toBe(`${f}: clean`);
   }
-  // tree.js is pure: it imports nothing.
+  // tree.js and trouble.js are pure: they import nothing.
   expect(imports(tree)).toEqual([]);
+  expect(imports(trouble)).toEqual([]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js"]);
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
   // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
   const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette"];
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned"];
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
@@ -3777,4 +3791,133 @@ test("needs-you: only the background copy starts the badge tick", async () => {
     new NeedsYou().init(null, cx);
     expect(ticks).toEqual([...want]);
   }
+});
+
+// FORK(astrolabe-trouble): crashed, stalled and offline states (Linear CAM-2391).
+const troubleMod = () => import("../defaults/mods/astrolabe-trouble/trouble.js") as Promise<any>;
+const sidebarTrouble = () => import("../defaults/mods/astrolabe-agents/trouble.js") as Promise<any>;
+
+test("astrolabe-trouble: an agent gone for two looks while working or blocked, its pane still there, crashed", async () => {
+  const { track } = await troubleMod();
+  const agent = (pane: string, address: string, status: string) => ({ pane, address, status, app: "claude", program: { name: "Claude Code" }, space: "s1", tab: "tab1", pane_name: null });
+  const pane = (p: string, terminal: string) => ({ pane: p, terminal, cwd: "/w", tab: "tab1" });
+  const panes = [pane("p1", "t1"), pane("p2", "t2"), pane("p3", "t3")];
+  let r = track({}, {}, [agent("p1", "t1", "working"), agent("p2", "t2", "idle"), agent("p3", "t3", "blocked")], panes, 1);
+  expect(r.changed).toBe(false);
+  // One look with no agents (right after a start, a reconnect): nothing yet.
+  r = track(r.memory, r.crashed, [], panes, 2);
+  expect(r.changed).toBe(false);
+  expect(r.crashed).toEqual({});
+  // Still gone at the next look. The idle one exited on purpose: not a crash.
+  r = track(r.memory, r.crashed, [], panes, 3);
+  expect(r.changed).toBe(true);
+  expect(Object.keys(r.crashed).sort()).toEqual(["p1", "p3"]);
+  expect(r.crashed.p1).toEqual({ pane: "p1", terminal: "t1", name: null, app: "claude", program: "Claude Code", space: "s1", tab: "tab1", cwd: "/w", status: "working", at: 3 });
+  // An agent reports in p1 again: its crash clears. p3's pane closes: its crash clears too.
+  r = track(r.memory, r.crashed, [agent("p1", "t1", "working")], [pane("p1", "t1")], 4);
+  expect(Object.keys(r.crashed)).toEqual([]);
+});
+
+test("astrolabe-trouble: an agent back after one empty look is no crash", async () => {
+  const { track } = await troubleMod();
+  const a = [{ pane: "p1", address: "t1", status: "working" }];
+  const panes = [{ pane: "p1", terminal: "t1" }];
+  let r = track({}, {}, a, panes, 1);
+  r = track(r.memory, r.crashed, [], panes, 2);
+  r = track(r.memory, r.crashed, a, panes, 3);
+  r = track(r.memory, r.crashed, [], panes, 4);
+  expect(r.crashed).toEqual({});
+});
+
+test("astrolabe-trouble: a remote agent, a closed pane or a new terminal in the pane is not a crash", async () => {
+  const { track } = await troubleMod();
+  const agent = (pane: string, address: string) => ({ pane, address, status: "working" });
+  let r = track({}, {}, [agent("vps/p1", "vps/t1"), agent("p2", "t2"), agent("p3", "t3")], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p2", terminal: "t2" }, { pane: "p3", terminal: "t3" }], 1);
+  for (const now of [2, 3]) r = track(r.memory, r.crashed, [], [{ pane: "vps/p1", terminal: "vps/t1" }, { pane: "p3", terminal: "t9" }], now);
+  expect(r.crashed).toEqual({});
+  expect(r.changed).toBe(false);
+});
+
+test("astrolabe-trouble: offline lists remote machines whose layout is unavailable, never this computer", async () => {
+  const { offline, bannerText } = await troubleMod();
+  expect(offline([{ name: null, layout: "unavailable" }, { name: "home", layout: "unavailable" }, { name: "vps", layout: "ready" }, { name: "b", layout: "unavailable" }])).toEqual(["b", "home"]);
+  expect(offline(null)).toEqual([]);
+  expect(bannerText([])).toBeNull();
+  expect(bannerText(["home"])).toEqual({ title: "home unreachable.", body: "Remote sessions and the Factory are paused, not lost. Local work is fine." });
+  expect(bannerText(["a", "b"]).title).toBe("2 machines unreachable.");
+});
+
+test("astrolabe-trouble: restart rebuilds only an argv the app's own start made, never a bypass", async () => {
+  const { resumeArgv } = await troubleMod();
+  const wrap = (cmd: string[], sh = "/bin/zsh", flag = "-lic", script = '"$@"; exec "$0" -li') => [sh, flag, script, sh, ...cmd];
+  expect(resumeArgv(wrap(["command", "claude", "--model", "opus[1m]", "--permission-mode", "manual"]))).toEqual({ argv: ["command", "claude", "--model", "opus[1m]", "--permission-mode", "manual", "--continue"] });
+  // The first message (task) is not sent again.
+  expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "plan", "fix the login bug; rm -rf ~"]))).toEqual({ argv: ["command", "claude", "--permission-mode", "plan", "--continue"] });
+  expect(resumeArgv(wrap(["command", "claude", "--permission-mode", "acceptEdits"], "/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i"))).toEqual({ argv: ["command", "claude", "--permission-mode", "acceptEdits", "--continue"] });
+  // Refused: bypass, an unknown flag, two modes, no mode, a second positional, a model that is a flag, no `command`.
+  for (const cmd of [
+    ["command", "claude", "--permission-mode", "bypassPermissions"],
+    ["command", "claude", "--dangerously-skip-permissions", "--permission-mode", "manual"],
+    ["command", "claude", "--permission-mode", "manual", "--permission-mode", "plan"],
+    ["command", "claude", "--model", "opus"],
+    ["command", "claude", "--permission-mode", "manual", "a", "b"],
+    ["command", "claude", "--model", "-x", "--permission-mode", "manual"],
+    ["claude", "--permission-mode", "manual"],
+  ]) expect(resumeArgv(wrap(cmd)).why).toBeTruthy();
+  // An odd wrapper, or a shell that isn't the wrapper's own.
+  expect(resumeArgv(["/bin/zsh", "-lic", "claude; exec zsh", "/bin/zsh", "command", "claude", "--permission-mode", "manual"]).why).toBeTruthy();
+  expect(resumeArgv(["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/bash", "command", "claude", "--permission-mode", "manual"]).why).toBeTruthy();
+  expect(resumeArgv(null).why).toBeTruthy();
+  // Codex and Pi say plainly they can't resume.
+  expect(resumeArgv(wrap(["command", "codex", "--no-daemon", "--sandbox", "read-only"])).why).toContain("Codex can't resume");
+  expect(resumeArgv(wrap(["command", "pi"])).why).toContain("Pi can't resume");
+});
+
+test("astrolabe-trouble: Claude's modes match projects.json's, so restart allows what a start allows", async () => {
+  const { CLAUDE_MODES } = await troubleMod();
+  const PJ = await import("../defaults/mods/astrolabe-projects/projects.js") as any;
+  expect([...CLAUDE_MODES].sort()).toEqual([...PJ.ALLOW.claude].sort());
+});
+
+test("astrolabe-trouble: commands carry only an id of the app's own shape", async () => {
+  const { commandOf } = await troubleMod();
+  expect(commandOf("restart:p12")).toEqual({ action: "restart", id: "p12" });
+  expect(commandOf("dismiss:p12")).toEqual({ action: "dismiss", id: "p12" });
+  expect(commandOf("retry:home-server.lan")).toEqual({ action: "retry", id: "home-server.lan" });
+  for (const bad of ["restart:", "restart:p1:x", "dismiss:p 3", "restart:vps/p3", "nudge:t3", "approve:t3", "retry:a;b", "", null]) expect(commandOf(bad)).toBeNull();
+});
+
+test("astrolabe-trouble: a crashed agent keeps a sidebar row while its pane shows the same terminal", async () => {
+  const { crashedAgents, offlineNote } = await sidebarTrouble();
+  const trouble = { crashed: {
+    p1: { pane: "p1", terminal: "t1", space: "s1", tab: "tab1", program: "Claude Code", name: "vault-sync", at: 5 },
+    p2: { pane: "p2", terminal: "t2", space: "s1", tab: "tab1" },
+    p3: { pane: "p3", terminal: "t3", space: "s1", tab: "tab1" },
+  } };
+  const panes = [{ pane: "p1", terminal: "t1", tab: "tab1", program: { name: "Claude Code", icon: null } }, { pane: "p2", terminal: "t9", tab: "tab1" }, { pane: "p3", terminal: "t3", tab: "tab1" }];
+  const rows = crashedAgents(trouble, panes, new Set(["t3"]));
+  expect(rows.map((r: any) => r.address)).toEqual(["t1"]);
+  expect(rows[0]).toMatchObject({ status: "crashed", pane: "p1", space: "s1", tab: "tab1", pane_name: "vault-sync", crashed: true });
+  expect(crashedAgents(null, panes, new Set())).toEqual([]);
+  expect(offlineNote({ offline: ["home"] })).toBe("home unreachable. Its sessions are paused until it answers.");
+  expect(offlineNote({ offline: [] })).toBeNull();
+});
+
+test("astrolabe-trouble: the mod types nothing into a terminal, starts only a checked restart, and never approves", async () => {
+  const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const main = code(await readFile(new URL("../defaults/mods/astrolabe-trouble/main.js", import.meta.url), "utf8"));
+  const pure = code(await readFile(new URL("../defaults/mods/astrolabe-trouble/trouble.js", import.meta.url), "utf8"));
+  expect(pure.match(/^\s*import\b/m)).toBeNull();
+  const herdr = [...main.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+  expect(herdr.sort()).toEqual(["agents", "checking", "hc", "layout", "machines", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"].sort());
+  expect(main).not.toContain("herdr-native");
+  expect(main).not.toMatch(/terminal\.send_key|terminal\.paste|"send"/);
+  // hc runs only `machine ls` (retry).
+  expect([...main.matchAll(/\bhc\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['["machine", "ls", "--json"]']);
+  // run() names only these commands; the one start is tab.new with resumeArgv's checked argv.
+  const ran = [...main.matchAll(/\brun\(\s*([^,)]+)/g)].map((m) => m[1].trim());
+  expect(ran.sort()).toEqual(['"app.settings"', '"tab.new"', '`astrolabe-trouble.retry:${m}`', 'off.length ? "layout.show" : "layout.hide"'].sort());
+  expect(main).toContain('run("tab.new", { space: c.space, folder: c.cwd, name, argv: r.argv });');
+  // A restart forgets its crash before it starts, so a second press starts nothing.
+  expect(main.indexOf("this.forget(pane);")).toBeLessThan(main.indexOf('run("tab.new"'));
 });
