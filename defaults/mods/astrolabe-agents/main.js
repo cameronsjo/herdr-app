@@ -107,7 +107,6 @@ function paneLabel(a, tab, named, alone) {
   const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
   return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 // A kept sub-agent (one with a pane) is in agents() too: it keeps its own status, done included.
@@ -386,7 +385,7 @@ export default class Agents extends View {
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(fold), (el) => el.child(fold))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
-        .when(Boolean(when) && cacheShown(a, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
+        .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
@@ -572,23 +571,28 @@ const BREATHE = { from: 1, to: 0.6, period: 3200 };
 // words, or null when it gave none. Drawn before the Needs you chip.
 function reasonOf(a) {
   const words = { permission: "Approval", question: "Question", auth: "Sign in", error: "Error" };
-  if (a.reason === "attention" && typeof a.attention === "string" && a.attention.trim()) return a.attention.trim();
+  // The agent's own line: control and format (bidi, zero-width) characters become spaces.
+  const own = typeof a.attention === "string" ? a.attention.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() : "";
+  if (a.reason === "attention" && own) return own;
   return words[a.reason] ?? null;
 }
 
 // Whether a row shows its prompt cache's time left: a finished row (done or idle) whose status line
-// publishes `cache_until`, or whose harness has a cache lifetime (as fork.js ttlFor). Else the row
-// shows no time at all (CAM-2610: the design has no age on a row).
-function cacheShown(a, all, now) {
+// publishes `cache_until`, or, with a recorded status change (`when`), whose harness has a cache
+// lifetime (as fork.js ttlFor, which it doesn't export). Else the row shows no time at all
+// (CAM-2610: the design has no age on a row).
+function cacheShown(a, when, all, now) {
   if (a.status !== "done" && a.status !== "idle") return false;
   if (fork.cacheUntil(all.find((x) => x?.address === a.address), now) !== null) return true;
+  if (!when) return false;
   const set = shared("agents.cacheTtlMin");
   const key = a.program?.key;
   const raw = set !== null && typeof set === "object" ? set[key] : key === "claude" ? set : undefined;
   return (Number.isFinite(Number(raw)) && Number(raw) > 0) || key === "claude";
 }
 
-// The pane's own menu (the layout's terminal menu, as a right-click on the pane opens it).
+// The pane's own menu: the layout's terminal menu, with the pane's own props. Sized for
+// astrolabe-menu (its mod.json height); the host's right-click reads that file, a mod can't.
 function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
   openOverlay({ mod: name, kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });

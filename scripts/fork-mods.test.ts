@@ -2555,6 +2555,10 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   // No member count on a group row, and no age on a row (CAM-2610).
   expect(row("grp-tA")).not.toMatch(/\d/);
   expect(row("ag-c1")).not.toMatch(/\d+\s*[smhd]\b/);
+  // A finished Claude row shows its prompt cache's time left; an idle Codex row (no cache known) shows no time.
+  expect(nodes.some((n) => n.id === "cache-d1")).toBe(true);
+  expect(nodes.some((n) => n.id === "cache-x1")).toBe(false);
+  expect(row("ag-x1")).not.toMatch(/\d+\s*[smhd]\b/);
   expect(row("ag-d1")).toContain("Docs");
   expect(row("grp-tA")).toContain("Fix login");
   // The shown tab's group row has the gold left edge; another tab's has none.
