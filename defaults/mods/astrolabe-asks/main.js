@@ -16,8 +16,8 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown } from "./rows.js";
+import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -108,7 +108,8 @@ function togglePanel(now = Date.now()) {
 function openRow(row) {
   const o = row?.open;
   if (!o) return;
-  if (o.kind === "url") run("browser.open", { url: o.url, place: "tab" });
+  // A PR opens in the Diff pane beside its repo's terminal, else in a browser tab.
+  if (o.kind === "pr") { const split = prPane(o, panes(), spaces()); if (split) run("pane.split", split); else run("browser.open", { url: o.url, place: "tab" }); }
   else if (o.kind === "pane") run("pane.focus", { pane: o.pane });
   else if (o.kind === "script") openScript(o.name);
 }
