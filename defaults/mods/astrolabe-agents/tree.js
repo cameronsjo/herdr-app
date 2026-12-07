@@ -98,8 +98,42 @@ export function looped(terminals) {
 }
 
 // agent.next / agent.prev walk the tree: every agent, folded projects' included, in tree order.
-export function treeOrder(tree) {
-  return tree.flatMap((p) => p.groups.flatMap((g) => g.members.map((a) => a.address)));
+// `after(address)`: the listed agents that draw under that one (kept sub-agents, CAM-2577); each
+// comes right after its parent, not at the end of the walk (CAM-2593).
+export function treeOrder(tree, after = () => []) {
+  const out = [];
+  const seen = new Set();
+  const add = (address) => {
+    if (seen.has(address)) return;
+    seen.add(address);
+    out.push(address);
+    for (const k of after(address) ?? []) add(k);
+  };
+  for (const p of tree) for (const g of p.groups) for (const a of g.members) add(a.address);
+  return out;
+}
+
+// The status an agent's mark shows where its helpers don't draw (the narrow rail): blocked while
+// any helper is blocked, so a pane-less blocked helper still shows somewhere (CAM-2592).
+export function markStatus(a, urgent) {
+  return urgent?.has(a.address) ? "blocked" : a.status;
+}
+
+// Names two or more projects share (two spaces both called "Projects"): a row with one of
+// these names adds its folder's last part, so the rows can be told apart (CAM-2593).
+export function sharedNames(spaces) {
+  const seen = new Map();
+  for (const s of Array.isArray(spaces) ? spaces : []) {
+    const name = s?.name ?? "";
+    if (name) seen.set(name, (seen.get(name) ?? 0) + 1);
+  }
+  return new Set([...seen].filter(([, n]) => n > 1).map(([name]) => name));
+}
+
+// The folder's last part ("/home/me/code/app" → "app"; "~" or none → "").
+export function folderTail(folder) {
+  const parts = String(folder ?? "").split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : "";
 }
 
 // What a click on a row runs: { command, args }, or null for a row that opens nothing.

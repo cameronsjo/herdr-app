@@ -1,0 +1,379 @@
+// FORK(astrolabe-asks): the Asks panel's rows (Linear CAM-2359). Pure: no herdr import, so
+// scripts/astrolabe-asks.test.ts runs every function here on plain fixtures. main.js polls
+// `forgectl attention list --json`, keeps what parseAttention returns, and draws it.
+//
+// The panel holds asks that belong to no one agent: ready PRs, Factory orders and staged
+// scripts. An agent's own ask stays on its sidebar row and pane header, so a blocked worker
+// row from forgectl is left out here.
+
+// What a row of each forgectl kind becomes. `group` picks the filter chip; "other" rows
+// (an open desk ask, a stuck drain) list under All only.
+const KINDS = {
+  pr: "pr",
+  desk: "script",
+  ask: "other",
+  drain: "other",
+};
+
+// The filter chips, in order. A chip's count is how many rows it shows.
+export const CHIPS = [
+  { id: "all", label: "All" },
+  { id: "pr", label: "PRs" },
+  { id: "factory", label: "Factory" },
+  { id: "script", label: "Scripts" },
+];
+
+// How many rows show before the "N more" row.
+export const FIRST_ROWS = 5;
+
+// After this long away, the panel opens with a Since you left section.
+export const AWAY_MS = 15 * 60 * 1000;
+
+const KEY = /^[0-9a-f]{16}$/;
+// owner/repo#n, as GitHub allows them: forgectl checks the sweep's PR entries, and this
+// checks again before a row becomes a URL.
+const PR_TAG = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+const DESK_NAME = /^[0-9]{2,}-[A-Za-z0-9._-]{1,120}$/;
+const PANE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// One line, no control, format (bidi, zero-width, tag) or filler characters, at most `max`
+// characters. forgectl already cleans its text; this keeps a bad or older forgectl, or a
+// value another mod wrote to shared state, from drawing raw bytes.
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+export function clean(text, max = 200) {
+  const s = String(text ?? "").replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(s);
+  return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : s;
+}
+
+// A PR tag as { owner, repo, n, url }, or null when it isn't one.
+export function prTarget(tag) {
+  const m = PR_TAG.exec(String(tag ?? ""));
+  if (!m || m[2] === "." || m[2] === "..") return null;
+  return { owner: m[1], repo: m[2], n: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` };
+}
+
+// A desk item name without its queue number: "17-rotate-token.sh" → "rotate-token.sh".
+export function scriptName(tag) {
+  const s = String(tag ?? "");
+  return DESK_NAME.test(s) ? s.replace(/^[0-9]+-/, "") : clean(s, 80);
+}
+
+// The source states forgectl reports that mean "could not read it".
+const DOWN = new Set(["error", "malformed", "unavailable"]);
+
+// What the panel says about a source that could not be read, one quiet line each.
+// `sources`: forgectl's `sources` object, or null when forgectl itself did not answer.
+// `failure`: why forgectl did not answer, when it did not.
+export function sourceNotes(sources, failure, now = Date.now()) {
+  const notes = [];
+  if (!sources) {
+    notes.push(`forgectl could not be read (${failure || "it did not answer"}); any rows shown are from its last answer.`);
+  } else {
+    if (DOWN.has(sources.desk)) notes.push("Scripts are not listed: the desk could not be read.");
+    if (DOWN.has(sources.sweep)) notes.push("PRs are not listed: the last sweep could not be read.");
+    if (DOWN.has(sources.asks)) notes.push("Desk asks are not listed: the asks log could not be read.");
+    if (sources.asks === "remote") notes.push("Desk asks live on another machine and are not listed here.");
+    const at = Date.parse(sources.sweepGeneratedAt ?? "");
+    if (sources.sweep === "ok" && Number.isFinite(at) && now - at > 24 * 3600 * 1000) {
+      notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
+    }
+  }
+  // The Factory's orders come from its console, which has no sign-in for this app yet
+  // (Linear CAM-2364).
+  notes.push("Factory orders are not connected yet.");
+  return notes;
+}
+
+// One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
+// → { key, kind, group, label, title, detail, at, open }
+//   open: { kind: "url", url } | { kind: "script", name } | { kind: "pane", pane } | null
+export function toAsk(row) {
+  if (!row || typeof row !== "object") return null;
+  const group = KINDS[row.kind];
+  if (!group || !KEY.test(String(row.key ?? ""))) return null;
+  const at = Date.parse(row.at ?? "");
+  const base = { key: row.key, kind: row.kind, group, at: Number.isFinite(at) ? at : null };
+  if (row.kind === "pr") {
+    const pr = prTarget(row.tag);
+    if (!pr) return null;
+    // The repository is always named: a sweep entry is a claim any session can write, so the
+    // person sees which repository the link goes to before opening it.
+    const by = clean(row.worker, 40);
+    return { ...base, label: `PR ${pr.n}`, title: `Review marked clean · ${pr.owner}/${pr.repo}`, detail: by ? `from ${by}` : "", open: { kind: "url", url: pr.url } };
+  }
+  if (row.kind === "desk") {
+    if (!DESK_NAME.test(String(row.tag ?? ""))) return null;
+    const from = clean(row.worker, 40);
+    return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), worker: from, open: { kind: "script", name: row.tag } };
+  }
+  // An ask has nowhere to open here: forgectl names no pane for one, and its text is
+  // whatever the asker wrote, so it never moves focus (a focused permission prompt takes the
+  // next Enter).
+  if (row.kind === "ask") {
+    return { ...base, label: "Ask", title: clean(row.text, 120) || "An ask", detail: clean(row.bucket, 12), open: null };
+  }
+  // drain: forgectl's text is fixed, so nothing a process wrote reaches it.
+  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "", open: null };
+}
+
+// forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
+// `raw`: forgectl's own rows, kept as they came (shared state holds these, and every reader
+// derives panel rows with asksFrom, so a link is always rebuilt from its tag).
+export function parseAttention(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout ?? ""));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rows)) return null;
+  const raw = parsed.rows.filter((r) => toAsk(r) !== null);
+  const s = parsed.sources && typeof parsed.sources === "object" ? parsed.sources : {};
+  const word = (v) => (typeof v === "string" ? v : "");
+  const sources = { desk: word(s.desk), asks: word(s.asks), sweep: word(s.sweep), sweepGeneratedAt: word(s.sweepGeneratedAt) };
+  return { raw, sources };
+}
+
+// forgectl rows as panel rows, one per key.
+export function asksFrom(raw) {
+  const seen = new Set();
+  const rows = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    const a = toAsk(r);
+    if (!a || seen.has(a.key)) continue;
+    seen.add(a.key);
+    rows.push(a);
+  }
+  return rows;
+}
+
+// Whether the rows are the whole story: forgectl answered and every source it lists PRs and
+// scripts from was read. Only then may an empty list say "all clear".
+// An allowlist: a status this code doesn't know (an older forgectl that omits one) is not a
+// full read. `remote` asks are not listed here, and the panel says so.
+const READ = new Set(["ok", "absent"]);
+export function complete(data) {
+  if (!data || data.failure || !data.sources) return false;
+  const s = data.sources;
+  return READ.has(s.desk) && READ.has(s.sweep) && (READ.has(s.asks) || s.asks === "remote");
+}
+
+// The rows a chip shows.
+export function filterRows(rows, chip) {
+  const list = Array.isArray(rows) ? rows : [];
+  return chip === "all" || !chip ? list : list.filter((r) => r.group === chip);
+}
+
+// Each chip's count, as { all, pr, factory, script }.
+export function chipCounts(rows) {
+  const out = {};
+  for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
+  return out;
+}
+
+// The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
+export function moreLine(hidden) {
+  const list = Array.isArray(hidden) ? hidden : [];
+  if (list.length === 0) return "";
+  const n = (g) => list.filter((r) => r.group === g).length;
+  const part = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
+  const parts = [part(n("pr"), "PR", "PRs"), part(n("factory"), "order", "orders"), part(n("script"), "script", "scripts"), part(n("other"), "other", "others")].filter(Boolean);
+  return `${list.length} more: ${parts.join(", ")}`;
+}
+
+// The name an agent goes by in the recap: its pane's name, else its tab's, else its title.
+export function agentName(a) {
+  return clean(a?.pane_name, 40) || clean(a?.tab_name, 40) || clean(a?.title, 40) || clean(a?.program?.name, 40) || "agent";
+}
+
+// What each agent looked like when the person left: address → seq and status.
+export function snapshot(agents) {
+  const out = {};
+  for (const a of Array.isArray(agents) ? agents : []) {
+    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "", name: agentName(a), mark: markOf(a) };
+  }
+  return out;
+}
+
+const minutes = (ms) => Math.max(1, Math.round(ms / 60000));
+
+// The Since you left lines: one per agent whose state changed while the person was away,
+// blocked first. `before`: snapshot() when they left. → [{ address, pane, name, status, text, wait, go }]
+// What a blocked agent asked for, from agents()'s `reason` (cameronsjo/herdr-app#16): the
+// words the design uses where the reason is known, the agent's own attention line (cleaned)
+// where it gave one.
+const ASKED = { permission: "Asked to run a command.", question: "Asked you a question.", auth: "Asked you to sign in.", error: "Hit an error." };
+export function askedFor(a) {
+  if (a?.reason === "attention") {
+    const own = clean(a.attention, 70);
+    if (own) return own.endsWith(".") ? own : `${own}.`;
+  }
+  return ASKED[a?.reason] ?? "Asked for you.";
+}
+
+// A program's letter mark and its theme color: Claude Code C, Codex X, pi P, else the first
+// letter of its name on a neutral mark (as the first-open view draws it).
+const MARKS = { claude: ["C", "ansi13"], codex: ["X", "ansi6"], pi: ["P", "ansi14"] };
+const MARK_COLORS = new Set(["ansi13", "ansi6", "ansi14"]);
+export function markOf(a) {
+  const m = MARKS[String(a?.program?.key ?? a?.app ?? "").toLowerCase()];
+  if (m) return { letter: m[0], color: m[1] };
+  const first = Array.from(clean(a?.program?.name ?? a?.app ?? "", 20))[0];
+  return { letter: first && /\p{L}|\p{N}/u.test(first) ? first.toUpperCase() : "?", color: null };
+}
+
+export function recapLines(before, agents, now = Date.now(), crashed = null) {
+  const was = before && typeof before === "object" ? before : {};
+  const lines = [];
+  for (const a of Array.isArray(agents) ? agents : []) {
+    if (!a || typeof a.address !== "string") continue;
+    const prev = was[a.address];
+    if (prev && prev.seq === (a.seq ?? 0) && prev.status === a.status) continue;
+    const since = Number.isFinite(a.since) ? a.since : null;
+    let text, wait = "", go;
+    if (a.status === "blocked") {
+      text = askedFor(a);
+      if (since) wait = `Waiting ${minutes(now - since)} min.`;
+      go = "Review";
+    } else if (a.status === "done") {
+      text = "Finished.";
+      go = "Open";
+    } else if (a.status === "working") {
+      text = prev ? "Still working." : "Started.";
+      go = "Peek";
+    } else {
+      text = "Stopped.";
+      go = "Open";
+    }
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
+  }
+  // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
+  // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
+  // offline machine is not a crash, so it gets no line. `crashed`: shared
+  // "astrolabe.trouble".crashed, keyed by pane, each with the agent's address as `terminal`.
+  const here = new Set((Array.isArray(agents) ? agents : []).map((a) => a?.address));
+  const down = new Set(Object.values(crashed && typeof crashed === "object" ? crashed : {}).map((c) => c?.terminal).filter((t) => typeof t === "string"));
+  for (const [address, prev] of Object.entries(was)) {
+    if (here.has(address) || !down.has(address) || !prev || prev.status === "done" || prev.status === "idle") continue;
+    lines.push({ address, pane: null, name: clean(prev.name, 40) || "agent", mark: prev.mark, status: "gone", text: "Crashed.", wait: "", go: "" });
+  }
+  const rank = { blocked: 0, gone: 1, done: 2, working: 3 };
+  lines.sort((x, y) => (rank[x.status] ?? 4) - (rank[y.status] ?? 4));
+  return lines;
+}
+
+// A recap line as drawn: every field cleaned again, since shared state is writable by any mod.
+export function recapLine(l) {
+  return {
+    address: clean(l?.address, 64),
+    pane: PANE.test(String(l?.pane ?? "")) ? l.pane : null,
+    name: clean(l?.name, 40),
+    // The mark: one letter or digit, and a color from the three marks only.
+    mark: {
+      letter: /^[\p{Lu}\p{N}?]$/u.test(String(l?.mark?.letter ?? "")) ? l.mark.letter : "?",
+      color: MARK_COLORS.has(l?.mark?.color) ? l.mark.color : null,
+    },
+    text: clean(l?.text, 80),
+    wait: clean(l?.wait, 40),
+    go: clean(l?.go, 12) || "Open",
+  };
+}
+
+// A recap this old is dropped, read or not.
+export const RECAP_TTL_MS = 12 * 3600 * 1000;
+
+// "Since you left · 47 min" for a stretch away.
+export function awayLabel(leftAt, backAt) {
+  const span = Number(backAt) - Number(leftAt);
+  const m = minutes(Number.isFinite(span) ? Math.max(0, span) : 0);
+  return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+// ── Script detail (Linear CAM-2361) ──────────────────────────────────────────
+// The detail draws a staged desk script, its hash and a Skip. It never runs one: forgectl's
+// ADR-0016 bars every scripting path to `desk run`, and a mod's exec is one, so Run waits for
+// a native control.
+
+export const SCRIPT_LINES = 400;
+const SHA = /^[0-9a-f]{64}$/;
+
+// Text as written, with newlines and tabs kept and every other control, format, bidi,
+// default-ignorable, variation-selector or filler character drawn as a \u{…} escape
+// (backslashes doubled), the set forgectl's termsafe counts as hidden.
+const RISKY = /[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Variation_Selector}\u2800\u115f\u1160\u3164\uffa0]/gu;
+export function visible(text, max = 20000, oneLine = false) {
+  const s = String(text ?? "").replace(/\r\n/g, "\n");
+  const shown = s.replace(RISKY, (c) => (c === "\\" ? "\\\\" : (c === "\n" || c === "\t") && !oneLine ? c : `\\u{${c.codePointAt(0).toString(16)}}`));
+  const chars = Array.from(shown);
+  return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : shown;
+}
+
+// `forgectl desk status NAME --json --script` as the detail draws it, or null when it is not
+// one item. `worker`: the attention row's worker, a label only.
+export function scriptView(detail, worker, name = detail?.item?.name) {
+  const item = detail?.item;
+  if (!item || typeof item !== "object" || !DESK_NAME.test(String(item.name ?? "")) || item.name !== name) return null;
+  const sha = SHA.test(String(item.sha256 ?? "")) ? item.sha256 : null;
+  const script = typeof detail.script === "string" ? detail.script.replace(/\r\n/g, "\n") : null;
+  const all = script === null ? [] : script.replace(/\n$/, "").split("\n");
+  const lines = all.slice(0, SCRIPT_LINES).map((l, i) => ({ n: i + 1, t: visible(l, 400) }));
+  const hidden = Number(detail.script_hidden_runes) > 0 || detail.script_utf8 === false;
+  const matches = detail.hash_matches === true && sha !== null && detail.script_sha256 === sha;
+  const changed = detail.hash_matches === false || (sha !== null && typeof detail.script_sha256 === "string" && detail.script_sha256 !== sha);
+  const staged = detail.staged ?? {};
+  return {
+    name: item.name,
+    title: scriptName(item.name),
+    state: clean(item.state, 20),
+    pending: item.state === "pending",
+    who: clean(worker, 60),
+    folder: visible(staged.folder, 300, true),
+    terminal: PANE.test(String(staged.terminal ?? "")) ? staged.terminal : null,
+    note: visible(item.why || item.what || "", 600, true),
+    lines,
+    more: Math.max(0, all.length - SCRIPT_LINES),
+    sha,
+    hash: matches ? "matches" : changed ? "changed" : "unknown",
+    hidden,
+    output: typeof detail.output === "string" ? visible(detail.output, 8000) : null,
+  };
+}
+
+// Skip, for a waiting item only. The dashboard's u brings it back.
+export function skipArgv(view) {
+  if (!view?.pending || !DESK_NAME.test(String(view.name ?? ""))) return null;
+  return ["desk", "skip", view.name, "--reason", "Skipped from the Asks panel", "--json"];
+}
+
+// The agent that staged it, only when it is live and not waiting on a prompt: focus on a
+// blocked agent would hand it the person's next Enter.
+// Returns { pane, name }: the button is labelled with the agent it focuses, not the stager's
+// claim. Check it again at the click; an agent can turn blocked while the detail is open.
+export function askTarget(view, list) {
+  if (!view?.terminal) return null;
+  const a = (Array.isArray(list) ? list : []).find((x) => x?.address === view.terminal);
+  if (!a || a.status === "blocked" || !PANE.test(String(a.pane ?? ""))) return null;
+  return { pane: a.pane, name: agentName(a) };
+}
+
+// A desk item name, or null: the only names the detail reads or skips.
+export function deskName(name) {
+  return DESK_NAME.test(String(name ?? "")) ? String(name) : null;
+}
+
+// Spend while away, from the cost ledger's today total at the leave and at the return: null
+// across midnight (the ledger starts over) or with no ledger at the return; no spend at the
+// leave counts as 0.
+export function awaySpend(atLeave, atReturn, leftAt, backAt) {
+  const day = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+  if (!Number.isFinite(leftAt) || !Number.isFinite(backAt) || day(leftAt) !== day(backAt)) return null;
+  if (!Number.isFinite(atReturn)) return null;
+  const spend = atReturn - (Number.isFinite(atLeave) ? atLeave : 0);
+  return spend >= 0 && spend < 1e7 ? spend : null;
+}
+
+// A spend from shared state, or null: any mod can write the recap.
+export function spendShown(v) {
+  return Number.isFinite(v) && v >= 0 && v < 1e7 ? v : null;
+}

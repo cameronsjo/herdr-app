@@ -274,3 +274,70 @@ fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppC
     })), None);
     assert!(!tree.contains("ph-net-p1"), "{tree}");
 }
+
+/// FORK(astrolabe-cost): a terminal pane shows its context only past 80% (CAM-2386), from the
+/// `context_pct` label its harness's status line sets; at 80% or with no report, nothing.
+#[gpui::test]
+fn sheet_pane_shows_context_only_past_80_percent(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let with_context = |pct: Option<&str>| {
+        let mut values = with_p1(|_| {});
+        if let Some(pct) = pct {
+            values.get_mut("terminals").unwrap()[0]["labels"] = json!({ "context_pct": pct });
+        }
+        values
+    };
+    let tree = head(cx, with_context(Some("86")), None);
+    assert!(tree.contains("ph-context-p1") && tree.contains("\"Context 86%\""), "{tree}");
+    for quiet in [Some("80"), Some("lots"), None] {
+        let tree = head(cx, with_context(quiet), None);
+        assert!(!tree.contains("ph-context-p1") && !tree.contains("Context "), "{quiet:?}: {tree}");
+    }
+}
+
+/// FORK(astrolabe-still): on the astrolabe layout a working agent's header mark is a
+/// still dot; the default layout keeps upstream's spinner (CAM-2542).
+#[gpui::test]
+fn a_working_agent_on_the_astrolabe_layout_gets_a_still_mark(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let working = |p: &mut Value| p["status"] = json!("working");
+    let mut values = with_p1(working);
+    values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+    let tree = head(cx, values, None);
+    assert!(tree.contains("ph-working"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "no spinner on the astrolabe layout: {tree}");
+
+    let tree = head(cx, with_p1(working), None);
+    assert!(tree.contains("spinner.svg"), "the default layout keeps the spinner: {tree}");
+    assert!(!tree.contains("ph-working"), "{tree}");
+}
+
+/// FORK(astrolabe-trouble): a stalled agent's header says so and offers Stop in place of the
+/// spinner (CAM-2391). A crash is drawn from shared state, tested in
+/// scripts/fork-mods.test.ts.
+#[gpui::test]
+fn sheet_pane_says_a_stalled_agent_is_stalled(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mut values = with_p1(|_| {});
+    values.get_mut("agents").unwrap()[0]["stalled"] = json!(true);
+    let tree = head(cx, values, None);
+    assert!(tree.contains("stalled · no new output for a while"), "{tree}");
+    assert!(tree.contains("tr-stop-p1"), "{tree}");
+    assert!(!tree.contains("spinner.svg"), "a stalled agent draws no spinner: {tree}");
+    // On hover it keeps the stock controls, the move button first.
+    let mut values = with_p1(|_| {});
+    values.get_mut("agents").unwrap()[0]["stalled"] = json!(true);
+    let tree = head(cx, values, Some(HOVERED));
+    assert!(tree.contains("ph-m-p1") && tree.contains("ph-x-p1"), "{tree}");
+
+    // Stalled with a reason to need you (a prompt may be up): no Escape that could answer it.
+    let mut values = with_p1(|_| {});
+    values.get_mut("agents").unwrap()[0]["stalled"] = json!(true);
+    values.get_mut("agents").unwrap()[0]["reason"] = json!("permission");
+    let tree = head(cx, values, None);
+    assert!(!tree.contains("tr-stop-p1"), "{tree}");
+
+    // Not stalled: the stock header, no trouble actions.
+    let tree = head(cx, with_p1(|_| {}), None);
+    assert!(!tree.contains("tr-stop-p1"), "{tree}");
+}

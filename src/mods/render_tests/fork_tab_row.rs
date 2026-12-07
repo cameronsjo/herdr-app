@@ -1,7 +1,7 @@
 //! FORK(astrolabe-tabs): the astrolabe layout's tab row (`defaults/mods/astrolabe-tabs`, Linear
 //! CAM-2381): tabs show the group's agent squares and its name, the right end holds the pane
-//! toggles that exist, a still dot on a tab holding a blocked agent, and nothing else (no +, close,
-//! done dot, spinner, panel buttons or cost number).
+//! toggles that exist, a still dot on a tab holding a blocked agent, then the cost chip (CAM-2386),
+//! and nothing else (no +, close, done dot, spinner or panel buttons).
 
 use super::fork_needs_you::{astrolabe_layout, draw_with};
 use super::*;
@@ -9,8 +9,13 @@ use super::*;
 /// The fixture on the astrolabe layout, as a macOS window (`platform`), wide enough for labels,
 /// with tab1 blocked and holding a second agent (claude) and whatever `extra` panes.
 fn tab_row(cx: &mut TestAppContext, platform: &str, extra: Value, change: impl FnOnce(&mut BTreeMap<String, Value>)) -> String {
+    tab_row_with(cx, platform, extra, "", change)
+}
+
+/// The same, with `setup` run after the row's init (shared state, say).
+fn tab_row_with(cx: &mut TestAppContext, platform: &str, extra: Value, setup: &str, change: impl FnOnce(&mut BTreeMap<String, Value>)) -> String {
     cx.update(herdr_shell::init);
-    let (tree, _, _) = draw_with(cx, "mods/astrolabe-tabs", json!({}), 268, "this.rowWidth = 1400;", |values| {
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-tabs", json!({}), 268, &format!("this.rowWidth = 1400; {setup}"), |values| {
         astrolabe_layout(values);
         values.get_mut("window").unwrap()["platform"] = json!(platform);
         values.get_mut("spaces").unwrap()[0]["tabs"][0]["status"] = json!("blocked");
@@ -57,11 +62,11 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
 fn astrolabe_tabs_show_the_built_toggles_and_light_the_open_ones_with_a_fill(cx: &mut TestAppContext) {
     let files = json!([{"pane":"p4","terminal":null,"mod":"files","tab":"tab1","title":"files","cwd":null,"branch":null,"status":null,"app":null,"program":{"key":"program","name":"files","icon":null,"tint":false,"tile":null,"color":null,"shell":false,"agent":false},"focused":false,"zoomed":false}]);
     let tree = tab_row(cx, "macos", files, |_| {});
-    for want in ["toggle-web", "toggle-diff", "toggle-files"] {
+    for want in ["toggle-web", "toggle-doc", "toggle-diff", "toggle-files", "toggle-queue"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     // Hidden, not dead: unbuilt panes have no toggle, and there is no Music toggle.
-    for gone in ["toggle-doc", "toggle-queue", "toggle-factory", "toggle-music", "Music"] {
+    for gone in ["toggle-factory", "toggle-music", "Music"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
     let selected = crate::settings::theme().get("selected").cloned().expect("the theme names a selected color");
@@ -101,16 +106,41 @@ fn astrolabe_tabs_hide_web_where_there_is_no_browser_and_every_toggle_with_no_ta
     assert!(!empty.contains("toggle-"), "no shown tab, no toggles: {empty}");
 }
 
-/// The cost chip waits for its feed (CAM-2386): its place is in the row and holds nothing.
+/// FORK(astrolabe-cost): the cost chip is always on the row (CAM-2386). With no harness reporting
+/// pace or spend it reads as dashes, never a zero, and its pace bar is empty.
 #[gpui::test]
-fn astrolabe_tabs_hold_an_empty_place_for_the_cost_chip(cx: &mut TestAppContext) {
+fn astrolabe_tabs_show_the_cost_chip_with_dashes_when_nothing_reports(cx: &mut TestAppContext) {
     let tree = tab_row(cx, "macos", json!([]), |_| {});
-    let slot = subtree(&tree, "cost-slot");
-    assert_eq!(slot.len(), 1, "the cost place draws nothing yet: {slot:#?}");
-    for gone in ["cost-chip", "Cost", "%", "$"] {
-        assert!(!slot.join("\n").contains(gone), "{gone}: {slot:#?}");
+    let chip = subtree(&tree, "cost-chip").join("\n");
+    assert!(chip.contains("\"– · –\""), "dashes for what nobody reports: {chip}");
+    for gone in ["0%", "$0"] {
+        assert!(!chip.contains(gone), "{gone} is a claim nobody made: {chip}");
     }
-    assert!(!tree.contains("cost-chip"), "{tree}");
+    assert_eq!(subtree(&tree, "cost-pace").len(), 1, "an empty pace bar: {chip}");
+}
+
+/// Unix seconds an hour from now: a rate-limit window that has not reset.
+fn in_an_hour() -> String {
+    (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600).to_string()
+}
+
+/// The chip reads the fullest rate-limit window a status line reports and today's spend from the
+/// ledger the background copy keeps; past 80% its bar takes the blocked color. It only warns.
+#[gpui::test]
+fn astrolabe_tabs_cost_chip_shows_pace_and_spend_today(cx: &mut TestAppContext) {
+    let ledger = r#"setShared("astrolabe.cost.ledger", {v:1, day:"2026-12-07", closed:0, yesterday:null, seen:{t1:{base:0, last:12.4}}});"#;
+    let pace = |pct: &'static str| {
+        let reset = in_an_hour();
+        move |values: &mut BTreeMap<String, Value>| values.get_mut("terminals").unwrap()[0]["labels"] = json!({"limit_pct": pct, "limit_reset": reset})
+    };
+    let blocked = crate::settings::theme().get("blocked").cloned().expect("the theme names a blocked color").to_lowercase();
+    let tree = tab_row_with(cx, "macos", json!([]), ledger, pace("72"));
+    let chip = subtree(&tree, "cost-chip").join("\n");
+    assert!(chip.contains("\"72% · $12\""), "{chip}");
+    assert!(!subtree(&tree, "cost-pace").join("\n").to_lowercase().contains(&blocked), "under 80% the bar is not a warning: {chip}");
+    let tree = tab_row_with(cx, "macos", json!([]), ledger, pace("85"));
+    let bar = subtree(&tree, "cost-pace").join("\n").to_lowercase();
+    assert!(bar.contains(&blocked), "past 80% the bar warns ({blocked}): {bar}");
 }
 
 /// With the sidebar hidden, the row is what says which tab holds a blocked agent: a tab in the
@@ -134,8 +164,12 @@ fn astrolabe_tabs_mark_a_background_tab_that_holds_a_blocked_agent(cx: &mut Test
     assert!(waiting.join("\n").contains("tab-blocked-tabB"), "the background tab is marked: {waiting:#?}");
     assert!(dot.iter().any(|l| l.contains(".bg[") && l.to_lowercase().contains(&blocked.to_lowercase())), "in the blocked color ({blocked}): {dot:#?}");
     assert!(!dot.iter().any(|l| l.contains("spin") || l.contains("anim")), "a still mark, no motion: {dot:#?}");
+    // The dump spells the dot's size this way, so the quiet tabs' check below can't pass vacuously.
+    assert!(dot.join("\n").contains(".size[Number(6.0)]"), "{dot:#?}");
     for quiet in ["tab-tab1", "tab-tabD"] {
         let tab = subtree(&tree, quiet).join("\n");
         assert!(!tab.contains("tab-blocked-"), "{quiet} holds no blocked agent: {tab}");
+        // CAM-2591: no 6 px dot under any other id either (a done dot would be one).
+        assert!(!tab.contains(".size[Number(6.0)]"), "{quiet} has a dot: {tab}");
     }
 }

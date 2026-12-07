@@ -16,8 +16,13 @@
 
 use super::*;
 
+/// Shipped fork mods whose `link_handlers` apply only on a layout that names them (the
+/// astrolabe layout names `astrolabe-doc`): never enrolled into a person's own layouts, so a
+/// cloned or personal layout keeps its own opener for markdown clicks (Linear CAM-2389).
+pub(super) const LINKS_WHERE_NAMED: &[&str] = &["astrolabe-doc"];
+
 /// The shipped fork mods that run in the background (`defaults/mods/<name>/`).
-pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "outside-agents", "astrolabe-needs-you", "astrolabe-projects"];
+pub(super) const BACKGROUND: &[&str] = &["open-folder", "space-groups", "name-sync", "outside-agents", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-cost", "astrolabe-trouble", "astrolabe-asks"];
 
 /// Where a background copy lives in `AppWindow::copies`. No layout node has
 /// this id: layout ids are the layout file's, and they never hold a colon here.

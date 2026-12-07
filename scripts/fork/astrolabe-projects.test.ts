@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
+import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
 const file = (o: unknown) => JSON.stringify(o);
@@ -260,7 +261,7 @@ test("astrolabe-projects: orderMoves puts project spaces in file order and moves
 
 // ---- main.js: the background copy and the first-open view ----
 
-const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "paletteKey", "astrolabeStack", "roleOf", "inOrder"];
+const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "astrolabeStack", "roleOf", "inOrder"];
 const astro = (active = "main", menu = "astrolabe-menu") => ({ id: "root", terminal_menu: menu, children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open" }] }] });
 
 // The mod with stand-ins for its herdr imports; `calls` records run and notify, `store` is shared state.
@@ -270,7 +271,9 @@ async function harness(over: Record<string, unknown> = {}) {
   const writes: any[] = [];
   const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
   const env: Record<string, unknown> = {
-    ...P,
+    ...P, ...F,
+    Background: { linear_gradient: () => ({}) }, PathBuilder: { fill: () => new Proxy({}, { get: (_t, k, r) => () => r }) },
+    agents: () => [],
     appHome: () => "/h/app", home: () => "/h", checking: () => false,
     exec: async (_c: string, a: string[]) => ({ code: a?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" }), keys: () => [], layout: () => astro(),
     machines: () => [{ name: null, layout: "ready" }], nextCommand: () => { calls.push(["nextCommand"]); return new Promise(() => {}); },
@@ -286,6 +289,8 @@ async function harness(over: Record<string, unknown> = {}) {
   const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, pending: null });
   const block = () => Object.assign(new mod.Projects(), { role: "block", adding: false });
   const cx = { timer: { after: (_ms: number, f: () => void) => f(), every: () => {} }, spawn: () => {}, notify: () => {} };
+  // The band's gradient layer: `window` in main.js is herdr's, the painter is the global one.
+  (globalThis as any).window ??= { paint_path: () => el };
   return { mod, calls, store, writes, background, block, cx };
 }
 const argvCalls = (calls: any[]) => calls.filter(([c, a]) => a && typeof a === "object" && "argv" in a);
@@ -433,12 +438,13 @@ test("astrolabe-projects: start refuses when the grant differs from the one show
   await v.command("start:app");
   expect(argvCalls(h.calls)).toEqual([]);
   expect(h.calls.filter(([c]) => c === "notify").map(([, o]) => o.body)).toEqual([
-    "Can't start app: projects.json changed since the palette opened; open it again.",
-    "Can't start app: projects.json changed since the palette opened; open it again.",
+    "Can't start app: projects.json changed since the palette opened, or the palette showed other settings; open it again.",
+    "Can't start app: projects.json changed since the palette opened, or the palette showed other settings; open it again.",
     "Can't start nope: no project of that name in projects.json.",
     "Can't start far: starts on another machine are not supported yet.",
+    "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.",
   ]);
-  expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd" });
+  expect(h.mod.commandOf("start:a.b c:0123abcd")).toEqual({ action: "start", name: "a.b c", grant: "0123abcd", shown: null });
   expect(h.mod.commandOf("open:x")).toBeNull();
 });
 
@@ -560,13 +566,113 @@ test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a
   expect(argvCalls(h.calls)).toEqual([]);
 });
 
-test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack), and shows the palette key", async () => {
+test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack)", async () => {
   const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
+  h.store["astrolabe.lastSession"] = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: Date.now() - 3600e3 };
   h.block().render({}, h.cx);
   expect(h.calls).toEqual([]);
-  expect(h.mod.paletteKey([{ keys: "cmd-shift-p", action: "app.palette" }], true)).toBe("⌘⇧P");
-  expect(h.mod.paletteKey([{ keys: "ctrl-shift-p", action: "app.palette" }], false)).toBe("Ctrl+Shift+P");
-  expect(h.mod.paletteKey([], true)).toBeNull();
+});
+
+// ---- the first-open view's last session (CAM-2612) ----
+
+test("astrolabe-projects: Reopen opens the last session's folder as a shell, and nothing without a folder", async () => {
+  const h = await harness();
+  const v = h.block();
+  v.reopen({ name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: 1 });
+  v.reopen({ name: "gone", program: "Codex", key: "codex", folder: null, at: 1 });
+  // Shared state is any mod's: a record the file's checks refuse opens nothing.
+  v.reopen({ name: "odd", program: "Codex", key: "codex", folder: "../x", at: 1 });
+  v.reopen({ name: "odd", program: "Codex", key: "codex", folder: "/h/x", at: "x" });
+  expect(h.calls.filter(([c]) => c === "space.new")).toEqual([["space.new", { name: "docs-pass", folder: "/h/docs" }]]);
+  expect(argvCalls(h.calls)).toEqual([]);
+});
+
+test("astrolabe-projects: a session's record names its pane or tab, never the terminal title", () => {
+  const a = { address: "t1", program: { key: "codex", name: "Codex" }, app: "codex", pane_name: null, tab_name: "docs-pass", title: "https://example.test/?token=x" };
+  expect(F.sessionOf(a, "/h/docs")).toEqual({ name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs" });
+  expect(F.sessionOf({ ...a, pane_name: "api" }, null)?.name).toBe("api");
+  expect(F.sessionOf({ ...a, tab_name: "" }, "relative")).toEqual({ name: "Codex", program: "Codex", key: "codex", folder: null });
+  expect(JSON.stringify(F.sessionOf({ ...a, tab_name: "" }, null))).not.toContain("example.test");
+  expect(F.sessionOf({ address: "t2", program: null, app: null, tab_name: "", title: "x" }, null)).toBeNull();
+  // A tab named from the title is the title.
+  expect(F.sessionOf({ ...a, tab_name: "fix https://x.test", title: "fix https://x.test" }, null)?.name).toBe("Codex");
+  // An unnamed tab is named by its position, which names nothing.
+  expect(F.sessionOf({ ...a, tab_name: "2" }, null)?.name).toBe("Codex");
+});
+
+test("astrolabe-projects: the newest finished session is an agent that left, or one done or idle at its since", () => {
+  const s = (name: string) => ({ name, program: "Claude Code", key: "claude", folder: null });
+  // First look: nothing left yet; a working agent is not finished.
+  let r = F.lookAt(null, [{ a: { address: "t1", status: "working", since: 5 }, s: s("one") }], 100);
+  expect(r.latest).toBeNull();
+  // t1 left: it finished at this look's time.
+  r = F.lookAt(r.seen, [], 200);
+  expect(r.latest).toEqual({ ...s("one"), at: 200 });
+  // A done agent finished at its since; the newest of several wins.
+  r = F.lookAt({ t3: s("three") }, [{ a: { address: "t2", status: "done", since: 150 }, s: s("two") }], 140);
+  expect(r.latest).toEqual({ ...s("two"), at: 150 });
+  expect(F.lookAt({}, [{ a: { address: "t2", status: "idle", since: null }, s: s("two") }], 1).latest).toBeNull();
+});
+
+test("astrolabe-projects: the last-session file is checked, and its words read like a person's", () => {
+  const rec = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: 1765065600000 };
+  expect(F.parseLast(F.lastText(rec))).toEqual(rec);
+  for (const bad of ["", "{", "null", JSON.stringify({ ...rec, at: "x" }), JSON.stringify({ ...rec, name: "" })]) expect(F.parseLast(bad)).toBeNull();
+  expect(F.parseLast(JSON.stringify({ ...rec, folder: "../x", name: "a\u202Eb" }))).toEqual({ ...rec, folder: null, name: "a b" });
+  const at = new Date(2026, 11, 6, 18, 40).getTime();
+  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 pm");
+  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 am");
+  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 pm");
+  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 am");
+});
+
+test("astrolabe-projects: the background copy writes a newer finished session once, and skips an older one", async () => {
+  let list: any[] = [{ address: "t1", status: "working", since: 1, program: { key: "claude", name: "Claude Code" }, tab_name: "auth-fix" }];
+  const h = await harness({ agents: () => list, panes: () => [{ terminal: "t1", cwd: "/h/app" }] });
+  const v = Object.assign(h.background(), { seen: null, last: { name: "old", program: "", key: "", folder: null, at: Date.now() + 9e9 }, lastFileText: null });
+  await v.sessionTick();
+  list = [];
+  await v.sessionTick();
+  // Older than the stored one: not written.
+  expect(h.writes).toEqual([]);
+  v.last = null;
+  list = [{ address: "t2", status: "done", since: 500, program: { key: "codex", name: "Codex" }, tab_name: "docs-pass" }];
+  await v.sessionTick();
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].path).toBe("/h/app/astrolabe/last-session.json");
+  expect(JSON.parse(h.writes[0].text)).toEqual({ name: "docs-pass", program: "Codex", key: "codex", folder: null, at: 500 });
+  expect(h.store["astrolabe.lastSession"]?.name).toBe("docs-pass");
+});
+
+test("astrolabe-projects: a lost write keeps the newer record, a remote agent never counts, and a loading layout waits", async () => {
+  let list: any[] = [{ address: "t2", status: "done", since: 500, program: { key: "codex", name: "Codex" }, tab_name: "docs-pass" }, { address: "vps/t9", status: "done", since: 900, program: { key: "pi", name: "pi" }, tab_name: "far" }];
+  let file: string | null = null;
+  let fail = 1;
+  let ms = [{ name: null, layout: "loading" }];
+  const h = await harness({
+    agents: () => list, machines: () => ms,
+    readTextFile: async () => file,
+    writeTextFile: async (path: string, text: string, expected: any) => { if (fail-- > 0) { file = F.lastText({ name: "other", program: "", key: "", folder: null, at: 100 }); throw new Error("changed"); } h.writes.push({ path, text, expected }); file = text; },
+  });
+  const v = Object.assign(h.background(), { seen: null, last: null, lastFileText: null });
+  await v.sessionTick();
+  expect(h.writes).toEqual([]);
+  ms = [{ name: null, layout: "ready" }];
+  // The first write loses to another window's older record: written again over it.
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(JSON.parse(h.writes[0].text).name).toBe("docs-pass");
+  expect(h.writes[0].expected).toContain("other");
+  expect(v.last.name).toBe("docs-pass");
+  expect(h.store["astrolabe.lastSession"].name).toBe("docs-pass");
+  list = [];
+});
+
+test("astrolabe-projects: a project's dot follows its position through the space palette", () => {
+  expect([1, 2, 6, 7].map(F.dotOf)).toEqual(["ansi6", "ansi3", "ansi1", "ansi6"]);
+  expect(F.markOf("codex", "Codex")).toEqual({ letter: "X", color: "ansi6" });
+  expect(F.markOf("aider", "Aider")).toEqual({ letter: "A", color: null });
 });
 
 test("astrolabe-projects: Other… writes the app home's projects.json, never a path from shared state", async () => {
@@ -577,7 +683,7 @@ test("astrolabe-projects: Other… writes the app home's projects.json, never a 
 });
 
 test("astrolabe-projects: a command that throws leaves later commands working", async () => {
-  const queue = ["start:app:x", "start:app:y"];
+  const queue = ["start:app:0000000a", "start:app:0000000b"];
   let boom = true;
   const h = await harness({
     nextCommand: () => (queue.length ? Promise.resolve(queue.shift()) : new Promise(() => {})),
@@ -815,8 +921,13 @@ test("projects: quoteLabel turns quote lookalikes into ' so a label can't close 
 });
 
 test("projects: handoffCommand splits only its own shape", () => {
-  expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", plan: null });
-  expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", plan: "docs/p.md" });
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:app")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", shown: null, plan: null });
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "org/m:v2", folder: "~/a b:c" });
+  expect(shown.includes(":")).toBe(false);
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}:docs/p.md`)).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "app", shown, plan: "docs/p.md" });
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}`)?.shown).toBe(shown);
+  for (const bad of [`t1:0123abcd:89abcdef:app:docs/p.md:${shown}`, "t1:0123abcd:89abcdef:app:=bad value", "t1:0123abcd:89abcdef:app:=", "t1:0123abcd:89abcdef:app:docs/p.md:x"]) expect(P.handoffCommand(bad)).toBeNull();
+  expect(P.handoffCommand("t1:0123abcd:89abcdef:my app:docs/p.md")).toEqual({ terminal: "t1", grant: "0123abcd", check: "89abcdef", name: "my app", shown: null, plan: "docs/p.md" });
   for (const bad of ["m5/t1:0123abcd:89abcdef:app", "t1:0123abcd:89abcdef", "t1:0123ABCD:89abcdef:app", "t1:0123abcd:89abcdef:app:../x", "t1:0123abcd:89abcdef:app:/etc/x", "t1:0123abcd:89abcdef:app:", "t1:0123abcd:89abcdef:a$b", "t1:0123abcd:89abcdef:app:a:b", ""]) {
     expect(P.handoffCommand(bad)).toBeNull();
   }
@@ -1042,7 +1153,7 @@ test("projects: the dialog shows the exact message and ignores Enter for 300 ms"
   v.render({}, cx);
   d.input.handlers.submit();
   const app = RECORDS()[0];
-  expect(h.calls).toEqual([[`astrolabe-projects.handoff:t1:${app.grant}:${P.handoffCheck("/h/app", MSG())}:app:docs/p.md`, {}]]);
+  expect(h.calls).toEqual([[`astrolabe-projects.handoff:t1:${app.grant}:${P.handoffCheck("/h/app", MSG())}:app:${P.shownField(app)}:docs/p.md`, {}]]);
   expect(closed).toBe("o1");
   // That command, run by the background copy, starts exactly what the dialog showed.
   const hb = await harness(world().over);
@@ -1075,4 +1186,159 @@ test("projects: the dialog copy reads no commands and starts nothing at init", a
     expect(vv.problem).toContain(text);
     expect(w.shells).toEqual([]);
   }
+});
+
+test("astrolabe-projects: an agent that left while the write failed is written on a later tick", async () => {
+  let list: any[] = [{ address: "t1", status: "working", since: 1, program: { key: "claude", name: "Claude Code" }, tab_name: "auth-fix" }];
+  let broken = true;
+  const h = await harness({
+    agents: () => list,
+    readTextFile: async () => null,
+    writeTextFile: async (path: string, text: string, expected: any) => { if (broken) throw new Error("denied"); h.writes.push({ path, text, expected }); },
+  });
+  const v = Object.assign(h.background(), { seen: null, last: null, lastFileText: null });
+  await v.sessionTick();
+  list = [];
+  await v.sessionTick();
+  expect(h.writes).toEqual([]);
+  broken = false;
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(JSON.parse(h.writes[0].text).name).toBe("auth-fix");
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+});
+
+const CAP = (v: any, terminal: string, thought: string, name = "app", shown: any = null) => {
+  const p = v.parsed.projects.find((x: any) => x.name === name) ?? { harness: "claude" };
+  const s = shown ?? p;
+  return `capture:${terminal}:${P.grant(p)}:${P.thoughtCheck(thought)}:${name}:${s.harness}:${s.mode ?? "-"}:${s.model ?? "-"}`;
+};
+
+test("projects: capture starts the shown project's agent with the thought after fixed words, once", async () => {
+  const w = world();
+  const h = await harness(w.over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const thought = "--dangerously-skip-permissions\nlook at the flaky test";
+  h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought, at: Date.now() };
+  await v.command(CAP(v, "t1", thought));
+  const task = P.captureMessage(thought, "claude-code");
+  expect(runCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", name: "Captured thought", argv: P.startArgv(app), task }]]);
+  expect(task.startsWith("The person typed this in Herdr's Capture box")).toBe(true);
+  expect(task.endsWith(`as typed:\n\n${thought}`)).toBe(true);
+  expect(h.store["astrolabe.capture.handoff"]).toBeNull();
+  // Used once: the same command again starts nothing.
+  await v.command(CAP(v, "t1", thought));
+  expect(runCalls(h.calls).length).toBe(1);
+  for (const a of w.shells) { expect(a[1]).toBe(P.FOLDER_PROBE); expect(a[2]).toBe("sh"); }
+});
+
+test("projects: capture starts nothing for a thought that doesn't match, is stale or names another terminal", async () => {
+  const t = "a thought";
+  const cases: [any, (v: any) => string][] = [
+    [undefined, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() }, (v) => CAP(v, "t1", "other")],
+    [{ terminal: "t2", thought: t, at: Date.now() }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() - 31000 }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: t, at: Date.now() + 60000 }, (v) => CAP(v, "t1", t)],
+    [{ terminal: "t1", thought: "  ", at: Date.now() }, (v) => CAP(v, "t1", "  ")],
+  ];
+  for (const [held, cmd] of cases) {
+    const h = await harness(world().over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    h.store["astrolabe.capture.handoff"] = held;
+    await v.command(cmd(v));
+    expect(runCalls(h.calls)).toEqual([]);
+    expect(notes(h.calls).join(" ")).toContain("Nothing started");
+  }
+});
+
+test("projects: capture refuses a closed agent, a changed grant, another project's folder, a remote or unknown project", async () => {
+  const t = "x";
+  const go = async (over: Record<string, unknown>, cmd: (v: any) => string = (v) => CAP(v, "t1", t)) => {
+    const h = await harness(world(over).over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought: t, at: Date.now() };
+    await v.command(cmd(v));
+    return { calls: runCalls(h.calls), said: notes(h.calls).join(" ") };
+  };
+  let r = await go({ agents: () => [] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("has closed");
+  r = await go({}, (v) => `capture:t1:0123abcd:${P.thoughtCheck(t)}:app:claude:plan:opus`);
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("not what the box showed");
+  // The right grant but another harness, mode or model shown (a crafted digest collision): refused.
+  for (const shown of [{ harness: "pi", mode: null, model: "opus" }, { harness: "claude", mode: "acceptEdits", model: "opus" }, { harness: "claude", mode: "plan", model: null }]) {
+    r = await go({}, (v) => CAP(v, "t1", t, "app", shown));
+    expect(r.calls).toEqual([]);
+    expect(r.said).toContain("not what the box showed");
+  }
+  r = await go({ panes: () => [{ terminal: "t1", pane: "p1", tab: "a", cwd: "/tmp" }] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("not app's folder");
+  r = await go({}, (v) => CAP(v, "t1", t, "lib"));
+  expect(r.calls).toEqual([]);
+  r = await go({}, (v) => CAP(v, "t1", t, "far"));
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("on this computer");
+  r = await go({}, (v) => CAP(v, "t1", t, "nope"));
+  expect(r.calls).toEqual([]);
+});
+
+test("projects: the capture command and thought text are checked", () => {
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:claude:plan:opus")).toEqual({ terminal: "t1", grant: "89abcdef", check: "0123abcd", name: "app", harness: "claude", mode: "plan", model: "opus" });
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:pi:-:-")).toMatchObject({ harness: "pi", mode: null, model: null });
+  expect(P.captureCommand("t1:89abcdef:0123abcd:app:codex:read-only:org/m:v2")?.model).toBe("org/m:v2");
+  for (const bad of ["t1:89abcdef:0123abcd:app", "t1:89abcdef:0123abcd:app:claude:plan", "t/1:89abcdef:0123abcd:app:claude:plan:-", "t1:89abcdef:0123ABCD:app:claude:plan:-", ":89abcdef:0123abcd:app:claude:plan:-", "t1:89abcdef:0123abcd::claude:plan:-", "t1:89abcdef:0123abcd:app:sh:plan:-", "t1:89abcdef:0123abcd:app:claude:pl an:-", "t1:89abcdef:0123abcd:app:claude:plan:-x"]) expect(P.captureCommand(bad)).toBeNull();
+  expect(P.thoughtText("a‮b\u0007c\n\td")).toBe("abc\n\td");
+  expect(P.thoughtText("   ")).toBeNull();
+  expect(Array.from(P.thoughtText("x".repeat(5000))!).length).toBe(P.THOUGHT_MAX);
+});
+
+test("projects: a start or hand-off whose shown settings differ from the file starts nothing, even with the real grant", async () => {
+  // A forged published record can carry a real grant (FNV-1a can be aimed) while showing other settings.
+  const forged = (p: any) => P.shownField({ ...p, harness: "claude", mode: "plan", model: "opus" });
+  const realPi = file({ projects: [{ name: "app", folder: "~/app", harness: "pi" }] });
+  let h = await harness(world().over);
+  let v = h.background();
+  v.parsed = P.parse(realPi);
+  let p = v.parsed.projects[0];
+  await v.command(`start:app:${P.grant(p)}:${forged(p)}`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("showed other settings");
+  // What the row truly showed passes.
+  await v.command(`start:app:${P.grant(p)}:${P.shownField(p)}`);
+  expect(runCalls(h.calls).filter(([c]) => c === "tab.new" || c === "space.new").length).toBe(1);
+  h = await harness(world().over);
+  v = h.background();
+  v.parsed = P.parse(realPi);
+  p = v.parsed.projects[0];
+  await v.command(`handoff:t1:${P.grant(p)}:${P.handoffCheck("/h/app", MSG(null))}:app:${forged(p)}`);
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("changed in projects.json");
+});
+
+test("projects: the start command splits only its own shape", () => {
+  const shown = P.shownField({ harness: "pi", mode: null, model: null, folder: "~/app" });
+  expect(P.startCommand("a.b c:0123abcd")).toEqual({ name: "a.b c", grant: "0123abcd", shown: null });
+  expect(P.startCommand(`app:0123abcd:${shown}`)).toEqual({ name: "app", grant: "0123abcd", shown });
+  for (const bad of ["app", "app:0123ABCD", ":0123abcd", "app:0123abcd:nope", "app:0123abcd:=a:b", `app:0123abcd:${shown}:x`]) expect(P.startCommand(bad)).toBeNull();
+});
+
+test("projects: the longest folder still fits a start and a hand-off, and a malformed start says so", async () => {
+  const folder = "/" + "界".repeat(1023);
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "opus", folder });
+  expect(P.startCommand(`app:0123abcd:${shown}`)?.shown).toBe(shown);
+  expect(P.handoffCommand(`t1:0123abcd:89abcdef:app:${shown}:docs/p.md`)?.shown).toBe(shown);
+  const h = await harness(world().over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  await v.command("start:app:nothex");
+  expect(runCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).join(" ")).toContain("not one the palette sends");
 });

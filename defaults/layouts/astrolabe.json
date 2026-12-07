@@ -196,6 +196,19 @@
           ]
         },
         {
+          "id": "asks",
+          "type": "block",
+          "size": {
+            "px": 38
+          },
+          "content": {
+            "mod": "astrolabe-asks",
+            "props": {
+              "part": "row"
+            }
+          }
+        },
+        {
           "id": "sidebar-footer",
           "type": "block",
           "size": {
@@ -224,6 +237,20 @@
           "window_drag": true,
           "content": {
             "mod": "astrolabe-tabs"
+          }
+        },
+        {
+          "id": "trouble-banner",
+          "type": "block",
+          "size": {
+            "px": 52
+          },
+          "hidden": true,
+          "content": {
+            "mod": "astrolabe-trouble",
+            "props": {
+              "part": "banner"
+            }
           }
         },
         {
@@ -329,5 +356,6 @@
       ]
     }
   ],
-  "terminal_menu": "astrolabe-menu"
+  "terminal_menu": "astrolabe-menu",
+  "link_handlers": ["astrolabe-doc"]
 }

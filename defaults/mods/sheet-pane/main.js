@@ -1,8 +1,12 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
-// FORK(browser, move, astrolabe-net): the browser bar, the move button and the network pill (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
-import { browserBar, browserHead, moveButton, netPill } from "./fork.js";
+// FORK(browser, move, astrolabe-net, astrolabe-still): the browser bar, the move button, the network pill and the working mark (next line; fork.js); above, not on the line, so upstream tests that strip import lines still match.
+import { browserBar, browserHead, moveButton, netPill, workingMark } from "./fork.js";
+// FORK(astrolabe-cost): the context chip past 80% (next line; context.js).
+import { contextBadge } from "./context.js";
+// FORK(astrolabe-trouble): a crashed or stalled agent's header (next line; trouble.js).
+import { troubleOf, troubleHead } from "./trouble.js";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -66,6 +70,7 @@ export default class Pane extends View {
     const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
     const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
+    const trouble = troubleOf(p); if (trouble) return troubleHead(this, t, p, name, pic, trouble); // FORK(astrolabe-trouble)
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
@@ -86,7 +91,8 @@ export default class Pane extends View {
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
       .children(netPill(t, p)) // FORK(astrolabe-net): an agent pane's network pill, after the folder
-      .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+      .children([contextBadge(t, p)].filter(Boolean)) // FORK(astrolabe-cost)
+      .when(st === "working", el => el.child(workingMark(t))) // FORK(astrolabe-still): still on the astrolabe layout
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(this.hovered, el => el

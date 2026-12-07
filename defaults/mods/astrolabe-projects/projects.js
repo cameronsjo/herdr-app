@@ -455,13 +455,82 @@ export const handoffCheck = (start, message) => fnv(JSON.stringify([start ?? nul
 const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 const HEX8 = /^[0-9a-f]{8}$/;
 
-// `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:
-// {terminal, grant, check, name, plan} or null. A project name holds no `:`, and a
-// plan path holds none either, so the split is exact.
+// ---- a captured thought handed to a new agent (Linear CAM-2387) ----
+
+// The most of a thought a new agent gets: the Capture box's own limit.
+export const THOUGHT_MAX = 4000;
+
+// The thought's digest: the Capture box puts it in the command, and the start reads the
+// thought from shared state only when it matches (astrolabe-capture `thoughtCheck` is the same).
+// It ties the command to the thought against mix-ups and stale values; it authenticates no one.
+export const thoughtCheck = (thought) => fnv(String(thought ?? ""));
+
+// The thought as a new agent gets it: line breaks and tabs kept, every other control,
+// format and bidi character dropped, cut to THOUGHT_MAX code points; null when empty.
+export function thoughtText(v) {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\p{Cf}\u2028\u2029]|(?![\n\t])\p{Cc}/gu, "").trim();
+  return s ? Array.from(s).slice(0, THOUGHT_MAX).join("") : null;
+}
+
+// The new agent's first message. It opens with fixed words, so a thought can never be
+// read as a flag or a subcommand; the thought follows on its own lines, as typed.
+export function captureMessage(thought, app) {
+  const from = appLabel(app);
+  return `The person typed this in Herdr's Capture box while working with another agent${from ? ` (${from})` : ""} in this folder, and asked for a new agent to take it. Their words, as typed:\n\n${thought}`;
+}
+
+// `capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>` without its `capture:`:
+// {terminal, grant, check, name, harness, mode, model} or null; `-` is a mode or model of null.
+// The name, harness, mode and model are what the box showed, compared exactly with the
+// project, since a digest proves nothing about shown text (anyone can aim FNV-1a at a value).
+// Only the model may hold `:`, so it comes last and takes the rest.
+export function captureCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length < 7) return null;
+  const [terminal, g, check, name, harness, mode] = f;
+  const model = f.slice(6).join(":");
+  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name) || !own(HARNESSES, harness)) return null;
+  if (mode !== "-" && !/^[A-Za-z-]{1,20}$/.test(mode)) return null;
+  if (model !== "-" && !MODEL.test(model)) return null;
+  return { terminal, grant: g, check, name, harness, mode: mode === "-" ? null : mode, model: model === "-" ? null : model };
+}
+
+// What a palette or hand-off row showed of a project: its harness, mode, model and folder, as
+// one command field: `=` then URI-encoded JSON, which holds no `:`. The start compares it with
+// its own parse exactly, since the grant digest proves nothing about shown text (any mod can
+// write the published list, and FNV-1a can be aimed at a chosen value). The palette's
+// `projectShown` is the same (a test pins the two equal).
+export const shownField = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
+// Long enough for the longest folder (LIMITS.folder UTF-16 units, at most 9 encoded characters each).
+const SHOWN = /^=[A-Za-z0-9%._~!*'()-]{1,12000}$/;
+
+// `start:<name>:<grant>[:<shown>]` without its `start:`: {name, grant, shown} or null
+// (shown: a shownField, or null for a key binding, which shows nothing).
+export function startCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length !== 2 && f.length !== 3) return null;
+  const [name, g, shown] = f;
+  if (!name || name.includes(":") || !HEX8.test(g)) return null;
+  if (shown !== undefined && !SHOWN.test(shown)) return null;
+  return { name, grant: g, shown: shown ?? null };
+}
+
+// `handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` without its `handoff:`:
+// {terminal, grant, check, name, shown, plan} or null. A project name holds no `:`, a shown
+// field starts with `=` (which no plan path holds) and a plan path holds no `:`, so the split
+// is exact.
 export function handoffCommand(rest) {
   const f = String(rest ?? "").split(":");
-  if (f.length !== 4 && f.length !== 5) return null;
-  const [terminal, g, check, name, plan] = f;
+  if (f.length < 4 || f.length > 6) return null;
+  const [terminal, g, check, name] = f;
+  let shown = null;
+  let plan = f[4];
+  if (plan !== undefined && plan.startsWith("=")) {
+    if (!SHOWN.test(plan)) return null;
+    shown = plan;
+    plan = f[5];
+  } else if (f.length === 6) return null;
   if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name)) return null;
   let path = null;
   if (plan !== undefined) {
@@ -469,5 +538,5 @@ export function handoffCommand(rest) {
     if (r.error || !r.path) return null;
     path = r.path;
   }
-  return { terminal, grant: g, check, name, plan: path };
+  return { terminal, grant: g, check, name, shown, plan: path };
 }

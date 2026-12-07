@@ -951,7 +951,9 @@ The main ones:
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
-  Other unreachable machines don't offer this.
+  Other unreachable machines don't offer this. On the astrolabe layout, which has no
+  spaces list, the footer's machines menu shows each machine's state, the login command
+  with Copy, and Connect. <!-- FORK(astrolabe) -->
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
@@ -1238,21 +1240,46 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   since a release (`src/keys.rs` upgrades only those), focuses
   the blocked agent waiting longest, or toasts "Nothing needs you."; it only moves focus and
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
-  prompt), `outside-agents` (see below),
+  prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
-  astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>` starts that
-  project's harness in its space, or makes one, where `<grant>` is the digest the palette's
-  Start row carries, and refuses when the file's project no longer matches it; a refusal shows
+  astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>[:<shown>]`
+  starts that project's harness in its space, or makes one, where `<grant>` is the digest the
+  palette's Start row carries and `<shown>` the harness, mode, model and folder it showed (`=`
+  and URI-encoded JSON), and refuses when the file's project no longer matches them; a refusal shows
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
-  `no permission control`. The schema and a sample sit beside the file.
-  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` starts project
+  `no permission control`. The schema and a sample sit beside the file, and so does
+  `last-session.json`, the last agent session that finished here, which the first-open view
+  offers to reopen as a shell in its folder.
+  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` (`<shown>`
+  as for start; the dialog always sends it) starts project
   `<name>`'s harness in a new tab in that agent's space, in the project's folder or the other
   checkout of its repo the agent is in, with a first message quoting the agent's `task` and
   `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
   command; the dialog is where a person sees what is sent).
+  `astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>` is the
+  Capture box's "Hand to an agent": it starts project `<name>` (grant, harness, mode and model as
+  shown, `-` for none; covering that agent's folder) in a new
+  tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
+  at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
+  The box shows the project, harness and mode before Enter.
+  `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
+  its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
+  for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;
+  `astrolabe-trouble.restart:<pane>` starts a crashed Claude Code again in a new tab in its
+  folder with `--continue`, rebuilt only from the flags the app started it with (never a bypass
+  mode), once per crash; `astrolabe-trouble.dismiss:<pane>` forgets a crash, and
+  `astrolabe-trouble.retry:<machine>` asks the cores again.
+  `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
+  publishes the rows as shared `astrolabe.asks`; `astrolabe-asks.open` opens or closes the Asks
+  panel, the same as a click on the sidebar's Asks row; `astrolabe-asks.refresh` polls now; it
+  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
+  answers an item: a row opens the place where that happens. A script row opens the script
+  detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has
+  no Run, and no mod may pass `desk run` to `exec` (forgectl ADR-0016)). Its block copy, the
+  sidebar's Asks row, reads no commands.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one
@@ -1266,7 +1293,20 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
   - a second agent never renames, and a tab that has had a name gets no task name. `tab.rename` replaces any name;
   - so a tab from the + agent menu, once named this way, keeps the name when the agent's title changes or it exits.
+- Cost and limits read four more labels a harness's status line sets:
+  `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
+  (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
+  used, 0 to 100; when that window resets). Claude Code's status line gets them as
+  `context_window.used_percentage`, `cost.total_cost_usd`, `rate_limits.five_hour.used_percentage`
+  and `rate_limits.five_hour.resets_at`. Only plain numbers in range count; a harness that sets
+  none shows a dash. The background mod `astrolabe-cost` keeps today's spend in shared
+  `astrolabe.cost.ledger` (read it; don't write it), warns once when the pace passes 80% and 95%
+  or spend passes the daily line (shared `astrolabe.cost.dailyLine`, dollars), and takes
+  `astrolabe-cost.open` (in the palette as "Astrolabe: Open Cost and limits"), which opens the
+  Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
+  today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
+- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
   lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with
@@ -1278,6 +1318,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again. No keys
   are bound by default.
+<!-- FORK(astrolabe-capture): the Capture box, in one block. -->
+- Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
+  elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one
+  typed thought to an inbox, a task list or a new note (places in
+  `<app home>/astrolabe/capture.json`, else beside it), or starts a new agent with it ("Hand
+  to an agent", `astrolabe-projects.capture`). Focus goes back to the pane it was opened from.
 <!-- FORK(arrange): arranging a tab's panes, in one block. -->
 - `tab.arrange {id?, how: "side-by-side"}` puts every pane of a tab (default: the shown one)
   in one row, equal widths, in their current order; a tab with a stacked group is refused.
@@ -1621,6 +1667,8 @@ All of it is in `herdr.d.ts`. In short:
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
 - The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). The shown space is open; another folds to one row but keeps a row for each blocked or pinned agent in it. The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
+- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. <!-- FORK(astrolabe-doc) -->
+- The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this

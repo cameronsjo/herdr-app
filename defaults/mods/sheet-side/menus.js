@@ -4,6 +4,8 @@ import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, set
 // FORK(astrolabe): the shown layout, to leave the worktree entries out of the astrolabe layout's menu.
 import { layout } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+// FORK(astrolabe-machines): each machine's state, the login hint and Connect in the machines menu (next line).
+import { withMachineState } from "./machines-fork.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -96,7 +98,7 @@ export class SidebarMenu {
     for (const remote of [...names].sort()) {
       if (!next.has(remote)) next.set(remote, null);
     }
-    return [
+    return withMachineState(this, [ // FORK(astrolabe-machines)
       ...[...next].map(([name, space]) => ({
         label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
         action: () => {
@@ -107,7 +109,7 @@ export class SidebarMenu {
       })),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
-    ];
+    ], [...next.keys()]); // FORK(astrolabe-machines)
   }
 
   spaceItems() {
@@ -159,7 +161,7 @@ export class SidebarMenu {
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
-          else menu[this.at]?.action();
+          else menu[this.at]?.action(cx); // FORK(astrolabe-machines): cx, for Copy and Connect
         } else return;
         cx.stop_propagation();
         cx.notify();
@@ -170,7 +172,7 @@ export class SidebarMenu {
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
           .on_click((_e, cx) => {
             this.at = i;
-            item.action();
+            item.action(cx); // FORK(astrolabe-machines): cx, for Copy and Connect
             cx.notify();
           })
           .child(icon(item.icon, 14).text_color(t.muted))
