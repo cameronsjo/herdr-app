@@ -1696,6 +1696,7 @@ impl AppWindow {
         let eligible = self.runtime.is_some() && self.layout_file_ok && !shipped_layouts().contains(&self.layout_name.as_str());
         self.folders.iter().filter(move |(id, found)| {
             eligible && !found.link_rules.is_empty()
+                && !fork_mods::LINKS_WHERE_NAMED.contains(&id.as_str()) // FORK(astrolabe-doc): a fork mod's link rules apply only where a layout names it
                 && !self.failed_link_enrollments.contains(*id)
                 && !self.seen.contains(&format!("links:{id}"))
         }).map(|(id, _)| id)

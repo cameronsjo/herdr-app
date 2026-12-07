@@ -57,11 +57,11 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
 fn astrolabe_tabs_show_the_built_toggles_and_light_the_open_ones_with_a_fill(cx: &mut TestAppContext) {
     let files = json!([{"pane":"p4","terminal":null,"mod":"files","tab":"tab1","title":"files","cwd":null,"branch":null,"status":null,"app":null,"program":{"key":"program","name":"files","icon":null,"tint":false,"tile":null,"color":null,"shell":false,"agent":false},"focused":false,"zoomed":false}]);
     let tree = tab_row(cx, "macos", files, |_| {});
-    for want in ["toggle-web", "toggle-diff", "toggle-files"] {
+    for want in ["toggle-web", "toggle-doc", "toggle-diff", "toggle-files"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     // Hidden, not dead: unbuilt panes have no toggle, and there is no Music toggle.
-    for gone in ["toggle-doc", "toggle-queue", "toggle-factory", "toggle-music", "Music"] {
+    for gone in ["toggle-queue", "toggle-factory", "toggle-music", "Music"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
     let selected = crate::settings::theme().get("selected").cloned().expect("the theme names a selected color");
