@@ -216,14 +216,15 @@ test("astrolabe-asks: every relay approval and form with an id is listed, whatev
     forms: [
       { id: "frm_1", sessionId: "ses_2", title: "Confirm\u202e deploy" },
       { id: "frm_2", sessionId: "ses 3", title: "" },
+      { id: "frm_3", sessionId: "-h", title: "x" },
     ],
   };
   const r = R.relayAsks(state);
   expect(r.approvals).toEqual([{ id: "apr_1" }, { id: "apr_2" }, { id: "apr_3" }]);
   // A form's title is one clean line; a session id that isn't one opens nothing.
-  expect(r.forms).toEqual([{ id: "frm_1", session: "ses_2", title: "Confirm deploy" }, { id: "frm_2", session: null, title: "Input needed" }]);
+  expect(r.forms).toEqual([{ id: "frm_1", session: "ses_2", title: "Confirm deploy" }, { id: "frm_2", session: null, title: "Input needed" }, { id: "frm_3", session: null, title: "x" }]);
   expect(r).toMatchObject({ read: true, unreadable: false });
-  expect(R.relayCount(r)).toBe(5);
+  expect(R.relayCount(r)).toBe(6);
   // Nothing published yet: nothing to list, and not read.
   expect(R.relayAsks(undefined)).toEqual({ approvals: [], forms: [], read: false, unreadable: false });
   // A file that won't parse counts as one waiting.

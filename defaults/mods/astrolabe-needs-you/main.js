@@ -120,6 +120,12 @@ function formatReason(reason, attention) {
   return REASON_LABELS[raw.toLowerCase()] ?? raw;
 }
 
+// An approval's or form's id: the same rule Asks lists by (astrolabe-asks/rows.js `relayAsks`),
+// so what is badged and toasted is what Asks draws.
+function itemId(id) {
+  return typeof id === "string" && id.length > 0 && id.length <= 256;
+}
+
 function parseStateSnapshot(raw) {
   if (!raw || typeof raw !== "string") return null;
   try {
@@ -144,7 +150,7 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   const seenKeys = new Set();
 
   for (const item of relayItems ?? []) {
-    if (!item || typeof item.id !== "string" || !item.id) continue;
+    if (!item || !itemId(item.id)) continue;
     const key = `${item.sessionId ?? ""}::${item.kind ?? "tool"}::${item.id}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
@@ -162,7 +168,7 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   }
 
   for (const form of forms ?? []) {
-    if (!form || typeof form.id !== "string") continue;
+    if (!form || !itemId(form.id)) continue;
     const key = `${form.sessionId ?? ""}::form::${form.id}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
@@ -336,7 +342,7 @@ export default class NeedsYou extends View {
     if (this.role !== "background") return;
     if (this.raw === undefined && !this.failed) return;
     const unreadable = this.unreadable();
-    const snap = unreadable ? this.good ?? null : this.snapshot;
+    const snap = this.current();
     const items = dedupeNeedsYou(snap?.needsYou, snap?.forms, agents());
     const count = items.length + (unreadable ? 1 : 0);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable) return;
@@ -358,7 +364,7 @@ export default class NeedsYou extends View {
   // read after start toasts what is already waiting, once.
   toastNew(items) {
     const ids = items.filter((i) => i.source === "relay").map((i) => i.id);
-    const fresh = ids.filter((id) => !this.toasted?.has(id));
+    const fresh = [...new Set(ids.filter((id) => !this.toasted?.has(id)))];
     this.toasted = new Set(ids);
     if (fresh.length === 0) return;
     const one = fresh.length === 1 ? items.find((i) => i.source === "relay" && i.id === fresh[0]) : null;
@@ -370,10 +376,16 @@ export default class NeedsYou extends View {
   // What the block says with nothing to list. Only a state file that was read and parsed can
   // say "all clear" (CAM-2550).
   idleText() {
+    if (this.unreadable()) return "Could not read the relay's state.";
     if (this.raw === undefined) return "Reading the relay's state…";
     if (this.raw === null) return "No relay state found.";
     if (this.unreadable()) return "Could not read the relay's state.";
     return "All clear — no pending decisions.";
+  }
+
+  // The read to list from: the last good one while the file is unreadable.
+  current() {
+    return this.unreadable() ? this.good ?? null : this.snapshot;
   }
 
   unreadable() {
@@ -403,7 +415,7 @@ export default class NeedsYou extends View {
   // prompt, the person's next Enter answers that prompt.
   jumpToOldest(cx) {
     // Forms are listed in Asks too.
-    const relay = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, []).length > 0 || this.unreadable();
+    const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable();
     if (relay) {
       if (find(layout(), "asks")?.content?.mod === "astrolabe-asks") return run("astrolabe-asks.show", {});
       return this.openPane(cx);
@@ -417,7 +429,7 @@ export default class NeedsYou extends View {
   // astrolabe-needs-you.form:<session> (the Asks panel's Open on a form): the relay's page for
   // that session, only when the state file this copy read lists a form for it.
   async openForm(sessionId) {
-    const forms = this.snapshot?.forms ?? [];
+    const forms = this.current()?.forms ?? [];
     if (!sessionId || !forms.some((f) => f?.sessionId === sessionId)) {
       return notify({ title: "Needs you", body: "That form is no longer waiting.", level: "info" });
     }
@@ -568,7 +580,7 @@ export default class NeedsYou extends View {
     const t = theme();
     // A pane goes by its own width (its cards fill it); only the sidebar block becomes a rail.
     const collapsed = this.role === "block" && narrow();
-    const items = dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents());
+    const items = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, agents());
 
     if (collapsed) {
       return v_flex()
@@ -643,6 +655,10 @@ export default class NeedsYou extends View {
             // Only a state file that was read and parsed can say "all clear" (CAM-2550).
             .child(this.idleText()),
         ),
+      )
+      // A bad read shows the last good items, and says so.
+      .when(items.length > 0 && this.unreadable(), (el) =>
+        el.child(div().id("ny-unreadable").px(16).py(4).text_size(12).text_color(t.blocked).child(this.idleText())),
       )
       .when(items.length > 0, (el) =>
         el.child(

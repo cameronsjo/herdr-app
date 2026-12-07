@@ -3827,12 +3827,12 @@ test("needs-you: a read that fails keeps the last good items, marked unreadable,
 });
 
 test("needs-you: nothing is published before the first read, and a toast shows no hidden characters", async () => {
-  const { c, shared, toasts } = await needsYouCopy("background", [JSON.stringify({ needsYou: [{ id: "a1", title: "rm \u202e-rf\u200b /tmp/x" }, { id: "" }] })]);
+  const { c, shared, toasts } = await needsYouCopy("background", [JSON.stringify({ needsYou: [{ id: "a1", title: "rm \u202e-rf\u200b /tmp/x" }, { id: "" }, { id: "x".repeat(257) }], forms: [{ id: "" }] })]);
   c.publish();
   expect(shared).toEqual({});
   await c.reload();
   expect(toasts).toEqual([{ title: "Needs you", body: "Approval waiting: rm -rf /tmp/x", level: "warning" }]);
-  // An empty id is no approval.
+  // An empty or overlong id is no approval or form, as in Asks.
   expect((shared["astrolabe.state"] as any).pendingCount).toBe(1);
 });
 
@@ -3876,6 +3876,15 @@ test("needs-you: a form opens the relay's page only for a session the state file
   await c.openForm("ses_2");
   expect(execs).toEqual([["astrolabe-ctl", ["pane-url", "session", "ses_2"]]]);
   expect(runs).toEqual([["browser.open", { url: "http://127.0.0.1:48110/session/ses_2", profile: "agent" }]]);
+  // While the file is half-written, the last good read's forms still open.
+  c.raw = "{half";
+  c.snapshot = null;
+  c.good = { needsYou: [], forms: [{ id: "frm_1", sessionId: "ses_2" }] };
+  await c.openForm("ses_2");
+  expect(runs.length).toBe(2);
+  c.raw = "{}";
+  c.snapshot = c.good;
+  runs.length = 1;
   // Only the relay's own loopback page opens; anything else says it could not.
   out = "http://127.0.0.1:1@example.com/x";
   await c.openForm("ses_2");

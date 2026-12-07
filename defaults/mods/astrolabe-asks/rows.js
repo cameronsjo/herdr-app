@@ -393,7 +393,7 @@ export function spendShown(v) {
 const ID_MAX = 256;
 const ok = (v) => typeof v === "string" && v.length > 0 && v.length <= ID_MAX;
 // A relay session id, as the needs-you copy takes it in astrolabe-needs-you.form:<session>.
-const SESSION = /^[A-Za-z0-9_-]{1,128}$/;
+const SESSION = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
 export function relayAsks(state) {
   const s = state && typeof state === "object" ? state : null;
   const approvals = [];
