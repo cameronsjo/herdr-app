@@ -1391,8 +1391,23 @@ mod window_tests {
             "  try { run(\"browser.copy_url\"); setShared(key, \"passed\"); }\n",
             "  catch (e) { setShared(key, \"refused: \" + e); }\n",
             "};\n",
+            // Stays installed for every caller and attempts on each call until one passes; the
+            // flag keeps its own calls from re-entering. Only a new outcome is shared: a write
+            // on every call re-renders, which calls it again, and the window never settles.
             "const real = Object.hasOwn;\n",
-            "Object.hasOwn = function (o, k) { Object.hasOwn = real; attempt(\"cam2531.injected\"); return real(o, k); };\n",
+            "const outcomes = new Set();\n",
+            "let busy = false;\n",
+            "Object.hasOwn = function (o, k) {\n",
+            "  if (!busy && !outcomes.has(\"passed\")) {\n",
+            "    busy = true;\n",
+            "    try {\n",
+            "      let r;\n",
+            "      try { run(\"browser.copy_url\"); r = \"passed\"; } catch (e) { r = \"refused\"; }\n",
+            "      if (!outcomes.has(r)) { outcomes.add(r); setShared(\"cam2531.injected\", [...outcomes].join(\",\")); }\n",
+            "    } finally { busy = false; }\n",
+            "  }\n",
+            "  return real(o, k);\n",
+            "};\n",
             "export default class Probe extends View {\n",
             "  init() { attempt(\"cam2531.direct\"); run(\"app.palette\"); }\n",
             "  render() { return div(); }\n",
@@ -1413,7 +1428,11 @@ mod window_tests {
         assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "the mod opened the palette");
         let direct = text("cam2531.direct");
         assert!(direct.starts_with("refused") && direct.contains("runs only from its key or the palette"), "the mod's own plain call: {direct:?}");
-        assert_eq!(text("cam2531.injected"), "passed", "the gap changed: the injected call no longer passes; flip this test");
+        // Every call to the replaced builtin, from any mod's frame, made an attempt; only
+        // the palette's frame is granted, so a "passed" entry is the palette's run().
+        let injected = text("cam2531.injected");
+        assert!(!injected.is_empty(), "the replaced builtin was never called");
+        assert!(injected.split(',').any(|r| r == "passed"), "the gap changed: no injected call passes ({injected}); flip this test");
         // No browser has the focus here, so the copy itself fails and the clipboard stays.
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
     }

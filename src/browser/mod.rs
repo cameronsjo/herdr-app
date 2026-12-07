@@ -597,8 +597,11 @@ fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The one mod whose `run()` may run `browser.copy_url` (CAM-2531): the
-/// shipped palette. A key runs it too; nothing else does.
+/// The one mod whose plain `run()` call may run `browser.copy_url` (CAM-2531):
+/// the shipped palette. A key runs it too. Open: every mod in a window shares
+/// one script context, so a mod that replaces a builtin the palette calls and
+/// opens the palette runs its own call inside the palette's frame, granted
+/// (the known-gap window test pins it until the palette gets its own runtime).
 pub const COPY_URL_MOD: &str = "frame-palette";
 
 /// The copy being loaded: its name, the folder the window loads it from, and,
@@ -684,6 +687,7 @@ const ENGINE_EDITOR_FILES: [&str; 2] = ["gpui-kit.d.ts", "jsconfig.json"];
 /// Whether `dir` holds exactly the `shipped` files (paths relative to `dir`,
 /// `/`-separated), each byte-equal, and nothing else: no extra file but the
 /// engine's two editor files at the top, no symlink, no other kind of entry.
+#[cfg(test)]
 pub fn palette_matches(dir: &std::path::Path, shipped: &[(&str, &[u8])]) -> bool {
     palette_mismatch(dir, shipped).is_none()
 }

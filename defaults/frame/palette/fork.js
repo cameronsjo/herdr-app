@@ -254,7 +254,9 @@ export function withPicked(recent) {
 }
 
 // CAM-2531: `browser.copy_url` puts a page's whole url on the clipboard, and the
-// palette is the one mod whose run() may do it, so the palette offers it only as
+// palette is the one mod whose plain run() call may do it (a mod that replaces a
+// builtin the palette calls is an open gap: docs/browser-prototype.md R3), so the
+// palette offers it only as
 // the shipped row: an entry another mod contributes (a mod.json palette entry,
 // which carries `modArgs`, or a listed command) is dropped, whatever its title.
 const COPY_URL = "browser.copy_url";
