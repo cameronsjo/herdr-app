@@ -167,6 +167,9 @@ export function parsePr(raw) {
   if (!j || typeof j.number !== "number") return null;
   return {
     number: j.number, title: String(j.title ?? ""), url: String(j.url ?? ""),
+    // A PR from a fork: its head branch name says nothing about a local branch. Unknown counts as
+    // from a fork, so no local agent is taken for its owner.
+    crossRepo: j.isCrossRepository !== false,
     head: String(j.headRefName ?? ""), base: String(j.baseRefName ?? ""),
     headOid: String(j.headRefOid ?? ""), baseOid: String(j.baseRefOid ?? ""),
     state: String(j.state ?? ""), draft: j.isDraft === true, mergeable: String(j.mergeable ?? ""),
@@ -175,7 +178,7 @@ export function parsePr(raw) {
     additions: Number.isInteger(j.additions) ? j.additions : null, deletions: Number.isInteger(j.deletions) ? j.deletions : null,
   };
 }
-export const PR_FIELDS = "number,title,url,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup,changedFiles,additions,deletions";
+export const PR_FIELDS = "number,title,url,isCrossRepository,headRefName,baseRefName,headRefOid,baseRefOid,state,isDraft,mergeable,statusCheckRollup,changedFiles,additions,deletions";
 
 const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending: "checks running", none: "no checks" };
 // `repo` (owner/name), when given, leads: it is the repo Merge acts on, and the repo's own config

@@ -119,7 +119,12 @@ export default class Diff extends View {
         next.branch = (await this.git(["branch", "--show-current"])).stdout.trim() || null;
         const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
         next.localHead = SHA.test(head) ? head : null;
-        const repo = typeof props()?.repo === "string" ? props().repo : remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+        const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
+        // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
+        // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
+        const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
+        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return; }
+        const repo = asked ?? origin;
         next.repo = repo && REPO.test(repo) ? repo : null;
         this.repo = next.repo;
         const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
@@ -362,7 +367,8 @@ export default class Diff extends View {
     cx.notify();
   }
 
-  owner() { return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
+  // A fork's PR has no local owner: a local branch of the same name is other work.
+  owner() { if (this.pr?.crossRepo) return null; return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
 
   // The one place text reaches a terminal. The owner and its status are read again at the click,
   // and the send goes out in the same turn as that check.
