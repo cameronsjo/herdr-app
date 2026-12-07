@@ -475,6 +475,12 @@ impl ThreadStore {
                     }
                     self.last_seq = self.last_seq.max(latest_seq);
                 }
+                SessionSocketFrame::Reseed { reason, latest_seq, .. } if reason == "event_log_disabled" => {
+                    // The relay keeps no log, so there is nothing to replay: keep the
+                    // transcript and note that events may be missing.
+                    self.last_error = Some("relay event log is off; some updates may be missing".into());
+                    self.last_seq = self.last_seq.max(latest_seq);
+                }
                 SessionSocketFrame::Reseed { earliest_seq, latest_seq, events, .. } => {
                     self.reset_arena_for_reseed();
                     // A reseed after a relay restart replays seqs at or below the old
