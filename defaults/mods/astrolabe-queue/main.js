@@ -36,6 +36,8 @@ export default class Queue extends View {
 
   // Reads queue.json each time, so an edit shows on the next refresh.
   refresh(cx) {
+    // No folder, no project: nothing to ask the tracker for, so queue.json isn't read either.
+    if (!this.folder) { this.error = "This pane has no project folder."; return; }
     if (this.reading) return;
     this.reading = true;
     cx.spawn(async (cx) => {
