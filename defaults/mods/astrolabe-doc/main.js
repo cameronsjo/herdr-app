@@ -304,14 +304,14 @@ export default class Doc extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, primary, enabled, onClick) {
     return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(4).border_1().text_size(13).font_medium()
       .border_color(primary ? t.solid : t.accent).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.accent)
       .when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).on_click((_e, cx) => onClick(cx)))
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 
@@ -367,7 +367,7 @@ export default class Doc extends View {
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(13).overflow_y_scrollbar()
       .child(div().text_color(t.dim).text_size(12).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${tilde(this.folder, home())}, newest first` : `No markdown files in ${tilde(this.folder, home())}`))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(4).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(f, cx, false))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, false))
         .child(div().truncate().text_color(t.foreground).child(shown(f, this.folder)))));
   }
 

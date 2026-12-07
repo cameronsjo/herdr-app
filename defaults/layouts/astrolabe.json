@@ -357,5 +357,6 @@
     }
   ],
   "terminal_menu": "astrolabe-menu",
+  "toast": "astrolabe-toast",
   "link_handlers": ["astrolabe-doc"]
 }
