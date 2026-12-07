@@ -16,6 +16,11 @@ use super::*;
 /// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
 /// pane; `z1` is a live terminal no pane shows. All three are parked.
 fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
+    tree_scene_in(cx, outside, width, None)
+}
+
+/// [`tree_scene`], with `window` (JSON) in place of the fixture's Linux window.
+fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Option<Value>) -> String {
     let staged = Staged::new();
     std::fs::write(
         staged.0.join("main.js"),
@@ -73,6 +78,9 @@ fn tree_scene(cx: &mut TestAppContext, outside: &str, width: u32) -> String {
     values.insert("panes".into(), Value::Array(panes));
     values.insert("terminals".into(), Value::Array(terminals));
     values.insert("layout".into(), json!({"id":"root","type":"row","children":[{"id":"sidebar","type":"block","size":{"px":width}}]}));
+    if let Some(window) = window {
+        values.insert("window".into(), window);
+    }
     describe_with_values(cx, &staged, "", values, None).unwrap()
 }
 
@@ -152,5 +160,25 @@ fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }
     assert!(!rail.contains("proj-") && !rail.contains("parked-row"), "{rail}");
+    // CAM-2592: d1's helper h1 has no pane and is blocked; the rail draws no helper rows, so d1 takes the mark.
+    assert!(node(&rail, "ag-d1").contains("\"!\""), "{rail}");
     assert!(rail.contains("\"»\""), "{rail}");
+}
+
+/// CAM-2608: on macOS outside full screen the window buttons take sheet-side's top row,
+/// so the tree draws the search-or-run field in its own row above the projects.
+#[gpui::test]
+fn a_windowed_mac_sidebar_draws_the_search_field_atop_the_tree(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let mac = |fullscreen: bool| json!({"platform":"macos","titlebar":"none","buttons":true,"maximized":false,"fullscreen":fullscreen,"active":true,"visible":true});
+    let tree = tree_scene_in(cx, "[]", 268, Some(mac(false)));
+    assert!(at(&tree, "ag-search") < at(&tree, "proj-s1"), "the field leads the tree: {tree}");
+    assert!(tree.contains("Search or run"), "{tree}");
+    assert!(tree.contains("mods/workspace-chrome/search.svg"), "{tree}");
+    // Full screen: sheet-side's top row has the field, so the tree draws none.
+    assert!(!tree_scene_in(cx, "[]", 268, Some(mac(true))).contains("ag-search"));
+    // The rail has no room for it.
+    assert!(!tree_scene_in(cx, "[]", 76, Some(mac(false))).contains("ag-search"));
+    // Linux and Windows: the top row has it.
+    assert!(!tree_scene(cx, "[]", 268).contains("ag-search"));
 }

@@ -2266,6 +2266,26 @@ async function astrolabeAgents(names: string[]) {
   return load("astrolabe-agents", names, { fork, shared: () => undefined, setShared: () => {} });
 }
 
+// FORK(astrolabe): the search-or-run field in a windowed app (CAM-2608).
+test("astrolabe-agents: the tree draws the search field only where sheet-side's top row can't", async () => {
+  const { searchInTree, paletteHint } = await astrolabeAgents(["searchInTree", "paletteHint"]);
+  expect(searchInTree({ platform: "macos", fullscreen: false }, false)).toBe(true);
+  expect(searchInTree({ platform: "macos", fullscreen: true }, false)).toBe(false);
+  expect(searchInTree({ platform: "macos", fullscreen: false }, true)).toBe(false); // the rail
+  expect(searchInTree({ platform: "linux", fullscreen: false }, false)).toBe(false);
+  expect(searchInTree(null, false)).toBe(false);
+  const bind = (keys: string) => [{ section: "global", action: "app.palette", keys }];
+  expect(paletteHint(bind("cmd-shift-p"))).toBe("⇧⌘P");
+  expect(paletteHint(bind("secondary-k"))).toBe("⌘K");
+  expect(paletteHint(bind("win-alt-k"))).toBe("⌥⌘K");
+  expect(paletteHint(bind("cmd-k cmd-p"))).toBeNull();
+  expect(paletteHint([])).toBeNull();
+  // The macOS key file is what the hint reads there.
+  const mac = JSON.parse(await readFile(new URL("../defaults/keys.macos.json", import.meta.url), "utf8"));
+  const key = Object.entries(mac.global ?? mac).find(([, a]) => a === "app.palette")?.[0];
+  expect(paletteHint(bind(String(key)))).toBe("⇧⌘P");
+});
+
 test("astrolabe-agents: a lone agent in a named tab leads with the tab's name", async () => {
   const { paneLabel } = await astrolabeAgents(["paneLabel"]);
   const a = { address: "t1", title: "Settle the layout", program: { key: "claude", name: "Claude Code" }, pane_name: null };
@@ -2314,7 +2334,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 // `opts.workers`: sub-agents with a pane, each in a tab of its own (CAM-2577); `parent` reaches terminals() only.
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2340,8 +2360,8 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
-    { id: "s1", name: "Work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
-    { id: "s2", name: "Other", machine: null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
+    { id: "s1", name: "Work", folder: "/fixture/work", machine: null, active: true, tabs: [tab("tA", "Fix login", true), tab("tB", "Docs", false), tab("tE", "Empty", false), ...workerTabs("s1")] },
+    { id: "s2", name: opts.otherName ?? "Other", folder: "/fixture/other", machine: null, active: false, tabs: [tab("tO", "Queue", true), tab("tP", "Kept", false), ...workerTabs("s2")] },
   ];
   const parentOf = new Map(workers.map((w) => [w.address, w.parent]));
   // d1 has two helpers with no pane: one blocked (always its own row), one working (folds into the count).
@@ -2513,6 +2533,74 @@ test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and
   expect(scene.ids.indexOf("ag-o2")).toBeGreaterThan(scene.ids.indexOf("proj-s2"));
   expect(scene.ids.indexOf("sub-h3")).toBe(scene.ids.indexOf("ag-o2") + 1);
   expect(scene.row("proj-s2")).toContain("2");
+});
+
+// FORK(astrolabe): sidebar tree leftovers (CAM-2592, CAM-2593).
+test("astrolabe-agents: on the rail a parent with a blocked pane-less helper carries the blocked mark", async () => {
+  // d1 is done; its helper h1 (no pane) is blocked. The rail draws no helper rows, so d1's mark says it.
+  const rail = await treeScene({ width: 60 });
+  expect(rail.row("ag-d1")).toContain("!");
+  expect(rail.row("ag-c1")).not.toContain("!");
+  // Wide, d1 keeps its own done mark and h1 has its own row.
+  const wide = await treeScene();
+  expect(wide.row("ag-d1")).not.toContain("!");
+  expect(wide.ids).toContain("sub-h1");
+});
+
+test("astrolabe-agents: the keyboard walk reaches a nested worker right after its parent", async () => {
+  const scene = await workerScene();
+  const order = scene.orders.at(-1)!;
+  // w1 and w2 draw under d1 and walk right after it; w3 (pinned, own tab) and w4 (another project) keep their places.
+  expect(order.slice(order.indexOf("d1"), order.indexOf("d1") + 3)).toEqual(["d1", "w1", "w2"]);
+  expect(new Set(order).size).toBe(order.length);
+  for (const a of ["c1", "x1", "d1", "o1", "o2", "p1", "w1", "w2", "w3", "w4"]) expect(order).toContain(a);
+  // On the rail every agent has its own numbered row, in tree order.
+  const rail = await workerScene(60);
+  expect(rail.orders.at(-1)).toEqual(rail.ids.map((id: string) => id.replace(/^ag-/, "")));
+});
+
+test("astrolabe-agents: a folded project draws no helper count, which would open nothing there", async () => {
+  const claude = { name: "Claude Code", key: "claude", agent: true };
+  // o1 (blocked, so kept in the folded Other) has a working helper with no pane.
+  const scene = await treeScene({ helpers: [{ address: "h4", parent: "o1", state: "live", status: "working", name: "helper-d", program: claude }] });
+  expect(scene.ids).toContain("ag-o1");
+  expect(scene.nodes.some((n) => n.id === "fold-o1")).toBe(false);
+  // In the shown project the count still draws (d1's working helper h2).
+  expect(scene.nodes.some((n) => n.id === "fold-d1")).toBe(true);
+});
+
+test("astrolabe-agents: two projects with one name each show their folder's last part", async () => {
+  const twins = await treeScene({ otherName: "Work" });
+  expect(twins.row("proj-s1")).toContain("work");
+  expect(twins.row("proj-s2")).toContain("other");
+  const plain = await treeScene();
+  expect(plain.row("proj-s1")).not.toContain("work");
+  expect(plain.row("proj-s2")).not.toContain("other");
+});
+
+test("astrolabe-agents: on the rail a blocked helper with its own row doesn't also mark its parent", async () => {
+  // w4 is blocked with its own pane (in Other); on the rail it has its own numbered row with the mark.
+  const rail = await treeScene({ width: 60, helpers: [], workers: [{ address: "w4", space: "s2", tab: "tW4", parent: "o2", status: "blocked" }] });
+  expect(rail.row("ag-w4")).toContain("!");
+  expect(rail.row("ag-o2")).not.toContain("!");
+});
+
+test("astrolabe-agents tree.js: shared project names and folder tails", async () => {
+  const { sharedNames, folderTail, markStatus, treeOrder } = await treeJs();
+  expect([...sharedNames([{ name: "Projects" }, { name: "Projects" }, { name: "Work" }, { name: "" }, { name: "" }])]).toEqual(["Projects"]);
+  expect([...sharedNames(null)]).toEqual([]);
+  expect(folderTail("/home/me/code/app")).toBe("app");
+  expect(folderTail("/home/me/code/app/")).toBe("app");
+  expect(folderTail("C:\\work\\site")).toBe("site");
+  expect(folderTail("")).toBe("");
+  expect(folderTail(null)).toBe("");
+  expect(markStatus({ address: "a", status: "done" }, new Set(["a"]))).toBe("blocked");
+  expect(markStatus({ address: "a", status: "done" }, new Set())).toBe("done");
+  expect(markStatus({ address: "a", status: "idle" }, undefined)).toBe("idle");
+  // after(): each listed child right after its parent, once, even through a repeat.
+  const tree = [{ groups: [{ members: [{ address: "p" }, { address: "q" }] }, { members: [{ address: "k" }] }] }];
+  expect(treeOrder(tree, (a: string) => (a === "p" ? ["k", "g"] : a === "k" ? ["g"] : []))).toEqual(["p", "k", "g", "q"]);
+  expect(treeOrder(tree)).toEqual(["p", "q", "k"]);
 });
 
 test("astrolabe-agents: Elsewhere follows the projects only when an outside agent exists; the rail numbers rows in tree order", async () => {
@@ -2739,9 +2827,11 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
   expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js"]);
-  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
+  // keys: the search field's hint reads the palette's binding (CAM-2608).
+  expect(herdrNames(main).sort()).toEqual(["agents", "focused", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open"];
+  // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette"];
   const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
