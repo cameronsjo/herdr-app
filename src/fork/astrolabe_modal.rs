@@ -56,9 +56,11 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, DispatchPhase, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Window, WindowId,
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Window, WindowId,
     canvas, deferred, div, prelude::*, px,
 };
+
+use gpui_base::input::{Input, InputState};
 
 use super::astrolabe::DETAIL_MAX;
 use super::astrolabe_card::{self as card, Action, Card, Coverage, Lookup};
@@ -234,6 +236,9 @@ pub struct Modal {
     /// The operator's Reduce motion setting, read when the modal opened: no
     /// fill, only the not-ready and ready looks.
     reduce_motion: bool,
+    /// The deny-reason field, when the card [`card::takes_reason`] (CAM-2385).
+    /// It only feeds Deny: no key in it sends anything.
+    reason: Option<(Entity<InputState>, FocusHandle)>,
 }
 
 impl Modal {
@@ -258,6 +263,7 @@ impl Modal {
             early: None,
             local_refusal: false,
             reduce_motion: false,
+            reason: None,
         }
     }
 
@@ -447,8 +453,14 @@ pub fn open(card: Card, window: &mut Window, cx: &mut App) {
     hardware::forget();
     DISPATCH.take();
     let focus = cx.focus_handle();
+    let takes_reason = card::takes_reason(&card);
     let mut modal = Modal::new(card, Some(window.window_handle().window_id()), Some(focus.clone()));
     modal.reduce_motion = super::a11y::reduce_motion();
+    if takes_reason {
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Why not? Sent to the agent with Deny (optional)"));
+        let focus = field.read(cx).focus_handle(cx);
+        modal.reason = Some((field, focus));
+    }
     if begin(modal) {
         window.focus(&focus, cx);
     }
@@ -520,16 +532,14 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
                 let denied = shown.clone();
                 denies.push(
                     card::button(id, label, false, !busy)
-                        .on_click(move |_, window, cx| {
-                            close();
-                            card::deny(&denied, window, cx);
-                        })
+                        .on_click(move |_, window, cx| deny_clicked(&denied, window, cx))
                         .into_any_element(),
                 );
             }
         }
     }
     let has_choice = !choosable.is_empty();
+    let (reason, reason_focus) = with_open(|m| m.reason.clone()).flatten().unzip();
     let help = help_line(&shown.harness, &shown.kind, has_choice, blocked.is_some());
     let row = div().flex().flex_row().flex_wrap().items_center().gap(px(6.)).children(denies).child(div().w(px(18.)).flex_none()).children(choices);
     // Esc or a click outside closes it; the item stays pending. A control with a key gets no button.
@@ -538,10 +548,16 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .id("astrolabe-approval-panel")
         .when_some(focus, |el, focus| el.track_focus(&focus))
         .key_context("AstrolabeApproval")
-        .on_key_down(|ev: &KeyDownEvent, window, cx| {
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "escape" {
                 close();
                 window.refresh();
+                return cx.stop_propagation();
+            }
+            // Typing in the reason field goes on to the field's text input; no
+            // key reaches an Approve (it takes only a mouse click).
+            if reason_focus.as_ref().is_some_and(|f| f.is_focused(window)) {
+                return;
             }
             cx.stop_propagation();
         })
@@ -561,6 +577,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .child(detail_box(shown))
         // Where it runs and what the agent last said (CAM-2611): display only.
         .when_some(card::context(shown), |el, b| el.child(b))
+        .when_some(reason, |el, r| el.child(reason_field(&r)))
         .when_some(blocked, |el, reason| el.child(div().w_full().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(reason))))
         // The hint keeps its line once reading is done, drawn clear, so the
         // Approve row never moves as it turns on (a move restarts its wait).
@@ -579,6 +596,37 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
             None if has_choice => el.child(div().w_full().text_size(px(11.)).child("\u{a0}")),
             None => el,
         })
+}
+
+/// The Deny button's click: sends the Deny with what the reason field holds.
+fn deny_clicked(denied: &Card, window: &mut Window, cx: &mut App) {
+    let reason = with_open(|m| m.reason.clone()).flatten().map(|(r, _)| r.read(cx).value().to_string());
+    // A reason the app refuses (too long) keeps the modal open with the reason
+    // and says why, rather than closing on a Deny that was never sent.
+    if let Some(Err(e)) = reason.as_deref().filter(|_| card::takes_reason(denied)).map(|r| super::astrolabe::deny_line(&denied.id, Some(r))) {
+        with_open(|m| {
+            m.status = Some(Err(format!("Deny is not sent: {e}")));
+            m.local_refusal = true;
+        });
+        return window.refresh();
+    }
+    close();
+    card::deny_with(denied, reason.as_deref(), window, cx);
+}
+
+/// The deny-reason field: one line the operator types for the agent. Enter
+/// in it does nothing; only the Deny button sends it.
+fn reason_field(state: &Entity<InputState>) -> gpui::Div {
+    div()
+        .w_full()
+        .flex_none()
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(crate::settings::color("border"))
+        .text_size(px(12.))
+        .child(Input::new(state))
 }
 
 /// The help line under the detail, if any: what Deny means for this kind, or
@@ -1442,6 +1490,62 @@ mod tests {
         assert!(!open_in(here), "closed, the keyboard is free again");
         assert!(focus_in(here).is_none());
         assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), Some("b1"), "closed, the page gets the keys back");
+        card::TEST_STATE.with_borrow_mut(|s| *s = None);
+    }
+
+    /// The deny-reason field (CAM-2385): shown only for a Claude item on a relay
+    /// that passes reasons on; typing goes into it, Enter sends nothing, and only
+    /// the Deny button sends the reason.
+    #[gpui::test]
+    fn the_reason_field_takes_typing_and_only_deny_sends_it(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let mut doc: serde_json::Value = serde_json::from_str(&state(serde_json::json!([item("rm -rf build")]))).unwrap();
+        assert!(!card::takes_reason(&found(&doc.to_string(), "apr_1")), "no denyReason, no field");
+        doc["denyReason"] = true.into();
+        let shown = found(&doc.to_string(), "apr_1");
+        assert!(card::takes_reason(&shown));
+        let mut pi = shown.clone();
+        pi.harness = card::HARNESS_PI.into();
+        assert!(!card::takes_reason(&pi), "Pi's answer carries no text");
+        card::TEST_STATE.with_borrow_mut(|s| *s = Some(doc.to_string()));
+        card::SENT.with_borrow_mut(Vec::clear);
+        close();
+        let (_view, cx) = cx.add_window_view(|_, _| Host);
+        cx.update(|window, cx| open(shown, window, cx));
+        for _ in 0..4 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let (field, focus) = with_open(|m| m.reason.clone()).flatten().expect("a reason field");
+        cx.update(|window, cx| window.focus(&focus, cx));
+        // A frame with the field focused registers its text input.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let here = cx.update(|window, _| window.window_handle().window_id());
+        assert_eq!(crate::browser::keyboard_page(holds_keys(false, here), false, Some("b1"), None), None, "typing in the field reaches no page");
+        cx.simulate_keystrokes("u s e enter");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| field.read(cx).value().to_string()), "use");
+        assert!(card::SENT.with_borrow(Vec::is_empty), "a key sent {:?}", card::SENT.with_borrow(Clone::clone));
+        assert!(with_open(|_| ()).is_some(), "still open");
+        // Too long a reason: nothing sent, the modal stays open and says why.
+        let long = "x".repeat(super::super::astrolabe::DENY_REASON_MAX + 1);
+        cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(long.clone(), window, cx)));
+        let deny = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let denied = with_open(|m| m.card.clone()).unwrap();
+                deny_clicked(&denied, window, cx);
+            })
+        };
+        deny(cx);
+        assert!(card::SENT.with_borrow(Vec::is_empty));
+        assert!(with_open(|m| matches!(&m.status, Some(Err(e)) if e.contains("2000"))).unwrap_or(false), "the modal says why");
+        cx.update(|window, cx| field.update(cx, |f, cx| f.set_value("use", window, cx)));
+        deny(cx);
+        cx.run_until_parked();
+        let sent = card::SENT.with_borrow(Clone::clone);
+        assert_eq!(sent, ["{\"op\":\"deny\",\"id\":\"apr_1\",\"reason\":\"use\"}\n"]);
+        assert!(with_open(|_| ()).is_none(), "Deny closes");
         card::TEST_STATE.with_borrow_mut(|s| *s = None);
     }
 
