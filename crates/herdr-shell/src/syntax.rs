@@ -284,6 +284,30 @@ fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
 #[derive(Default)]
 pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>);
 
+// FORK(code-highlight): highlight a fenced Markdown code block using syntect + SyntaxStyles.
+pub fn highlight_code_block(
+    block: &gpui_base::text::CodeBlock,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(lang) = block.lang() else {
+        return Vec::new();
+    };
+    let lang = lang.trim();
+    let fallback = match lang.to_ascii_lowercase().as_str() {
+        "ts" | "tsx" | "typescript" | "jsx" => Some("js"),
+        "zsh" => Some("bash"),
+        "toml" => Some("ini"),
+        _ => None,
+    };
+    let Some(mut hl) =
+        SyntectHighlighter::new(lang).or_else(|| fallback.and_then(SyntectHighlighter::new))
+    else {
+        return Vec::new();
+    };
+    let code = block.code();
+    hl.reparse(code.as_ref());
+    resolve_styles(&hl.highlights, &(0..code.len()), &SyntaxStyles::default())
+}
+
 impl HighlightStyleResolver for SyntaxStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let root = name.split('.').next()?;

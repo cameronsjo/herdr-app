@@ -24,6 +24,9 @@ function items(p) {
       // A terminal shown outside a tab (a layout terminal block, a window) has
       // no pane to split, zoom or close: its pane is the block's id.
       const inTab = panes().some((pane) => pane.pane === tg.pane);
+      const relaySession = typeof term?.labels?.["astrolabe.session"] === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(term.labels["astrolabe.session"].trim())
+        ? term.labels["astrolabe.session"].trim()
+        : null;
       return [
         ...(inTab
           ? [
@@ -33,6 +36,7 @@ function items(p) {
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),
+        ...(inTab && relaySession ? [["Flip to Chat", "session.flip", { pane: tg.pane, session: relaySession }]] : []),
         ...(term
           ? [
               toProgram

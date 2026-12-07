@@ -9,7 +9,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
+import { buildTree, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -364,6 +364,7 @@ export default class Agents extends View {
       const fold = subs.length > 0 && !folded ? count(a, subs, folded) : null;
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
+      const chat = chatActionFor(a, all); // FORK(astrolabe-session): one-motion Flip/Open in Chat
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -383,6 +384,29 @@ export default class Agents extends View {
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+        .when(Boolean(chat), (el) => el.child(
+          div()
+            .id(`chat-${a.address}`)
+            .flex_none()
+            .h(18)
+            .px(5)
+            .flex()
+            .items_center()
+            .rounded(4)
+            .border_1()
+            .border_color(t.border)
+            .text_size(10.5)
+            .text_color(t.dim)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .tooltip(chat.label)
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              const c = chat;
+              run(c.command, c.args);
+            })
+            .child("Chat"),
+        ))
         .when(Boolean(fold), (el) => el.child(fold))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
@@ -615,5 +639,5 @@ function cacheShown(a, when, all, now) {
 // astrolabe-menu (its mod.json height); the host's right-click reads that file, a mod can't.
 function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
-  openOverlay({ mod: name, kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
+  openOverlay({ mod: name, kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
 }

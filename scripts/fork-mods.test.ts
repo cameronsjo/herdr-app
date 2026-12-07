@@ -1190,8 +1190,8 @@ test("agents: outside agents and the empty message", async () => {
 async function loadPalette(listed: any[] = [], env: Record<string, unknown> = {}) {
   const source = (await readFile(new URL("../defaults/frame/palette/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "").replace("let listed = [];", "let listed = __listed;");
-  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], focused: () => null, ...env };
-  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, projectShown, PROJECT_WORDS, agentRows, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
+  const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], panes: () => [], focused: () => null, ...env };
+  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, projectShown, PROJECT_WORDS, agentRows, sessionFlipRow, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
 }
 const opened: any[] = [];
 const entry = (name: string, args: any = {}, group = "Pane") => ({ name, args, group, title: name, words: "", id: `${name}:${JSON.stringify(args)}` });
@@ -1533,6 +1533,58 @@ test("palette: This agent and Projects follow Recent with nothing typed, and typ
   const groups = main.match(/^const GROUPS = (\[[^\]]*\]);.*FORK\(astrolabe-palette\)/m);
   expect(JSON.parse(groups![1]).slice(0, 4)).toEqual(["Recent", "This agent", "Projects", "Tab"]);
   expect(main).toMatch(/\n\s*\.sort\(fork\.byTier\); \/\/ FORK\(astrolabe-palette\)/);
+});
+
+test("palette: Flip pane between Chat and Terminal appears for session panes, labeled terminals, and relay state", async () => {
+  const { sessionFlipRow } = await loadPalette();
+  // Active astrolabe-session pane
+  expect(sessionFlipRow({
+    focused: { pane: "p1", terminal: null },
+    panes: [{ pane: "p1", mod: "astrolabe-session" }],
+    terminals: [],
+    state: null,
+  })).toMatchObject({
+    name: "session.flip",
+    args: { pane: "p1" },
+    group: "Pane",
+    title: "Flip pane between Chat and Terminal",
+  });
+  // Terminal carrying astrolabe.session label
+  expect(sessionFlipRow({
+    focused: { pane: "p2", terminal: "t2" },
+    panes: [{ pane: "p2", terminal: "t2" }],
+    terminals: [{ address: "t2", labels: { "astrolabe.session": "sess_42" } }],
+    state: null,
+  })).toMatchObject({
+    name: "session.flip",
+    args: { pane: "p2" },
+    title: "Flip pane between Chat and Terminal",
+  });
+  // Terminal listed in relay state.json (even without label)
+  expect(sessionFlipRow({
+    focused: { pane: "p3", terminal: "t3" },
+    panes: [{ pane: "p3", terminal: "t3" }],
+    terminals: [{ address: "t3", labels: {} }],
+    state: { spaces: { s1: { sessions: [{ sessionId: "sess_99", terminal: "t3" }] } } },
+  })).toMatchObject({
+    name: "session.flip",
+    args: { pane: "p3", session: "sess_99" },
+    title: "Flip pane between Chat and Terminal",
+  });
+  // Plain terminal with neither label nor relay state entry
+  expect(sessionFlipRow({
+    focused: { pane: "p4", terminal: "t4" },
+    panes: [{ pane: "p4", terminal: "t4" }],
+    terminals: [{ address: "t4", labels: {} }],
+    state: { spaces: {} },
+  })).toBeNull();
+  // Invalid session id is rejected
+  expect(sessionFlipRow({
+    focused: { pane: "p5", terminal: "t5" },
+    panes: [{ pane: "p5", terminal: "t5" }],
+    terminals: [{ address: "t5", labels: { "astrolabe.session": "bad id!!" } }],
+    state: null,
+  })).toBeNull();
 });
 
 // FORK(markdown): the markdown pane's path rule (defaults/mods/markdown).
@@ -2509,7 +2561,7 @@ test("astrolabe-agents: a row has no pin button; a right-click opens its pane's 
   // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
   expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
   scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -2983,7 +3035,7 @@ test("astrolabe-agents: only the Needs you chip moves in the tree", async () => 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
 // handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize"]);
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {} };
@@ -3031,9 +3083,10 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
   // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette"];
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects"];
+  // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
@@ -3045,7 +3098,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"sidebar.collapsed"', '"space.colors"', "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: sheet-side's space menu and the layout's pane menu on a row's right-click (CAM-2610).
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 310, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } }']);
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } }']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   expect(imports(fork)).toEqual(['import { div } from "gpui-kit";', 'import { h_flex } from "gpui-base";', 'import { props, run, shared } from "herdr";', 'import { approvalCard } from "herdr-native";']);
   expect([...fork.matchAll(/\bapprovalCard\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["m.id"]);
@@ -3057,6 +3110,27 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
     expect(`${f}: ${src.match(/\bfork\s*\[/)?.[0] ?? "clean"}`).toBe(`${f}: clean`);
   }
 });
+test("astrolabe-agents tree.js: chatActionFor flips known panes and opens new tabs for pane-less relay sessions", async () => {
+  const { chatActionFor } = await treeJs();
+  const terms = [
+    { address: "t1", labels: { "astrolabe.session": "sess_1" } },
+    { address: "t2", labels: {} },
+    { address: "t3", labels: { "astrolabe.session": "bad id!" } },
+  ];
+  expect(chatActionFor({ address: "t1", pane: "p1" }, terms)).toEqual({
+    label: "Flip to Chat",
+    command: "session.flip",
+    args: { pane: "p1", session: "sess_1" },
+  });
+  expect(chatActionFor({ address: "t1", pane: null }, terms)).toEqual({
+    label: "Open in Chat",
+    command: "tab.new",
+    args: { mod: "astrolabe-session", props: { session: "sess_1" } },
+  });
+  expect(chatActionFor({ address: "t2", pane: "p2" }, terms)).toBeNull();
+  expect(chatActionFor({ address: "t3", pane: "p3" }, terms)).toBeNull();
+});
+
 test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pane", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: {} }],
@@ -3078,13 +3152,22 @@ test("astrolabe-menu: an agent's pane menu pins and unpins it; a shell's has no 
   expect((await menuOf({ labels: {}, program: { shell: true } })).map((i: unknown[]) => i[1])).not.toContain("terminal.pin");
 });
 
+test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
+  const { items } = await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
+    panes: () => [{ pane: "p1" }],
+  });
+  const list = items({ tab: "pane", target: { pane: "p1", terminal: "t1" } }, null);
+  expect(list).toContainEqual(["Flip to Chat", "session.flip", { pane: "p1", session: "sess_abc" }]);
+});
+
 // FORK(astrolabe): the popup's fixed height fits the tallest menu, measured from what render() draws
 // (31 px rows, 9 px rules, 5 px padding), so an added item can't clip the menu silently.
 test("astrolabe-menu: overlay.height fits every menu's rendered items", async () => {
   const { height } = JSON.parse(await readFile(new URL("../defaults/mods/astrolabe-menu/mod.json", import.meta.url), "utf8")).overlay;
   // A kept sub-agent in a tab: every pane item shows, Pin included (an agent).
   const env = {
-    terminals: () => [{ address: "t1", labels: {}, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
+    terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_1" }, parent: "t0", program: { agent: true } }, { address: "t0", labels: {}, name: "lead" }],
     panes: () => [{ pane: "p1" }],
     props: () => current, theme: () => ({}), keys: () => [], window: () => ({ platform: "linux" }),
     closeOverlay() {}, openOverlay() {}, run() {},
@@ -3114,9 +3197,9 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Rename, two splits, Zoom, right-click, Move to, Pin, Send back, Close (one rule).
-  expect(drawn[0].items).toBe(9);
-  expect(drawn[0].px).toBe(9 * 31 + 9 + 10);
+  // The pane menu: Rename, two splits, Zoom, Flip to Chat, right-click, Move to, Pin, Send back, Close (one rule).
+  expect(drawn[0].items).toBe(10);
+  expect(drawn[0].px).toBe(10 * 31 + 9 + 10);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
   expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
