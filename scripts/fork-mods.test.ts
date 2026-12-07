@@ -1859,8 +1859,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
-  // FORK(astrolabe-trouble): trouble.js reads agents() for a stall and shared state for a crash.
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "agents", "shared"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
@@ -1881,7 +1880,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     for (const s of sources) expect(`${f} imports ${s}`).toBe(`${f} imports ${SOURCES.includes(s) ? s : "<only " + SOURCES.join(", ") + ">"}`);
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
-    const herdrOk = (n: string) => HERDR.includes(n) || (f === "context.js" && n === "terminals");
+    // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
+    const herdrOk = (n: string) => HERDR.includes(n) || (f === "context.js" && n === "terminals") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
