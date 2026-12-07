@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 733ed0db996a9163b049580bb5116871a56c441fa219f961651a71858113bb6c Cargo.lock
+Input-SHA256: 3df8d46b09f813225be68e7aafe95d043689852e7458006fcf2920efa5edd181 Cargo.lock
 Input-SHA256: 76814f000b959e9ce44565fbfc860da3fe78d32077d0d2926b269bb68f73408e Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -11872,7 +11872,7 @@ Apache License 2.0 (Apache-2.0)
   serde_core 1.0.229 — https://github.com/serde-rs/serde
   serde_derive 1.0.229 — https://github.com/serde-rs/serde
   serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
-  serde_json 1.0.151 — https://github.com/serde-rs/json
+  serde_json 1.0.157 — https://github.com/serde-rs/json
   serde_repr 0.1.21 — https://github.com/dtolnay/serde-repr
   serde_urlencoded 0.7.1 — https://github.com/nox/serde_urlencoded
   serde_yaml 0.9.34+deprecated — https://github.com/dtolnay/serde-yaml
