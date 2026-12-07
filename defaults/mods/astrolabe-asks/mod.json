@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Asks",
+  "commands": [
+    { "command": "astrolabe-asks.open", "title": "Astrolabe: Open the Asks panel", "words": "astrolabe asks prs scripts factory orders waiting since you left" },
+    { "command": "astrolabe-asks.refresh", "title": "Astrolabe: Refresh the Asks panel", "words": "astrolabe asks refresh forgectl attention" }
+  ]
+}

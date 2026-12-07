@@ -1,0 +1,214 @@
+// FORK(astrolabe-asks): the Asks panel's rows (Linear CAM-2359). Pure: no herdr import, so
+// scripts/astrolabe-asks.test.ts runs every function here on plain fixtures. main.js polls
+// `forgectl attention list --json`, keeps what parseAttention returns, and draws it.
+//
+// The panel holds asks that belong to no one agent: ready PRs, Factory orders and staged
+// scripts. An agent's own ask stays on its sidebar row and pane header, so a blocked worker
+// row from forgectl is left out here.
+
+// What a row of each forgectl kind becomes. `group` picks the filter chip; "other" rows
+// (an open desk ask, a stuck drain) list under All only.
+const KINDS = {
+  pr: "pr",
+  desk: "script",
+  ask: "other",
+  drain: "other",
+};
+
+// The filter chips, in order. A chip's count is how many rows it shows.
+export const CHIPS = [
+  { id: "all", label: "All" },
+  { id: "pr", label: "PRs" },
+  { id: "factory", label: "Factory" },
+  { id: "script", label: "Scripts" },
+];
+
+// How many rows show before the "N more" row.
+export const FIRST_ROWS = 5;
+
+// After this long away, the panel opens with a Since you left section.
+export const AWAY_MS = 15 * 60 * 1000;
+
+const KEY = /^[0-9a-f]{16}$/;
+// owner/repo#n, as GitHub allows them: forgectl checks the sweep's PR entries, and this
+// checks again before a row becomes a URL.
+const PR_TAG = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+const DESK_NAME = /^[0-9]{2,}-[A-Za-z0-9._-]{1,120}$/;
+const PANE = /^[A-Za-z0-9_-]{1,64}$/;
+
+// One line, no control, bidi or zero-width characters, at most `max` characters. forgectl
+// already cleans its text; this keeps a bad or older forgectl from drawing raw bytes.
+export function clean(text, max = 200) {
+  const s = String(text ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+}
+
+// A PR tag as { owner, repo, n, url }, or null when it isn't one.
+export function prTarget(tag) {
+  const m = PR_TAG.exec(String(tag ?? ""));
+  if (!m || m[2] === "." || m[2] === "..") return null;
+  return { owner: m[1], repo: m[2], n: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` };
+}
+
+// A desk item name without its queue number: "17-rotate-token.sh" → "rotate-token.sh".
+export function scriptName(tag) {
+  const s = String(tag ?? "");
+  return DESK_NAME.test(s) ? s.replace(/^[0-9]+-/, "") : clean(s, 80);
+}
+
+// The source states forgectl reports that mean "could not read it".
+const DOWN = new Set(["error", "malformed", "unavailable"]);
+
+// What the panel says about a source that could not be read, one quiet line each.
+// `sources`: forgectl's `sources` object, or null when forgectl itself did not answer.
+// `failure`: why forgectl did not answer, when it did not.
+export function sourceNotes(sources, failure, now = Date.now()) {
+  const notes = [];
+  if (!sources) {
+    notes.push(`PRs and scripts are not listed: ${failure || "forgectl did not answer"}.`);
+  } else {
+    if (DOWN.has(sources.desk)) notes.push("Scripts are not listed: the desk could not be read.");
+    if (DOWN.has(sources.sweep)) notes.push("PRs are not listed: the last sweep could not be read.");
+    if (DOWN.has(sources.asks)) notes.push("Desk asks are not listed: the asks log could not be read.");
+    if (sources.asks === "remote") notes.push("Desk asks live on another machine and are not listed here.");
+    const at = Date.parse(sources.sweepGeneratedAt ?? "");
+    if (sources.sweep === "ok" && Number.isFinite(at) && now - at > 24 * 3600 * 1000) {
+      notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
+    }
+  }
+  // The Factory's orders come from its console, which has no sign-in for this app yet
+  // (Linear CAM-2364).
+  notes.push("Factory orders are not connected yet.");
+  return notes;
+}
+
+// One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
+// → { key, kind, group, label, title, detail, at, open }
+//   open: { kind: "url", url } | { kind: "script", name } | { kind: "pane", pane } | null
+export function toAsk(row) {
+  if (!row || typeof row !== "object") return null;
+  const group = KINDS[row.kind];
+  if (!group || !KEY.test(String(row.key ?? ""))) return null;
+  const at = Date.parse(row.at ?? "");
+  const base = { key: row.key, kind: row.kind, group, at: Number.isFinite(at) ? at : null };
+  const pane = PANE.test(String(row.pane ?? "")) ? row.pane : null;
+  if (row.kind === "pr") {
+    const pr = prTarget(row.tag);
+    if (!pr) return null;
+    const by = clean(row.worker, 40) || pr.repo;
+    return { ...base, label: `PR ${pr.n}`, title: `Ready to merge · ${by}`, detail: "review marked clean", open: { kind: "url", url: pr.url } };
+  }
+  if (row.kind === "desk") {
+    if (!DESK_NAME.test(String(row.tag ?? ""))) return null;
+    const from = clean(row.worker, 40);
+    return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), open: { kind: "script", name: row.tag } };
+  }
+  if (row.kind === "ask") {
+    return { ...base, label: "Ask", title: clean(row.text, 120) || "An ask", detail: clean(row.bucket, 12), open: pane ? { kind: "pane", pane } : null };
+  }
+  // drain: forgectl's text is fixed, so nothing a process wrote reaches it.
+  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "", open: null };
+}
+
+// forgectl's stdout as { rows, sources }, or null when it isn't the JSON forgectl prints.
+export function parseAttention(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(stdout ?? ""));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rows)) return null;
+  const seen = new Set();
+  const rows = [];
+  for (const r of parsed.rows) {
+    const a = toAsk(r);
+    if (!a || seen.has(a.key)) continue;
+    seen.add(a.key);
+    rows.push(a);
+  }
+  const s = parsed.sources && typeof parsed.sources === "object" ? parsed.sources : {};
+  const word = (v) => (typeof v === "string" ? v : "");
+  const sources = { desk: word(s.desk), asks: word(s.asks), sweep: word(s.sweep), sweepGeneratedAt: word(s.sweepGeneratedAt) };
+  return { rows, sources };
+}
+
+// The rows a chip shows.
+export function filterRows(rows, chip) {
+  const list = Array.isArray(rows) ? rows : [];
+  return chip === "all" || !chip ? list : list.filter((r) => r.group === chip);
+}
+
+// Each chip's count, as { all, pr, factory, script }.
+export function chipCounts(rows) {
+  const out = {};
+  for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
+  return out;
+}
+
+// The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
+export function moreLine(hidden) {
+  const list = Array.isArray(hidden) ? hidden : [];
+  if (list.length === 0) return "";
+  const n = (g) => list.filter((r) => r.group === g).length;
+  const part = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : null);
+  const parts = [part(n("pr"), "PR", "PRs"), part(n("factory"), "order", "orders"), part(n("script"), "script", "scripts"), part(n("other"), "other", "others")].filter(Boolean);
+  return `${list.length} more: ${parts.join(", ")}`;
+}
+
+// The name an agent goes by in the recap: its pane's name, else its tab's, else its title.
+export function agentName(a) {
+  return clean(a?.pane_name, 40) || clean(a?.tab_name, 40) || clean(a?.title, 40) || clean(a?.program?.name, 40) || "agent";
+}
+
+// What each agent looked like when the person left: address → seq and status.
+export function snapshot(agents) {
+  const out = {};
+  for (const a of Array.isArray(agents) ? agents : []) {
+    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "" };
+  }
+  return out;
+}
+
+const minutes = (ms) => Math.max(1, Math.round(ms / 60000));
+
+// The Since you left lines: one per agent whose state changed while the person was away,
+// blocked first. `before`: snapshot() when they left. → [{ address, pane, name, status, text, wait, go }]
+export function recapLines(before, agents, now = Date.now()) {
+  const was = before && typeof before === "object" ? before : {};
+  const lines = [];
+  for (const a of Array.isArray(agents) ? agents : []) {
+    if (!a || typeof a.address !== "string") continue;
+    const prev = was[a.address];
+    if (prev && prev.seq === (a.seq ?? 0) && prev.status === a.status) continue;
+    const since = Number.isFinite(a.since) ? a.since : null;
+    let text, wait = "", go;
+    if (a.status === "blocked") {
+      text = "Asked for you.";
+      if (since) wait = `Waiting ${minutes(now - since)} min.`;
+      go = "Review";
+    } else if (a.status === "done") {
+      text = "Finished.";
+      go = "Open";
+    } else if (a.status === "working") {
+      text = prev ? "Still working." : "Started.";
+      go = "Peek";
+    } else {
+      text = "Stopped.";
+      go = "Open";
+    }
+    lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), status: a.status, text, wait, go });
+  }
+  const rank = { blocked: 0, done: 1, working: 2 };
+  lines.sort((x, y) => (rank[x.status] ?? 3) - (rank[y.status] ?? 3));
+  return lines;
+}
+
+// "Since you left · 47 min" for a stretch away.
+export function awayLabel(leftAt, backAt) {
+  const m = minutes(Math.max(0, backAt - leftAt));
+  return m < 120 ? `Since you left · ${m} min` : `Since you left · ${Math.floor(m / 60)} h ${m % 60} min`;
+}

@@ -1,0 +1,161 @@
+// FORK(astrolabe-asks): the Asks panel (Linear CAM-2359): forgectl's rows as panel rows,
+// the filter chips and their counts, the source notes, the away recap, the panel's
+// copies and where it opens; and the sidebar Needs you block that takes no room while
+// nothing waits (Linear CAM-2550).
+import { test, expect } from "bun:test";
+import { readFile } from "node:fs/promises";
+import * as R from "../../defaults/mods/astrolabe-asks/rows.js";
+
+const here = (p: string) => new URL(`../../defaults/${p}`, import.meta.url);
+
+// A mod's main.js with its imports dropped, so its pure functions load without the app.
+async function load(name: string, names: string[], env: Record<string, unknown> = {}) {
+  const source = (await readFile(here(`mods/${name}/main.js`), "utf8"))
+    .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
+  return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
+}
+
+const key = (n: number) => n.toString(16).padStart(16, "0");
+const pr = (n: number, extra = {}) => ({ key: key(n), kind: "pr", tag: `cameronsjo/herdr-app#${n}`, n, text: "clean", at: "2026-12-06T10:00:00Z", cost: 3, ...extra });
+const desk = (n: number, extra = {}) => ({ key: key(1000 + n), kind: "desk", tag: `${String(n).padStart(2, "0")}-rotate-token.sh`, text: "Rotate the token", hash: "9f3ca41e0000", at: "2026-12-06T09:12:00Z", cost: 2, ...extra });
+const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok", core: "absent", sweep: "ok", drain: "absent" }) => JSON.stringify({ rows, skipped: 0, sources });
+
+test("astrolabe-asks: a ready PR opens its pull request, built only from a well-formed tag", () => {
+  const a = R.toAsk(pr(212, { worker: "auth-fix" }));
+  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Ready to merge · auth-fix", open: { kind: "url", url: "https://github.com/cameronsjo/herdr-app/pull/212" } });
+  // No worker: the repository names it.
+  expect(R.toAsk(pr(208))?.title).toBe("Ready to merge · herdr-app");
+  for (const tag of ["cameronsjo/herdr-app#0", "cameronsjo/../x#1", "cameronsjo/..#1", "a b/c#1", "cameronsjo/herdr-app#1/../../x", "-x/y#1", "https://evil/x#1", "x/y#1?a=b", "x/y#12345678901"]) {
+    expect(R.toAsk(pr(1, { tag }))).toBeNull();
+  }
+  expect(R.prTarget("o/r.js#7")?.url).toBe("https://github.com/o/r.js/pull/7");
+});
+
+test("astrolabe-asks: a staged script names its file, who staged it, and opens as a script", () => {
+  const a = R.toAsk(desk(17, { worker: "docs-pass" }));
+  expect(a).toMatchObject({ group: "script", label: "Script", title: "rotate-token.sh", detail: "from docs-pass", open: { kind: "script", name: "17-rotate-token.sh" } });
+  // No worker: the note says what it does.
+  expect(R.toAsk(desk(3))?.detail).toBe("Rotate the token");
+  // A name that is not a desk item name gives no row.
+  expect(R.toAsk(desk(1, { tag: "../../etc/passwd" }))).toBeNull();
+  expect(R.toAsk(desk(1, { tag: "17-a b.sh" }))).toBeNull();
+});
+
+test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only", () => {
+  expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
+  const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
+  expect(ask).toMatchObject({ group: "other", label: "Ask", title: "Approve the deploy key", detail: "now", open: { kind: "pane", pane: "p3" } });
+  expect(R.toAsk({ key: key(7), kind: "ask", text: "Log in", pane: "bad pane!" })?.open).toBeNull();
+  expect(R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" })).toMatchObject({ group: "other", open: null });
+  // Unknown kinds and bad keys give no row.
+  expect(R.toAsk({ key: key(9), kind: "factory" })).toBeNull();
+  expect(R.toAsk({ ...pr(1), key: "not-a-key" })).toBeNull();
+});
+
+test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anything else is no answer", () => {
+  const parsed = R.parseAttention(answer([pr(212), pr(212), desk(17), { junk: true }]));
+  expect(parsed?.rows.map((r) => r.label)).toEqual(["PR 212", "Script"]);
+  expect(parsed?.sources).toMatchObject({ desk: "ok", sweep: "ok" });
+  expect(R.parseAttention("not json")).toBeNull();
+  expect(R.parseAttention(JSON.stringify({ rows: "x" }))).toBeNull();
+  expect(R.parseAttention("")).toBeNull();
+});
+
+test("astrolabe-asks: every chip counts the rows it shows, and the button's count is All's", () => {
+  const rows = R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.rows;
+  expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
+  for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
+  expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "PRs", "Factory", "Scripts"]);
+  expect(R.moreLine(rows.slice(R.FIRST_ROWS))).toBe("1 more: 1 other");
+  expect(R.moreLine(rows.slice(1))).toBe("5 more: 1 PR, 3 scripts, 1 other");
+  expect(R.moreLine([])).toBe("");
+});
+
+test("astrolabe-asks: a source that is down gets one quiet note; the others still list", () => {
+  const notes = R.sourceNotes({ desk: "error", asks: "ok", sweep: "ok", sweepGeneratedAt: "" }, null);
+  expect(notes).toContain("Scripts are not listed: the desk could not be read.");
+  expect(notes.some((n) => n.startsWith("PRs"))).toBe(false);
+  // forgectl itself missing: one note for its rows.
+  expect(R.sourceNotes(null, "forgectl is not installed or did not answer")[0]).toBe("PRs and scripts are not listed: forgectl is not installed or did not answer.");
+  // The Factory has no source yet (CAM-2364), and says so.
+  expect(R.sourceNotes({ desk: "ok", asks: "ok", sweep: "ok", sweepGeneratedAt: "" }, null)).toEqual(["Factory orders are not connected yet."]);
+  const now = Date.parse("2026-12-07T12:00:00Z");
+  expect(R.sourceNotes({ desk: "ok", asks: "remote", sweep: "ok", sweepGeneratedAt: "2026-12-06T00:00:00Z" }, null, now)).toEqual([
+    "Desk asks live on another machine and are not listed here.",
+    "PRs are from a sweep 36 h ago.",
+    "Factory orders are not connected yet.",
+  ]);
+});
+
+test("astrolabe-asks: text from forgectl is one clean line", () => {
+  expect(R.clean("a‮bc​\nd\te")).toBe("a bc d e");
+  expect(R.clean("x".repeat(300)).length).toBe(200);
+  expect(R.clean(null)).toBe("");
+});
+
+test("astrolabe-asks: Since you left lists each agent that changed, blocked first, and none that didn't", () => {
+  const ag = (address: string, status: string, seq: number, extra = {}) => ({ address, pane: `p-${address}`, status, seq, since: null, tab_name: address, ...extra });
+  const before = R.snapshot([ag("t1", "working", 1), ag("t2", "working", 2), ag("t3", "working", 3)]);
+  const now = Date.parse("2026-12-07T12:00:00Z");
+  const lines = R.recapLines(before, [ag("t1", "done", 4), ag("t2", "working", 2), ag("t3", "blocked", 5, { since: now - 31 * 60000, pane_name: "auth-fix" }), ag("t4", "working", 1)], now);
+  expect(lines.map((l) => [l.name, l.text, l.wait, l.go])).toEqual([
+    ["auth-fix", "Asked for you.", "Waiting 31 min.", "Review"],
+    ["t1", "Finished.", "", "Open"],
+    ["t4", "Started.", "", "Peek"],
+  ]);
+  expect(R.recapLines(before, [ag("t1", "working", 1)], now)).toEqual([]);
+  expect(R.awayLabel(0, 47 * 60000)).toBe("Since you left · 47 min");
+  expect(R.awayLabel(0, 150 * 60000)).toBe("Since you left · 2 h 30 min");
+  expect(R.AWAY_MS).toBe(15 * 60000);
+});
+
+test("astrolabe-asks: three copies, two commands, and the panel opens at the sheet's top left", async () => {
+  const { copyRole, commandAction, panelSpot, panelOpen } = await load("astrolabe-asks", ["copyRole", "commandAction", "panelSpot", "panelOpen"]);
+  expect(copyRole({ background: true })).toBe("background");
+  expect(copyRole({ overlay: "o3" })).toBe("panel");
+  expect(copyRole({ part: "row" })).toBe("row");
+  expect(commandAction("open")).toBe("open");
+  expect(commandAction("refresh:x")).toBe("refresh");
+  expect(commandAction("run")).toBeNull();
+  const tree = (side: object) => ({ id: "root", children: [{ id: "sidebar", ...side }] });
+  expect(panelSpot(tree({ size: { px: 268 } }))).toEqual({ x: 276, y: 54 });
+  expect(panelSpot(tree({ size: { px: 268 }, hidden: true }))).toEqual({ x: 8, y: 54 });
+  expect(panelSpot(tree({ size: { px: 76 } }), 2)).toEqual({ x: 168, y: 108 });
+  expect(panelOpen({ id: "o3" })).toBe("o3");
+  expect(panelOpen({ closedAt: 5 })).toBeNull();
+  expect(panelOpen(null)).toBeNull();
+  const manifest = JSON.parse(await readFile(here("mods/astrolabe-asks/mod.json"), "utf8"));
+  expect(manifest.commands.map((c: any) => c.command)).toEqual(["astrolabe-asks.open", "astrolabe-asks.refresh"]);
+});
+
+test("astrolabe-asks: the Asks row sits under the sidebar lists, above the foot, and runs in the background", async () => {
+  const doc = JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8"));
+  const side = doc.children.find((c: any) => c.id === "sidebar");
+  expect(side.children.map((c: any) => c.id)).toEqual(["sidebar-top", "sidebar-lists", "asks", "sidebar-footer"]);
+  const row = side.children.find((c: any) => c.id === "asks");
+  expect(row).toMatchObject({ type: "block", size: { px: 38 }, content: { mod: "astrolabe-asks", props: { part: "row" } } });
+  const rust = await readFile(new URL("../../src/window/fork_mods.rs", import.meta.url), "utf8");
+  expect(rust).toMatch(/BACKGROUND: &\[&str\] = &\[[^\]]*"astrolabe-asks"/);
+});
+
+test("astrolabe-needs-you: the sidebar block hides while nothing waits and shows when something does (CAM-2550)", async () => {
+  const { blockVisibility } = await load("astrolabe-needs-you", ["blockVisibility"]);
+  const doc = JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8"));
+  const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean) ?? null;
+  expect(blockVisibility(doc, 0)).toBe("layout.hide");
+  expect(blockVisibility(doc, 2)).toBeNull();
+  find(doc, "needs-you").hidden = true;
+  expect(blockVisibility(doc, 0)).toBeNull();
+  expect(blockVisibility(doc, 1)).toBe("layout.show");
+  // It keeps its floor, so the card's buttons show when it returns.
+  expect(find(doc, "needs-you").min).toBeGreaterThanOrEqual(180);
+  // The main layout's needs-you block is an agents copy: left alone.
+  const main = JSON.parse(await readFile(here("layouts/main.json"), "utf8"));
+  expect(find(main, "needs-you")).not.toBeNull();
+  expect(blockVisibility(main, 0)).toBeNull();
+  // The astrolabe layout still names exactly one place a relay card is drawn.
+  const blocks: any[] = [];
+  const walk = (n: any) => { if (n?.content?.mod === "astrolabe-needs-you") blocks.push(n); for (const c of n?.children ?? []) walk(c); };
+  walk(JSON.parse(await readFile(here("layouts/astrolabe.json"), "utf8")));
+  expect(blocks.map((b) => b.id)).toEqual(["needs-you"]);
+});

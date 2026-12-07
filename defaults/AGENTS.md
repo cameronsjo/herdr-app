@@ -1250,7 +1250,13 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
-  command; the dialog is where a person sees what is sent).
+  command; the dialog is where a person sees what is sent). Also
+  `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
+  publishes the rows as shared `astrolabe.asks`; `astrolabe-asks.open` opens or closes the Asks
+  panel, the same as a click on the sidebar's Asks row; `astrolabe-asks.refresh` polls now; it
+  also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs, skips or
+  answers an item: a row opens the place where that happens). Its block copy, the sidebar's
+  Asks row, reads no commands.
   Run the commands with `herdr-app do <mod>.<command>`, `run(...)` or a `keys.json`
   binding. Herdr restores a deleted shipped mod at start. Only the shipped folders run
   this way: a `mod.clone` copy runs where a layout block names it. Don't also name one

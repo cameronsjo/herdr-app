@@ -82,6 +82,21 @@ function oldestAsk(list) {
   return blocked[0] ?? null;
 }
 
+// The astrolabe sidebar's block (defaults/layouts/astrolabe.json): the one place a relay
+// approval card is drawn in that layout.
+const BLOCK_ID = "needs-you";
+
+// The command that makes the block match `count` ("layout.hide" with nothing waiting,
+// "layout.show" with something), or null when it already does or the layout on screen has no
+// such block of this mod (the main layout's needs-you block is an agents copy).
+function blockVisibility(tree, count) {
+  const node = find(tree, BLOCK_ID);
+  if (!node || node.content?.mod !== "astrolabe-needs-you") return null;
+  const hide = !(count > 0);
+  if (Boolean(node.hidden) === hide) return null;
+  return hide ? "layout.hide" : "layout.show";
+}
+
 // The background copy is never drawn, so live data doesn't wake it: it recounts on this tick
 // for agents that turn blocked (it publishes only when the count or the file changed).
 const BADGE_TICK_MS = 2000;
@@ -237,7 +252,7 @@ export default class NeedsYou extends View {
           else if (action === "oldest-ask") this.jumpToOldest();
         }
       });
-      cx.timer.every(BADGE_TICK_MS, () => this.publish());
+      cx.timer.every(BADGE_TICK_MS, () => { this.publish(); this.fitBlock(); });
     }
 
     cx.spawn(async (cx) => {
@@ -293,6 +308,15 @@ export default class NeedsYou extends View {
     setShared("astrolabe.state", merged);
     // The sole macOS Dock badge owner, on every layout.
     setBadge(badgeTextForCount(items.length));
+  }
+
+  // Linear CAM-2550: the astrolabe sidebar's block takes no room while nothing waits, and
+  // comes back at its floor, cards and buttons showing, when something does. Only the
+  // background copy does this: it runs on every layout, so the block's own copy, hidden,
+  // still has someone to show it again.
+  fitBlock() {
+    const want = blockVisibility(layout(), dedupeNeedsYou(this.snapshot?.needsYou, this.snapshot?.forms, agents()).length);
+    if (want) run(want, { id: BLOCK_ID });
   }
 
   // Focuses the visible tab's needs-you pane, else splits one and names it once it lands.
