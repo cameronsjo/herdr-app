@@ -18,12 +18,18 @@
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
-import { View, div } from "gpui-kit";
+import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, home, keys, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { SPLOOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, tildeHome } from "./projects.js";
 
 const KEY = "astrolabe.projects";
+// The last finished session on this computer, for the first-open view (Linear CAM-2612).
+const LAST = "astrolabe.lastSession";
+const LAST_FILE = "last-session.json";
+// How often the background copy looks for a finished session.
+const SESSION_TICK_MS = 2000;
 const ORDER = "astrolabe.projects.order";
 const DIR = "astrolabe";
 const FILE = "projects.json";
@@ -161,18 +167,6 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
-// The palette key as shown ("⌘⇧P", "Ctrl+Shift+P"), or null.
-function paletteKey(list, mac) {
-  const k = (list ?? []).find((b) => b?.action === "app.palette")?.keys;
-  if (typeof k !== "string") return null;
-  const parts = k.split("-");
-  if (mac) {
-    const sym = { cmd: "⌘", shift: "⇧", alt: "⌥", ctrl: "⌃" };
-    return parts.map((p) => sym[p] ?? p.toUpperCase()).join("");
-  }
-  return parts.map((p) => (p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1))).join("+");
-}
-
 export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
@@ -221,6 +215,14 @@ export default class Projects extends View {
           await new Promise((done) => cx.timer.after(RETRY_MS, done));
         }
       }
+    });
+    this.seen = null; // {address: session} at the last look
+    this.last = null; // the newest finished session known, as in LAST_FILE
+    this.lastFileText = undefined;
+    cx.spawn(async (cx) => {
+      await new Promise((done) => cx.timer.after(START_MS, done));
+      await this.loadLast();
+      cx.timer.every(SESSION_TICK_MS, () => void this.sessionTick());
     });
     cx.timer.every(STACK_TICK_MS, () => this.stackTick());
     cx.timer.every(ORDER_TICK_MS, () => {
@@ -297,10 +299,49 @@ export default class Projects extends View {
     setShared(KEY, value);
   }
 
-  // The toast for a file problem, once, after it has lasted TOAST_AFTER_MS, on the astrolabe layout.
+  // ---- the last finished session (Linear CAM-2612) ----
+
+  // Reads LAST_FILE once at start: what the first-open view shows before any agent finishes here.
+  async loadLast() {
+    const text = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => undefined);
+    this.lastFileText = text ?? null;
+    this.last = parseLast(text);
+    setShared(LAST, this.last);
+  }
+
+  // One look at this computer's agents: an agent that left, or one done or idle, may be a newer
+  // finished session. Only a newer one is written (compare-and-swap) and published.
+  async sessionTick() {
+    if (this.lastFileText === undefined || this.writingLast) return;
+    const ps = panes() ?? [];
+    const now = (agents() ?? [])
+      .filter((a) => typeof a?.address === "string" && !a.address.includes("/"))
+      .map((a) => ({ a, s: sessionOf(a, ps.find((p) => p.terminal === a.address)?.cwd ?? null) }));
+    const { seen, latest } = lookAt(this.seen, now, Date.now());
+    this.seen = seen;
+    if (!latest || (this.last && latest.at <= this.last.at)) return;
+    this.last = latest;
+    setShared(LAST, latest);
+    this.writingLast = true;
+    try {
+      const text = lastText(latest);
+      await writeTextFile(`${this.dir}/${LAST_FILE}`, text, this.lastFileText);
+      this.lastFileText = text;
+    } catch {
+      // Another write got there first: read it again, keep whichever is newer next look.
+      this.lastFileText = await readTextFile(`${this.dir}/${LAST_FILE}`).catch(() => null);
+    } finally {
+      this.writingLast = false;
+    }
+  }
+
+  // The toast for a file problem, once, after it has lasted TOAST_AFTER_MS, on the astrolabe layout
+  // while the first-open view is not the one showing.
   toastTick() {
     const p = this.problem;
-    if (!p || p.toasted || Date.now() - p.since < TOAST_AFTER_MS || !astrolabeStack(layout())) return;
+    const stack = astrolabeStack(layout());
+    // The first-open view already shows the problem in place.
+    if (!p || p.toasted || Date.now() - p.since < TOAST_AFTER_MS || !stack || stack.active === "first-open") return;
     p.toasted = true;
     notify({ title: "Projects", body: p.text, level: "error" });
   }
@@ -567,69 +608,145 @@ export default class Projects extends View {
     }
   }
 
+  // The last session's Reopen: its space, or a new one in its folder (a shell; nothing starts).
+  reopen(last) {
+    if (!last?.folder) return;
+    this.open({ openable: true, machine: null, folder: last.folder, name: last.name });
+  }
+
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
     if (this.role === "handoff") return this.renderHandoff(t);
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
-    const key = paletteKey(keys(), window()?.platform === "macos");
-    const card = (id, onClick, enabled) =>
+    const last = shared(LAST);
+    const line = (text, color, size = 12) => div().text_size(size).text_color(color).truncate().child(text);
+    const mono = "JetBrains Mono";
+    // One project: its color dot and name on top, where it lives below (Linear CAM-2612, screen 2).
+    const pane = (id, onClick, enabled) =>
       v_flex()
         .id(id)
-        .w(240)
-        .min_h(96)
-        .p(14)
-        .gap(4)
-        .rounded(10)
-        .bg(t.raised)
+        .h(88)
+        .min_w(0)
+        .p(16)
+        .justify_between()
+        .rounded(8)
+        .bg(t.surface)
         .border_1()
         .border_color(t.border)
-        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
+        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).on_click(onClick))
         .when(!enabled, (el) => el.opacity(0.7));
-    const line = (text, color, size = 12) => div().text_size(size).text_color(color).truncate().child(text);
-    const pane = (p) => {
-      const enabled = p.openable;
-      const el = card(`project-${p.position}`, () => this.open(p), enabled)
-        .child(line(p.name ? clip(p.name, 40) : `Project ${p.position}`, t.foreground, 14));
-      if (!p.name || (!p.openable && p.exists !== false)) {
-        return el.child(line(`Project ${p.position}: ${clip(p.reason, 160)}`, t.blocked));
-      }
-      el.child(line(clip(p.shownFolder ?? p.folder ?? "", 120), t.muted));
-      if (p.machine) el.child(line(`on ${clip(p.machine, 64)}`, t.muted));
+    const named = (p) =>
+      h_flex()
+        .gap(8)
+        .items_center()
+        .min_w(0)
+        .child(div().size(9).rounded(3).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
+        .child(div().text_size(14).font_weight(600).text_color(t.foreground).truncate().child(p.name ? clip(p.name, 40) : `Project ${p.position}`));
+    const project = (p) => {
+      const el = pane(`project-${p.position}`, () => this.open(p), p.openable).child(named(p));
+      if (!p.name || (!p.openable && p.exists !== false)) return el.child(line(clip(p.reason, 160), t.blocked));
       if (p.exists === false) return el.child(line("Folder not found", t.blocked));
-      el.child(line("Opens a shell here", t.dim));
-      if (p.startable) {
-        const model = p.model ? ` · ${clip(p.model, 40)}` : "";
-        el.child(line(`Start: ${p.harnessName} · ${p.modeShown}${model}, from the palette${key ? ` (${key})` : ""}`, t.dim, 11.5));
-      } else {
-        el.child(line(`No start: ${clip(p.reason, 160)}`, t.dim, 11.5));
-      }
-      return el;
+      return el.child(line(clip(p.machine ? p.machine : p.shownFolder ?? p.folder ?? "", 120), t.dim));
     };
+    const other = pane("project-other", () => void this.other(), true)
+      .border_dashed()
+      .child(div().text_size(14).font_weight(600).text_color(t.foreground).child("Other…"))
+      .child(line("Any folder", t.dim));
+    const cells = [...projects.map(project), other];
+    const rows = [];
+    for (let i = 0; i < cells.length; i += 4) {
+      const row = cells.slice(i, i + 4).map((c) => c.flex_1().flex_basis(0));
+      while (row.length < 4) row.push(div().flex_1().flex_basis(0));
+      rows.push(h_flex().id(`projects-row-${i / 4}`).gap(16).children(row));
+    }
+    // The band: a night sky over the sheet, the wordmark and Sploot asleep in his helmet.
+    const art = (lines, color, bold) =>
+      v_flex().absolute().top(0).left(0).children(lines.map((l) => div().h(26).whitespace_nowrap().text_color(color).when(bold, (el) => el.font_weight(700)).child(l || " ")));
+    const sploot = div()
+      .id("first-open-sploot")
+      .relative()
+      .w(16 * 12.1)
+      .h(5 * 26)
+      .font_family(mono)
+      .text_size(20)
+      .line_height("26px")
+      .child(art(SPLOOT.body, t.accent, true))
+      .child(art(SPLOOT.snore, t.muted, false))
+      .child(art(SPLOOT.helmet, t.muted, false));
+    const band = div()
+      .id("first-open-band")
+      .relative()
+      .h(310)
+      .flex_none()
+      .overflow_hidden()
+      .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, NIGHT, t.canvas)).absolute().top(0).left(0).size_full())
+      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(size).bg(t.foreground).opacity(o)))
+      .child(
+        h_flex()
+          .absolute()
+          .top(0)
+          .left(0)
+          .size_full()
+          .px(64)
+          .items_end()
+          .justify_between()
+          .child(div().id("first-open-wordmark").pb(48).font_family(mono).font_weight(700).text_size(64).line_height("70px").text_color(t.accent).child("astrolabe."))
+          .child(sploot),
+      );
+    const lastRow = last?.name
+      ? (() => {
+          const mark = markOf(last.key, last.program || last.name);
+          return h_flex()
+            .id("first-open-last")
+            .p(16)
+            .gap(8)
+            .items_center()
+            .rounded(8)
+            .border_1()
+            .border_color(t.border)
+            .child(div().size(14).rounded(4).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(9).font_weight(700).child(mark.letter))
+            .child(div().flex_none().font_weight(600).text_color(t.foreground).child(clip(last.name, 40)))
+            .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, Date.now())].filter(Boolean).join(" · ")))
+            .child(div().flex_1())
+            .when(Boolean(last.folder), (el) =>
+              el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover((s) => s.text_color(t.foreground)).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
+            );
+        })()
+      : null;
     return v_flex()
       .id("first-open")
       .size_full()
       .min_h(0)
-      .bg(t.background)
-      .p(24)
-      .gap(12)
-      .overflow_y_scrollbar()
-      .child(line(`Projects from ${clip(data?.path ?? `${DIR}/${FILE}`, 200)}`, t.dim, 11.5))
-      .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(12).text_color(t.blocked).child(clip(data.message, 400))))
+      .bg(t.canvas)
+      .text_size(13)
+      .child(band)
       .child(
-        h_flex()
-          .flex_wrap()
-          .gap(12)
-          .children([
-            ...projects.map(pane),
-            card("project-other", () => void this.other(), true)
-              .child(line("Other…", t.foreground, 14))
-              .child(line("Pick a folder and add it to projects.json", t.dim)),
-          ]),
+        v_flex()
+          .id("first-open-body")
+          .flex_1()
+          .min_h(0)
+          .px(64)
+          .py(32)
+          .gap(24)
+          .overflow_y_scrollbar()
+          .child(
+            v_flex()
+              .gap(8)
+              .child(div().id("first-open-heading").text_size(11).font_weight(500).text_color(t.muted).child("PROJECTS"))
+              .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(12).text_color(t.blocked).child(clip(data.message, 400))))
+              .child(v_flex().gap(16).children(rows)),
+          )
+          .child(div().flex_1())
+          .when(Boolean(lastRow), (el) => el.child(lastRow)),
       );
   }
 }
+
+// The band's sky color at its top (the design's night purple); it fades into the sheet.
+const NIGHT = "#221d32";
+const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
 // ---- hand-off helpers ----
 

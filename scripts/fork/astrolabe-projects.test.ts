@@ -4,6 +4,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
+import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
 const file = (o: unknown) => JSON.stringify(o);
@@ -260,7 +261,7 @@ test("astrolabe-projects: orderMoves puts project spaces in file order and moves
 
 // ---- main.js: the background copy and the first-open view ----
 
-const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "paletteKey", "astrolabeStack", "roleOf", "inOrder"];
+const MAIN_NAMES = ["Projects", "commandOf", "wantedChild", "planOrder", "record", "fileMessage", "astrolabeStack", "roleOf", "inOrder"];
 const astro = (active = "main", menu = "astrolabe-menu") => ({ id: "root", terminal_menu: menu, children: [{ id: "work-main", type: "stack", active, children: [{ id: "main" }, { id: "first-open" }] }] });
 
 // The mod with stand-ins for its herdr imports; `calls` records run and notify, `store` is shared state.
@@ -270,7 +271,9 @@ async function harness(over: Record<string, unknown> = {}) {
   const writes: any[] = [];
   const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
   const env: Record<string, unknown> = {
-    ...P,
+    ...P, ...F,
+    Background: { linear_gradient: () => ({}) }, PathBuilder: { fill: () => new Proxy({}, { get: (_t, k, r) => () => r }) },
+    agents: () => [],
     appHome: () => "/h/app", home: () => "/h", checking: () => false,
     exec: async (_c: string, a: string[]) => ({ code: a?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" }), keys: () => [], layout: () => astro(),
     machines: () => [{ name: null, layout: "ready" }], nextCommand: () => { calls.push(["nextCommand"]); return new Promise(() => {}); },
@@ -286,6 +289,8 @@ async function harness(over: Record<string, unknown> = {}) {
   const background = () => Object.assign(new mod.Projects(), { role: "background", adding: false, homeDir: "/h", dir: "/h/app/astrolabe", path: "/h/app/astrolabe/projects.json", parsed: null, problem: null, sent: null, started: 0, noTabTicks: 0, pending: null });
   const block = () => Object.assign(new mod.Projects(), { role: "block", adding: false });
   const cx = { timer: { after: (_ms: number, f: () => void) => f(), every: () => {} }, spawn: () => {}, notify: () => {} };
+  // The band's gradient layer: `window` in main.js is herdr's, the painter is the global one.
+  (globalThis as any).window ??= { paint_path: () => el };
   return { mod, calls, store, writes, background, block, cx };
 }
 const argvCalls = (calls: any[]) => calls.filter(([c, a]) => a && typeof a === "object" && "argv" in a);
@@ -560,13 +565,82 @@ test("astrolabe-projects: Other… stops on a bad file, and a pane click opens a
   expect(argvCalls(h.calls)).toEqual([]);
 });
 
-test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack), and shows the palette key", async () => {
+test("astrolabe-projects: drawing the first-open view runs nothing (the background copy switches the stack)", async () => {
   const h = await harness({ layout: () => astro("first-open"), spaces: () => [sp_("s", "/x", ["t"])] });
+  h.store["astrolabe.lastSession"] = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: Date.now() - 3600e3 };
   h.block().render({}, h.cx);
   expect(h.calls).toEqual([]);
-  expect(h.mod.paletteKey([{ keys: "cmd-shift-p", action: "app.palette" }], true)).toBe("⌘⇧P");
-  expect(h.mod.paletteKey([{ keys: "ctrl-shift-p", action: "app.palette" }], false)).toBe("Ctrl+Shift+P");
-  expect(h.mod.paletteKey([], true)).toBeNull();
+});
+
+// ---- the first-open view's last session (CAM-2612) ----
+
+test("astrolabe-projects: Reopen opens the last session's folder as a shell, and nothing without a folder", async () => {
+  const h = await harness();
+  const v = h.block();
+  v.reopen({ name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: 1 });
+  v.reopen({ name: "gone", program: "Codex", key: "codex", folder: null, at: 1 });
+  expect(h.calls.filter(([c]) => c === "space.new")).toEqual([["space.new", { name: "docs-pass", folder: "/h/docs" }]]);
+  expect(argvCalls(h.calls)).toEqual([]);
+});
+
+test("astrolabe-projects: a session's record names its pane or tab, never the terminal title", () => {
+  const a = { address: "t1", program: { key: "codex", name: "Codex" }, app: "codex", pane_name: null, tab_name: "docs-pass", title: "https://example.test/?token=x" };
+  expect(F.sessionOf(a, "/h/docs")).toEqual({ name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs" });
+  expect(F.sessionOf({ ...a, pane_name: "api" }, null)?.name).toBe("api");
+  expect(F.sessionOf({ ...a, tab_name: "" }, "relative")).toEqual({ name: "Codex", program: "Codex", key: "codex", folder: null });
+  expect(JSON.stringify(F.sessionOf({ ...a, tab_name: "" }, null))).not.toContain("example.test");
+  expect(F.sessionOf({ address: "t2", program: null, app: null, tab_name: "", title: "x" }, null)).toBeNull();
+});
+
+test("astrolabe-projects: the newest finished session is an agent that left, or one done or idle at its since", () => {
+  const s = (name: string) => ({ name, program: "Claude Code", key: "claude", folder: null });
+  // First look: nothing left yet; a working agent is not finished.
+  let r = F.lookAt(null, [{ a: { address: "t1", status: "working", since: 5 }, s: s("one") }], 100);
+  expect(r.latest).toBeNull();
+  // t1 left: it finished at this look's time.
+  r = F.lookAt(r.seen, [], 200);
+  expect(r.latest).toEqual({ ...s("one"), at: 200 });
+  // A done agent finished at its since; the newest of several wins.
+  r = F.lookAt({ t3: s("three") }, [{ a: { address: "t2", status: "done", since: 150 }, s: s("two") }], 140);
+  expect(r.latest).toEqual({ ...s("two"), at: 150 });
+  expect(F.lookAt({}, [{ a: { address: "t2", status: "idle", since: null }, s: s("two") }], 1).latest).toBeNull();
+});
+
+test("astrolabe-projects: the last-session file is checked, and its words read like a person's", () => {
+  const rec = { name: "docs-pass", program: "Codex", key: "codex", folder: "/h/docs", at: 1765065600000 };
+  expect(F.parseLast(F.lastText(rec))).toEqual(rec);
+  for (const bad of ["", "{", "null", JSON.stringify({ ...rec, at: "x" }), JSON.stringify({ ...rec, name: "" })]) expect(F.parseLast(bad)).toBeNull();
+  expect(F.parseLast(JSON.stringify({ ...rec, folder: "../x", name: "a\u202Eb" }))).toEqual({ ...rec, folder: null, name: "a b" });
+  const at = new Date(2026, 11, 6, 18, 40).getTime();
+  expect(F.finishedWords(at, new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished yesterday, 6:40 pm");
+  expect(F.finishedWords(new Date(2026, 11, 7, 0, 5).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished today, 12:05 am");
+  expect(F.finishedWords(new Date(2026, 11, 3, 12, 0).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Thursday, 12:00 pm");
+  expect(F.finishedWords(new Date(2026, 10, 20, 9, 7).getTime(), new Date(2026, 11, 7, 9, 0).getTime())).toBe("finished Nov 20, 9:07 am");
+});
+
+test("astrolabe-projects: the background copy writes a newer finished session once, and skips an older one", async () => {
+  let list: any[] = [{ address: "t1", status: "working", since: 1, program: { key: "claude", name: "Claude Code" }, tab_name: "auth-fix" }];
+  const h = await harness({ agents: () => list, panes: () => [{ terminal: "t1", cwd: "/h/app" }] });
+  const v = Object.assign(h.background(), { seen: null, last: { name: "old", program: "", key: "", folder: null, at: Date.now() + 9e9 }, lastFileText: null });
+  await v.sessionTick();
+  list = [];
+  await v.sessionTick();
+  // Older than the stored one: not written.
+  expect(h.writes).toEqual([]);
+  v.last = null;
+  list = [{ address: "t2", status: "done", since: 500, program: { key: "codex", name: "Codex" }, tab_name: "docs-pass" }];
+  await v.sessionTick();
+  await v.sessionTick();
+  expect(h.writes.length).toBe(1);
+  expect(h.writes[0].path).toBe("/h/app/astrolabe/last-session.json");
+  expect(JSON.parse(h.writes[0].text)).toEqual({ name: "docs-pass", program: "Codex", key: "codex", folder: null, at: 500 });
+  expect(h.store["astrolabe.lastSession"]?.name).toBe("docs-pass");
+});
+
+test("astrolabe-projects: a project's dot follows its position through the space palette", () => {
+  expect([1, 2, 6, 7].map(F.dotOf)).toEqual(["ansi6", "ansi3", "ansi1", "ansi6"]);
+  expect(F.markOf("codex", "Codex")).toEqual({ letter: "X", color: "ansi6" });
+  expect(F.markOf("aider", "Aider")).toEqual({ letter: "A", color: null });
 });
 
 test("astrolabe-projects: Other… writes the app home's projects.json, never a path from shared state", async () => {
