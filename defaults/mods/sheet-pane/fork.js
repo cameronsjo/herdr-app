@@ -4,11 +4,12 @@
 //   browserBar(p)              the browser bar for a pane with no terminal (a browser pane)
 //   browserHead(view, t, p, cx) a browser pane's header: the bar, then split, zoom and close on hover
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog
+//   netPill(t, p)              FORK(astrolabe-net): an agent pane's network pill (a list of zero or one), astrolabe layout only
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
 
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { props, run, openOverlay } from "herdr";
+import { props, run, openOverlay, layout } from "herdr";
 import BrowserBar from "./browser.js";
 
 // A browser pane has no terminal. A mod pane has none either; it never shows the bar.
@@ -50,4 +51,49 @@ export function moveButton(t, pane, terminal) {
       openOverlay({ mod: "move-pane", kind: "dialog", width: 520, height: 420, props: { target: { pane, terminal } } });
     })
     .child(svg("mods/pane/move.svg").size(14));
+}
+
+// FORK(astrolabe-net): the network pill (CAM-2607, CAM-2397). It replaces the status row's
+// one window-wide pill. Words for each posture the relay can name; anything else, a missing
+// value included, reads "Net: unknown" and is styled as neither safe nor open, never as Off.
+// The same table is astrolabe-status's formatNetworkPosture (a mod can't import another's code): change both.
+export function netLabel(posture, allowCount = 0) {
+  switch (posture) {
+    case "off": return { label: "Net: Off", tone: "muted" };
+    case "pkg_mgrs": return { label: "Net: Pkg Mgrs", tone: "accent" };
+    case "allowlist": return { label: `Net: Allowlist (${allowCount})`, tone: "accent" };
+    case "all": return { label: "Net: All", tone: "blocked" };
+    default: return { label: "Net: unknown", tone: "unknown" };
+  }
+}
+
+// Only agent panes on the astrolabe layout (the layout whose terminal menu is astrolabe-menu,
+// as new-menu checks it) get a pill; shells, browsers, mod panes and other layouts get none.
+export function showsNet(p, shown) {
+  return shown?.terminal_menu === "astrolabe-menu" && Boolean(p?.terminal) && p?.program?.agent === true;
+}
+
+// The relay gives no posture for any pane yet: its sessions all read unknown (astrolabe#19),
+// and a pane can't be matched to a relay session from a mod, which sees a browser's host only.
+// So the pill reads "Net: unknown" until the app records which pane shows which session.
+// A list of zero or one element, for children(): a pane with no pill adds nothing.
+export function netPill(t, p) {
+  if (!showsNet(p, layout())) return [];
+  const n = netLabel(null);
+  const color = n.tone === "blocked" ? t.blocked : n.tone === "accent" ? t.accent : n.tone === "muted" ? t.muted : t.dim;
+  return [h_flex()
+    .id(`ph-net-${p.pane}`)
+    .flex_none()
+    .h(20)
+    .px(7)
+    .gap(5)
+    .items_center()
+    .rounded(4)
+    .when(n.tone === "unknown", (el) => el.border_1().border_color(t.border))
+    .when(n.tone !== "unknown", (el) => el.bg(t.surface))
+    .text_size(11)
+    .font_medium()
+    .text_color(color)
+    .child(svg("mods/pane/globe.svg").size(11))
+    .child(n.label)];
 }
