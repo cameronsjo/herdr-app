@@ -53,6 +53,27 @@ export function prTarget(tag) {
   return { owner: m[1], repo: m[2], n: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}` };
 }
 
+// Where a PR row opens the Diff pane: beside a terminal whose folder is named like the PR's repo
+// (the focused one first). The pane is told the repo and number, so its Whole PR view and Merge
+// come from GitHub. The pane refuses a folder whose origin names another owner's repo of that name.
+// Null when no terminal on screen fits: the row opens a browser tab instead.
+export function prPane(open, panes, spaces) {
+  const m = open?.kind === "pr" ? /^[^/]+\/(.+)$/.exec(String(open.repo ?? "")) : null;
+  if (!m || !Number.isInteger(open.n)) return null;
+  const want = m[1].toLowerCase();
+  const fits = (Array.isArray(panes) ? panes : []).filter((p) => p?.terminal && typeof p.cwd === "string" && p.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop().toLowerCase() === want);
+  const list = Array.isArray(spaces) ? spaces : [];
+  const shownTab = list.find((s) => s?.active)?.tabs?.find?.((t) => t?.active)?.id;
+  // Only a terminal on screen: a split in a hidden tab would look like the click did nothing.
+  const pane = fits.find((p) => p.focused) ?? fits.find((p) => p.tab === shownTab);
+  if (!pane) return null;
+  // The pane's machine comes from its space; with no space found (a machine still loading), git
+  // would run here on another machine's path, so the browser tab is used instead.
+  const space = list.find((s) => Array.isArray(s?.tabs) && s.tabs.some((t) => t?.id === pane.tab));
+  if (!space) return null;
+  return { direction: "right", pane: pane.pane, mod: "astrolabe-diff", props: { bare: true, folder: pane.cwd, on: space.machine ?? null, pr: open.n, repo: open.repo } };
+}
+
 // A desk item name without its queue number: "17-rotate-token.sh" → "rotate-token.sh".
 export function scriptName(tag) {
   const s = String(tag ?? "");
@@ -87,7 +108,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 
 // One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
 // → { key, kind, group, label, title, detail, at, open }
-//   open: { kind: "url", url } | { kind: "script", name } | { kind: "pane", pane } | null
+//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "pane", pane } | null
 export function toAsk(row) {
   if (!row || typeof row !== "object") return null;
   const group = KINDS[row.kind];
@@ -100,7 +121,7 @@ export function toAsk(row) {
     // The repository is always named: a sweep entry is a claim any session can write, so the
     // person sees which repository the link goes to before opening it.
     const by = clean(row.worker, 40);
-    return { ...base, label: `PR ${pr.n}`, title: `Review marked clean · ${pr.owner}/${pr.repo}`, detail: by ? `from ${by}` : "", open: { kind: "url", url: pr.url } };
+    return { ...base, label: `PR ${pr.n}`, title: `Review marked clean · ${pr.owner}/${pr.repo}`, detail: by ? `from ${by}` : "", open: { kind: "pr", url: pr.url, repo: `${pr.owner}/${pr.repo}`, n: pr.n } };
   }
   if (row.kind === "desk") {
     if (!DESK_NAME.test(String(row.tag ?? ""))) return null;

@@ -125,7 +125,7 @@ export default class AstrolabeTrouble extends View {
     const names = shared(KEY).offline;
     const button = (id, label, onClick) => div().id(id).h(28).px(12).flex().items_center().rounded(4)
       .border_1().border_color(t.accent).text_color(t.accent).font_medium().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).on_click(onClick).child(label);
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(onClick).child(label);
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
       h_flex().w_full().h(44).px(14).gap(12).items_center().rounded(8).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(13).text_color(t.blocked)

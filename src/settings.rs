@@ -176,7 +176,8 @@ pub fn install_themes() {
 
 fn install_theme(path: &std::path::Path, name: &str, text: &str) {
     let previous = PREVIOUS_THEMES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous) {
+    // FORK(artificer): an unedited earlier Artificer copy upgrades too.
+    if !path.exists() || std::fs::read_to_string(path).ok().as_deref().is_some_and(|s| Some(s) == previous || fork_artificer::was_shipped(name, s)) {
         let _ = crate::persist::write_atomic(path, text.as_bytes());
     }
 }

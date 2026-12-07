@@ -23,7 +23,7 @@ const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok"
 test("astrolabe-asks: a ready PR opens its pull request, built only from a well-formed tag", () => {
   const a = R.toAsk(pr(212, { worker: "auth-fix" }));
   // The repository is always named: a sweep entry is a claim any session can write.
-  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Review marked clean · cameronsjo/herdr-app", detail: "from auth-fix", open: { kind: "url", url: "https://github.com/cameronsjo/herdr-app/pull/212" } });
+  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Review marked clean · cameronsjo/herdr-app", detail: "from auth-fix", open: { kind: "pr", url: "https://github.com/cameronsjo/herdr-app/pull/212", repo: "cameronsjo/herdr-app", n: 212 } });
   expect(R.toAsk(pr(208))?.detail).toBe("");
   for (const tag of ["cameronsjo/herdr-app#0", "cameronsjo/../x#1", "cameronsjo/..#1", "a b/c#1", "cameronsjo/herdr-app#1/../../x", "-x/y#1", "https://evil/x#1", "x/y#1?a=b", "x/y#12345678901"]) {
     expect(R.toAsk(pr(1, { tag }))).toBeNull();
@@ -339,4 +339,32 @@ test("astrolabe-asks: no mod hands `desk run` to exec, and the script detail has
   const main = await readFile(here("mods/astrolabe-asks/main.js"), "utf8");
   const keys = main.slice(main.indexOf(".on_key_down"), main.indexOf(".child(side)"));
   expect(keys).not.toMatch(/skip|pane\.focus|exec|run\(/);
+});
+
+test("a PR row opens the Diff pane beside a terminal in a folder named like its repo", () => {
+  const open = { kind: "pr", url: "https://github.com/o/herdr-app/pull/7", repo: "o/herdr-app", n: 7 };
+  const panes = [
+    { pane: "p1", terminal: "t1", tab: "tab1", cwd: "/w/other", focused: true },
+    { pane: "p2", terminal: "t2", tab: "tab2", cwd: "/w/Herdr-App/", focused: false },
+    { pane: "p3", tab: "tab1", cwd: "/w/herdr-app", focused: false },
+  ];
+  const spaces = [{ machine: null, tabs: [{ id: "tab1" }] }, { machine: "mini", tabs: [{ id: "tab2" }] }, { active: true, machine: null, tabs: [{ id: "tab5", active: true }] }];
+  // Only a terminal on screen fits: p2 is in a hidden tab.
+  expect(R.prPane(open, panes, spaces)).toBeNull();
+  const onScreen = panes.map((p) => p.pane === "p2" ? { ...p, focused: true } : { ...p, focused: false });
+  expect(R.prPane(open, onScreen, spaces)).toEqual({ direction: "right", pane: "p2", mod: "astrolabe-diff", props: { bare: true, folder: "/w/Herdr-App/", on: "mini", pr: 7, repo: "o/herdr-app" } });
+  // The focused fit wins over the first.
+  const both = [...panes, { pane: "p4", terminal: "t4", tab: "tab1", cwd: "/x/herdr-app", focused: true }];
+  expect(R.prPane(open, both, spaces)?.pane).toBe("p4");
+  // Unfocused fits: the one in the tab on screen wins.
+  const shown = [...panes, { pane: "p5", terminal: "t5", tab: "tab5", cwd: "/y/herdr-app", focused: false }];
+  expect(R.prPane(open, shown, spaces)?.pane).toBe("p5");
+  // A pane whose space isn't known yet: its machine is unknown, so no pane.
+  expect(R.prPane(open, onScreen, spaces.slice(0, 1))).toBeNull();
+  // No fitting terminal, a mod pane in that folder, or a bad row: the browser tab instead.
+  expect(R.prPane(open, panes.slice(0, 1), spaces)).toBeNull();
+  expect(R.prPane(open, [panes[2]], spaces)).toBeNull();
+  expect(R.prPane({ ...open, n: "7" }, panes, spaces)).toBeNull();
+  expect(R.prPane({ kind: "url", url: open.url }, panes, spaces)).toBeNull();
+  expect(R.prPane(open, null, null)).toBeNull();
 });
