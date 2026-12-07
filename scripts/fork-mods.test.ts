@@ -1882,12 +1882,14 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
     // FORK(astrolabe-cost): only context.js reads terminals() and opens the Cost pane.
     // FORK(astrolabe-trouble): only trouble.js reads agents() for a stall and shared state for a crash.
-    const herdrOk = (n: string) => HERDR.includes(n) || (f === "context.js" && n === "terminals") || (f === "trouble.js" && (n === "agents" || n === "shared"));
+    // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
+    const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && n === "spaces") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
-    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
+    // FORK(astrolabe-head): fork.js's Take over turns a browser's agent access off (its test pins on: false).
+    const commandOk = (c: string) => COMMANDS.includes(c) || (f === "fork.js" && c === "browser.agent_access") || (f === "context.js" && c === "astrolabe-cost.open") || (f === "trouble.js" && (c === "astrolabe.trouble" || TROUBLE_COMMANDS.includes(c)));
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${commandOk(c) ? c : "<not allowed>"}`);
     for (const [, arg] of src.matchAll(/\brun\(\s*([^\s,)]+)/g)) expect(`${f}: ${arg.startsWith('"') || arg === "command" || (f === "trouble.js" && TEMPLATES.includes(arg)) ? "ok" : arg}`).toBe(`${f}: ok`);
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
@@ -3039,7 +3041,7 @@ test("astrolabe-status formats Space network posture pills accurately", async ()
 });
 
 // FORK(astrolabe-net): the pane header's network pill (CAM-2607, CAM-2397).
-async function loadSheetPaneFork(shown: unknown) {
+async function loadSheetPaneFork(shown: unknown, host: { terminals?: () => unknown[]; spaces?: () => unknown[]; browsers?: () => unknown[]; run?: (...a: unknown[]) => unknown } = {}) {
   const source = (await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
   // A stand-in element that records each call, so the test reads what the pill would draw.
@@ -3053,8 +3055,9 @@ async function loadSheetPaneFork(shown: unknown) {
     });
     return proxy;
   };
-  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "BrowserBar",
-    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark };`)(el, el, el, () => null, () => {}, () => {}, () => shown, class {});
+  return new Function("div", "svg", "h_flex", "props", "run", "openOverlay", "layout", "terminals", "spaces", "browsers", "BrowserBar",
+    `${source}; return { netLabel, showsNet, netPill, stillMarks, workingMark, sessionName, hoverButtons, takeOver };`)(el, el, el, () => null, host.run ?? (() => {}), () => {}, () => shown,
+    host.terminals ?? (() => []), host.spaces ?? (() => []), host.browsers ?? (() => []), class {});
 }
 
 test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that never reads unknown as Off", async () => {
@@ -3853,6 +3856,68 @@ test("sheet-pane: a working agent's mark is a still dot on the astrolabe layout 
   const loading = browser.slice(browser.indexOf("Boolean(b?.loading)"), browser.indexOf(".spin(900)", browser.indexOf("Boolean(b?.loading)")));
   expect(loading).toContain('layout()?.terminal_menu === "astrolabe-menu"');
   expect(loading).toContain("pb-loading-");
+});
+
+// FORK(astrolabe-head): the pane header as the design draws it (CAM-2609).
+test("sheet-pane: on the astrolabe layout an agent pane reads its session name, and other layouts keep upstream's", async () => {
+  const astro = { terminal_menu: "astrolabe-menu" };
+  const terms = [{ address: "t1", name: "fix-login" }, { address: "t2", name: null }, { address: "t3" }];
+  const sp = [{ id: "s1", tabs: [{ id: "c1", name: "auth-fix", named: true }, { id: "c2", name: "2", named: false }] }];
+  const { sessionName } = await loadSheetPaneFork(astro, { terminals: () => terms, spaces: () => sp });
+  const agent = (extra: object) => ({ pane: "p1", terminal: "t2", tab: "c2", program: { agent: true, name: "Claude Code" }, name: null, branch: null, ...extra });
+  // The pane's own name, then the terminal's, then a named tab's, then the branch.
+  expect(sessionName(agent({ name: "mine", terminal: "t1", tab: "c1", branch: "b" }))).toBe("mine");
+  expect(sessionName(agent({ terminal: "t1", tab: "c1", branch: "b" }))).toBe("fix-login");
+  expect(sessionName(agent({ tab: "c1", branch: "b" }))).toBe("auth-fix");
+  // A tab nobody named is only its position: the branch, then upstream's name.
+  expect(sessionName(agent({ branch: "rate-limit" }))).toBe("rate-limit");
+  expect(sessionName(agent({}))).toBeNull();
+  // One line, no hidden characters.
+  expect(sessionName(agent({ name: "a\u202eb\nc" }))).toBe("a b c");
+  expect(sessionName(agent({ name: "\u3164\u2800", branch: "real" }))).toBe("real");
+  // Shells, browsers and mod panes, and other layouts: null, so upstream names them.
+  expect(sessionName(agent({ name: "x", program: { agent: false, shell: true, name: "zsh" } }))).toBeNull();
+  expect(sessionName(agent({ name: "x", terminal: null }))).toBeNull();
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" }, { terminals: () => terms, spaces: () => sp });
+  expect(other.sessionName(agent({ name: "x" }))).toBeNull();
+  const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
+  expect(main).toContain("const name = sessionName(p) || p.name ||");
+});
+
+test("sheet-pane: no hover buttons on the astrolabe layout; other layouts keep all five", async () => {
+  const astro = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" });
+  expect(astro.hoverButtons()).toBe(false);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" });
+  expect(other.hoverButtons()).toBe(true);
+  // Both headers gate their hover buttons on it.
+  const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
+  const fork = await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8");
+  expect(main).toContain(".when(this.hovered && hoverButtons(), el => el");
+  expect(fork).toContain(".when(view.hovered && hoverButtons(), el => el");
+});
+
+test("sheet-pane: Take over shows on an agent-driven browser pane on the astrolabe layout and only turns access off", async () => {
+  const runs: unknown[][] = [];
+  let list: unknown[] = [{ browser: "b1", agent_access: true }];
+  const host = { browsers: () => list, run: (...a: unknown[]) => runs.push(a) };
+  const { takeOver } = await loadSheetPaneFork({ terminal_menu: "astrolabe-menu" }, host);
+  const t = { accent: "#a", hover: "#h" };
+  const p = { pane: "p3", browser: "b1", terminal: null };
+  const [btn] = takeOver(t, p);
+  const click = btn.calls.find((c: unknown[]) => c[0] === "on_click")[1];
+  click(null, { stop_propagation() {} });
+  expect(runs).toEqual([["browser.agent_access", { browser: "b1", on: false }]]);
+  expect(btn.calls.some((c: unknown[]) => c[0] === "child" && c[1] === "Take over")).toBe(true);
+  // No agent access, a terminal pane, or another layout: no button.
+  list = [{ browser: "b1", agent_access: false }];
+  expect(takeOver(t, p)).toEqual([]);
+  list = [{ browser: "b1", agent_access: true }];
+  expect(takeOver(t, { pane: "p1", terminal: "t1" })).toEqual([]);
+  const other = await loadSheetPaneFork({ terminal_menu: "menu" }, host);
+  expect(other.takeOver(t, p)).toEqual([]);
+  // Nothing in it turns access on.
+  const fork = await readFile(new URL("../defaults/mods/sheet-pane/fork.js", import.meta.url), "utf8");
+  expect(fork).not.toMatch(/agent_access",\s*\{[^}]*on:\s*true/);
 });
 
 // FORK(astrolabe-machines): the footer's machines menu (CAM-2542).
