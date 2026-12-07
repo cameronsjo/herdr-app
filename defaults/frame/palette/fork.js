@@ -160,37 +160,42 @@ function validSessionId(v) {
 
 function relaySessionFor(state, termAddr, paneId) {
   if (!state || typeof state !== "object") return null;
-  const match = (item) => {
+  const match = (item, allowId) => {
     if (!item || typeof item !== "object") return null;
     const hit = (termAddr && item.terminal === termAddr) || (paneId && item.pane === paneId);
     if (!hit) return null;
-    return validSessionId(item.sessionId ?? item.session ?? item.id);
+    return validSessionId(allowId ? (item.sessionId ?? item.session ?? item.id) : (item.sessionId ?? item.session));
   };
-  const scan = (collection) => {
+  const scan = (collection, allowId) => {
     const list = Array.isArray(collection) ? collection : (collection && typeof collection === "object" ? Object.values(collection) : []);
     for (const item of list) {
-      const id = match(item);
+      const id = match(item, allowId);
       if (id) return id;
     }
     return null;
   };
-  const direct = scan(state.sessions);
+  const direct = scan(state.sessions, true);
   if (direct) return direct;
   if (state.spaces && typeof state.spaces === "object") {
     for (const sp of Object.values(state.spaces)) {
-      const id = scan(sp?.sessions);
+      const id = scan(sp?.sessions, true);
       if (id) return id;
     }
   }
-  return scan(state.needsYou) ?? scan(state.forms);
+  return scan(state.needsYou, false) ?? scan(state.forms, false);
 }
 
 export function sessionFlipRow(s) {
   const paneId = typeof s?.focused?.pane === "string" && s.focused.pane ? s.focused.pane : null;
   if (!paneId) return null;
   const paneObj = (Array.isArray(s?.panes) ? s.panes : []).find((p) => p?.pane === paneId);
-  const isSession = paneObj?.mod === "astrolabe-session";
+  if (!paneObj) return null;
+  const isSession = paneObj.mod === "astrolabe-session";
   if (isSession) {
+    const backingTerm = typeof paneObj.props?.terminal === "string" && paneObj.props.terminal.trim()
+      ? paneObj.props.terminal.trim()
+      : null;
+    if (!backingTerm) return null;
     const args = { pane: paneId };
     return {
       name: "session.flip",

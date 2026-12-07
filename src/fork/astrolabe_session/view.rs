@@ -251,10 +251,21 @@ impl SessionView {
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_nanos())
                         .unwrap_or(0);
-                    let file_name = format!("astrolabe-paste-{ts}.{ext}");
+                    let id = self.next_attachment_id;
+                    let pid = std::process::id();
+                    let file_name = format!("astrolabe-paste-{pid}-{ts}-{id}.{ext}");
                     let path = std::env::temp_dir().join(&file_name);
-                    if std::fs::write(&path, &img.bytes).is_ok() {
-                        let id = self.next_attachment_id;
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let written = opts
+                        .open(&path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, &img.bytes));
+                    if written.is_ok() {
                         self.next_attachment_id += 1;
                         self.attachments.push(StagedAttachment {
                             id,
@@ -639,7 +650,6 @@ impl SessionView {
             container = container.child(
                 TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&streaming))
                     .style(style)
-                    .shared_code_block_highlighter(CODE_BLOCK_HIGHLIGHTER.clone())
                     .scrollable(false)
                     .selectable(true)
                     .markdown_raw_html(false)
@@ -1827,5 +1837,15 @@ mod link_tests {
 
         let unknown = CodeBlock::from_code("foo bar", Some("no-such-lang-xyz"));
         assert!((CODE_BLOCK_HIGHLIGHTER)(&unknown).is_empty());
+
+        // Oversized blocks (> 64 KiB) bail out without stalling.
+        let giant = CodeBlock::from_code("let x = 1;\n".repeat(7000), Some("rust"));
+        assert!((CODE_BLOCK_HIGHLIGHTER)(&giant).is_empty());
+
+        // Individual lines > 4096 bytes are skipped while later lines still highlight.
+        let long_line = format!("let a = \"{}\";\nfn after() {{}}\n", "x".repeat(4200));
+        let mixed = CodeBlock::from_code(long_line, Some("rust"));
+        let mixed_runs = (CODE_BLOCK_HIGHLIGHTER)(&mixed);
+        assert!(mixed_runs.iter().any(|(r, s)| r.start > 4200 && s.color.is_some()));
     }
 }

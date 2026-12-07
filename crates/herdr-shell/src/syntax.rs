@@ -288,9 +288,16 @@ pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>
 pub fn highlight_code_block(
     block: &gpui_base::text::CodeBlock,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
+    const MAX_CODE_BLOCK_BYTES: usize = 64 * 1024;
+    const MAX_CODE_LINE_BYTES: usize = 4096;
+
     let Some(lang) = block.lang() else {
         return Vec::new();
     };
+    let code = block.code();
+    if code.len() > MAX_CODE_BLOCK_BYTES {
+        return Vec::new();
+    }
     let lang = lang.trim();
     let fallback = match lang.to_ascii_lowercase().as_str() {
         "ts" | "tsx" | "typescript" | "jsx" => Some("js"),
@@ -303,8 +310,23 @@ pub fn highlight_code_block(
     else {
         return Vec::new();
     };
-    let code = block.code();
-    hl.reparse(code.as_ref());
+    let mut parser = ParseState::new(hl.syntax);
+    let mut scopes = ScopeStack::new();
+    let mut offset = 0;
+    for line in LinesWithEndings::from(code.as_ref()) {
+        if line.len() <= MAX_CODE_LINE_BYTES
+            && let Ok(operations) = parser.parse_line(line, &SYNTAX_SET)
+        {
+            let mut cursor = 0;
+            for (index, operation) in operations {
+                hl.push_highlight(offset + cursor..offset + index, &scopes);
+                let _ = scopes.apply(&operation);
+                cursor = index;
+            }
+            hl.push_highlight(offset + cursor..offset + line.len(), &scopes);
+        }
+        offset += line.len();
+    }
     resolve_styles(&hl.highlights, &(0..code.len()), &SyntaxStyles::default())
 }
 

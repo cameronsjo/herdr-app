@@ -1537,10 +1537,10 @@ test("palette: This agent and Projects follow Recent with nothing typed, and typ
 
 test("palette: Flip pane between Chat and Terminal appears for session panes, labeled terminals, and relay state", async () => {
   const { sessionFlipRow } = await loadPalette();
-  // Active astrolabe-session pane
+  // Active astrolabe-session pane with a backing terminal
   expect(sessionFlipRow({
     focused: { pane: "p1", terminal: null },
-    panes: [{ pane: "p1", mod: "astrolabe-session" }],
+    panes: [{ pane: "p1", mod: "astrolabe-session", props: { terminal: "t1" } }],
     terminals: [],
     state: null,
   })).toMatchObject({
@@ -1549,6 +1549,20 @@ test("palette: Flip pane between Chat and Terminal appears for session panes, la
     group: "Pane",
     title: "Flip pane between Chat and Terminal",
   });
+  // Standalone astrolabe-session pane without a backing terminal cannot flip back
+  expect(sessionFlipRow({
+    focused: { pane: "p1b", terminal: null },
+    panes: [{ pane: "p1b", mod: "astrolabe-session", props: { session: "sess_1" } }],
+    terminals: [],
+    state: null,
+  })).toBeNull();
+  // Unknown/missing pane object returns null
+  expect(sessionFlipRow({
+    focused: { pane: "missing", terminal: "t2" },
+    panes: [],
+    terminals: [{ address: "t2", labels: { "astrolabe.session": "sess_42" } }],
+    state: null,
+  })).toBeNull();
   // Terminal carrying astrolabe.session label
   expect(sessionFlipRow({
     focused: { pane: "p2", terminal: "t2" },
@@ -1571,6 +1585,13 @@ test("palette: Flip pane between Chat and Terminal appears for session panes, la
     args: { pane: "p3", session: "sess_99" },
     title: "Flip pane between Chat and Terminal",
   });
+  // needsYou/forms item.id is an approval/form id, not a session id
+  expect(sessionFlipRow({
+    focused: { pane: "p3b", terminal: "t3b" },
+    panes: [{ pane: "p3b", terminal: "t3b" }],
+    terminals: [{ address: "t3b", labels: {} }],
+    state: { needsYou: [{ id: "apr_123", terminal: "t3b" }], forms: [{ id: "frm_456", terminal: "t3b" }] },
+  })).toBeNull();
   // Plain terminal with neither label nor relay state entry
   expect(sessionFlipRow({
     focused: { pane: "p4", terminal: "t4" },

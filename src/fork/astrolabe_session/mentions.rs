@@ -12,6 +12,12 @@ pub const MAX_SCAN_DEPTH: usize = 6;
 /// Maximum number of files collected in a single bounded `cwd` scan.
 pub const MAX_SCAN_FILES: usize = 400;
 
+/// Maximum number of directories visited in a single bounded `cwd` scan.
+pub const MAX_SCAN_DIRS: usize = 500;
+
+/// Maximum number of directory entries inspected in a single bounded `cwd` scan.
+pub const MAX_SCAN_ENTRIES: usize = 4_000;
+
 /// Maximum number of ranked `@` mention candidates shown in the popup.
 pub const MAX_MENTION_RESULTS: usize = 8;
 
@@ -93,19 +99,34 @@ fn should_skip_dir(name: &str) -> bool {
 }
 
 /// Scans `cwd` up to `max_depth` levels and `max_files` files, skipping
-/// version-control, build, hidden-build directories, and all symlinks.
+/// version-control, build, hidden-build directories, and all symlinks, with
+/// hard caps on visited directories and inspected entries.
 /// Returns sorted forward-slash relative paths.
 pub fn scan_files(cwd: &Path, max_depth: usize, max_files: usize) -> Vec<String> {
-    if max_files == 0 || !cwd.is_dir() {
+    scan_files_with_limits(cwd, max_depth, max_files, MAX_SCAN_DIRS, MAX_SCAN_ENTRIES)
+}
+
+/// Bounded workspace scanner with explicit directory and entry inspection caps.
+pub fn scan_files_with_limits(
+    cwd: &Path,
+    max_depth: usize,
+    max_files: usize,
+    max_dirs: usize,
+    max_entries: usize,
+) -> Vec<String> {
+    if max_files == 0 || max_dirs == 0 || max_entries == 0 || !cwd.is_dir() {
         return Vec::new();
     }
     let mut results = Vec::new();
     let mut stack: Vec<(PathBuf, usize)> = vec![(cwd.to_path_buf(), 0)];
+    let mut dirs_visited = 0usize;
+    let mut entries_inspected = 0usize;
 
     while let Some((dir, depth)) = stack.pop() {
-        if results.len() >= max_files {
+        if results.len() >= max_files || dirs_visited >= max_dirs || entries_inspected >= max_entries {
             break;
         }
+        dirs_visited += 1;
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -113,6 +134,10 @@ pub fn scan_files(cwd: &Path, max_depth: usize, max_files: usize) -> Vec<String>
         let mut files = Vec::new();
 
         for entry in entries.flatten() {
+            if entries_inspected >= max_entries {
+                break;
+            }
+            entries_inspected += 1;
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
@@ -146,7 +171,7 @@ pub fn scan_files(cwd: &Path, max_depth: usize, max_files: usize) -> Vec<String>
                 break;
             }
         }
-        if results.len() < max_files {
+        if results.len() < max_files && dirs_visited < max_dirs && entries_inspected < max_entries {
             subdirs.sort();
             // Push in reverse so lexicographically earlier dirs are popped first.
             for sub in subdirs.into_iter().rev() {
@@ -167,10 +192,7 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
     }
     let q_chars: Vec<char> = query.to_lowercase().chars().collect();
     let c_chars: Vec<char> = candidate.to_lowercase().chars().collect();
-    let basename_start = candidate
-        .rfind('/')
-        .map(|i| candidate[..=i].chars().count())
-        .unwrap_or(0);
+    let basename_start = c_chars.iter().rposition(|&c| c == '/').map(|i| i + 1).unwrap_or(0);
 
     let mut score: i32 = 0;
     let mut qi = 0usize;
@@ -430,6 +452,27 @@ mod tests {
         // Max depth = 0 scans only root files.
         let shallow = scan_files(root, 0, MAX_SCAN_FILES);
         assert_eq!(shallow, vec!["Cargo.toml"]);
+    }
+
+    #[test]
+    fn scan_files_respects_dir_and_entry_caps() {
+        let dir = TestTempDir::new("caps");
+        let root = dir.path();
+
+        for i in 0..10 {
+            let sub = root.join(format!("dir_{i:02}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("a.rs"), "").unwrap();
+            std::fs::write(sub.join("b.rs"), "").unwrap();
+        }
+
+        // Dir cap = 3 visits root + 2 subdirs -> at most 4 files.
+        let dir_capped = scan_files_with_limits(root, MAX_SCAN_DEPTH, MAX_SCAN_FILES, 3, MAX_SCAN_ENTRIES);
+        assert!(dir_capped.len() <= 4, "expected <= 4 files under dir cap, got {}", dir_capped.len());
+
+        // Entry cap = 5 stops cleanly even with plenty of dir/file budget.
+        let entry_capped = scan_files_with_limits(root, MAX_SCAN_DEPTH, MAX_SCAN_FILES, MAX_SCAN_DIRS, 5);
+        assert!(entry_capped.len() <= 5, "expected <= 5 files under entry cap, got {}", entry_capped.len());
     }
 
     #[test]
