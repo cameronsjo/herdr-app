@@ -134,7 +134,17 @@ impl AppWindow {
                 })));
             }
             Ok(FlipOutcome::ToTerminal { terminal, evicted_session }) => {
-                if let Some(session_id) = evicted_session {
+                // Another pane in this window may still show the session; it shares the
+                // retained view, so keep it.
+                let still_shown = evicted_session.as_deref().is_some_and(|id| {
+                    self.model.spaces.iter().flat_map(|sp| &sp.tabs).any(|tab| {
+                        tab.root
+                            .walk()
+                            .into_iter()
+                            .any(|n| crate::fork::astrolabe_session::shown_session(n) == Some(id))
+                    })
+                });
+                if let Some(session_id) = evicted_session.filter(|_| !still_shown) {
                     crate::fork::astrolabe_session::evict_session(
                         window.window_handle().window_id(),
                         &session_id,

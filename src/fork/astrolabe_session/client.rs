@@ -26,10 +26,27 @@ struct StreamSlot {
     stream: Option<std::os::unix::net::UnixStream>,
     generation: u64,
     shutdown: bool,
+    /// User messages queued while disconnected and not yet handled.
+    offline_sends: usize,
+}
+
+/// Most user messages kept while disconnected; later ones are dropped.
+#[cfg(unix)]
+const MAX_OFFLINE_SENDS: usize = 32;
+
+/// A request plus the connection generation it was made on. `None` marks a
+/// `Send` queued while disconnected.
+#[cfg(unix)]
+struct Outgoing {
+    req: SessionSocketRequest,
+    made_on: Option<u64>,
 }
 
 /// Handle held by `SessionView` to send requests and receive streamed frames.
 pub struct SessionClient {
+    #[cfg(unix)]
+    cmd_tx: async_channel::Sender<Outgoing>,
+    #[cfg(not(unix))]
     cmd_tx: async_channel::Sender<SessionSocketRequest>,
     pub events: async_channel::Receiver<ClientEvent>,
     #[cfg(unix)]
@@ -68,10 +85,10 @@ impl SessionClient {
         sock_path: Result<std::path::PathBuf, String>,
         verify_peer: bool,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = async_channel::bounded::<SessionSocketRequest>(128);
+        let (cmd_tx, cmd_rx) = async_channel::bounded::<Outgoing>(128);
         let (ev_tx, ev_rx) = async_channel::bounded::<ClientEvent>(2048);
         let stream_state = Arc::new((
-            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false }),
+            Mutex::new(StreamSlot { stream: None, generation: 0, shutdown: false, offline_sends: 0 }),
             Condvar::new(),
         ));
 
@@ -106,7 +123,28 @@ impl SessionClient {
         std::mem::take(&mut self.handles)
     }
 
-    /// Enqueues a `SessionSocketRequest` for immediate transmission.
+    /// Enqueues a `SessionSocketRequest`. While disconnected, a `Send` (the
+    /// user's message) waits for the next connection, up to
+    /// `MAX_OFFLINE_SENDS`; any other request is dropped here, so a Stop or a
+    /// mode change clicked offline never fires after a reconnect.
+    #[cfg(unix)]
+    pub fn send(&self, req: SessionSocketRequest) {
+        let is_send = matches!(req, SessionSocketRequest::Send { .. });
+        let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let made_on = if guard.stream.is_some() {
+            Some(guard.generation)
+        } else if is_send && guard.offline_sends < MAX_OFFLINE_SENDS {
+            None
+        } else {
+            return;
+        };
+        if self.cmd_tx.try_send(Outgoing { req, made_on }).is_ok() && made_on.is_none() {
+            guard.offline_sends += 1;
+        }
+    }
+
+    /// Enqueues a `SessionSocketRequest` (no transport off unix).
+    #[cfg(not(unix))]
     pub fn send(&self, req: SessionSocketRequest) {
         let _ = self.cmd_tx.try_send(req);
     }
@@ -172,63 +210,85 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 }
 
 /// Single dedicated writer thread owning `cmd_rx` exclusively so reconnects
-/// never leak zombie writer threads that could steal prompts. While
-/// disconnected, `Send` requests wait for the next connection while other
-/// requests (e.g. `Stop` / `Interrupt`) are dropped so stale clicks never fire
-/// minutes later.
+/// never leak zombie writer threads that could steal prompts. A `Send` waits
+/// for the next connection. Any other request is written only on the
+/// connection it was made on: one queued behind a waiting `Send`, or made just
+/// before the socket died, is dropped so a stale click never fires later.
 #[cfg(unix)]
 fn run_writer_loop(
-    cmd_rx: async_channel::Receiver<SessionSocketRequest>,
+    cmd_rx: async_channel::Receiver<Outgoing>,
     stream_state: Arc<(Mutex<StreamSlot>, Condvar)>,
 ) {
+    while let Ok(Outgoing { req, made_on }) = cmd_rx.recv_blocking() {
+        let running = write_one(&req, made_on, &stream_state);
+        if made_on.is_none() {
+            let mut guard = stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.offline_sends = guard.offline_sends.saturating_sub(1);
+        }
+        if !running {
+            return;
+        }
+    }
+}
+
+/// Writes one request, or drops it when stale. Returns `false` once the
+/// client is shutting down.
+#[cfg(unix)]
+fn write_one(
+    req: &SessionSocketRequest,
+    made_on: Option<u64>,
+    stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>,
+) -> bool {
     use std::io::Write;
 
-    while let Ok(req) = cmd_rx.recv_blocking() {
-        let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
-        let Ok(line) = serde_json::to_string(&req) else {
-            continue;
-        };
-        let payload = format!("{line}\n");
+    let wait_for_reconnect = matches!(req, SessionSocketRequest::Send { .. });
+    let Ok(line) = serde_json::to_string(req) else {
+        return true;
+    };
+    let payload = format!("{line}\n");
 
-        loop {
-            let (mut wstream, generation) = {
-                let (lock, cvar) = &*stream_state;
-                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let guard = if wait_for_reconnect {
-                    cvar.wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
-                        .unwrap_or_else(|e| e.into_inner())
-                } else {
-                    guard
-                };
-                if guard.shutdown {
-                    return;
-                }
-                match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
-                    Some(s) => (s, guard.generation),
-                    None => break, // disconnected non-Send request: drop it
-                }
+    loop {
+        let (mut wstream, generation) = {
+            let (lock, cvar) = &**stream_state;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = if wait_for_reconnect {
+                cvar.wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
+                    .unwrap_or_else(|e| e.into_inner())
+            } else {
+                guard
             };
-
-            if wstream.write_all(payload.as_bytes()).is_ok() {
-                break;
-            }
-
-            // Write failed on a dying socket; clear this generation and, for
-            // `Send`, wait for the reader thread to reconnect before retrying.
-            let (lock, cvar) = &*stream_state;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutdown {
-                return;
+                return false;
             }
-            if guard.generation == generation {
-                if let Some(old) = guard.stream.take() {
-                    let _ = old.shutdown(std::net::Shutdown::Both);
-                }
-                cvar.notify_all();
+            // A non-Send request only goes out on the connection it was made on.
+            if !wait_for_reconnect && made_on != Some(guard.generation) {
+                return true;
             }
-            if !wait_for_reconnect {
-                break;
+            match guard.stream.as_ref().and_then(|s| s.try_clone().ok()) {
+                Some(s) => (s, guard.generation),
+                None => return true, // disconnected non-Send request: drop it
             }
+        };
+
+        if wstream.write_all(payload.as_bytes()).is_ok() {
+            return true;
+        }
+
+        // Write failed on a dying socket; clear this generation and, for
+        // `Send`, wait for the reader thread to reconnect before retrying.
+        let (lock, cvar) = &**stream_state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutdown {
+            return false;
+        }
+        if guard.generation == generation {
+            if let Some(old) = guard.stream.take() {
+                let _ = old.shutdown(std::net::Shutdown::Both);
+            }
+            cvar.notify_all();
+        }
+        if !wait_for_reconnect {
+            return true;
         }
     }
 }
@@ -553,6 +613,93 @@ mod tests {
         assert!(received[0].contains("msg-1"), "got {:?}", received);
         assert!(received[1].contains("msg-2"), "got {:?}", received);
         assert!(received[2].contains("msg-3"), "got {:?}", received);
+
+        drop(client);
+        for h in handles {
+            h.join().expect("client thread panicked");
+        }
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn offline_keeps_capped_messages_and_drops_other_requests() {
+        let sock = temp_sock_path("offline");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (offline_tx, offline_rx) = std::sync::mpsc::channel::<()>();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+
+        let server_sock = sock.clone();
+        let server = std::thread::spawn(move || {
+            {
+                let (mut conn1, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(conn1.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let live = serde_json::to_string(&SessionSocketFrame::Live {
+                    session_id: "s-off".into(),
+                    seq: 1,
+                })
+                .unwrap();
+                writeln!(conn1, "{live}").unwrap();
+                conn1.flush().unwrap();
+            }
+            // Go away entirely so the client stays disconnected.
+            drop(listener);
+            let _ = std::fs::remove_file(&server_sock);
+            offline_tx.send(()).unwrap();
+            resume_rx.recv().unwrap();
+
+            let listener = UnixListener::bind(&server_sock).unwrap();
+            let (conn2, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn2.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("\"op\":\"subscribe\""), "got {line}");
+            conn2.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut received = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => received.push(line.trim().to_owned()),
+                }
+            }
+            received
+        });
+
+        let mut client = SessionClient::connect_internal("s-off".into(), Ok(sock.clone()), false);
+        let handles = client.take_handles();
+        let ev = client.events.recv_blocking().unwrap();
+        assert!(matches!(ev, ClientEvent::Frame(SessionSocketFrame::Live { seq: 1, .. })));
+        offline_rx.recv().unwrap();
+        // The reader clears the stream before it reports Reconnecting.
+        loop {
+            if let ClientEvent::Reconnecting { .. } = client.events.recv_blocking().unwrap() {
+                break;
+            }
+        }
+
+        client.send(SessionSocketRequest::Stop { session_id: "s-off".into() });
+        for i in 0..(MAX_OFFLINE_SENDS + 8) {
+            client.send(SessionSocketRequest::Send {
+                session_id: "s-off".into(),
+                text: format!("msg-{i}"),
+                behavior: None,
+                client_id: None,
+            });
+        }
+        client.send(SessionSocketRequest::Interrupt {
+            session_id: "s-off".into(),
+            cancel_queued: false,
+        });
+        resume_tx.send(()).unwrap();
+
+        let received = server.join().expect("server thread panicked");
+        assert_eq!(received.len(), MAX_OFFLINE_SENDS, "got {received:?}");
+        for (i, line) in received.iter().enumerate() {
+            assert!(line.contains("\"op\":\"send\""), "non-send request leaked: {line}");
+            assert!(line.contains(&format!("\"msg-{i}\"")), "out of order: {line}");
+        }
 
         drop(client);
         for h in handles {
