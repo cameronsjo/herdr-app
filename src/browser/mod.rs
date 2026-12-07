@@ -772,10 +772,23 @@ impl RunCaller {
 /// calls runs its own code in the palette's frame, with this grant (the
 /// isolation follow-up; `known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
 pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str> {
-    if command != "browser.copy_url" || (caller.name == COPY_URL_MOD && caller.shipped_palette) {
-        return Ok(());
+    if command == "browser.copy_url" {
+        if caller.name == COPY_URL_MOD && caller.shipped_palette {
+            return Ok(());
+        }
+        return Err(if caller.name == COPY_URL_MOD { COPY_REFUSED_EDITED_PALETTE } else { COPY_REFUSED_OTHER_MOD });
     }
-    Err(if caller.name == COPY_URL_MOD { COPY_REFUSED_EDITED_PALETTE } else { COPY_REFUSED_OTHER_MOD })
+    if command == "session.start" {
+        if caller.name == COPY_URL_MOD && caller.shipped_palette {
+            return Ok(());
+        }
+        return Err(if caller.name == COPY_URL_MOD {
+            SESSION_START_REFUSED_EDITED_PALETTE
+        } else {
+            SESSION_START_REFUSED_OTHER_MOD
+        });
+    }
+    Ok(())
 }
 
 /// What a refused `run("browser.copy_url")` throws, so a mod's author can tell
@@ -785,6 +798,13 @@ pub const COPY_REFUSED_OTHER_MOD: &str =
     "browser.copy_url is granted only to the shipped palette, not to other mods: the person copies with its key or the palette";
 pub const COPY_REFUSED_EDITED_PALETTE: &str =
     "browser.copy_url is granted only to the palette as shipped, and this copy is not it (the log says how it differs); restarting Herdr rewrites the frame folder from the binary";
+
+/// What a refused `run("session.start")` throws: only the shipped palette may
+/// ask the relay to spawn a new session.
+pub const SESSION_START_REFUSED_OTHER_MOD: &str =
+    "session.start is granted only to the shipped palette, not to other mods";
+pub const SESSION_START_REFUSED_EDITED_PALETTE: &str =
+    "session.start is granted only to the palette as shipped, and this copy is not it (the log says how it differs); restarting Herdr rewrites the frame folder from the binary";
 
 /// `browser.copy_url`: what to put on the clipboard, and the reply. `person`
 /// is false on the control socket, which is refused (an agent running
@@ -1169,6 +1189,27 @@ mod tests {
         // Every other command is as before.
         assert_eq!(mod_may_run(&caller("my-mod", false), "browser.open_external"), Ok(()));
         assert_eq!(mod_may_run(&caller("frame-palette", false), "tab.new"), Ok(()));
+    }
+
+    #[test]
+    fn session_start_is_refused_to_any_mod_but_the_palette() {
+        assert_eq!(mod_may_run(&caller("frame-palette", true), "session.start"), Ok(()));
+        assert_eq!(
+            mod_may_run(&caller("frame-palette", false), "session.start"),
+            Err(super::SESSION_START_REFUSED_EDITED_PALETTE)
+        );
+        assert_eq!(
+            mod_may_run(&caller("my-mod", true), "session.start"),
+            Err(super::SESSION_START_REFUSED_OTHER_MOD)
+        );
+        for name in ["frame-x", "frame-palettes", "my-mod", "Frame-palette", ""] {
+            for shipped in [false, true] {
+                assert!(
+                    mod_may_run(&caller(name, shipped), "session.start").is_err(),
+                    "{name} ran session.start"
+                );
+            }
+        }
     }
 
     /// The bytes check: the shipped set, exactly. An edited byte, a file of

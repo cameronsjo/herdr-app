@@ -57,6 +57,12 @@ export function projectGrant(p) {
 // bind them: any mod can write the published list and aim FNV-1a at a real grant.
 export const projectShown = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
 
+// FORK(astrolabe-session): harnesses and safe Claude Code permission modes that
+// support one-step Chat starts via `session.start` (local machine only; never
+// bypassPermissions or dontAsk).
+const CHAT_HARNESS = { claude: "claude-code", pi: "pi" };
+const SAFE_CHAT_MODES = new Set(["default", "manual", "plan", "acceptEdits"]);
+
 export function projectStarts(data, layoutName) {
   if (layoutName !== "astrolabe") return [];
   const out = [];
@@ -85,6 +91,25 @@ export function projectStarts(data, layoutName) {
       words: `start project ${name} ${text(p.harness, 20) ?? ""} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
       id: `${command}:{}`,
     });
+    // FORK(astrolabe-session): one-step Chat start beside the terminal row for
+    // local Claude Code and Pi projects with safe permission modes.
+    if (p.machine == null && Object.hasOwn(CHAT_HARNESS, p.harness) && typeof p.folder === "string" && p.folder.trim()) {
+      const relayHarness = CHAT_HARNESS[p.harness];
+      const safeMode = p.harness === "pi" ? p.mode == null : (typeof p.mode === "string" && SAFE_CHAT_MODES.has(p.mode));
+      if (safeMode) {
+        const args = { harness: relayHarness, folder: p.folder };
+        if (typeof p.model === "string" && p.model.trim()) args.model = p.model;
+        if (p.harness === "claude") args.permission_mode = p.mode;
+        out.push({
+          name: "session.start",
+          args,
+          group: "Projects",
+          title: `Start ${harness} in ${name}${where} (Chat) · ${mode}${model ? ` · ${model}` : ""}`,
+          words: `start project chat session ${name} ${text(p.harness, 20) ?? ""} ${relayHarness} ${text(p.mode, 40) ?? ""} ${folder ?? ""}`,
+          id: `session.start:${JSON.stringify(args)}`,
+        });
+      }
+    }
   }
   return out;
 }
@@ -365,9 +390,10 @@ export function withPicked(recent) {
 // the shipped row: an entry another mod contributes (a mod.json palette entry,
 // which carries `modArgs`, or a listed command) is dropped, whatever its title.
 const COPY_URL = "browser.copy_url";
+const SESSION_START = "session.start";
 function shippedCopyUrl(e, fromMods) {
-  if (e?.name !== COPY_URL || !(Object.hasOwn(e, "modArgs") || fromMods.includes(e))) return true;
-  console.log(`palette: dropped a ${COPY_URL} entry another mod offered ("${text(e.title, 60) ?? ""}"); the shipped row stays`);
+  if ((e?.name !== COPY_URL && e?.name !== SESSION_START) || !(Object.hasOwn(e, "modArgs") || fromMods.includes(e))) return true;
+  console.log(`palette: dropped a ${e.name} entry another mod offered ("${text(e.title, 60) ?? ""}"); the shipped row stays`);
   return false;
 }
 

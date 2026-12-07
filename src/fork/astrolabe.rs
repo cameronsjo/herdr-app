@@ -1,8 +1,9 @@
-//! FORK(astrolabe): the Astrolabe relay's `operator.sock` client. Only the
-//! native approval card (`astrolabe_card.rs`) sends through it, from a click
-//! on a button the card drew itself; no mod JavaScript reaches this file.
+//! FORK(astrolabe): the Astrolabe relay's `operator.sock` client. Approvals are
+//! sent only by the native approval card (`astrolabe_card.rs`), from a click
+//! on a button the card drew itself; no mod JavaScript reaches approval paths.
+//! `start_session` sends `session_new` for `session.start` (`fork_session.rs`).
 //!
-//! The request is the JSON line `astrolabe-ctl` writes to the relay's
+//! Requests are the JSON lines `astrolabe-ctl` writes to the relay's
 //! `operator.sock` (astrolabe-protocol `OperatorRequest`, internally tagged by
 //! `op`); an approve also carries `shown`, the raw text the card displayed,
 //! which the relay compares with its own item before resolving it. Docs:
@@ -32,6 +33,10 @@ pub const DETAIL_MAX: usize = 64 << 10;
 /// Connect, write and read each give up after this long.
 #[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Read timeout for `session_new`, which spawns a harness child process.
+#[cfg(unix)]
+const START_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The relay answers with one short JSON line; anything longer is cut here.
 #[cfg(unix)]
@@ -268,12 +273,22 @@ pub fn peer_allowed(got: &Path, want: &Path) -> Result<(), String> {
 /// anything is written. Blocking: call it off the UI thread.
 #[cfg(unix)]
 pub fn send(sock: &Path, line: &str, relay: Option<&Path>) -> Result<Value, String> {
+    send_with_timeout(sock, line, relay, IO_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn send_with_timeout(
+    sock: &Path,
+    line: &str,
+    relay: Option<&Path>,
+    read_timeout: Duration,
+) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Read, Write};
     let stream = connect(sock)?;
     if let Some(want) = relay {
         peer_allowed(&peer_exe(&stream)?, want)?;
     }
-    stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(read_timeout)).map_err(|e| e.to_string())?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
     (&stream).write_all(line.as_bytes()).map_err(|e| format!("writing to the Astrolabe relay failed: {e}"))?;
     let mut reply = String::new();
@@ -289,6 +304,16 @@ pub fn send(_sock: &Path, _line: &str, _relay: Option<&Path>) -> Result<Value, S
     Err("Astrolabe approvals need a Unix socket (macOS or Linux)".into())
 }
 
+#[cfg(not(unix))]
+fn send_with_timeout(
+    sock: &Path,
+    line: &str,
+    relay: Option<&Path>,
+    _read_timeout: std::time::Duration,
+) -> Result<Value, String> {
+    send(sock, line, relay)
+}
+
 /// Sends `line` to this account's relay. Blocking: call it off the UI thread.
 /// Tests never call it: the card records its lines instead.
 #[cfg_attr(test, allow(dead_code))]
@@ -297,6 +322,162 @@ pub fn send_to_relay(line: &str) -> Result<Value, String> {
     return operator_socket_path().and_then(|sock| send(&sock, line, Some(&relay_exe()?)));
     #[cfg(not(unix))]
     return send(Path::new(""), line, None);
+}
+
+/// Safe Claude Code `--permission-mode` values `session.start` may request.
+/// Matches `astrolabe-relay`'s safe subset; permission-skipping modes
+/// (`bypassPermissions`, `dontAsk`) are never allowed.
+pub const SAFE_PERMISSION_MODES: &[&str] = &["default", "manual", "plan", "acceptEdits"];
+
+/// Longest model name `session.start` accepts, in bytes (matches relay `MODEL_MAX_LEN`).
+const MODEL_MAX_LEN: usize = 128;
+
+/// Whether `mode` is a safe Claude Code permission mode (never bypass/dontAsk).
+pub fn is_safe_permission_mode(mode: &str) -> bool {
+    SAFE_PERMISSION_MODES.contains(&mode)
+}
+
+/// Parameters for starting a new Astrolabe relay session via `operator.sock` (`session_new`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartSessionRequest {
+    pub harness: String,
+    pub folder: String,
+    pub space: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+}
+
+/// Relay reply from a successful `session_new` request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedSession {
+    pub session_id: String,
+    pub harness: Option<String>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WireSessionNew<'a> {
+    op: &'static str,
+    harness: &'a str,
+    folder: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission_mode: Option<&'a str>,
+}
+
+/// Validates a `StartSessionRequest` before it reaches `operator.sock`.
+pub fn validate_start_request(req: &StartSessionRequest) -> Result<(), String> {
+    if !matches!(req.harness.as_str(), "claude-code" | "pi") {
+        return Err(format!(
+            "unsupported harness {:?}; expected \"claude-code\" or \"pi\"",
+            req.harness
+        ));
+    }
+    if req.folder.trim().is_empty()
+        || !Path::new(&req.folder).is_absolute()
+        || req.folder.chars().any(|c| c.is_control())
+    {
+        return Err(format!("folder {:?} must be a non-empty absolute path", req.folder));
+    }
+    if let Some(model) = req.model.as_deref() {
+        let ok = !model.is_empty()
+            && model.len() <= MODEL_MAX_LEN
+            && model.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && model.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:/[]".contains(c));
+        if !ok {
+            return Err(format!("model {model:?} is not a valid model name"));
+        }
+    }
+    if let Some(mode) = req.permission_mode.as_deref() {
+        if req.harness == "pi" {
+            return Err("permission_mode is not allowed for pi".into());
+        }
+        if !is_safe_permission_mode(mode) {
+            return Err(format!(
+                "permission_mode {mode:?} is not allowed; allowed: {}",
+                SAFE_PERMISSION_MODES.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Serializes a validated `StartSessionRequest` to the `operator.sock` JSON line
+/// matching `astrolabe_protocol::OperatorRequest::SessionNew`.
+pub fn start_session_line(req: &StartSessionRequest) -> Result<String, String> {
+    validate_start_request(req)?;
+    let wire = WireSessionNew {
+        op: "session_new",
+        harness: &req.harness,
+        folder: &req.folder,
+        space: req.space.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        model: req.model.as_deref(),
+        permission_mode: req.permission_mode.as_deref(),
+    };
+    let mut line = serde_json::to_string(&wire).map_err(|e| e.to_string())?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// Parses the `OperatorResponse` JSON returned by `astrolabe-relay` for `session_new`.
+pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        let msg = reply
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("the Astrolabe relay refused session_new");
+        return Err(msg.to_owned());
+    }
+    let data = reply
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "the Astrolabe relay returned no data for session_new".to_owned())?;
+    let session_id = data
+        .get("sessionId")
+        .or_else(|| data.get("session_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "the Astrolabe relay returned no sessionId for session_new".to_owned())?;
+    if !crate::fork::astrolabe_session::is_valid_session_id(session_id) {
+        return Err(format!("the Astrolabe relay returned an invalid session id {session_id:?}"));
+    }
+    Ok(StartedSession {
+        session_id: session_id.to_owned(),
+        harness: data.get("harness").and_then(Value::as_str).map(str::to_owned),
+        cwd: data.get("cwd").and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+/// Sends `session_new` to `sock` (verifying `relay` when given) and parses the reply.
+/// Uses a longer read timeout because `session_new` spawns a harness child process.
+/// Blocking: call it off the UI thread.
+pub fn start_session_on(
+    sock: &Path,
+    req: &StartSessionRequest,
+    relay: Option<&Path>,
+) -> Result<StartedSession, String> {
+    let line = start_session_line(req)?;
+    #[cfg(unix)]
+    let reply = send_with_timeout(sock, &line, relay, START_IO_TIMEOUT)?;
+    #[cfg(not(unix))]
+    let reply = send_with_timeout(sock, &line, relay, std::time::Duration::from_secs(10))?;
+    parse_start_response(&reply)
+}
+
+/// Starts a new Astrolabe relay session on this account's `operator.sock`,
+/// verifying the listener is `<passwd_home>/.local/bin/astrolabe-relay` on macOS.
+/// Blocking: call it off the UI thread.
+pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String> {
+    #[cfg(unix)]
+    return operator_socket_path()
+        .and_then(|sock| start_session_on(&sock, req, Some(&relay_exe()?)));
+    #[cfg(not(unix))]
+    return start_session_on(Path::new(""), req, None);
 }
 
 #[cfg(all(test, unix))]
@@ -459,5 +640,106 @@ mod tests {
         assert!(peer_allowed(&exe, &link).is_ok());
         assert!(peer_allowed(&link, &exe).is_ok());
         assert!(peer_allowed(&exe, &dir.join("other")).is_err());
+    }
+
+    #[test]
+    fn start_session_line_matches_operator_request_wire_contract() {
+        let req = StartSessionRequest {
+            harness: "claude-code".into(),
+            folder: "/tmp/project".into(),
+            space: Some("sp1".into()),
+            model: Some("opus".into()),
+            permission_mode: Some("plan".into()),
+        };
+        let line = start_session_line(&req).unwrap();
+        assert_eq!(
+            line,
+            "{\"op\":\"session_new\",\"harness\":\"claude-code\",\"folder\":\"/tmp/project\",\"space\":\"sp1\",\"model\":\"opus\",\"permission_mode\":\"plan\"}\n"
+        );
+
+        let pi = StartSessionRequest {
+            harness: "pi".into(),
+            folder: "/tmp/project".into(),
+            space: None,
+            model: None,
+            permission_mode: None,
+        };
+        assert_eq!(
+            start_session_line(&pi).unwrap(),
+            "{\"op\":\"session_new\",\"harness\":\"pi\",\"folder\":\"/tmp/project\"}\n"
+        );
+    }
+
+    #[test]
+    fn start_session_rejects_unsafe_modes_and_invalid_inputs() {
+        let base = |harness: &str, folder: &str, mode: Option<&str>| StartSessionRequest {
+            harness: harness.into(),
+            folder: folder.into(),
+            space: None,
+            model: None,
+            permission_mode: mode.map(str::to_owned),
+        };
+        for ok_mode in ["default", "manual", "plan", "acceptEdits"] {
+            assert!(is_safe_permission_mode(ok_mode));
+            assert!(start_session_line(&base("claude-code", "/tmp/a", Some(ok_mode))).is_ok());
+        }
+        for bad_mode in ["bypassPermissions", "dontAsk", "auto", "read-only", ""] {
+            assert!(!is_safe_permission_mode(bad_mode));
+            let err = start_session_line(&base("claude-code", "/tmp/a", Some(bad_mode))).unwrap_err();
+            assert!(err.contains("permission_mode"), "{err}");
+        }
+        // Pi takes no permission mode at all.
+        let pi_err = start_session_line(&base("pi", "/tmp/a", Some("manual"))).unwrap_err();
+        assert!(pi_err.contains("pi"), "{pi_err}");
+
+        // Unsupported harnesses.
+        for bad_harness in ["codex", "claude", "", "bash"] {
+            assert!(start_session_line(&base(bad_harness, "/tmp/a", None)).is_err());
+        }
+        // Relative or empty folders.
+        for bad_folder in ["", "   ", "relative/path", "~/tilde/unexpanded", "/tmp/a\nb"] {
+            assert!(start_session_line(&base("claude-code", bad_folder, None)).is_err());
+        }
+        // Flag-like model names.
+        let mut bad_model = base("claude-code", "/tmp/a", None);
+        bad_model.model = Some("--dangerously-skip-permissions".into());
+        assert!(start_session_line(&bad_model).is_err());
+    }
+
+    #[test]
+    fn start_session_round_trips_over_mock_unix_socket() {
+        let sock = scratch("snew").join("op.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream)
+                .write_all(b"{\"ok\":true,\"data\":{\"sessionId\":\"cc-42\",\"harness\":\"claude-code\",\"cwd\":\"/tmp/app\",\"space\":\"sp1\"}}\n")
+                .unwrap();
+            line
+        });
+        let req = StartSessionRequest {
+            harness: "claude-code".into(),
+            folder: "/tmp/app".into(),
+            space: Some("sp1".into()),
+            model: Some("sonnet".into()),
+            permission_mode: Some("acceptEdits".into()),
+        };
+        let started = start_session_on(&sock, &req, None).unwrap();
+        assert_eq!(started.session_id, "cc-42");
+        assert_eq!(started.harness.as_deref(), Some("claude-code"));
+        assert_eq!(started.cwd.as_deref(), Some("/tmp/app"));
+        let received: Value = serde_json::from_str(server.join().unwrap().trim()).unwrap();
+        assert_eq!(received["op"], "session_new");
+        assert_eq!(received["harness"], "claude-code");
+        assert_eq!(received["folder"], "/tmp/app");
+        assert_eq!(received["permission_mode"], "acceptEdits");
+
+        // Also accept snake_case `session_id` and surface relay errors.
+        let snake = parse_start_response(&serde_json::json!({"ok": true, "data": {"session_id": "pi-7"}})).unwrap();
+        assert_eq!(snake.session_id, "pi-7");
+        let refused = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed"})).unwrap_err();
+        assert_eq!(refused, "folder not allowed");
     }
 }

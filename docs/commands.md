@@ -138,6 +138,18 @@ Flip a pane (default: the focused one) in place between its terminal and its nat
 | `pane` | no |
 | `session` | no |
 
+## `session.start`
+
+Start a new local Astrolabe relay session (`claude-code` or `pi`) in `folder` and open it in a new Chat (`astrolabe-session`) tab. Palette-only: refused on the control socket and from other mods.
+
+| Argument | Required |
+|---|---|
+| `harness` | yes |
+| `folder` | yes |
+| `model` | no |
+| `permission_mode` | no |
+| `space_id` | no |
+
 ## `pane.split`
 
 Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.

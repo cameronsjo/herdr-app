@@ -1,6 +1,8 @@
-//! FORK(astrolabe-session): runs `session.flip`, flipping a pane in place
-//! between `Content::Terminal` and `Content::Mod { name: "astrolabe-session", props }`.
-//! `src/window.rs` carries only a one-line `FORK(astrolabe-session)` call site.
+//! FORK(astrolabe-session): runs `session.flip` (flipping a pane in place between
+//! `Content::Terminal` and `Content::Mod { name: "astrolabe-session", props }`) and
+//! `session.start` (starting a new relay session over `operator.sock` off the UI
+//! thread and opening it in a new Chat tab).
+//! `src/window.rs` carries only one-line `FORK(astrolabe-session)` call sites.
 
 use super::*;
 
@@ -160,6 +162,212 @@ impl AppWindow {
             Err(msg) => self.fail(msg),
         }
     }
+
+    pub(super) fn fork_session_start(
+        &mut self,
+        a: &Value,
+        person: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(unix)]
+        let home_dir = crate::fork::astrolabe::account_home().ok();
+        #[cfg(not(unix))]
+        let home_dir: Option<std::path::PathBuf> = None;
+
+        let (mut req, requested_space) = match validate_start_call(person, a, home_dir.as_deref()) {
+            Ok(parsed) => parsed,
+            Err(msg) => return self.fail(msg),
+        };
+
+        let space_id = match requested_space
+            .or_else(|| self.model.active_space().map(|p| p.id.clone()))
+        {
+            Some(id) => id,
+            None => return self.fail("session.start: no space yet: make one first (space.new)"),
+        };
+        if self.model.space(&space_id).is_none() {
+            return self.fail(format!("session.start: no space {space_id:?}"));
+        }
+        if self.machine_of(&space_id).is_some() {
+            return self.fail(
+                "session.start: cannot start a local Astrolabe session in a remote space",
+            );
+        }
+        if self.view_mod("astrolabe-session").is_none() {
+            return self.fail("session.start: no mod \"astrolabe-session\" in mods/");
+        }
+        if let Err(err) = self.require_document(None) {
+            return self.fail(err);
+        }
+
+        req.space = Some(space_id.clone());
+        self.answer(Ok(json!({
+            "ok": true,
+            "pending": true,
+            "space": space_id,
+        })));
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::fork::astrolabe::start_session(&req) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.draining {
+                    return;
+                }
+                match result {
+                    Ok(started) => {
+                        let target = if this.model.space(&space_id).is_some() {
+                            Some(space_id)
+                        } else {
+                            None
+                        };
+                        match this.new_mod_tab(
+                            target,
+                            "",
+                            "astrolabe-session".into(),
+                            json!({ "session": started.session_id }),
+                            true,
+                        ) {
+                            Ok(_) => {
+                                this.sync(window, cx);
+                                this.flush_documents(false, window, cx);
+                            }
+                            Err(err) => {
+                                tracing::warn!("session.start failed to open tab: {err}");
+                                this.command_error("session.start", &err, window, cx);
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        tracing::warn!("session.start failed: {msg}");
+                        this.command_error("session.start", &msg, window, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn expand_tilde(folder: &str, home_dir: Option<&std::path::Path>) -> Result<String, String> {
+    if folder == "~" {
+        if let Some(home) = home_dir {
+            return Ok(home.to_string_lossy().into_owned());
+        }
+    } else if let Some(rest) = folder.strip_prefix("~/") {
+        if rest.starts_with('/') {
+            return Err(format!("session.start: folder {folder:?} must not start with \"~//\""));
+        }
+        if let Some(home) = home_dir {
+            return Ok(home.join(rest).to_string_lossy().into_owned());
+        }
+    }
+    Ok(folder.to_owned())
+}
+
+fn validate_start_call(
+    person: bool,
+    a: &Value,
+    home_dir: Option<&std::path::Path>,
+) -> Result<(crate::fork::astrolabe::StartSessionRequest, Option<String>), String> {
+    if !person {
+        return Err(
+            "session.start is refused on the control socket: it runs only from the palette".into(),
+        );
+    }
+    parse_start_args(a, home_dir)
+}
+
+fn parse_start_args(
+    a: &Value,
+    home_dir: Option<&std::path::Path>,
+) -> Result<(crate::fork::astrolabe::StartSessionRequest, Option<String>), String> {
+    let harness = a
+        .get("harness")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session.start: harness is required".to_owned())?;
+    let raw_folder = a
+        .get("folder")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session.start: folder is required".to_owned())?;
+    let folder = expand_tilde(raw_folder, home_dir)?;
+
+    let optional_str = |key: &str| -> Result<Option<String>, String> {
+        match a.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+            }
+            Some(_) => Err(format!("session.start: {key} must be a string")),
+        }
+    };
+
+    let model = optional_str("model")?;
+    let permission_mode = optional_str("permission_mode")?;
+    let space_id = optional_str("space_id")?;
+
+    let req = crate::fork::astrolabe::StartSessionRequest {
+        harness: harness.to_owned(),
+        folder,
+        space: space_id.clone(),
+        model,
+        permission_mode,
+    };
+    crate::fork::astrolabe::validate_start_request(&req)
+        .map_err(|e| format!("session.start: {e}"))?;
+    Ok((req, space_id))
+}
+
+#[cfg(test)]
+fn open_started_session_in_model(
+    model: &mut crate::model::Model,
+    target_space: Option<&str>,
+    started: &crate::fork::astrolabe::StartedSession,
+) -> Result<Value, String> {
+    if !crate::fork::astrolabe_session::is_valid_session_id(&started.session_id) {
+        return Err("session.start: invalid session id".into());
+    }
+    let space = target_space
+        .filter(|id| model.space(id).is_some())
+        .map(str::to_owned)
+        .or_else(|| model.active_space().map(|s| s.id.clone()))
+        .ok_or_else(|| "session.start: no space yet".to_owned())?;
+    let machine = model.space(&space).and_then(|s| s.machine.clone());
+    if machine.is_some() {
+        return Err(
+            "session.start: cannot start a local Astrolabe session in a remote space".into(),
+        );
+    }
+    let tab_id = model.fresh_id_on("tb", machine.as_deref());
+    let pane_id = model.fresh_id_on("p", machine.as_deref());
+    let tab = crate::model::Tab::with_pane(
+        &tab_id,
+        "",
+        crate::layout::Node::block(
+            pane_id.clone(),
+            Content::Mod {
+                name: "astrolabe-session".into(),
+                props: json!({ "session": started.session_id }),
+            },
+        ),
+    );
+    model.add_tab(&space, tab);
+    model.active = Some(space.clone());
+    Ok(json!({
+        "ok": true,
+        "session": started.session_id,
+        "space": space,
+        "tab": tab_id,
+        "pane": pane_id,
+    }))
 }
 
 #[cfg(test)]
@@ -271,5 +479,147 @@ mod tests {
 
         assert_eq!(model.pane_of("term-live-1").as_deref(), Some("x1"));
         assert_eq!(model.address_of("x1").as_deref(), Some("term-live-1"));
+    }
+
+    #[test]
+    fn parse_start_args_validates_inputs_and_expands_tilde() {
+        #[cfg(windows)]
+        let home = std::path::Path::new(r"C:\Users\tester");
+        #[cfg(not(windows))]
+        let home = std::path::Path::new("/Users/tester");
+        let work = home.join("work").to_string_lossy().into_owned();
+
+        let (req, space) = super::parse_start_args(
+            &json!({
+                "harness": "claude-code",
+                "folder": "~/Projects/app",
+                "model": "opus",
+                "permission_mode": "plan",
+                "space_id": "sp1"
+            }),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(req.harness, "claude-code");
+        assert_eq!(req.folder, home.join("Projects/app").to_string_lossy());
+        assert_eq!(req.model.as_deref(), Some("opus"));
+        assert_eq!(req.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(space.as_deref(), Some("sp1"));
+
+        // Pi with no permission mode succeeds; Pi with any permission mode fails.
+        let (pi_req, _) = super::parse_start_args(
+            &json!({ "harness": "pi", "folder": work }),
+            Some(home),
+        )
+        .unwrap();
+        assert_eq!(pi_req.harness, "pi");
+        assert_eq!(pi_req.permission_mode, None);
+
+        let err = super::parse_start_args(
+            &json!({ "harness": "pi", "folder": work, "permission_mode": "manual" }),
+            Some(home),
+        )
+        .unwrap_err();
+        assert!(err.contains("pi"), "{err}");
+
+        // Unsafe modes and unsupported harnesses are rejected.
+        for bad in ["bypassPermissions", "dontAsk"] {
+            let err = super::parse_start_args(
+                &json!({ "harness": "claude-code", "folder": work, "permission_mode": bad }),
+                Some(home),
+            )
+            .unwrap_err();
+            assert!(err.contains("permission_mode"), "{err}");
+        }
+        assert!(
+            super::parse_start_args(
+                &json!({ "harness": "codex", "folder": work }),
+                Some(home),
+            )
+            .is_err()
+        );
+        assert!(
+            super::parse_start_args(
+                &json!({ "harness": "claude-code", "folder": "relative/dir" }),
+                Some(home),
+            )
+            .is_err()
+        );
+        // `~//etc` must never discard `home` via Path::join.
+        let tilde_err = super::parse_start_args(
+            &json!({ "harness": "claude-code", "folder": "~//etc" }),
+            Some(home),
+        )
+        .unwrap_err();
+        assert!(tilde_err.contains("~//"), "{tilde_err}");
+
+        // Control socket (`person = false`) is always refused.
+        let sock_err = super::validate_start_call(
+            false,
+            &json!({ "harness": "claude-code", "folder": work }),
+            Some(home),
+        )
+        .unwrap_err();
+        assert!(sock_err.contains("control socket"), "{sock_err}");
+        assert!(
+            super::validate_start_call(
+                true,
+                &json!({ "harness": "claude-code", "folder": work }),
+                Some(home),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn open_started_session_in_model_rejects_remote_space() {
+        let mut model = crate::model::Model::default();
+        model.add_space(
+            "rem/sp1",
+            "app",
+            "/srv/app",
+            crate::model::Tab::new("rem/tb1", "main", "rem/p1", "rem/term-1"),
+        );
+        model.spaces[0].machine = Some("rem".into());
+        let started = crate::fork::astrolabe::StartedSession {
+            session_id: "cc-100".into(),
+            harness: Some("claude-code".into()),
+            cwd: Some("/tmp/app".into()),
+        };
+        let err = super::open_started_session_in_model(&mut model, Some("rem/sp1"), &started)
+            .unwrap_err();
+        assert!(err.contains("remote space"), "{err}");
+    }
+
+    #[test]
+    fn open_started_session_in_model_opens_chat_tab_with_session_prop() {
+        let mut model = crate::model::Model::default();
+        model.add_space(
+            "sp1",
+            "app",
+            "/tmp/app",
+            crate::model::Tab::new("tb1", "main", "p1", "term-1"),
+        );
+        let started = crate::fork::astrolabe::StartedSession {
+            session_id: "cc-99".into(),
+            harness: Some("claude-code".into()),
+            cwd: Some("/tmp/app".into()),
+        };
+        let reply = super::open_started_session_in_model(&mut model, Some("sp1"), &started).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["session"], "cc-99");
+        let tab_id = reply["tab"].as_str().unwrap();
+        let pane_id = reply["pane"].as_str().unwrap();
+        let tab = model.tab(tab_id).expect("new tab");
+        let node = tab.root.find(pane_id).expect("new pane");
+        match &node.kind {
+            crate::layout::Kind::Block {
+                content: Content::Mod { name, props },
+            } => {
+                assert_eq!(name, "astrolabe-session");
+                assert_eq!(props, &json!({ "session": "cc-99" }));
+            }
+            other => panic!("expected astrolabe-session mod pane, got {other:?}"),
+        }
     }
 }
