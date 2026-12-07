@@ -81,6 +81,10 @@ pub struct Card {
     /// The agent's last lines ("Last from"), capped
     /// (`astrolabe_context::last_lines_of`). Agent-written; display only.
     pub last_lines: Vec<String>,
+    /// The relay compares `cwd` (it lists `shown` v3 in `state.json`
+    /// `shownVersions`): an Approve sends v3, and "Runs in" is drawn in full.
+    /// Without it the folder is marked unchecked.
+    pub shown_v3: bool,
 }
 
 /// What looking an id up in `state.json` found.
@@ -121,7 +125,7 @@ fn choice_from(option: &Value) -> Result<Choice, String> {
     Ok(Choice { id: field("id")?, label: field("label")?, scope })
 }
 
-fn card_from(item: &Value, id: &str) -> Result<Card, String> {
+fn card_from(item: &Value, id: &str, shown_v3: bool) -> Result<Card, String> {
     let options = item.get("options").and_then(Value::as_array).ok_or("its \"options\" is not a list")?.iter().map(choice_from).collect::<Result<Vec<_>, String>>()?;
     Ok(Card {
         id: id.to_owned(),
@@ -135,6 +139,7 @@ fn card_from(item: &Value, id: &str) -> Result<Card, String> {
         remaining_awake_ms: item.get("remainingAwakeMs").and_then(Value::as_u64),
         cwd: super::astrolabe_context::cwd_of(item),
         last_lines: super::astrolabe_context::last_lines_of(item),
+        shown_v3,
     })
 }
 
@@ -159,7 +164,9 @@ pub fn lookup(state_json: &str, id: &str) -> Lookup {
     if matching.next().is_some() {
         return Lookup::Malformed(format!("state.json lists approval {id} more than once"));
     }
-    card_from(item, id).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
+    // Any shape other than a list holding the number 3 reads as v2 only.
+    let shown_v3 = state.get("shownVersions").and_then(Value::as_array).is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
+    card_from(item, id, shown_v3).map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found)
 }
 
 /// The relay's id for the "no" option it lists itself (Claude's Deny).
@@ -217,12 +224,15 @@ pub fn request(card: &Card, action: &Action) -> Result<String, String> {
         Action::Approve(i) => {
             let option = card.options.get(*i).ok_or("that option is no longer listed")?;
             let shown = Shown {
+                // v3 vouches for the folder too: the raw `cwd` "Runs in" drew, or "" when it drew none.
+                v: card.shown_v3.then_some(astrolabe::SHOWN_V3),
                 title: card.title.clone(),
                 detail: card.detail.clone(),
                 option_label: option.label.clone(),
                 session_id: card.session_id.clone(),
                 harness: card.harness.clone(),
                 kind: card.kind.clone(),
+                cwd: card.shown_v3.then(|| card.cwd.clone().unwrap_or_default()),
             };
             astrolabe::request_line(Decision::Approve, &card.id, Some(&option.id), Some(&shown))
         }
@@ -350,7 +360,7 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
 /// down, and that must not close the modal or undo the reading.
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines).hash(&mut h);
+    (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3).hash(&mut h);
     h.finish()
 }
 
@@ -610,11 +620,23 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
     if card.cwd.is_none() && card.last_lines.is_empty() {
         return None;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    // The label stays; a long folder loses its start, not its end.
+    // The account's home from the password database, never `$HOME`, so the
+    // `~` an Approve vouches for is the real one.
+    #[cfg(unix)]
+    let home = astrolabe::account_home().ok();
+    #[cfg(not(unix))]
+    let home: Option<PathBuf> = None;
     let runs_in = card.cwd.as_deref().map(|cwd| {
-        let path = context_line(&super::astrolabe_context::runs_in(cwd, home.as_deref())).flex_1().min_w(px(0.)).text_ellipsis_start();
-        div().w_full().flex().flex_row().gap(px(4.)).child(div().flex_none().child("Runs in")).child(path)
+        let row = div().w_full().flex().flex_row().gap(px(4.));
+        if card.shown_v3 {
+            // An Approve vouches for this folder (`shown` v3), so every character of it is drawn, wrapped.
+            let path = super::astrolabe_context::calm(&visible(&super::astrolabe_context::runs_in_full(cwd, home.as_deref()), false));
+            row.child(div().flex_none().child("Runs in")).child(div().flex_1().min_w(px(0.)).child(SharedString::from(path)))
+        } else {
+            // The relay doesn't check it: say so. The label stays; a long folder loses its start, not its end.
+            let path = context_line(&super::astrolabe_context::runs_in(cwd, home.as_deref())).flex_1().min_w(px(0.)).text_ellipsis_start();
+            row.child(div().flex_none().child("Runs in (unchecked)")).child(path)
+        }
     });
     // The fixed words first, so a long session id is what gets cut.
     let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("The agent's words, last from {}:", card.session_id)).text_size(px(10.)));
@@ -1116,9 +1138,39 @@ pub(super) mod tests {
         assert_ne!(fingerprint(&plain), fingerprint(&card));
         it["lastLines"] = serde_json::json!(["one", "three"]);
         assert_ne!(fingerprint(&card), fingerprint(&found(&state(serde_json::json!([it])), "apr_1")));
-        // Neither is sent with an Approve: the relay compares only what is approved.
+        // Without `shownVersions` 3 neither is sent: a v2 relay compares only what is approved.
+        assert!(!card.shown_v3);
         let approve = request(&card, &Action::Approve(0)).unwrap();
         assert!(!approve.contains("/w/app") && !approve.contains("two"), "{approve}");
+    }
+
+    /// A relay listing `shownVersions` 3 gets `shown` v3: the raw folder, or
+    /// "" when the item has none. The agent's lines are never sent.
+    #[test]
+    fn a_v3_relay_gets_the_folder_in_shown() {
+        let with_versions = |versions: Value, it: Value| {
+            let mut doc: Value = serde_json::from_str(&state(serde_json::json!([it]))).unwrap();
+            doc["shownVersions"] = versions;
+            found(&doc.to_string(), "apr_1")
+        };
+        let mut it = item("x");
+        it["cwd"] = "/w/app".into();
+        it["lastLines"] = serde_json::json!(["two"]);
+        let card = with_versions(serde_json::json!([2, 3]), it.clone());
+        assert!(card.shown_v3);
+        let approve: Value = serde_json::from_str(&request(&card, &Action::Approve(0)).unwrap()).unwrap();
+        assert_eq!((approve["shown"]["v"].as_u64(), approve["shown"]["cwd"].as_str()), (Some(3), Some("/w/app")));
+        assert!(!approve.to_string().contains("two"));
+        let bare = with_versions(serde_json::json!([3]), item("x"));
+        let approve: Value = serde_json::from_str(&request(&bare, &Action::Approve(0)).unwrap()).unwrap();
+        assert_eq!(approve["shown"]["cwd"].as_str(), Some(""));
+        // A deny carries no shown at all.
+        assert!(!request(&card, &Action::Deny).unwrap().contains("shown"));
+        // Anything but a list holding 3 is v2, and a change of version closes the modal.
+        for v2 in [serde_json::json!([2]), serde_json::json!("3"), serde_json::json!(["3"]), serde_json::json!(3), Value::Null] {
+            assert!(!with_versions(v2.clone(), it.clone()).shown_v3, "{v2}");
+        }
+        assert_ne!(fingerprint(&card), fingerprint(&with_versions(serde_json::json!([2]), it)));
     }
 
     #[test]
