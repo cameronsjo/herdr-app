@@ -219,15 +219,15 @@ impl SessionView {
     }
 
     fn send_interrupt(&mut self, cancel_queued: bool, cx: &mut Context<Self>) {
-        if self.client.send(SessionSocketRequest::Interrupt {
+        // Clear the tray either way: a cancel discards the client's unsent
+        // messages even when the Interrupt itself can't be sent.
+        if cancel_queued {
+            self.store.queued_messages.clear();
+        }
+        if !self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
             cancel_queued,
         }) {
-            if cancel_queued {
-                self.store.queued_messages.clear();
-            }
-        } else {
-            // The relay's own queue is untouched, so the tray keeps showing it.
             self.store.record_control_not_sent("Interrupt", cancel_queued);
             self.sync_list_state();
         }
