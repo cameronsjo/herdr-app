@@ -55,8 +55,8 @@ export function prTarget(tag) {
 
 // Where a PR row opens the Diff pane: beside a terminal whose folder is named like the PR's repo
 // (the focused one first). The pane is told the repo and number, so its Whole PR view and Merge
-// come from GitHub. The pane refuses a folder whose origin is another owner's repo of that name.
-// Null when no terminal fits: the row opens a browser tab instead.
+// come from GitHub. The pane refuses a folder whose origin names another owner's repo of that name.
+// Null when no terminal on screen fits: the row opens a browser tab instead.
 export function prPane(open, panes, spaces) {
   const m = open?.kind === "pr" ? /^[^/]+\/(.+)$/.exec(String(open.repo ?? "")) : null;
   if (!m || !Number.isInteger(open.n)) return null;
@@ -64,7 +64,8 @@ export function prPane(open, panes, spaces) {
   const fits = (Array.isArray(panes) ? panes : []).filter((p) => p?.terminal && typeof p.cwd === "string" && p.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop().toLowerCase() === want);
   const list = Array.isArray(spaces) ? spaces : [];
   const shownTab = list.find((s) => s?.active)?.tabs?.find?.((t) => t?.active)?.id;
-  const pane = fits.find((p) => p.focused) ?? fits.find((p) => p.tab === shownTab) ?? fits[0];
+  // Only a terminal on screen: a split in a hidden tab would look like the click did nothing.
+  const pane = fits.find((p) => p.focused) ?? fits.find((p) => p.tab === shownTab);
   if (!pane) return null;
   // The pane's machine comes from its space; with no space found (a machine still loading), git
   // would run here on another machine's path, so the browser tab is used instead.

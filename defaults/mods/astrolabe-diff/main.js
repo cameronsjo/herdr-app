@@ -120,8 +120,8 @@ export default class Diff extends View {
         const head = (await this.git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
         next.localHead = SHA.test(head) ? head : null;
         const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
-        // A caller's repo (a PR row) must be this folder's own: another owner's repo of the same
-        // name would have Merge, notes and local views aim at a checkout that isn't its.
+        // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
+        // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
         const asked = typeof props()?.repo === "string" ? props().repo : null;
         if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a GitHub repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}`); return; }
         const repo = asked ?? origin;
@@ -367,7 +367,8 @@ export default class Diff extends View {
     cx.notify();
   }
 
-  owner() { return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
+  // A fork's PR has no local owner: a local branch of the same name is other work.
+  owner() { if (this.pr?.crossRepo) return null; return ownerAgent(agents(), panes(), this.pr ? this.pr.head : this.branch, focused()?.tab ?? null, this.root, this.on ?? null); }
 
   // The one place text reaches a terminal. The owner and its status are read again at the click,
   // and the send goes out in the same turn as that check.

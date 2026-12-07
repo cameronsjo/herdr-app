@@ -919,3 +919,10 @@ test("astrolabe-diff: the open file's whole path is drawn above its diff and as 
   expect(children.filter((c) => c === long).length).toBe(2);
   expect(tips).toContain(long);
 });
+
+test("astrolabe-diff: a PR is from a fork unless GitHub says it isn't", () => {
+  expect(pr().crossRepo).toBe(true);
+  expect(pr({ isCrossRepository: true }).crossRepo).toBe(true);
+  expect(pr({ isCrossRepository: false }).crossRepo).toBe(false);
+  expect(review.PR_FIELDS.split(",")).toContain("isCrossRepository");
+});

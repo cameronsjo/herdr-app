@@ -316,7 +316,10 @@ test("a PR row opens the Diff pane beside a terminal in a folder named like its 
     { pane: "p3", tab: "tab1", cwd: "/w/herdr-app", focused: false },
   ];
   const spaces = [{ machine: null, tabs: [{ id: "tab1" }] }, { machine: "mini", tabs: [{ id: "tab2" }] }, { active: true, machine: null, tabs: [{ id: "tab5", active: true }] }];
-  expect(R.prPane(open, panes, spaces)).toEqual({ direction: "right", pane: "p2", mod: "astrolabe-diff", props: { bare: true, folder: "/w/Herdr-App/", on: "mini", pr: 7, repo: "o/herdr-app" } });
+  // Only a terminal on screen fits: p2 is in a hidden tab.
+  expect(R.prPane(open, panes, spaces)).toBeNull();
+  const onScreen = panes.map((p) => p.pane === "p2" ? { ...p, focused: true } : { ...p, focused: false });
+  expect(R.prPane(open, onScreen, spaces)).toEqual({ direction: "right", pane: "p2", mod: "astrolabe-diff", props: { bare: true, folder: "/w/Herdr-App/", on: "mini", pr: 7, repo: "o/herdr-app" } });
   // The focused fit wins over the first.
   const both = [...panes, { pane: "p4", terminal: "t4", tab: "tab1", cwd: "/x/herdr-app", focused: true }];
   expect(R.prPane(open, both, spaces)?.pane).toBe("p4");
@@ -324,7 +327,7 @@ test("a PR row opens the Diff pane beside a terminal in a folder named like its 
   const shown = [...panes, { pane: "p5", terminal: "t5", tab: "tab5", cwd: "/y/herdr-app", focused: false }];
   expect(R.prPane(open, shown, spaces)?.pane).toBe("p5");
   // A pane whose space isn't known yet: its machine is unknown, so no pane.
-  expect(R.prPane(open, panes, spaces.slice(0, 1))).toBeNull();
+  expect(R.prPane(open, onScreen, spaces.slice(0, 1))).toBeNull();
   // No fitting terminal, a mod pane in that folder, or a bad row: the browser tab instead.
   expect(R.prPane(open, panes.slice(0, 1), spaces)).toBeNull();
   expect(R.prPane(open, [panes[2]], spaces)).toBeNull();
