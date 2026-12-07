@@ -455,6 +455,47 @@ export const handoffCheck = (start, message) => fnv(JSON.stringify([start ?? nul
 const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 const HEX8 = /^[0-9a-f]{8}$/;
 
+// ---- a captured thought handed to a new agent (Linear CAM-2387) ----
+
+// The most of a thought a new agent gets: the Capture box's own limit.
+export const THOUGHT_MAX = 4000;
+
+// The thought's digest: the Capture box puts it in the command, and the start reads the
+// thought from shared state only when it matches (astrolabe-capture `thoughtCheck` is the same).
+// It ties the command to the thought against mix-ups and stale values; it authenticates no one.
+export const thoughtCheck = (thought) => fnv(String(thought ?? ""));
+
+// The thought as a new agent gets it: line breaks and tabs kept, every other control,
+// format and bidi character dropped, cut to THOUGHT_MAX code points; null when empty.
+export function thoughtText(v) {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\p{Cf}\u2028\u2029]|(?![\n\t])\p{Cc}/gu, "").trim();
+  return s ? Array.from(s).slice(0, THOUGHT_MAX).join("") : null;
+}
+
+// The new agent's first message. It opens with fixed words, so a thought can never be
+// read as a flag or a subcommand; the thought follows on its own lines, as typed.
+export function captureMessage(thought, app) {
+  const from = appLabel(app);
+  return `The person typed this in Herdr's Capture box while working with another agent${from ? ` (${from})` : ""} in this folder, and asked for a new agent to take it. Their words, as typed:\n\n${thought}`;
+}
+
+// `capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>` without its `capture:`:
+// {terminal, grant, check, name, harness, mode, model} or null; `-` is a mode or model of null.
+// The name, harness, mode and model are what the box showed, compared exactly with the
+// project, since a digest proves nothing about shown text (anyone can aim FNV-1a at a value).
+// Only the model may hold `:`, so it comes last and takes the rest.
+export function captureCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length < 7) return null;
+  const [terminal, g, check, name, harness, mode] = f;
+  const model = f.slice(6).join(":");
+  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name) || !own(HARNESSES, harness)) return null;
+  if (mode !== "-" && !/^[A-Za-z-]{1,20}$/.test(mode)) return null;
+  if (model !== "-" && !MODEL.test(model)) return null;
+  return { terminal, grant: g, check, name, harness, mode: mode === "-" ? null : mode, model: model === "-" ? null : model };
+}
+
 // `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:
 // {terminal, grant, check, name, plan} or null. A project name holds no `:`, and a
 // plan path holds none either, so the split is exact.
