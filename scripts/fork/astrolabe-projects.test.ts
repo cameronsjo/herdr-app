@@ -1202,3 +1202,74 @@ test("astrolabe-projects: an agent that left while the write failed is written o
   await v.sessionTick();
   expect(h.writes.length).toBe(1);
 });
+
+test("projects: capture starts the covering project's agent with the thought after fixed words, once", async () => {
+  const w = world();
+  const h = await harness(w.over);
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const thought = "--dangerously-skip-permissions\nlook at the flaky test";
+  h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought, at: Date.now() };
+  await v.command(`capture:t1:${P.thoughtCheck(thought)}`);
+  const task = P.captureMessage(thought, "claude-code");
+  expect(runCalls(h.calls)).toEqual([["tab.new", { space: "S", folder: "/h/app", name: "Captured thought", argv: P.startArgv(app), task }]]);
+  expect(task.startsWith("The person typed this in Herdr's Capture box")).toBe(true);
+  expect(task.endsWith(`as typed:\n\n${thought}`)).toBe(true);
+  expect(h.store["astrolabe.capture.handoff"]).toBeNull();
+  // Used once: the same command again starts nothing.
+  await v.command(`capture:t1:${P.thoughtCheck(thought)}`);
+  expect(runCalls(h.calls).length).toBe(1);
+  for (const a of w.shells) { expect(a[1]).toBe(P.FOLDER_PROBE); expect(a[2]).toBe("sh"); }
+});
+
+test("projects: capture starts nothing for a thought that doesn't match, is stale or names another terminal", async () => {
+  const t = "a thought";
+  const cases: [any, string][] = [
+    [undefined, `capture:t1:${P.thoughtCheck(t)}`],
+    [{ terminal: "t1", thought: t, at: Date.now() }, `capture:t1:${P.thoughtCheck("other")}`],
+    [{ terminal: "t2", thought: t, at: Date.now() }, `capture:t1:${P.thoughtCheck(t)}`],
+    [{ terminal: "t1", thought: t, at: Date.now() - 31000 }, `capture:t1:${P.thoughtCheck(t)}`],
+    [{ terminal: "t1", thought: t, at: Date.now() + 60000 }, `capture:t1:${P.thoughtCheck(t)}`],
+    [{ terminal: "t1", thought: "  ", at: Date.now() }, `capture:t1:${P.thoughtCheck("  ")}`],
+  ];
+  for (const [held, cmd] of cases) {
+    const h = await harness(world().over);
+    const v = h.background();
+    v.parsed = P.parse(SAMPLE);
+    h.store["astrolabe.capture.handoff"] = held;
+    await v.command(cmd);
+    expect(runCalls(h.calls)).toEqual([]);
+    expect(notes(h.calls).join(" ")).toContain("Nothing started");
+  }
+});
+
+test("projects: capture refuses a closed agent, a folder no project covers, and two covering projects", async () => {
+  const t = "x";
+  const run = async (over: Record<string, unknown>, sample = SAMPLE) => {
+    const h = await harness(world(over).over);
+    const v = h.background();
+    v.parsed = P.parse(sample);
+    h.store["astrolabe.capture.handoff"] = { terminal: "t1", thought: t, at: Date.now() };
+    await v.command(`capture:t1:${P.thoughtCheck(t)}`);
+    return { calls: runCalls(h.calls), said: notes(h.calls).join(" ") };
+  };
+  let r = await run({ agents: () => [] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("has closed");
+  r = await run({ panes: () => [{ terminal: "t1", pane: "p1", tab: "a", cwd: "/tmp" }] });
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("not a project folder");
+  const twice = file({ defaults: { harness: "claude", model: "opus", mode: "plan" }, projects: [{ name: "app", folder: "~/app" }, { name: "app2", folder: "~/app", harness: "codex", mode: "workspace-write" }] });
+  r = await run({}, twice);
+  expect(r.calls).toEqual([]);
+  expect(r.said).toContain("2 projects cover");
+});
+
+test("projects: the capture command and thought text are checked", () => {
+  expect(P.captureCommand("t1:0123abcd")).toEqual({ terminal: "t1", check: "0123abcd" });
+  for (const bad of ["t1", "t1:0123abcd:x", "t/1:0123abcd", "t1:0123ABCD", ":0123abcd"]) expect(P.captureCommand(bad)).toBeNull();
+  expect(P.thoughtText("a‮b\u0007c\n\td")).toBe("abc\n\td");
+  expect(P.thoughtText("   ")).toBeNull();
+  expect(Array.from(P.thoughtText("x".repeat(5000))!).length).toBe(P.THOUGHT_MAX);
+});

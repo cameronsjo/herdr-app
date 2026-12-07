@@ -6,14 +6,14 @@
 // Where things go on this Mac: <app home>/astrolabe/capture.json (capture.js `settingsOf`),
 // else inbox.md, tasks.md and notes/ beside it. Inside the app home the box writes with
 // writeTextFile (compare-and-swap); outside it, through /bin/sh with the text and paths as
-// positional parameters only. "Hand to an agent" is shown and refuses for now: typing into a
-// running agent can answer a permission prompt that appears between a status check and the
-// Enter, and no key may approve anything (capture.js `HAND_OFF`).
+// positional parameters only. "Hand to an agent" starts a new agent through astrolabe-projects
+// (its `capture` command): it never types into a running agent, whose Enter could answer a
+// permission prompt, and no key may approve anything.
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, props, readTextFile, run, theme, window, writeTextFile } from "herdr";
-import { APPEND, DESTINATIONS, HAND_OFF, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, thoughtOf, withoutEnter } from "./capture.js";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, props, readTextFile, run, setShared, theme, window, writeTextFile } from "herdr";
+import { APPEND, DESTINATIONS, HAND_OFF, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -60,6 +60,12 @@ export default class Capture extends View {
     return this.terminal ? (agents() ?? []).find((a) => a.address === this.terminal) ?? null : null;
   }
 
+  // Whether the person was in an agent on this computer (a remote one has a "/" in its address).
+  local() {
+    const a = this.agent();
+    return Boolean(a && /^[A-Za-z0-9_-]{1,64}$/.test(a.address));
+  }
+
   // Closes the box and gives the keyboard back to the pane the person was in.
   leave() {
     if (this.done) return;
@@ -102,7 +108,12 @@ export default class Capture extends View {
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
     const at = Date.now();
-    if (this.dest === "agent") throw new Error(`Can't hand it over yet: ${HAND_OFF} Pick another place, or Esc.`);
+    if (this.dest === "agent") {
+      if (!this.local()) throw new Error("You weren't in an agent on this computer, so there is no project to start one in. Pick another place, or Esc.");
+      setShared(HANDOFF_KEY, { terminal: this.terminal, thought, at });
+      run(`astrolabe-projects.capture:${this.terminal}:${thoughtCheck(thought)}`, {});
+      return "Asked for a new agent in the project you were in. It says here if it can't start one.";
+    }
     const app = appHome().replace(/[\\/]+$/, "");
     const homeDir = home();
     const set = settingsOf(await readTextFile(`${app}/astrolabe/capture.json`).catch(() => null), app);
@@ -170,7 +181,7 @@ export default class Capture extends View {
     const key = (k) => div().font_family(MONO).text_size(11).px(6).py(1).border_1().border_color(t.border).rounded(4).child(k);
     const chip = (d) => {
       const on = this.dest === d.id;
-      const off = d.id === "agent";
+      const off = d.id === "agent" && !this.local();
       return div()
         .id(`capture-dest-${d.id}`)
         .px(12)
@@ -181,7 +192,8 @@ export default class Capture extends View {
         .border_color(on ? t.accent : t.border)
         .text_color(off ? t.dim : t.foreground)
         .when(on, (el) => el.bg(t.selected))
-        .when(off, (el) => el.tooltip(`Not yet: ${HAND_OFF}`))
+        .when(off, (el) => el.tooltip("You weren't in an agent on this computer."))
+        .when(d.id === "agent" && !off, (el) => el.tooltip(HAND_OFF))
         .when(!off, (el) =>
           el
             .cursor_pointer()

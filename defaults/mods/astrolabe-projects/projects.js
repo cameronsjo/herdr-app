@@ -455,6 +455,37 @@ export const handoffCheck = (start, message) => fnv(JSON.stringify([start ?? nul
 const TERMINAL = /^[A-Za-z0-9_-]{1,64}$/;
 const HEX8 = /^[0-9a-f]{8}$/;
 
+// ---- a captured thought handed to a new agent (Linear CAM-2387) ----
+
+// The most of a thought a new agent gets: the Capture box's own limit.
+export const THOUGHT_MAX = 4000;
+
+// The thought's digest: the Capture box puts it in the command, and the start reads the
+// thought from shared state only when it matches (astrolabe-capture `thoughtCheck` is the same).
+export const thoughtCheck = (thought) => fnv(String(thought ?? ""));
+
+// The thought as a new agent gets it: line breaks and tabs kept, every other control,
+// format and bidi character dropped, cut to THOUGHT_MAX code points; null when empty.
+export function thoughtText(v) {
+  if (typeof v !== "string") return null;
+  const s = v.replace(/[\p{Cf}\u2028\u2029]|(?![\n\t])\p{Cc}/gu, "").trim();
+  return s ? Array.from(s).slice(0, THOUGHT_MAX).join("") : null;
+}
+
+// The new agent's first message. It opens with fixed words, so a thought can never be
+// read as a flag or a subcommand; the thought follows on its own lines, as typed.
+export function captureMessage(thought, app) {
+  const from = appLabel(app);
+  return `The person typed this in Herdr's Capture box while working with another agent${from ? ` (${from})` : ""} in this folder, and asked for a new agent to take it. Their words, as typed:\n\n${thought}`;
+}
+
+// `capture:<terminal>:<check>` without its `capture:`: {terminal, check} or null.
+export function captureCommand(rest) {
+  const f = String(rest ?? "").split(":");
+  if (f.length !== 2 || !TERMINAL.test(f[0]) || !HEX8.test(f[1])) return null;
+  return { terminal: f[0], check: f[1] };
+}
+
 // `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:
 // {terminal, grant, check, name, plan} or null. A project name holds no `:`, and a
 // plan path holds none either, so the split is exact.

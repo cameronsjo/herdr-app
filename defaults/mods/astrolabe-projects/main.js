@@ -8,8 +8,9 @@
 //   "astrolabe.projects" for display, keeps project spaces in file order, switches
 //   the `work-main` stack between `main` and `first-open`, and owns
 //   astrolabe-projects.start:<name>:<grant> and
-//   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>], the only
-//   paths that start anything;
+//   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>] and
+//   astrolabe-projects.capture:<terminal>:<check> (the Capture box), the only paths
+//   that start anything;
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
 // - the hand-off dialog (`part: "handoff"`, opened by the palette, Linear CAM-2384)
@@ -22,9 +23,12 @@ import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, startArgv, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 
 const KEY = "astrolabe.projects";
+// A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
+const CAPTURED = "astrolabe.capture.handoff";
+const CAPTURED_MS = 30000;
 // The last finished session on this computer, for the first-open view (Linear CAM-2612).
 const LAST = "astrolabe.lastSession";
 const LAST_FILE = "last-session.json";
@@ -79,9 +83,14 @@ function astrolabeStack(lay) {
 // hand-off dialog, else a block.
 const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
-// What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand}, or null.
+// What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
+// {action: "capture", terminal, check}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
+  if (s.startsWith("capture:")) {
+    const c = captureCommand(s.slice("capture:".length));
+    return c && { action: "capture", ...c };
+  }
   if (s.startsWith("handoff:")) {
     const h = handoffCommand(s.slice("handoff:".length));
     return h && { action: "handoff", ...h };
@@ -414,11 +423,13 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: start:<name>:<grant> and handoff:<terminal>:<grant>:<check>:<name>[:<plan>].
+  // astrolabe-projects.<command>: start:<name>:<grant>, handoff:<terminal>:<grant>:<check>:<name>[:<plan>]
+  // and capture:<terminal>:<check>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant);
     else if (c?.action === "handoff") await this.handoff(c);
+    else if (c?.action === "capture") await this.capture(c);
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
   }
 
@@ -451,6 +462,39 @@ export default class Projects extends View {
     const name = Array.from(`${who} (handed off)`).slice(0, 40).join("");
     run("tab.new", { space: a.space, folder: start, name, argv, task: message });
     notify({ title: "Hand off", body: `Started ${HARNESSES[p.harness].label} in a new tab in ${clip(a.space_name, 40)}, in ${clip(start, 200)}. ${who} is still running.` });
+  }
+
+  // Hands a captured thought to a new agent (Linear CAM-2387): the Capture box put the
+  // thought in shared CAPTURED and its digest in the command. Only the one project that
+  // covers the folder of the agent the person was in, from this process's own parse, with
+  // that project's allowlisted argv; the thought rides as the agent's first-message argument
+  // after fixed words, never typed into a terminal. The agent the person was in is untouched.
+  async capture(c) {
+    const fail = (why) => notify({ title: "Capture", body: `Can't hand it to a new agent: ${why}`, level: "error" });
+    const held = shared(CAPTURED);
+    // Used once, whatever happens next.
+    setShared(CAPTURED, null);
+    if (window()?.platform === "windows") return fail("checking folders needs /bin/sh, so this is off on Windows. Nothing started.");
+    const thought = thoughtText(held?.thought);
+    const age = Date.now() - Number(held?.at);
+    if (!thought || held.terminal !== c.terminal || thoughtCheck(held.thought) !== c.check || !(age >= 0 && age <= CAPTURED_MS)) {
+      return fail("the command doesn't match a thought the Capture box just sent. Nothing started.");
+    }
+    const a = (agents() ?? []).find((x) => x.address === c.terminal);
+    if (!a) return fail("the agent you were in has closed. Nothing started.");
+    if (!this.parsed) return fail("projects.json has not been read since Herdr started. Nothing started.");
+    const candidates = this.parsed.projects.filter((p) => p.startable && p.machine == null);
+    const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
+    const [mine, theirs] = await Promise.all([probeFolder(cwd), probeMany(candidates.map((p) => expandHome(p.folder, this.homeDir)))]);
+    if (mine.timeout || theirs.some((q) => q?.timeout)) return fail("checking folders timed out. Nothing started; try again.");
+    const { start, projects } = covering(candidates, mine.probe, theirs.map((q) => q?.probe));
+    if (!projects.length) return fail(`the agent you were in is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`);
+    if (projects.length > 1) return fail(`${projects.length} projects cover ${clip(start, 200)} (${projects.map((p) => clip(p.name, 40)).join(", ")}), so which agent to start is unclear. Nothing started.`);
+    const p = projects[0];
+    let argv;
+    try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
+    run("tab.new", { space: a.space, folder: start, name: "Captured thought", argv, task: captureMessage(thought, a.app) });
+    notify({ title: "Capture", body: `Started ${HARNESSES[p.harness].label} (${p.name}) in a new tab in ${clip(a.space_name, 40)}, with your thought as its first message.` });
   }
 
   // Starts a project's harness: only from this process's own parse of the file,

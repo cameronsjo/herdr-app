@@ -69,7 +69,7 @@ async function box(over: Record<string, unknown> = {}) {
     exec: async (cmd: string, args: string[]) => { calls.push(["exec", cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
     focused: () => ({ pane: "p1", terminal: "t1" }),
         home: () => "/h", notify: (o: any) => calls.push(["notify", o]), props: () => ({ overlay: "mod-astrolabe-capture" }),
-    readTextFile: async (p: string) => files[p] ?? null, run: (c: string, a: any) => calls.push([c, a]),
+    readTextFile: async (p: string) => files[p] ?? null, run: (c: string, a: any) => calls.push([c, a]), setShared: () => {},
     theme: () => ({}), window: () => ({ platform: "macos" }),
     writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); files[path] = text; },
     ...over,
@@ -136,17 +136,40 @@ test("capture: outside the app home the text and path reach /bin/sh only as para
   expect(nx[2][5]).toBe("/v/Notes");
 });
 
-test("capture: Hand to an agent refuses for now and types nothing into any terminal", async () => {
-  const b = await box();
+test("capture: Hand to an agent asks astrolabe-projects for a new agent and types into no terminal", async () => {
+  const shared: Record<string, unknown> = {};
+  const b = await box({ setShared: (k: string, v: unknown) => { shared[k] = v; } });
   b.v.dest = "agent";
-  b.type("approve it");
+  b.type("look at the flaky test");
   await b.enter();
-  expect(b.calls.filter(([c]) => c === "exec" || c === "hc")).toEqual([]);
+  await new Promise((r) => setTimeout(r, 0));
+  const held = shared[C.HANDOFF_KEY] as any;
+  expect(held).toMatchObject({ terminal: "t1", thought: "look at the flaky test" });
+  const cmd = b.calls.find(([c]) => String(c).startsWith("astrolabe-projects."));
+  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:${C.thoughtCheck("look at the flaky test")}`);
+  // Nothing typed, run or written; the box closes as after filing.
+  expect(b.calls.filter(([c]) => c === "exec" || c === "hc" || c === "pane.send" || c === "terminal.send")).toEqual([]);
   expect(b.writes).toEqual([]);
-  // The box stays open and says why.
-  expect(b.calls.filter(([c]) => c === "closeOverlay")).toEqual([]);
-  expect(b.v.problem).toContain("Can't hand it over yet");
-  expect(b.v.problem).toContain(C.HAND_OFF);
+  expect(b.calls).toContainEqual(["closeOverlay", "mod-astrolabe-capture"]);
+});
+
+test("capture: Hand to an agent refuses when the person was in no local agent", async () => {
+  for (const list of [[], [{ address: "vps/t1", status: "idle", pane_name: "far" }]]) {
+    const shared: Record<string, unknown> = {};
+    const b = await box({ agents: () => list, setShared: (k: string, v: unknown) => { shared[k] = v; } });
+    b.v.dest = "agent";
+    b.type("x");
+    await b.enter();
+    expect(shared).toEqual({});
+    expect(b.calls.filter(([c]) => String(c).startsWith("astrolabe-projects."))).toEqual([]);
+    expect(b.v.problem).toContain("weren't in an agent");
+  }
+});
+
+test("capture: its thought digest is astrolabe-projects' own", async () => {
+  const P = await import("../../defaults/mods/astrolabe-projects/projects.js");
+  for (const t of ["", "a", "Group asks by repo", "über ✓ 😀 line\nbreak"]) expect(C.thoughtCheck(t)).toBe(P.thoughtCheck(t));
+  expect(C.HANDOFF_KEY).toBe("astrolabe.capture.handoff");
 });
 
 test("capture: a note name already taken gets a number; an app-home refusal is not retried through the shell", async () => {

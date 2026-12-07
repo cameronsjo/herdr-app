@@ -107,7 +107,19 @@ export const expandHome = (p, home) => (p.startsWith("~/") ? `${String(home).rep
 export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && if [ -L "$2" ]; then echo "it is a link" >&2; exit 1; fi && { [ ! -s "$2" ] || [ -z "$(tail -c 1 -- "$2")" ] || printf "\\n" >> "$2"; } && printf "%s" "$1" >> "$2"';
 export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 
-// Why "Hand to an agent" refuses for now. Typing into a running agent ends with Enter, and an
-// agent idle at the check can raise a permission prompt before the Enter lands (a background
-// task finishing); that Enter would answer it.
-export const HAND_OFF = "typing into a running agent could answer a prompt it raises meanwhile.";
+// "Hand to an agent" starts a new agent; it never types into a running one, whose Enter could
+// answer a permission prompt. The thought waits in shared HANDOFF_KEY for the astrolabe-projects
+// background copy, which starts the one project covering the folder of the agent the person was in.
+export const HANDOFF_KEY = "astrolabe.capture.handoff";
+export const HAND_OFF = "Starts a new agent in the project you were in, with this thought as its first message.";
+
+// FNV-1a, 32 bits, as 8 hex digits: astrolabe-projects `thoughtCheck`, byte for byte.
+export function thoughtCheck(thought) {
+  const s = String(thought ?? "");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+}
