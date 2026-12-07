@@ -2893,14 +2893,21 @@ test("sheet-pane: an agent pane on the astrolabe layout gets a network pill that
   const t = { blocked: "#b", accent: "#a", muted: "#m", dim: "#d", border: "#line", surface: "#s" };
   const [pill] = netPill(t, agent);
   const calls = pill.calls.map((c: unknown[]) => c.map((a) => (typeof a === "string" || typeof a === "number" ? String(a) : "<el>")).join(" "));
-  expect(calls).toContain("id ph-net-p1");
-  expect(calls).toContain("child Net: unknown");
-  expect(calls).toContain("text_color #d"); // unknown: dim, outlined, not Off's muted fill
-  expect(calls).toContain("border_color #line");
-  expect(calls).not.toContain("bg #s");
+  // The whole pill, in order: 20 px tall, 7 px sides, 4 px corners, an 11 px globe then the words.
+  // Unknown is dim and outlined, never Off's muted fill.
+  expect(calls).toEqual([
+    "id ph-net-p1", "flex_none", "h 20", "px 7", "gap 5", "items_center", "rounded 4",
+    "border_1", "border_color #line", "text_size 11", "font_medium", "text_color #d",
+    "child <el>", "child Net: unknown",
+  ]);
   expect(netPill(t, { ...agent, program: { agent: false } })).toEqual([]);
   const other = await loadSheetPaneFork({ terminal_menu: "menu" });
   expect(other.netPill(t, agent)).toEqual([]);
+  // The pill sits after the folder and before the status marks (Needs you, spinner, done dot).
+  const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
+  const at = (needle: string) => { const i = main.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
+  expect(at("folder(p.cwd)))")).toBeLessThan(at(".children(netPill(t, p))"));
+  expect(at(".children(netPill(t, p))")).toBeLessThan(at('st === "working"'));
 });
 
 test("needs-you deduplicates relay approvals, forms, and blocked herdr agents and builds operator.sock ctl args", async () => {

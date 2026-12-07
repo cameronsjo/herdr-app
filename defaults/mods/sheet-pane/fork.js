@@ -56,6 +56,7 @@ export function moveButton(t, pane, terminal) {
 // FORK(astrolabe-net): the network pill (CAM-2607, CAM-2397). It replaces the status row's
 // one window-wide pill. Words for each posture the relay can name; anything else, a missing
 // value included, reads "Net: unknown" and is styled as neither safe nor open, never as Off.
+// The same table is astrolabe-status's formatNetworkPosture (a mod can't import another's code): change both.
 export function netLabel(posture, allowCount = 0) {
   switch (posture) {
     case "off": return { label: "Net: Off", tone: "muted" };

@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, shared } from "herdr";
 
+// FORK(astrolabe-net): the same table is sheet-pane/fork.js's netLabel: change both.
 function formatNetworkPosture(posture, allowCount = 0) {
   switch (posture) {
     case "pkg_mgrs":
@@ -73,7 +74,9 @@ export default class AstrolabeStatus extends View {
           .px(7)
           .py(1)
           .rounded(4)
-          .bg(t.surface)
+          // Unknown is outlined, never Off's fill (CAM-2397).
+          .when(net.tone === "unknown", (el) => el.border_1().border_color(t.border))
+          .when(net.tone !== "unknown", (el) => el.bg(t.surface))
           .text_color(netColor)
           .on_click(() => run("app.palette"))
           .child(net.label),
