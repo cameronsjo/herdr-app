@@ -235,6 +235,8 @@ impl SessionView {
     }
 
     fn send_stop(&mut self, cx: &mut Context<Self>) {
+        // Stop discards the client's unsent messages either way.
+        self.store.queued_messages.clear();
         if !self.client.send(SessionSocketRequest::Stop {
             session_id: self.store.session_id.clone(),
         }) {

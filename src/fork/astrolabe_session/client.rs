@@ -147,6 +147,8 @@ impl SessionClient {
         ) {
             guard.offline_epoch = guard.offline_epoch.wrapping_add(1);
             guard.offline_sends = 0;
+            // Wake a writer parked on a now-discarded message so it drains it.
+            self.stream_state.1.notify_all();
         }
         let made_on = if guard.stream.is_some() {
             Some(guard.generation)
@@ -276,7 +278,9 @@ fn write_one(
             let (lock, cvar) = &**stream_state;
             let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let guard = if wait_for_reconnect {
-                cvar.wait_while(guard, |s| s.stream.is_none() && !s.shutdown)
+                cvar.wait_while(guard, |s| {
+                    s.stream.is_none() && !s.shutdown && s.offline_epoch == epoch
+                })
                     .unwrap_or_else(|e| e.into_inner())
             } else {
                 guard

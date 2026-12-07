@@ -454,7 +454,7 @@ impl ThreadStore {
     pub fn record_not_sent(&mut self) {
         self.push_block(BlockKind::SystemNotice {
             subtype: "error".into(),
-            message: "Not sent: too many messages are waiting for the relay. Your text is still in the box.".into(),
+            message: "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box.".into(),
             detail: None,
         });
         self.reproject_incremental();
@@ -463,7 +463,7 @@ impl ThreadStore {
     /// Notes a Stop or Interrupt the client could not send (relay offline or
     /// the request queue full).
     pub fn record_control_not_sent(&mut self, what: &str, discarded_waiting: bool) {
-        let mut message = format!("{what} not sent: the relay can't be reached right now. Click it again once reconnected.");
+        let mut message = format!("{what} not sent: the relay is offline or busy. Try again in a moment.");
         if discarded_waiting {
             message.push_str(" Any messages still waiting to send were discarded.");
         }
