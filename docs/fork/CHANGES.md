@@ -17,6 +17,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-11-30 | `f166966` (synced) | 1179 | 36 | 101 | 176 |
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 | 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
+| 2026-12-07 | `a5b0c75` (synced) | 1476 | 51 | 215 | 280 |
 
 ## Unmarked seams
 
@@ -38,6 +39,16 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 ## Upstream syncs
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-07: `5878172` → `a5b0c75` (2 commits)
+
+Supply-chain review: **CLEAN**. Two commits, `src/hc.rs`, `src/terminal.rs`, `src/vt.rs` and `src/window.rs` only: a pane shows when another client controls it, and panes fit from the core's streamed size control. `vt.rs` drops the terminal's own size reports (`CSI 48;…t`) when the core reports sizes; its one `unsafe` block is the existing `from_raw_parts` read, now bound to a name. The only new process spawn is in a `hc.rs` test (the test binary runs itself with `--help` as a stand-in child). No dependency, `build.rs`, script, workflow, signing, agent-configuration, network or credential change.
+
+No conflicts. No `Content::Mod` or `ShellRuntime` change upstream. The `log_safe`/`log_escaped`/`public_url` count is 130 before and after.
+
+Beyond the merge: `scripts/fork/sync-upstream` regenerated `Cargo.lock` from upstream's copy, and cargo re-resolved the fork-only transitive dependencies to their newest versions (`ureq` 3.5.2 → 3.6.0, `ureq-proto`, `console`, plus new `aws-lc-rs`, `aws-lc-sys` and `fs_extra`). Upstream did not touch its lock, so the sync keeps the fork's (`cargo metadata --locked` passes) and the notices that match it.
+
+Footprint: 1476 lines in 51 upstream files, the same as the pre-sync tip `594c9e8` measured against `5878172`.
 
 ### 2026-12-03: `be05601` → `5878172` (43 commits, 0.1.19 and 0.1.20)
 
