@@ -1,0 +1,341 @@
+// FORK(astrolabe-doc): the Doc pane (CAM-2389, screen 7). A markdown file beside the agent that
+// wrote it: an outline and the notes that link here on the left, the doc in Read, Edit or Split
+// view, and a comment box that sends a highlighted passage and a note back to that agent.
+//
+// Open it with `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}`:
+// `file` absolute, `agent` the terminal it reports to, `folder` where to look for docs when no
+// file is given, `on` the machine. The tab row's Doc toggle and a click on a markdown path in a
+// terminal (link.js) open it.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
+import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
+import {
+  outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, isPlan, agentOf,
+  sendRefusal, commentMessage, approveMessage, recentDocs,
+} from "./doc.js";
+
+const LIMIT = 400000;
+const ABSOLUTE = /^\//;
+const MODES = ["Read", "Edit", "Split"];
+
+export default class Doc extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    this.on = typeof p.on === "string" && p.on ? p.on : null;
+    this.agent = typeof p.agent === "string" && p.agent ? p.agent : null;
+    this.folder = typeof p.folder === "string" && ABSOLUTE.test(p.folder) ? p.folder : null;
+    this.mode = "Read";
+    this.text = null; this.error = null; this.reads = 0;
+    this.selection = null; this.status = null; this.sending = false;
+    this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
+    this.editor = null; this.saved = null; this.dirty = false;
+    this.history = [];
+    this.comment = InputState.new({ placeholder: "Comment to the agent" });
+    this.comment.on("submit", (_e, cx) => this.send(cx));
+    const file = typeof p.file === "string" ? p.file : "";
+    const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
+    if (start && ABSOLUTE.test(start)) this.open(start, cx, false);
+    else if (start) this.error = `Give an absolute path, not "${file}"`;
+    else this.pick(cx);
+    if (checking()) return;
+    // The poll also catches a save made before the folder watch started.
+    cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); });
+  }
+
+  // Shows another doc in this pane. `back` keeps the one it leaves for the Back link.
+  open(file, cx, back = true) {
+    if (this.dirty && this.save(cx) === false) return;
+    if (back && this.file) this.history.push(this.file);
+    this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null;
+    this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
+    this.watch?.cancel?.(); this.watch = null;
+    this.load(cx);
+    if (checking()) return;
+    this.locate(cx);
+    if (!this.on) this.follow(cx);
+    cx.notify();
+  }
+
+  // A save often replaces the file, so watch its folder; load skips a re-render when nothing changed.
+  follow(cx) {
+    const folder = this.file.replace(/\/[^/]*$/, "") || "/";
+    const file = this.file;
+    cx.spawn(async (cx) => {
+      try {
+        while (this.file === file) {
+          this.watch = watchFolder(folder);
+          const changed = await this.watch;
+          if (!changed.length || this.file !== file) return;
+          this.load(cx);
+        }
+      } catch { /* the poll carries on */ }
+    });
+  }
+
+  load(cx) {
+    const file = this.file, read = ++this.reads;
+    cx.spawn(async (cx) => {
+      let text, error = null;
+      try { text = await readTextFile(file, { on: this.on }); }
+      catch (e) { error = `Cannot read this file: ${e}`; }
+      if (read !== this.reads || file !== this.file) return;
+      if (!error && text === null) error = "This file is no longer available";
+      else if (!error && text.includes("\0")) error = "Binary file · not markdown";
+      if (error) {
+        if (this.error === error && this.text === null) return;
+        this.error = error; this.text = null;
+      } else {
+        const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
+        if (next === this.text && !this.error) return;
+        this.adopt(next); this.error = null;
+        this.truncated = text.length > LIMIT;
+        // An unsaved edit wins over the disk: its save meets the stale check and says so.
+        if (this.editor && !this.dirty) { this.editor.set_value(next); this.saved = next; }
+        else if (this.dirty) this.preview(this.editor.value());
+      }
+      cx.notify();
+    });
+  }
+
+  // The doc's text, and what Read and the outline draw from it.
+  adopt(text) { this.text = text; this.preview(text); }
+  preview(text) { this.view = withWikilinks(text); this.heads = outline(this.view); }
+
+  // Finds the vault (a folder up from the file holding `.obsidian`), then the notes linking here.
+  locate(cx) {
+    const file = this.file;
+    cx.spawn(async (cx) => {
+      const ups = upFrom(file, this.on ? null : home());
+      let vaults = [];
+      try {
+        const r = await exec("sh", ["-c", 'for d in "$@"; do [ -d "$d/.obsidian" ] && printf "%s\\0" "$d"; done; true', "doc", ...ups], { on: this.on, timeout: 5000 });
+        vaults = r.stdout.split("\0").filter(Boolean);
+      } catch { /* no vault: the project folder is the root */ }
+      if (file !== this.file) return;
+      const { root, vault } = vaultRoot(file, vaults, this.folder);
+      this.root = root; this.vault = vault;
+      cx.notify();
+      this.backlinks(cx);
+    });
+  }
+
+  // Notes under the root that link to this one, by wikilink or by a markdown link to its file name.
+  backlinks(cx) {
+    const file = this.file, root = this.root;
+    const name = file.split("/").pop(), stem = name.replace(/\.(md|markdown)$/i, "");
+    cx.spawn(async (cx) => {
+      let found = [];
+      try {
+        const r = await exec("grep", ["-rlF", "--include=*.md", "--include=*.markdown", "--exclude-dir=.git", "--exclude-dir=node_modules",
+          "--exclude-dir=.obsidian", "-e", `[[${stem}]]`, "-e", `[[${stem}|`, "-e", `[[${stem}#`, "-e", `(${name})`, "-e", `/${name})`, "--", root], { on: this.on, timeout: 8000 });
+        found = r.stdout.split("\n").filter((f) => f && f !== file).slice(0, 20);
+      } catch { /* none shown */ }
+      if (file !== this.file) return;
+      this.linksIn = found;
+      cx.notify();
+    });
+  }
+
+  // A bare Doc pane lists the folder's markdown files, newest first.
+  pick(cx) {
+    const folder = this.folder;
+    if (!folder) { this.error = "No folder to look in"; return; }
+    if (checking()) { this.recent = []; return; }
+    cx.spawn(async (cx) => {
+      try {
+        // Portable: macOS find has no -printf, so stat each file. GNU first: GNU `stat -f` also
+        // succeeds (it means the filesystem), while BSD `stat -c` fails.
+        const r = await exec("sh", ["-c", 'find "$1" -maxdepth 4 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -print | head -n 500 | while IFS= read -r f; do stat -c "%Y %n" "$f" 2>/dev/null || stat -f "%m %N" "$f"; done', "docs", folder], { on: this.on, timeout: 8000 });
+        this.recent = recentDocs(r.stdout);
+      } catch (e) { this.recent = []; this.error = `Cannot list ${folder}: ${e}`; }
+      cx.notify();
+    });
+  }
+
+  // Retained: made from a handler, never from render.
+  makeEditor() {
+    const t = theme();
+    const state = EditorState.new({ language: "md", readonly: Boolean(this.on), value: this.text ?? "", font_family: settings().font_family, font_size: 13, soft_wrap: true, line_numbers: false,
+      syntax: { heading: t.accent, strong: t.foreground, emphasis: t.foreground, code: t.ansi2, quote: t.dim, list: t.accent, link: t.ansi4 } });
+    // Split shows the edit as it is typed; the outline follows it too.
+    state.on("change", (_e, cx) => {
+      const value = state.value();
+      this.dirty = value !== this.saved;
+      if (this.mode === "Split") { this.preview(value); this.selection = null; }
+      cx.notify();
+    });
+    state.on("blur", (_e, cx) => { if (this.dirty) this.save(cx); });
+    this.saved = this.text;
+    return state;
+  }
+
+  setMode(mode, cx) {
+    if (mode === this.mode) return;
+    if (this.dirty) this.save(cx);
+    this.mode = mode;
+    if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
+    cx.notify();
+  }
+
+  // Saves the edit only if the file still holds what was loaded; else says so and keeps the edit.
+  save(cx) {
+    if (!this.editor || this.on || this.truncated) return false;
+    const next = this.editor.value(), expected = this.saved, file = this.file;
+    cx.spawn(async (cx) => {
+      try {
+        await writeTextFile(file, next, expected);
+        if (file !== this.file) return;
+        this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next); this.status = null;
+      } catch (e) {
+        this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
+      }
+      cx.notify();
+    });
+    return true;
+  }
+
+  // A link in the doc: another note opens here; a web address opens outside.
+  followLink(url, cx) {
+    const target = linkTarget(url, this.file);
+    if (!target) return;
+    if (target.url) { run("browser.open", { url: target.url, place: "right" }); return; }
+    if (target.file) { this.open(target.file, cx); return; }
+    const name = noteFile(target.note), root = this.root ?? this.file.replace(/\/[^/]*$/, "");
+    cx.spawn(async (cx) => {
+      let hit = null;
+      try {
+        const r = await exec("find", [root, "(", "-name", ".git", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-name", name.replace(/[[\]*?\\]/g, "\\$&"), "-print", "-quit"], { on: this.on, timeout: 8000 });
+        hit = r.stdout.split("\n")[0] || null;
+      } catch { /* not found */ }
+      if (hit) this.open(hit, cx);
+      else { this.status = { level: "info", text: `No note named "${target.note}" under ${shown(root, home())}.` }; cx.notify(); }
+    });
+  }
+
+  // Sends one message to the doc's agent, only while it waits for a message (doc.js sendRefusal).
+  deliver(message, cx, after) {
+    const agent = agentOf(agents(), this.agent);
+    const refusal = sendRefusal(agent);
+    if (refusal) { this.status = { level: "info", text: refusal }; cx.notify(); return; }
+    if (this.sending) return;
+    this.sending = true; cx.notify();
+    cx.spawn(async (cx) => {
+      let ok = false, why = "";
+      // Checked again just before sending: the agent may have started work since the click.
+      const again = sendRefusal(agentOf(agents(), this.agent));
+      if (again) why = again;
+      else {
+        try { const r = await hc(["send", agent.terminal, message]); ok = r.code === 0; why = (r.stderr || r.stdout).trim(); }
+        catch (e) { why = String(e); }
+      }
+      this.sending = false;
+      this.status = ok ? { level: "info", text: `Sent to ${agent.name}.` } : { level: "error", text: `Not sent: ${why || "the agent did not take it"}` };
+      if (ok) after?.();
+      cx.notify();
+    });
+  }
+
+  send(cx) {
+    const message = commentMessage(this.path(), this.selection?.text, this.comment.value());
+    if (!message) return;
+    this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
+  }
+
+  approve(cx) {
+    this.deliver(approveMessage(this.path()), cx);
+  }
+
+  path() { return shown(this.file, this.root); }
+
+  async close() { if (this.dirty && this.editor && !this.on && !this.truncated) await writeTextFile(this.file, this.editor.value(), this.saved).catch(() => {}); }
+
+  // ---- drawing ----
+
+  link(t, id, text, onClick) {
+    return div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)).child(text);
+  }
+
+  button(t, id, text, primary, enabled, onClick) {
+    return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(4).border_1().text_size(13).font_medium()
+      .border_color(primary ? t.solid : t.accent).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.accent)
+      .when(!enabled, (el) => el.opacity(0.45))
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).on_click((_e, cx) => onClick(cx)))
+      .child(text);
+  }
+
+  header(t) {
+    const agent = agentOf(agents(), this.agent);
+    const where = [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
+    return h_flex().id("doc-head").h(32).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
+      .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history.pop(); if (prev) this.open(prev, cx, false); })))
+      .child(div().flex_none().truncate().max_w(320).text_color(t.foreground).child(this.file ? this.path() : "Docs"))
+      .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
+      .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
+      .when(Boolean(this.file) && this.text !== null, (el) => el.children(MODES.map((m) => m === this.mode
+        ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(4).bg(t.selected).text_color(t.foreground).child(m)
+        : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)))));
+  }
+
+  nav(t) {
+    const heads = this.heads ?? [];
+    const top = Math.min(...heads.map((h) => h.level), 6);
+    return v_flex().id("doc-outline").w(190).flex_none().h_full().border_r(1).border_color(t.border).p(14).gap(8).text_size(12).overflow_y_scrollbar()
+      .child(div().text_color(t.dim).child("Outline"))
+      .children(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
+        .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")])
+      .when(this.linksIn.length > 0, (el) => el.child(div().mt(12).text_color(t.dim).child("Links in"))
+        .children(this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx)).truncate())));
+  }
+
+  reader(t) {
+    let view = TextView.markdown("doc-text", this.view).scrollable(true).selectable(true).size_full()
+      .on_link_click((url, cx) => this.followLink(url, cx))
+      .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
+    if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
+    return div().id("doc-read").flex_1().min_w(0).min_h(0).px(32).py(24).child(view);
+  }
+
+  foot(t) {
+    const agent = agentOf(agents(), this.agent);
+    const refusal = sendRefusal(agent);
+    const plan = isPlan(this.file, this.text);
+    const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
+    return h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().text_size(12).text_color(t.dim).truncate()
+          .child(this.selection ? `${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"` : label))
+        .child(h_flex().h(36).px(10).items_center().rounded(8).border_1().border_color(t.input).bg(t.surface)
+          .child(Input.new(this.comment).flex_1().text_size(13).text_color(t.foreground))))
+      .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
+      .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
+  }
+
+  picker(t) {
+    const rows = this.recent;
+    return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(13).overflow_y_scrollbar()
+      .child(div().text_color(t.dim).text_size(12).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${shown(this.folder, home())}, newest first` : `No markdown files in ${shown(this.folder, home())}`))
+      .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.open(f, cx, false))
+        .child(div().truncate().text_color(t.foreground).child(shown(f, this.folder)))));
+  }
+
+  render(_cx) {
+    const t = theme();
+    const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.header(t));
+    if (!this.file) return root.child(this.error ? div().p(16).text_color(t.dim).child(this.error) : this.picker(t));
+    if (this.text === null) return root.child(div().p(16).text_color(t.dim).child(this.error || "Loading…"));
+    const editing = this.mode !== "Read" && this.editor;
+    const body = this.mode === "Edit" && editing
+      ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())
+      : this.mode === "Split" && editing
+        ? h_flex().flex_1().min_w(0).min_h(0)
+          .child(div().id("doc-edit").flex_1().min_w(0).h_full().border_r(1).border_color(t.border).child(Editor.new(this.editor).size_full()))
+          .child(this.reader(t))
+        : this.reader(t);
+    return root
+      .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(12)
+        .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
+      .child(h_flex().flex_1().min_h(0).child(this.nav(t))
+        .child(v_flex().flex_1().min_w(0).h_full().child(body).child(this.foot(t))));
+  }
+}
