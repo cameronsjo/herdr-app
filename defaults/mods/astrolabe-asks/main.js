@@ -17,7 +17,8 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName } from "./rows.js";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown } from "./rows.js";
+import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -40,9 +41,9 @@ const STATUS_TIMEOUT_MS = 10000;
 const SHEET_TOP = 46;
 const INSET = 8;
 
-// Sploot the corgi, standing, from the all-clear screen: a body layer and a scarf layer.
-const SPLOOT_BODY = ["         ▗▙▗▙", "▗▄▄▄▄▄▄▄▄▟▛██▄", "█████████████▀▀", "▝▜▛▜▛▀▀▀▀▜▛▜▖"];
-const SPLOOT_SCARF = [" ", "      ▀▀▀▙▖", "         █▌", " "];
+// The mascot, standing, from the all-clear screen: a body layer and a scarf layer.
+const MASCOT_BODY = ["         ▗▙▗▙", "▗▄▄▄▄▄▄▄▄▟▛██▄", "█████████████▀▀", "▝▜▛▜▛▀▀▀▀▜▛▜▖"];
+const MASCOT_SCARF = [" ", "      ▀▀▀▙▖", "         █▌", " "];
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -69,8 +70,13 @@ export function commandAction(command) {
 // sidebar leaves the sheet an 8 px margin on the left.
 export function panelSpot(tree, zoom = 1) {
   const side = find(tree, "sidebar");
-  const x = !side || side.hidden ? INSET : (side.size?.px ?? 268) + INSET;
-  return { x: x * zoom, y: (SHEET_TOP + INSET) * zoom };
+  // Layout sizes are any mod's to set (layout.resize): kept to sane bounds.
+  const px = (v, max) => Math.min(max, Math.max(0, Number(v) || 0));
+  const x = !side || side.hidden ? INSET : px(side.size?.px ?? 268, 1200) + INSET;
+  // The offline banner (astrolabe-trouble, CAM-2391) sits over the sheet while it shows.
+  const banner = find(tree, "trouble-banner");
+  const drop = banner && !banner.hidden ? px(banner.size?.px, 200) : 0;
+  return { x: x * zoom, y: (SHEET_TOP + drop + INSET) * zoom };
 }
 
 // A click on the Asks row while the panel is open first closes the panel (a click beside a
@@ -184,15 +190,20 @@ export default class Asks extends View {
     if (gone && this.leftAt === null) {
       this.leftAt = Date.now();
       this.before = snapshot(agents());
+      this.spentAtLeave = spentToday(shared(LEDGER_KEY), this.leftAt);
     } else if (!gone && this.leftAt !== null) {
       const now = Date.now();
       if (now - this.leftAt >= AWAY_MS) {
         // Each absence replaces the last one's recap, even with nothing to say.
-        const lines = recapLines(this.before, agents(), now);
-        setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend: null } : null);
+        const lines = recapLines(this.before, agents(), now, shared("astrolabe.trouble")?.crashed);
+        // Spend while away: today's total now less what it was at the leave, the same day only
+        // (the ledger starts over at midnight). The ledger is the cost mod's (CAM-2386).
+        const spend = awaySpend(this.spentAtLeave, spentToday(shared(LEDGER_KEY), now), this.leftAt, now);
+        setShared(RECAP, lines.length > 0 ? { leftAt: this.leftAt, backAt: now, lines, spend } : null);
       }
       this.leftAt = null;
       this.before = null;
+      this.spentAtLeave = null;
     }
   }
 
@@ -438,7 +449,7 @@ export default class Asks extends View {
       return frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
-          .child(this.sploot(t, mono))
+          .child(this.mascot(t, mono))
           .child(div().font_family(mono).text_size(48).font_bold().text_color(t.accent).child("all clear."))
           .child(div().text_size(14).text_color(t.muted).child("Nothing is waiting on you."))
           .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n))));
@@ -508,13 +519,13 @@ export default class Asks extends View {
             // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
             if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
           }).child(l.go)))))
-      .when(Number.isFinite(recap.spend), (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${recap.spend.toFixed(2)}`)));
+      .when(spendShown(recap.spend) !== null, (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${spendShown(recap.spend).toFixed(2)}`)));
   }
 
-  sploot(t, mono) {
+  mascot(t, mono) {
     const layer = (lines, color) => v_flex().children(lines.map((s, i) => div().id(`sp-${color}-${i}`).h(26).whitespace_nowrap().text_color(color).child(s.replace(/ /g, " "))));
     return div().relative().font_family(mono).text_size(20).line_height(26)
-      .child(layer(SPLOOT_BODY, t.accent))
-      .child(div().absolute().top_0().left_0().child(layer(SPLOOT_SCARF, t.ansi5)));
+      .child(layer(MASCOT_BODY, t.accent))
+      .child(div().absolute().top_0().left_0().child(layer(MASCOT_SCARF, t.ansi5)));
   }
 }

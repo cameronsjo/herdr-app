@@ -191,7 +191,7 @@ export function agentName(a) {
 export function snapshot(agents) {
   const out = {};
   for (const a of Array.isArray(agents) ? agents : []) {
-    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "" };
+    if (a && typeof a.address === "string") out[a.address] = { seq: a.seq ?? 0, status: a.status ?? "", name: agentName(a) };
   }
   return out;
 }
@@ -200,7 +200,7 @@ const minutes = (ms) => Math.max(1, Math.round(ms / 60000));
 
 // The Since you left lines: one per agent whose state changed while the person was away,
 // blocked first. `before`: snapshot() when they left. → [{ address, pane, name, status, text, wait, go }]
-export function recapLines(before, agents, now = Date.now()) {
+export function recapLines(before, agents, now = Date.now(), crashed = null) {
   const was = before && typeof before === "object" ? before : {};
   const lines = [];
   for (const a of Array.isArray(agents) ? agents : []) {
@@ -225,8 +225,18 @@ export function recapLines(before, agents, now = Date.now()) {
     }
     lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), status: a.status, text, wait, go });
   }
-  const rank = { blocked: 0, done: 1, working: 2 };
-  lines.sort((x, y) => (rank[x.status] ?? 3) - (rank[y.status] ?? 3));
+  // An agent that was here when the person left, is gone now, and astrolabe-trouble counts as
+  // crashed (its pane still there, two looks without it; CAM-2391). A closed pane or an
+  // offline machine is not a crash, so it gets no line. `crashed`: shared
+  // "astrolabe.trouble".crashed, keyed by pane, each with the agent's address as `terminal`.
+  const here = new Set((Array.isArray(agents) ? agents : []).map((a) => a?.address));
+  const down = new Set(Object.values(crashed && typeof crashed === "object" ? crashed : {}).map((c) => c?.terminal).filter((t) => typeof t === "string"));
+  for (const [address, prev] of Object.entries(was)) {
+    if (here.has(address) || !down.has(address) || !prev || prev.status === "done" || prev.status === "idle") continue;
+    lines.push({ address, pane: null, name: clean(prev.name, 40) || "agent", status: "gone", text: "Crashed.", wait: "", go: "" });
+  }
+  const rank = { blocked: 0, gone: 1, done: 2, working: 3 };
+  lines.sort((x, y) => (rank[x.status] ?? 4) - (rank[y.status] ?? 4));
   return lines;
 }
 
@@ -322,4 +332,20 @@ export function askTarget(view, list) {
 // A desk item name, or null: the only names the detail reads or skips.
 export function deskName(name) {
   return DESK_NAME.test(String(name ?? "")) ? String(name) : null;
+}
+
+// Spend while away, from the cost ledger's today total at the leave and at the return: null
+// across midnight (the ledger starts over) or with no ledger at the return; no spend at the
+// leave counts as 0.
+export function awaySpend(atLeave, atReturn, leftAt, backAt) {
+  const day = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+  if (!Number.isFinite(leftAt) || !Number.isFinite(backAt) || day(leftAt) !== day(backAt)) return null;
+  if (!Number.isFinite(atReturn)) return null;
+  const spend = atReturn - (Number.isFinite(atLeave) ? atLeave : 0);
+  return spend >= 0 && spend < 1e7 ? spend : null;
+}
+
+// A spend from shared state, or null: any mod can write the recap.
+export function spendShown(v) {
+  return Number.isFinite(v) && v >= 0 && v < 1e7 ? v : null;
 }

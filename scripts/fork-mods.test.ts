@@ -1191,7 +1191,7 @@ async function loadPalette(listed: any[] = [], env: Record<string, unknown> = {}
   const source = (await readFile(new URL("../defaults/frame/palette/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "").replace("let listed = [];", "let listed = __listed;");
   const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], focused: () => null, ...env };
-  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, PROJECT_WORDS, agentRows, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
+  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, projectShown, PROJECT_WORDS, agentRows, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
 }
 const opened: any[] = [];
 const entry = (name: string, args: any = {}, group = "Pane") => ({ name, args, group, title: name, words: "", id: `${name}:${JSON.stringify(args)}` });
@@ -1215,7 +1215,7 @@ test("palette: a mod lists only its own commands", async () => {
 
 // FORK(astrolabe-projects): the palette's copies of the projects mod's words and digest stay equal to it.
 test("palette: the project words and digest equal astrolabe-projects/projects.js", async () => {
-  const { projectGrant, PROJECT_WORDS } = await loadPalette();
+  const { projectGrant, projectShown, PROJECT_WORDS } = await loadPalette();
   const PJ = await import("../defaults/mods/astrolabe-projects/projects.js");
   for (const [h, v] of Object.entries(PJ.HARNESSES) as [string, any][]) {
     expect(PROJECT_WORDS[h]).toEqual({ label: v.label, modes: v.modes, ...(v.unrestricted ? { unrestricted: v.unrestricted } : {}) });
@@ -1223,6 +1223,7 @@ test("palette: the project words and digest equal astrolabe-projects/projects.js
   expect(Object.keys(PROJECT_WORDS).sort()).toEqual(Object.keys(PJ.HARNESSES).sort());
   for (const r of [{ harness: "claude", model: "opus", mode: "plan", folder: "~/a", machine: null }, { harness: "pi", model: null, mode: null, folder: "/x y", machine: "vps" }, {}]) {
     expect(projectGrant(r)).toBe(PJ.grant(r));
+    expect(projectShown(r)).toBe(PJ.shownField(r));
   }
 });
 
@@ -1257,8 +1258,8 @@ test("palette: project starts list only startable projects, on the astrolabe lay
     "Start Codex in lib · writes as Codex config allows",
     "Start Claude Code in lying (~/real/place) · accepts edits · opus",
   ]);
-  const g = rows[0].name.split(":").pop();
-  expect(rows[0]).toMatchObject({ name: `astrolabe-projects.start:app:${g}`, args: {}, group: "Projects", id: `astrolabe-projects.start:app:${g}:{}` });
+  const [, , g, shown] = rows[0].name.split(":");
+  expect(rows[0]).toMatchObject({ name: `astrolabe-projects.start:app:${g}:${shown}`, args: {}, group: "Projects", id: `astrolabe-projects.start:app:${g}:${shown}:{}` });
   // Another layout, a copy of astrolabe under another name, or no layout: none.
   expect(projectStarts(data, "main")).toEqual([]);
   expect(projectStarts(data, "astrolabe-copy")).toEqual([]);

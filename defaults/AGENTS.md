@@ -1240,15 +1240,17 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   approves nothing, but on a terminal showing a permission prompt the next Enter answers that
   prompt), `outside-agents` (see below), `astrolabe-cost` (cost and limits, below),
   and `astrolabe-projects` (reads `<app home>/astrolabe/projects.json`, the projects the
-  astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>` starts that
-  project's harness in its space, or makes one, where `<grant>` is the digest the palette's
-  Start row carries, and refuses when the file's project no longer matches it; a refusal shows
+  astrolabe layout shows in file order; `astrolabe-projects.start:<name>:<grant>[:<shown>]`
+  starts that project's harness in its space, or makes one, where `<grant>` is the digest the
+  palette's Start row carries and `<shown>` the harness, mode, model and folder it showed (`=`
+  and URI-encoded JSON), and refuses when the file's project no longer matches them; a refusal shows
   in the app only, not in the command's exit. Modes allowed: `manual` (or `default`), `plan`,
   `acceptEdits` for claude; `read-only`, `workspace-write` for codex; none for pi, shown as
   `no permission control`. The schema and a sample sit beside the file, and so does
   `last-session.json`, the last agent session that finished here, which the first-open view
   offers to reopen as a shell in its folder.
-  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` starts project
+  `astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]` (`<shown>`
+  as for start; the dialog always sends it) starts project
   `<name>`'s harness in a new tab in that agent's space, in the project's folder or the other
   checkout of its repo the agent is in, with a first message quoting the agent's `task` and
   `topic` labels and naming `<plan>`, a file path inside that folder. `<check>` binds the
