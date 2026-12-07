@@ -13,6 +13,8 @@ mod fork_pane_header;
 mod fork_tab_row;
 // FORK(astrolabe-cost): the Cost pane, in render_tests/fork_cost.rs.
 mod fork_cost;
+// FORK(astrolabe-queue): the Work queue pane, in render_tests/fork_queue_pane.rs.
+mod fork_queue_pane;
 // FORK(astrolabe): the astrolabe sidebar's one tree, in render_tests/fork_sidebar_tree.rs.
 mod fork_sidebar_tree;
 // FORK(astrolabe-doc): the Doc pane, in render_tests/fork_doc_pane.rs.
