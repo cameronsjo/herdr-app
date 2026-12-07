@@ -186,6 +186,33 @@ fn a_hovered_browser_pane_passes_the_hover_to_its_bar_and_has_no_move_button(cx:
     assert!(!tree.contains("ph-m-p1"), "a browser pane has no terminal to move: {tree}");
 }
 
+/// FORK(astrolabe-net): on the astrolabe layout an agent pane's header carries its network
+/// pill after the folder; it reads "Net: unknown" while the relay gives no posture
+/// (CAM-2607, CAM-2397). Other layouts and non-agent panes get none.
+#[gpui::test]
+fn an_agent_pane_on_the_astrolabe_layout_gets_the_network_pill(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let astrolabe = |mut values: BTreeMap<String, Value>| {
+        values.insert("layout".into(), serde_json::from_str(include_str!("../../../defaults/layouts/astrolabe.json")).unwrap());
+        values
+    };
+    let tree = head(cx, astrolabe(with_p1(|_| {})), None);
+    assert!(tree.contains("ph-net-p1"), "{tree}");
+    assert!(tree.contains("Net: unknown"), "{tree}");
+    assert!(tree.contains("mods/pane/globe.svg"), "{tree}");
+    assert!(tree.find("~/project · main").unwrap() < tree.find("ph-net-p1").unwrap(), "the pill follows the folder: {tree}");
+
+    // The default layout: no pill.
+    let tree = head(cx, with_p1(|_| {}), None);
+    assert!(!tree.contains("ph-net-p1"), "{tree}");
+    // A shell pane on the astrolabe layout: no pill.
+    let tree = head(cx, astrolabe(with_p1(|p| {
+        p["program"]["agent"] = json!(false);
+        p["program"]["shell"] = json!(true);
+    })), None);
+    assert!(!tree.contains("ph-net-p1"), "{tree}");
+}
+
 /// FORK(astrolabe-cost): a terminal pane shows its context only past 80% (CAM-2386), from the
 /// `context_pct` label its harness's status line sets; at 80% or with no report, nothing.
 #[gpui::test]
