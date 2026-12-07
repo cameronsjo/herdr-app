@@ -71,6 +71,10 @@ test("astrolabe-diff: only a github.com PR page opens, and the repo comes from t
   expect(review.remoteRepo("git@github.com:cameronsjo/herdr-app.git\n")).toBe("cameronsjo/herdr-app");
   expect(review.remoteRepo("https://github.com/cameronsjo/herdr-app")).toBe("cameronsjo/herdr-app");
   expect(review.remoteRepo("https://gitlab.com/x/y.git")).toBeNull();
+  expect(review.remoteRepo("ssh://git@github.com/me/app.git")).toBe("me/app");
+  expect(review.remoteRepo("https://token@github.com/me/app.git")).toBe("me/app");
+  // Only github.com itself: a lookalike host isn't GitHub.
+  for (const bad of ["https://notgithub.com/team/app.git", "git@notgithub.com:team/app.git", "https://github.com.evil/team/app", "https://evil/github.com/team/app", "ssh://git@evil.github.com/team/app"]) expect(review.remoteRepo(bad)).toBeNull();
 });
 
 // An agent whose status last changed a minute ago.
@@ -221,6 +225,7 @@ test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to 
 
   const blocked = await pane({ agents: [agent("t1", "p1", "tabA", "blocked")], panes });
   showing(blocked.view); blocked.view.pr = null;
+  (note as any).target = blocked.view.targetKey();
   blocked.view.send(review.noteMessage(note, null), [note], blocked.cx);
   await blocked.settle();
   expect(blocked.calls.hc).toEqual([]);
@@ -229,10 +234,35 @@ test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to 
 
   const idle = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes });
   showing(idle.view); idle.view.pr = null;
+  (note as any).target = idle.view.targetKey();
   idle.view.send(review.noteMessage(note, null), [note], idle.cx);
   await idle.settle();
   expect(idle.calls.hc).toEqual([["send", "t1", "Review note, src/a.ts line 92: What if the refresh throws?"]]);
   expect(note.sent).toBe(true);
+});
+
+test("astrolabe-diff: a note written on other work is never sent, nor offered in the batch", async () => {
+  const panes = [{ pane: "p1", branch: "auth-fix", cwd: "/repo" }];
+  const p = await pane({ agents: [agent("t1", "p1", "tabA", "idle")], panes });
+  showing(p.view); p.view.pr = null;
+  const note = { id: 1, path: "a.ts", line: 1, side: "new", text: "x", sent: false, target: "[\"other\"]" };
+  p.view.notes = [note];
+  expect(p.view.unsent()).toEqual([]);
+  p.view.send(review.noteMessage(note, null), [note], p.cx);
+  await p.settle();
+  expect(p.calls.hc).toEqual([]);
+  expect(note.sent).toBe(false);
+});
+
+test("astrolabe-diff: the batch holds only whole notes that fit one message; the rest stay unsent", () => {
+  const n = (i: number) => ({ path: `f${i}.ts`, line: i, side: "new", text: "y".repeat(2000) });
+  const notes = [n(1), n(2), n(3), n(4), n(5)];
+  const batch = review.fixBatch(notes, pr());
+  expect(batch.length).toBe(3);
+  expect(review.fixMessage(batch, pr()).length).toBeLessThanOrEqual(review.MAX_MESSAGE);
+  expect(review.fixMessage(batch, pr()).endsWith("…")).toBe(false);
+  expect(review.fixBatch([n(1)], pr()).length).toBe(1);
+  expect(review.fixBatch([n(1), { ...n(2), text: "short" }], pr()).length).toBe(2);
 });
 
 const ghView = (state: Record<string, unknown>) => (cmd: string, args: string[]) => cmd === "gh" && args[1] === "view"
@@ -295,23 +325,24 @@ test("astrolabe-diff: Open on GitHub opens only the PR's own page", async () => 
 
 // git and gh answers for one repo at /repo on branch auth-fix with PR 212.
 const GH_DIFF = "diff --git a/src/a.ts b/src/a.ts\nindex 1111111..2222222 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n";
-function repoExec(opts: { haveHead?: boolean; gh?: "ok" | "down" | "none"; promisor?: string; diff?: string; ghDiff?: string } = {}) {
+function repoExec(opts: { haveHead?: boolean; gh?: "ok" | "down" | "none"; promisor?: string; diff?: string; ghDiff?: string; branch?: string; shallow?: boolean; prState?: string } = {}) {
   return (cmd: string, args: string[]) => {
     if (cmd === "gh" && args[0] === "api") return opts.gh === "down" ? { code: 1, stdout: "", stderr: "error connecting to api.github.com" } : { code: 0, stdout: opts.ghDiff ?? GH_DIFF, stderr: "" };
     if (cmd === "gh") {
       if (opts.gh === "down") return { code: 1, stdout: "", stderr: "error connecting to api.github.com" };
       if (opts.gh === "none") return { code: 1, stdout: "", stderr: "no pull requests found for branch \"auth-fix\"" };
-      return ghView({})(cmd, args);
+      if (args[0] === "pr" && args[1] === "merge") return { code: 0, stdout: "", stderr: "" };
+      return ghView(opts.prState ? { state: opts.prState } : {})(cmd, args);
     }
     const a = args.filter((x) => !["--no-optional-locks", "--literal-pathspecs", "--no-replace-objects", "-c", "core.fsmonitor=false", "diff.autoRefreshIndex=false", "credential.helper="].includes(x) && !x.startsWith("protocol."));
     const out = (stdout: string, code = 0) => ({ code, stdout, stderr: "" });
     if (a[0] === "rev-parse" && a[1] === "--show-toplevel") return out("/repo\n");
     if (a[0] === "config") return opts.promisor ? out(opts.promisor) : out("", 1);
-    if (a[0] === "branch") return out("auth-fix\n");
+    if (a[0] === "branch") return out((opts.branch ?? "auth-fix") + "\n");
     if (a[0] === "rev-parse" && a.includes("HEAD")) return out(SHA_B + "\n");
     if (a[0] === "remote") return out("git@github.com:me/app.git\n");
     if (a[0] === "cat-file") return out("", opts.haveHead === false && a[2] === `${SHA_B}^{commit}` ? 1 : 0);
-    if (a[0] === "merge-base") return out(SHA_A + "\n");
+    if (a[0] === "merge-base") return opts.shallow && !a.includes("--is-ancestor") ? out("", 1) : out(SHA_A + "\n");
     if (a[0] === "log") return out(`${SHA_B}\0${SHA_A}\0Fix\n`);
     if (a[0] === "diff" && a[1] === "--numstat") return out("1\t0\tsrc/a.ts\0");
     if (a[0] === "diff") return out(opts.diff ?? "diff --git a/src/a.ts b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+y\n");
@@ -354,6 +385,54 @@ test("astrolabe-diff: a PR head that isn't here is never fetched: the whole PR i
   expect(p.view.files).toEqual([]);
   expect(p.view.message).toMatch(/doesn't have PR 212's commits/);
   expect(p.view.mergeOff()).toMatch(/whole PR/);
+});
+
+test("astrolabe-diff: a branch named like a number never picks up the PR with that number", async () => {
+  const p = await pane({ exec: repoExec({ branch: "212" }) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  // gh found PR 212, whose head is auth-fix: that isn't this branch's PR.
+  expect(p.view.pr).toBeNull();
+  expect(p.view.branch).toBe("212");
+});
+
+test("astrolabe-diff: a shallow checkout without the PR's merge base still draws the whole PR", async () => {
+  const p = await pane({ exec: repoExec({ shallow: true }) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.files.map((f: any) => f.path)).toEqual(["src/a.ts"]);
+  expect(p.view.mergeOff()).toBeNull();
+  p.view.setMode("commits", p.cx);
+  await p.settle();
+  expect(p.view.files).toEqual([]);
+  expect(p.view.message).toMatch(/history under PR 212/);
+});
+
+test("astrolabe-diff: a branch whose base can't be found says so, never \"no commits\"", async () => {
+  const exec = repoExec({ gh: "none" });
+  const p = await pane({ exec: (cmd: string, args: string[]) => cmd === "git" && args.includes("--abbrev-ref") ? { code: 1, stdout: "", stderr: "" } : exec(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  expect(p.view.message).toMatch(/main branch to compare against/);
+  expect(p.view.message).not.toMatch(/No commits/);
+});
+
+test("astrolabe-diff: a merge GitHub only queued isn't reported as merged", async () => {
+  const p = await pane({ exec: repoExec() });
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.merge(p.cx); p.view.merge(p.cx);
+  await p.settle();
+  expect(merges(p.calls).length).toBe(1);
+  expect(p.view.status).toMatch(/Merge requested for PR 212/);
+});
+
+test("astrolabe-diff: a refusal stops any load started before it from publishing", async () => {
+  const p = await pane({ exec: repoExec() });
+  const gen = p.view.gen, diffGen = p.view.diffGen;
+  p.view.clear("Not a git repository");
+  expect(p.view.gen).toBe(gen + 1);
+  expect(p.view.diffGen).toBe(diffGen + 1);
 });
 
 test("astrolabe-diff: the whole PR is drawn from GitHub's compare of the exact base and head, never local objects", async () => {

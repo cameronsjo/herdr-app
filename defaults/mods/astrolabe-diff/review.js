@@ -209,8 +209,9 @@ export function mergeBlock(pr) {
 export const githubUrl = (url) => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url ?? "") ? url : null;
 
 // owner/name from a remote address (https or ssh), or null.
+// The host must be github.com exactly: https://, ssh:// or scp-style user@github.com:owner/name.
 export function remoteRepo(url) {
-  const m = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec((url ?? "").trim());
+  const m = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com(?::443)?\/|ssh:\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|(?:[\w.-]+@)?github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec((url ?? "").trim());
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
@@ -308,7 +309,17 @@ export function noteMessage(note, pr) {
 export function fixMessage(notes, pr) {
   const about = pr ? `PR ${pr.number}` : "this branch";
   const items = notes.map((n, i) => `(${i + 1}) ${where(n)}: ${clean(n.text)}`);
-  return clean(`Please fix these review notes on ${about}, then commit: ${items.join("; ")}`, 8000);
+  return clean(`Please fix these review notes on ${about}, then commit: ${items.join("; ")}`, MAX_MESSAGE);
+}
+// The notes that fit whole in one message, oldest first (at least one). The rest stay unsent.
+export const MAX_MESSAGE = 8000;
+export function fixBatch(notes, pr) {
+  const batch = [];
+  for (const n of notes) {
+    if (batch.length && fixMessage([...batch, n], pr).length > MAX_MESSAGE) break;
+    batch.push(n);
+  }
+  return batch;
 }
 
 // Review by: the commits a mode compares, always commit to commit (the work tree is never diffed:
