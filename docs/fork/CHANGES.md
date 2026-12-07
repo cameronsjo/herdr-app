@@ -29,6 +29,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
+- `defaults/mods/astrolabe-menu/mod.json` (JSON): fork-only mod overlay height (`342` px) fitting the `Flip to Chat` pane menu entry.
 
 ## Widened upstream types
 
@@ -40,9 +41,11 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
 
-- Native GPUI rich session pane in `src/fork/astrolabe_session/` (`protocol.rs`, `diff.rs`, `markdown.rs`, `store.rs`, `client.rs`, `view.rs`, `mod.rs`), registered as method-free `sessionView(id)` in `src/browser/element.rs` and hosted by the thin mod `defaults/mods/astrolabe-session/`.
+- Native GPUI rich session pane in `src/fork/astrolabe_session/` (`protocol.rs`, `diff.rs`, `markdown.rs`, `mentions.rs`, `store.rs`, `client.rs`, `view.rs`, `mod.rs`), registered as method-free `sessionView(id)` in `src/browser/element.rs` and hosted by the thin mod `defaults/mods/astrolabe-session/`.
 - Streams normalized events directly from `<passwd_home>/.local/state/astrolabe/session.sock` in Rust; waiting approvals embed `astrolabe_card::render_card(id)` directly so Approve remains exclusive to the window-root modal on `operator.sock`.
-- `session.flip` command in `src/window/fork_session.rs` (one-line seams in `src/commands.rs` and `src/window.rs`) and `⇄` header button in `defaults/mods/sheet-pane/fork.js` flip a pane in place between its terminal and `astrolabe-session`.
+- `session.flip` command in `src/window/fork_session.rs` (one-line seams in `src/commands.rs` and `src/window.rs`), `⇄` header button in `defaults/mods/sheet-pane/fork.js`, command palette entry `"Flip pane between Chat and Terminal"` in `defaults/frame/palette/fork.js`, and sidebar/menu `"Flip to Chat"` / `"Open in Chat"` actions in `defaults/mods/astrolabe-agents/` and `defaults/mods/astrolabe-menu/` flip or open relay-backed sessions in Chat.
+- Composer power-ups in `src/fork/astrolabe_session/mentions.rs` and `view.rs`: `@` workspace file mentions (bounded scan up to depth 6 / 400 files with short per-`cwd` cache and top-8 fuzzy ranking) and `InputEvent::PasteWithoutText` file/image attachment staging strip prepending `[Attached: <path>]` lines on send.
+- Fenced code-block syntax highlighting via `herdr_shell::highlight_code_block` (`crates/herdr-shell/src/syntax.rs` and `lib.rs`, marked `FORK(code-highlight)`) wired into `TextView::shared_code_block_highlighter` in `src/fork/astrolabe_session/view.rs`.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 

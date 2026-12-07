@@ -16,7 +16,7 @@
 //   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
 
-import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals } from "herdr";
+import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
 import * as fs from "fs/promises";
 
 // Commands the palette names once per direction, gathered into one row.
@@ -145,6 +145,106 @@ export function agentRows(s) {
 // everything else keeps upstream's order (the sort is stable).
 const tier = (r) => (r?.e?.group === "Sessions" && r.hits?.length ? 0 : 1);
 export const byTier = (a, b) => tier(a) - tier(b);
+
+// FORK(astrolabe-session): one-motion palette entry to flip the active pane between
+// Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
+// `astrolabe-session` pane, a terminal carrying an `astrolabe.session` label, or
+// listed in relay `state.json` (shared "astrolabe.state").
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+function validSessionId(v) {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return SESSION_ID.test(s) ? s : null;
+}
+
+function relaySessionFor(state, termAddr, paneId) {
+  if (!state || typeof state !== "object") return null;
+  const match = (item, allowId) => {
+    if (!item || typeof item !== "object") return null;
+    const hit = (termAddr && item.terminal === termAddr) || (paneId && item.pane === paneId);
+    if (!hit) return null;
+    return validSessionId(allowId ? (item.sessionId ?? item.session ?? item.id) : (item.sessionId ?? item.session));
+  };
+  const scan = (collection, allowId) => {
+    const list = Array.isArray(collection) ? collection : (collection && typeof collection === "object" ? Object.values(collection) : []);
+    for (const item of list) {
+      const id = match(item, allowId);
+      if (id) return id;
+    }
+    return null;
+  };
+  const direct = scan(state.sessions, true);
+  if (direct) return direct;
+  if (state.spaces && typeof state.spaces === "object") {
+    for (const sp of Object.values(state.spaces)) {
+      const id = scan(sp?.sessions, true);
+      if (id) return id;
+    }
+  }
+  return scan(state.needsYou, false) ?? scan(state.forms, false);
+}
+
+export function sessionFlipRow(s) {
+  const paneId = typeof s?.focused?.pane === "string" && s.focused.pane ? s.focused.pane : null;
+  if (!paneId) return null;
+  const paneObj = (Array.isArray(s?.panes) ? s.panes : []).find((p) => p?.pane === paneId);
+  if (!paneObj) return null;
+  const isSession = paneObj.mod === "astrolabe-session";
+  if (isSession) {
+    const backingTerm = typeof paneObj.props?.terminal === "string" && paneObj.props.terminal.trim()
+      ? paneObj.props.terminal.trim()
+      : null;
+    if (!backingTerm) return null;
+    const args = { pane: paneId };
+    return {
+      name: "session.flip",
+      args,
+      group: "Pane",
+      title: "Flip pane between Chat and Terminal",
+      words: "chat terminal session flip astrolabe",
+      id: `session.flip:${JSON.stringify(args)}`,
+    };
+  }
+  const termAddr = s?.focused?.terminal ?? paneObj?.terminal ?? null;
+  const term = termAddr ? (Array.isArray(s?.terminals) ? s.terminals : []).find((t) => t?.address === termAddr) : null;
+  const labelSession = validSessionId(term?.labels?.["astrolabe.session"]);
+  if (labelSession) {
+    const args = { pane: paneId };
+    return {
+      name: "session.flip",
+      args,
+      group: "Pane",
+      title: "Flip pane between Chat and Terminal",
+      words: "chat terminal session flip astrolabe",
+      id: `session.flip:${JSON.stringify(args)}`,
+    };
+  }
+  const relaySession = relaySessionFor(s?.state, termAddr, paneId);
+  if (relaySession) {
+    const args = { pane: paneId, session: relaySession };
+    return {
+      name: "session.flip",
+      args,
+      group: "Pane",
+      title: "Flip pane between Chat and Terminal",
+      words: "chat terminal session flip astrolabe",
+      id: `session.flip:${JSON.stringify(args)}`,
+    };
+  }
+  return null;
+}
+
+function liveSessionFlipRow() {
+  if (shared("layout") !== "astrolabe") return [];
+  const row = sessionFlipRow({
+    focused: focused(),
+    panes: typeof panes === "function" ? panes() : [],
+    terminals: terminals(),
+    state: shared("astrolabe.state"),
+  });
+  return row ? [row] : [];
+}
 
 // The live reads agentRows needs, made only on the astrolabe layout: upstream's
 // palette test runs this file with none of these functions.
@@ -278,7 +378,11 @@ function shippedCopyUrl(e, fromMods) {
 // never also lands in its group.
 export function entries(list, query, recent = []) {
   const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
-  const all = [...list, ...fromMods, ...projectStarts(shared("astrolabe.projects"), shared("layout")), ...liveAgentRows(Boolean(query.trim()))].filter((e) => shippedCopyUrl(e, fromMods));
+  const layoutName = shared("layout");
+  const base = layoutName === "astrolabe"
+    ? list.filter((e) => !(e?.name === "session.flip" && Object.keys(e?.args ?? {}).length === 0))
+    : list;
+  const all = [...base, ...fromMods, ...projectStarts(shared("astrolabe.projects"), layoutName), ...liveAgentRows(Boolean(query.trim())), ...liveSessionFlipRow()].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));

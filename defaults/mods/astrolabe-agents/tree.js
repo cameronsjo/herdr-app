@@ -152,6 +152,24 @@ export function clickFor(node) {
   }
 }
 
+// FORK(astrolabe-session): one-motion Chat action for a relay-backed agent row.
+// Returns `{ label, command, args }` when the agent's terminal carries a valid
+// `astrolabe.session` label, or null otherwise.
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export function chatActionFor(agent, terminals) {
+  if (!agent || typeof agent.address !== "string") return null;
+  const term = terminals instanceof Map
+    ? terminals.get(agent.address)
+    : (Array.isArray(terminals) ? terminals.find((t) => t?.address === agent.address) : null);
+  const raw = term?.labels?.["astrolabe.session"];
+  const session = typeof raw === "string" && SESSION_ID.test(raw.trim()) ? raw.trim() : null;
+  if (!session) return null;
+  if (typeof agent.pane === "string" && agent.pane) {
+    return { label: "Flip to Chat", command: "session.flip", args: { pane: agent.pane, session } };
+  }
+  return { label: "Open in Chat", command: "tab.new", args: { mod: "astrolabe-session", props: { session } } };
+}
+
 // How many terminals the `parked` list holds: parked/main.js `parked()`'s own test, copied
 // (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;

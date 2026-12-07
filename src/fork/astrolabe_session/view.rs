@@ -4,20 +4,29 @@
 //! `astrolabe_card::render_card` approvals, and docked composer.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, FollowMode,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, list, prelude::*, px,
+    AnyElement, App, ClipboardEntry, Context, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, FollowMode, HighlightStyle, ImageFormat, IntoElement, KeyDownEvent, ListAlignment,
+    ListState, ParentElement, Render, SharedString, Styled, Subscription, Window, div, list,
+    prelude::*, px,
 };
 use gpui_base::{
     TextView, TextViewState, TextViewStyle, Theme,
     input::{InputEvent, Textarea, TextareaState},
+    text::CodeBlock,
 };
 
 use super::client::{ClientEvent, SessionClient};
 use super::diff::{DiffLineKind, DiffSummary};
+use super::mentions::{
+    FileMentionCache, StagedAttachment, active_mention_token, format_prompt_with_attachments,
+    is_image_path, remove_attachment, replace_active_mention,
+};
 use super::protocol::{
     EFFORT_LEVELS, SAFE_PERMISSION_MODES, SessionSocketRequest, is_safe_permission_mode,
 };
@@ -27,6 +36,12 @@ use super::store::{
 
 /// 16 ms frame-coalescing interval for draining background socket events.
 const FRAME_COALESCE_MS: u64 = 16;
+
+/// Shared syntect code-block highlighter reused across every `TextView` render
+/// so `CodeBlock`'s internal highlight cache hits via `Arc::ptr_eq`.
+static CODE_BLOCK_HIGHLIGHTER: LazyLock<
+    Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>,
+> = LazyLock::new(|| Arc::new(herdr_shell::highlight_code_block));
 
 /// Retained GPUI view for a single Astrolabe session pane.
 pub struct SessionView {
@@ -46,6 +61,12 @@ pub struct SessionView {
     next_client_id: u64,
     /// Pending permission mode requested by the user until confirmed or rejected by the relay.
     pending_permission_mode: Option<String>,
+    /// Short-lived workspace file cache for composer `@` mentions.
+    mention_cache: FileMentionCache,
+    /// Staged file/image attachments shown in the attachment strip above the composer.
+    attachments: Vec<StagedAttachment>,
+    /// Monotonic id counter for staged attachments.
+    next_attachment_id: u64,
     /// Retained foreground event-drain task; cancels deterministically on drop.
     _drain_task: gpui::Task<()>,
 }
@@ -90,6 +111,9 @@ impl SessionView {
                 InputEvent::PressEnter { secondary: false, shift: false } => {
                     this.submit_composer(None, window, cx);
                 }
+                InputEvent::PasteWithoutText => {
+                    this.handle_paste_without_text(cx);
+                }
                 _ => {}
             }
         });
@@ -128,6 +152,9 @@ impl SessionView {
             selected_file: None,
             next_client_id: 1,
             pending_permission_mode: None,
+            mention_cache: FileMentionCache::new(),
+            attachments: Vec::new(),
+            next_attachment_id: 1,
             _drain_task: drain_task,
         }
     }
@@ -180,9 +207,88 @@ impl SessionView {
         }
     }
 
+    fn handle_paste_without_text(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut added = false;
+
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(ext) => {
+                    for path in ext.paths() {
+                        if self.attachments.iter().any(|a| a.path == *path) {
+                            continue;
+                        }
+                        let label = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| path.display().to_string());
+                        let byte_size = std::fs::metadata(path).ok().map(|m| m.len());
+                        let is_image = is_image_path(path);
+                        let id = self.next_attachment_id;
+                        self.next_attachment_id += 1;
+                        self.attachments.push(StagedAttachment {
+                            id,
+                            label,
+                            path: path.clone(),
+                            byte_size,
+                            is_image,
+                        });
+                        added = true;
+                    }
+                }
+                ClipboardEntry::Image(img) => {
+                    let ext = match img.format {
+                        ImageFormat::Jpeg => "jpg",
+                        ImageFormat::Gif => "gif",
+                        ImageFormat::Webp => "webp",
+                        ImageFormat::Svg => "svg",
+                        _ => "png",
+                    };
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let id = self.next_attachment_id;
+                    let pid = std::process::id();
+                    let file_name = format!("astrolabe-paste-{pid}-{ts}-{id}.{ext}");
+                    let path = std::env::temp_dir().join(&file_name);
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let written = opts
+                        .open(&path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, &img.bytes));
+                    if written.is_ok() {
+                        self.next_attachment_id += 1;
+                        self.attachments.push(StagedAttachment {
+                            id,
+                            label: file_name,
+                            path,
+                            byte_size: Some(img.bytes.len() as u64),
+                            is_image: true,
+                        });
+                        added = true;
+                    }
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+
+        if added {
+            cx.notify();
+        }
+    }
+
     fn submit_composer(&mut self, explicit_behavior: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.composer.read(cx).value().to_string();
-        let text = raw.trim().to_owned();
+        let text = format_prompt_with_attachments(&raw, &self.attachments);
         if text.is_empty() {
             return;
         }
@@ -190,6 +296,7 @@ impl SessionView {
             input.set_value("", window, cx);
         });
         self.store.composer_draft.clear();
+        self.attachments.clear();
 
         let client_id = format!("cli-{}-{}", self.store.session_id, self.next_client_id);
         self.next_client_id += 1;
@@ -532,6 +639,7 @@ impl SessionView {
             container = container.child(
                 TextView::new(&state)
                     .style(style.clone())
+                    .shared_code_block_highlighter(CODE_BLOCK_HIGHLIGHTER.clone())
                     .scrollable(false)
                     .selectable(true)
                     .markdown_raw_html(false)
@@ -1080,7 +1188,7 @@ impl SessionView {
 
     // --- Docked composer ---
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_composer(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
         let surface = crate::settings::color("surface");
@@ -1214,6 +1322,107 @@ impl SessionView {
                 }
                 box_el = box_el.child(popup);
             }
+        }
+
+        // `@` file mention popup when draft ends with `@<query>`.
+        if let (Some(mention), Some(cwd)) = (
+            active_mention_token(&self.store.composer_draft),
+            self.store.plan.cwd.as_deref(),
+        ) {
+            let matches = self.mention_cache.matches(Path::new(cwd), &mention.query);
+            if !matches.is_empty() {
+                let mut popup = div()
+                    .w_full()
+                    .p(px(6.))
+                    .rounded(px(6.))
+                    .bg(raised)
+                    .border_1()
+                    .border_color(border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                for (i, path) in matches.into_iter().enumerate() {
+                    let chosen = path.clone();
+                    popup = popup.child(
+                        div()
+                            .id(ElementId::Name(format!("as-mention-{i}").into()))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|h| h.bg(surface))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let updated = replace_active_mention(&this.store.composer_draft, &chosen);
+                                this.composer.update(cx, |input, cx| {
+                                    input.set_value(&updated, window, cx);
+                                });
+                                this.store.composer_draft = updated;
+                                cx.notify();
+                            }))
+                            .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(accent).child("@"))
+                            .child(div().flex_1().truncate().text_size(px(11.5)).text_color(fg).child(SharedString::from(path))),
+                    );
+                }
+                box_el = box_el.child(popup);
+            }
+        }
+
+        // Staged paste/file attachment strip above the composer.
+        if !self.attachments.is_empty() {
+            let mut strip = div().w_full().flex().flex_row().flex_wrap().gap(px(4.));
+            for att in &self.attachments {
+                let att_id = att.id;
+                let kind_badge = if att.is_image { "IMG" } else { "FILE" };
+                let caption = att.chip_caption();
+                strip = strip.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .rounded(px(5.))
+                        .bg(raised)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent)
+                                .child(kind_badge),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(220.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(fg)
+                                .child(SharedString::from(caption)),
+                        )
+                        .child(
+                            div()
+                                .id(ElementId::Name(format!("as-att-rm-{att_id}").into()))
+                                .cursor_pointer()
+                                .px(px(2.))
+                                .text_size(px(11.))
+                                .text_color(dim)
+                                .hover(|h| h.text_color(blocked))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if remove_attachment(&mut this.attachments, att_id) {
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+            box_el = box_el.child(strip);
         }
 
         // Prompt suggestion chips.
@@ -1609,5 +1818,34 @@ mod link_tests {
             ],
         );
         assert_eq!(store.connection, ConnectionState::Live);
+    }
+
+    #[test]
+    fn code_block_highlighter_styles_rust_and_aliases() {
+        use super::{CODE_BLOCK_HIGHLIGHTER, CodeBlock};
+
+        let rust_block = CodeBlock::from_code("fn main() { let s = \"hi\"; }", Some("rust"));
+        let runs = (CODE_BLOCK_HIGHLIGHTER)(&rust_block);
+        assert!(runs.iter().any(|(_, style)| style.color.is_some()), "expected colored runs for rust: {runs:?}");
+
+        let ts_block = CodeBlock::from_code("const x = \"hello\";", Some("ts"));
+        let ts_runs = (CODE_BLOCK_HIGHLIGHTER)(&ts_block);
+        assert!(ts_runs.iter().any(|(_, style)| style.color.is_some()), "expected colored runs for ts: {ts_runs:?}");
+
+        let plain = CodeBlock::from_code("plain text", None::<&str>);
+        assert!((CODE_BLOCK_HIGHLIGHTER)(&plain).is_empty());
+
+        let unknown = CodeBlock::from_code("foo bar", Some("no-such-lang-xyz"));
+        assert!((CODE_BLOCK_HIGHLIGHTER)(&unknown).is_empty());
+
+        // Oversized blocks (> 64 KiB) bail out without stalling.
+        let giant = CodeBlock::from_code("let x = 1;\n".repeat(7000), Some("rust"));
+        assert!((CODE_BLOCK_HIGHLIGHTER)(&giant).is_empty());
+
+        // Individual lines > 4096 bytes are skipped while later lines still highlight.
+        let long_line = format!("let a = \"{}\";\nfn after() {{}}\n", "x".repeat(4200));
+        let mixed = CodeBlock::from_code(long_line, Some("rust"));
+        let mixed_runs = (CODE_BLOCK_HIGHLIGHTER)(&mixed);
+        assert!(mixed_runs.iter().any(|(r, s)| r.start > 4200 && s.color.is_some()));
     }
 }
