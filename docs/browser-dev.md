@@ -410,6 +410,36 @@ env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
   override. A page
   without a `<meta name="viewport">` lays out 980 px wide as a mobile page,
   as it would on a phone.
+- **The whole address.** The bar's field shows the host, and to its right
+  Herdr paints the page's whole address (without any `user:password@`; the
+  host bright, the rest dim, cut with `…` when it doesn't fit). The bar mod
+  only places the slot (`nativeView("address", id)`); the window paints the
+  text after the mod, so no mod API, `herdr-app ls`, `status` or log line
+  hands the address out. `herdr-app shot` paints the host only, by design:
+  agents attach shots to transcripts, and a path token there is the leak
+  this rule closes. A shot for which some address on screen did not repaint
+  writes no file. The painted text is not in the accessibility tree.
+- **Copy the address.** `browser.copy_url` (`cmd-shift-c` while a page has
+  the keyboard, or the palette) puts the focused page's whole url on the
+  clipboard, from Herdr's own record. It takes no browser argument; the
+  control socket is refused, and so is a mod's `run`, except the shipped
+  palette's: its files in the app home are compared with the binary's copy
+  at every open, so an edited palette loses the copy. This is a guard
+  against accidents by cooperative mods. Still open: a mod that
+  replaces a builtin the palette calls and then opens the palette can run the
+  copy in the palette's frame (all mods share one script context; see
+  `browser-prototype.md`, the copy's R3). To change the palette, edit
+  `defaults/frame/palette/` and rebuild: Herdr rewrites the frame folder
+  from the binary at every start. A copy edited in the app home loads and
+  runs, but its `run("browser.copy_url")` throws "granted only to the
+  palette as shipped, and this copy is not it", and the log says which
+  file differs. The copy is the url as
+  the page has it, `user:password@` included, though the header never shows
+  that part. To give `cmd-shift-c` back to the page, bind it to `terminal`
+  in keys.json's `browser` section. After a copy the url is on the system
+  clipboard like any other: every mod and process can read it, a clipboard
+  manager may keep it, and Universal Clipboard can carry it to your other
+  Apple devices.
 - Herdr never gives out a browser id (`b1`, `b2`, ...) twice while the app
   runs. A layout block can still open a page under any id, a closed
   browser's included.
@@ -424,7 +454,8 @@ env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
 - One URL gate covers `browser.open`, `browser.navigate`, a restored
   block's url, popups and an agent's `Page.navigate`: `http`, `https` and
   `about:blank` only. A popup from a frame of another origin needs a click.
-  Logs keep a url's scheme and host only.
+  Logs keep a url's scheme and host only; the pane header's painted address (above) is
+  the one place the whole url shows.
 
 ## Agents drive a page (agent access)
 
@@ -686,13 +717,15 @@ Smaller ones:
 - **A frame of lag while resizing.** The view follows its block every frame;
   GPUI has no layout-change event or hosted native view.
 - **`herdr-app shot` can't see pages.** It renders GPUI only, so a shot shows
-  the placeholder where a page is; a demo needs a screen recording. While the
+  the placeholder where a page is, and a header's whole address as its host
+  (see The whole address); a demo needs a screen recording. While the
   window isn't frontmost, `shot` can return a stale frame (the same image
   across changes); raise the window first (`{"raise": true}` on the socket).
 - **The bar's width is known only after the pointer crosses it.** Mods get
   no layout size, so the bar measures itself on mouse move. Until then it
   draws its narrow form (no `-`/`+`, a bare zoom number, the viewport icon
-  without its name). The address keeps at least 64 px; in a pane under about
+  without its name). The painted whole address gives up its width first; the
+  field keeps at least 64 px (168 px at most while not editing); in a pane under about
   220 pt what's right of it (zoom, viewport, DevTools) clips instead.
 - **No passkeys or security keys yet.** macOS lets an app run WebAuthn for
   any site only with an Apple-managed entitlement

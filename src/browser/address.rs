@@ -1,0 +1,263 @@
+//! FORK(browser): a browser pane's whole address, painted by the window into
+//! the header bar's `nativeView("address", id)` slot (Linear CAM-2531).
+//!
+//! The text never goes through a mod: `AppWindow::fork_header_address` reads
+//! `Browsers::page_url`, asks [`painted_text`] what to show, and paints it
+//! after the bar's mod. A `herdr-app shot` is a window image any control
+//! client can ask for, so while one is taken [`painted_text`] gives the host
+//! only (`public_url`), and [`save_shot`] writes no file unless every address
+//! on screen was painted again under that rule.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+
+thread_local! {
+    /// Set while a shot renders: addresses paint as scheme and host.
+    static FOR_SHOT: Cell<bool> = const { Cell::new(false) };
+    /// Browsers whose address was painted since the last frame ended.
+    static PAINTING: RefCell<BTreeSet<String>> = RefCell::default();
+    /// Browsers whose address the last finished frame painted: what is on screen.
+    static SHOWN: RefCell<BTreeSet<String>> = RefCell::default();
+    /// Browsers whose address was painted while [`FOR_SHOT`] was set.
+    static FOR_SHOT_PAINTED: RefCell<BTreeSet<String>> = RefCell::default();
+}
+
+/// What a page's address looks like in the header: the whole url, with
+/// userinfo removed (browsers hide it too) and control, line-separator,
+/// bidi and invisible format characters escaped (`log_escaped`: `log_safe`'s
+/// rule, uncut).
+pub fn address_text(url: &str) -> String {
+    super::log_escaped(&without_userinfo(url))
+}
+
+/// `url` without a `user:pass@` before its host.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, host)) = super::url_authority(url) else { return url.to_owned() };
+    let Some(after) = url.get(scheme.len()..).and_then(|r| r.strip_prefix("://")) else { return url.to_owned() };
+    // `host` is a slice of `after`, so its offset finds it; a text search could
+    // match inside userinfo that repeats the host (`http://x:y@x/`).
+    let at = (host.as_ptr() as usize).wrapping_sub(after.as_ptr() as usize);
+    match after.get(..at) {
+        Some(userinfo) if userinfo.ends_with('@') => format!("{scheme}://{}", &after[at..]),
+        _ => url.to_owned(),
+    }
+}
+
+/// The text the header paints for `url` now: the host while a shot renders,
+/// else [`address_text`]. The paint closure calls only this.
+pub fn painted_text(url: &str) -> String {
+    if FOR_SHOT.get() { super::public_url(url) } else { address_text(url) }
+}
+
+/// The header painted `browser`'s address this frame.
+pub fn painted(browser: &str) {
+    PAINTING.with_borrow_mut(|p| p.insert(browser.to_owned()));
+    if FOR_SHOT.get() {
+        FOR_SHOT_PAINTED.with_borrow_mut(|p| p.insert(browser.to_owned()));
+    }
+}
+
+/// After a frame: what it painted is what is on screen.
+#[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))] // called from native.rs; a build without pages paints no address
+pub fn end_frame() {
+    let painted = PAINTING.with_borrow_mut(std::mem::take);
+    SHOWN.with_borrow_mut(|s| *s = painted);
+}
+
+/// Sets [`FOR_SHOT`] for its life, and clears it on drop, errors and panics
+/// included.
+struct ForShot;
+
+impl ForShot {
+    fn set() -> Self {
+        FOR_SHOT_PAINTED.with_borrow_mut(BTreeSet::clear);
+        FOR_SHOT.set(true);
+        ForShot
+    }
+}
+
+impl Drop for ForShot {
+    fn drop(&mut self) {
+        FOR_SHOT.set(false);
+    }
+}
+
+/// Whether a shot may be written: every address on screen before it
+/// (`shown`) was painted again for it (`repainted`).
+fn shot_allowed(shown: &BTreeSet<String>, repainted: &BTreeSet<String>) -> Result<(), &'static str> {
+    if shown.is_subset(repainted) { Ok(()) } else { Err("the page address was not redrawn for the shot; no screenshot was written") }
+}
+
+/// One step of a shot: draw the window, or capture and write it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Render,
+    Write,
+}
+
+/// A shot under [`FOR_SHOT`]: `step(Render)` draws the window, then every
+/// address that was on screen must have painted again (as its host), and
+/// only then `step(Write)` captures and writes the file, still under the
+/// flag, so a refused shot writes nothing and a written one shows hosts.
+fn shot_with(mut step: impl FnMut(Step) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    let _flag = ForShot::set();
+    let shown = SHOWN.with_borrow(Clone::clone);
+    step(Step::Render)?;
+    let repainted = FOR_SHOT_PAINTED.with_borrow(Clone::clone);
+    shot_allowed(&shown, &repainted).map_err(anyhow::Error::msg)?;
+    step(Step::Write)
+}
+
+/// `herdr-app shot`: the window image with every browser address painted as
+/// its host (Q1: a shot goes to any control client). The whole window is
+/// marked dirty and drawn under the flag; if an address on screen was not
+/// repainted, no file is written. Otherwise `control::save_shot` captures and
+/// writes it while the flag is still set: it draws again only if something
+/// is dirty, and any such draw paints hosts too. Then the window repaints
+/// the whole addresses.
+// debt: the live window shows host-only addresses for the capture's frames; upgrade when gpui-pre can render a frame for capture only.
+pub fn save_shot<C: gpui::AppContext>(window: gpui::AnyWindowHandle, cx: &mut C, path: &std::path::Path) -> anyhow::Result<()> {
+    window.update(cx, |_, window, _| window.refresh())?;
+    let result = shot_with(|step| match step {
+        Step::Render => window.render_current_to_image(cx).map(drop),
+        Step::Write => crate::control::save_shot(window, cx, path),
+    });
+    let _ = window.update(cx, |_, window, _| window.refresh());
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reset() {
+        PAINTING.with_borrow_mut(BTreeSet::clear);
+        SHOWN.with_borrow_mut(BTreeSet::clear);
+        FOR_SHOT_PAINTED.with_borrow_mut(BTreeSet::clear);
+        FOR_SHOT.set(false);
+    }
+
+    /// A shot whose render paints `ids` and whose write creates `path`.
+    fn shot(ids: &[&str], path: &std::path::Path) -> anyhow::Result<()> {
+        shot_with(|step| {
+            match step {
+                Step::Render => ids.iter().for_each(|id| painted(id)),
+                Step::Write => std::fs::write(path, b"png")?,
+            }
+            Ok(())
+        })
+    }
+
+    fn shot_path(name: &str) -> std::path::PathBuf {
+        let dir = crate::test_tmp().join(format!("herdr-address-shot-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("shot.png")
+    }
+
+    #[test]
+    fn address_text_is_the_whole_url_escaped_without_userinfo() {
+        let url = "https://a.test/dl/MADEUPPATHTOKEN0001?code=MADEUPQUERYVALUE01#frag";
+        assert_eq!(address_text(url), url, "the whole address");
+        assert_eq!(address_text("https://me:MADEUPPASS@a.test/x?y=1"), "https://a.test/x?y=1");
+        assert_eq!(address_text("http://me@127.0.0.1:8765/x"), "http://127.0.0.1:8765/x");
+        // Userinfo that repeats the host's text still goes.
+        assert_eq!(address_text("http://x:y@x/"), "http://x/");
+        assert_eq!(address_text("https://a.test@a.test/p"), "https://a.test/p");
+        assert_eq!(address_text("http://localhost:pw@localhost/"), "http://localhost/");
+        // An `@` in the path is not userinfo.
+        assert_eq!(address_text("https://a.test/p@q"), "https://a.test/p@q");
+        // A forged line, a bidi flip and an invisible character are shown escaped.
+        let escaped = address_text("https://a.test/a\nb\u{202e}c\u{200b}d");
+        assert!(!escaped.contains('\n') && !escaped.contains('\u{202e}') && !escaped.contains('\u{200b}'), "{escaped}");
+        assert!(escaped.starts_with("https://a.test/a"), "{escaped}");
+        // Not cut, as a log line would be.
+        let long = format!("https://a.test/{}", "x".repeat(400));
+        assert_eq!(address_text(&long), long);
+        assert_eq!(address_text("about:blank"), "about:blank");
+    }
+
+    #[test]
+    fn a_shot_paints_the_host() {
+        reset();
+        let url = "https://a.test/dl/MADEUPPATHTOKEN0001?code=MADEUPQUERYVALUE01";
+        assert_eq!(painted_text(url), url);
+        let flag = ForShot::set();
+        assert_eq!(painted_text(url), "https://a.test");
+        drop(flag);
+        assert_eq!(painted_text(url), url, "the whole address again after the shot");
+    }
+
+    #[test]
+    fn the_shot_flag_clears_on_error() {
+        reset();
+        let path = shot_path("error");
+        let r = shot_with(|step| if step == Step::Render { anyhow::bail!("no window frame has been rendered yet") } else { std::fs::write(&path, b"png").map_err(Into::into) });
+        assert!(r.is_err());
+        assert!(!FOR_SHOT.get(), "the flag outlived a failed render");
+        assert!(!path.exists());
+        let r = std::panic::catch_unwind(|| shot_with(|_| panic!("render panicked")));
+        assert!(r.is_err());
+        assert!(!FOR_SHOT.get(), "the flag outlived a panic");
+    }
+
+    /// T0 correction 3: every address on screen must repaint for the shot.
+    #[test]
+    fn a_shot_needs_every_address_spot_repainted() {
+        reset();
+        let set = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        assert!(shot_allowed(&set(&[]), &set(&[])).is_ok());
+        assert!(shot_allowed(&set(&["b1", "b2"]), &set(&["b1", "b2"])).is_ok());
+        assert!(shot_allowed(&set(&["b1", "b2"]), &set(&["b1"])).is_err(), "one of two repainted");
+        assert!(shot_allowed(&set(&["b1"]), &set(&[])).is_err());
+        // Through the frame bookkeeping: b1 and b2 on screen, the shot's render repaints only b1.
+        painted("b1");
+        painted("b2");
+        end_frame();
+        let path = shot_path("one-of-two");
+        let r = shot(&["b1"], &path);
+        assert!(r.is_err(), "a shot with b2 unrepainted was written");
+        let r = shot(&["b1", "b2"], &path);
+        assert!(r.is_ok(), "{r:?}");
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The check runs before anything is written: a refused shot leaves no
+    /// file, temporary or final.
+    #[test]
+    fn a_refused_shot_writes_no_file() {
+        reset();
+        painted("b1");
+        end_frame();
+        let path = shot_path("refused");
+        let r = shot(&[], &path);
+        assert!(r.is_err());
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "a refused shot left {left:?}");
+        // The write runs under the flag: a frame it draws paints hosts.
+        let r = shot_with(|step| {
+            if step == Step::Write {
+                assert!(FOR_SHOT.get(), "the write ran without the flag");
+            }
+            painted("b1");
+            Ok(())
+        });
+        assert!(r.is_ok(), "{r:?}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Named in the plan: the header not redrawn under the flag refuses the shot.
+    #[test]
+    fn save_shot_refuses_when_the_header_was_not_redrawn() {
+        reset();
+        painted("b1");
+        end_frame();
+        // Painted again, but before the flag was set: it doesn't count.
+        painted("b1");
+        let path = shot_path("not-redrawn");
+        assert!(shot(&[], &path).is_err());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

@@ -263,6 +263,60 @@ page](browser-dev.md#agents-drive-a-page-agent-access) in
   file's browser block carries its url as written, and `layout()` gives it
   to mods. (R3) A token in the host itself (a per-session subdomain) is
   not removed by a host-only rule.
+- **Where the whole address shows and copies** (CAM-2531). The pane header
+  paints the whole address, drawn by the window after the bar mod, and
+  `browser.copy_url` (`cmd-shift-c`, or the palette) copies it in Rust. What
+  that leaves:
+  - (R1) Persisted state keeps the whole url: the tab document (CAM-2530)
+    and, larger, the CEF profile's History and session files, `cef.log`
+    (written by CEF, not through Herdr's log filter) and WebKit's data
+    store. Every mod can read the app home and `exec` anything, and so can
+    any process running as you. Unchanged by this change.
+  - (R2) After a copy the clipboard holds the url: every mod can read the
+    clipboard, `exec("pbpaste")` or paste into a terminal and read its rows;
+    any process or app can read the pasteboard; a clipboard-history manager
+    keeps it past the next copy; Universal Clipboard carries it to your
+    other Apple devices (GPUI cannot mark the item concealed or transient).
+    Terminal programs can't read it through OSC 52: Herdr sets no read
+    callback. The copy is the person's own act. It is the url as the page
+    has it, so a `user:password@` the header never shows is copied too.
+  - (R3) A mod's `run()` counts as the person, so the `run` host function
+    refuses `browser.copy_url` unless the calling copy is the shipped
+    palette: named `frame-palette`, loaded from the frame folder, every file
+    byte-equal to the binary's copy, checked at every open. Scope: the gate
+    assumes cooperative mods and agents and guards against accidents, not
+    against a hostile process on your account, which can already read whole
+    addresses from disk (R1). A plain call is refused: a mod under any name,
+    a user folder named `frame-palette`, and the socket. An edited palette
+    file is refused at the next load (the log names the file that differed),
+    and the palette never reloads in place. Not caught: a file swapped
+    between Herdr's check and the engine's read (R3, also left), whose code
+    then stays cached until the mods' runtime restarts. The palette drops a
+    `browser.copy_url` row that another mod's `mod.json` offers.
+  - (R3, open) **A mod that replaces a shared builtin and opens the
+    palette.** Every mod in a window shares one script context, and only the
+    core prototypes are frozen, so a mod that replaces a builtin the palette
+    calls and runs `app.palette` (no person needed) runs its own
+    `run("browser.copy_url")` inside the palette's frame, granted, without
+    touching the palette's files. Such a mod can already read the address
+    through R1. Tracked as a follow-up: the palette in its own runtime. A
+    test pins today's behavior
+    (`known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
+  - (R3, also left) The palette itself (Herdr's own code). A race: a
+    process swapping the files during a load can win between Herdr's check
+    and the engine's read, and because the engine stamps only a file's size,
+    permissions and mtime, one won race keeps serving the edited code to
+    later opens until the mods' runtime restarts. Two key routes: a mod can
+    rebind a key the person presses often to the copy in `keys.json`, and an
+    app with the Accessibility permission can post `cmd-shift-c`, which the
+    window takes as the person's key.
+  - (R4) The screen: a screen share, any app with Screen Recording, your own
+    screenshots, and, if you ever grant Herdr Screen Recording, a mod's
+    `exec("screencapture")` or a terminal child of Herdr see the painted
+    address. `herdr-app shot` paints the host only, and writes no file
+    unless every address on screen repainted for it.
+  - (R5) An agent's synthesized key cannot run the copy: agent keys stay in
+    the page. An agent with access already reads the url over CDP.
 
 ## Known gaps
 

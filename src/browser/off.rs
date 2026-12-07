@@ -44,6 +44,10 @@ impl Browsers {
         None
     }
 
+    pub fn page_url(&self, _browser: &str) -> Option<String> {
+        None
+    }
+
     pub fn list(&self, _focused_pane: Option<&str>) -> Vec<Value> {
         Vec::new()
     }

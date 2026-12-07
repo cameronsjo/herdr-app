@@ -1372,6 +1372,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     let props = inst.props.clone();
     let feedback_frame = inst.name == "frame-feedback";
     let settings_frame = inst.name == "frame-settings";
+    let fork_caller = crate::browser::RunCaller::of(&inst.name); // FORK(browser): run() asks crate::browser::mod_may_run; the grant is decided at this load
     let feedback_from = inst.props.get("from").and_then(Value::as_str).unwrap_or("person").to_owned();
     let feedback_layout = inst.props.get("layout").and_then(Value::as_str).unwrap_or("other").to_owned();
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
@@ -1515,8 +1516,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             crate::sound::play(a.string(0)?);
             Ok(HostValue::Null)
         })
-        .function("run", |a| {
+        .function("run", move |a| { // FORK(browser): `move` takes fork_caller
             let name = a.string(0)?.to_owned();
+            crate::browser::mod_may_run(&fork_caller, &name).map_err(HostError::new)?; // FORK(browser): browser.copy_url from the palette only
             let args = a.get(1).map(from_host).unwrap_or(Value::Null);
             if let Some(command) = crate::commands::find(&name) {
                 crate::commands::validate_args(command, &args).map_err(HostError::new)?;
@@ -1742,7 +1744,7 @@ fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
     let policy = herdr_shell::policy::Policy::new()
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
-        .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
+        .with_capabilities(capabilities_at(home(), app_dir(), crate::browser::loads_shipped_palette(&inst.name))) // FORK(browser): granted only to the shipped bytes; the cache key changes with it
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
         .expect("herdr module is valid");

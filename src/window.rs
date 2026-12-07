@@ -770,7 +770,7 @@ impl AppWindow {
                                 break;
                             }
                             (**cx).update(crate::terminal::flush_output_clock);
-                            let body = match crate::control::save_shot(
+                            let body = match crate::browser::address::save_shot( // FORK(browser): a shot paints browser addresses as their host
                                 cx.window_handle(),
                                 cx,
                                 std::path::Path::new(path),
@@ -2085,11 +2085,12 @@ impl AppWindow {
             copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
             return copy;
         };
+        let _loading = crate::browser::loading_from(&copy.inst.name, &folder.dir); // FORK(browser): the copy grant binds to this load and its folder
         copy.id = mods::prepare_load(&copy.inst);
         self.mod_stamps.borrow_mut().entry(copy.inst.name.clone()).or_insert_with(|| crate::files::mod_stamp(&folder.dir));
         match runtime.try_load(&folder.dir, window, cx) {
             Ok(root) => {
-                if self.file_events.is_none() {
+                if self.file_events.is_none() && copy.inst.name != crate::browser::COPY_URL_MOD { // FORK(browser): a hot reload keeps the load's grant, so the palette reloads only by a new load
                     copy._watch = runtime.watch(&root, window, cx).map_err(|e| tracing::warn!("{}: no hot reload: {e:#}", copy.inst.name)).ok();
                 }
                 copy.root = Some(root);
@@ -4695,7 +4696,7 @@ impl AppWindow {
             }
         }
         let mut exhausted = BTreeSet::new();
-        for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id)) {
+        for copy in self.copies.values_mut().filter(|c| edited.contains(&c.inst.name) && loaded.contains(&c.id) && c.inst.name != crate::browser::COPY_URL_MOD) { // FORK(browser): reload_now keeps the load's grant; the palette reloads only by a new load
             let Some(root) = &copy.root else { continue };
             let near_limit = runtime.memory_share() >= RESTART_MODS_AT;
             let error = runtime.reload_now(root, window, cx).err();
@@ -5023,6 +5024,7 @@ impl AppWindow {
             }
         }
         let head = head.child(self.render_slot(&format!("{}#frame", n.id), cx));
+        let head = head.children(self.fork_header_address(n)); // FORK(browser): the page's whole address, painted by the window after the bar
         if fork_browser::header_over(h.hover(), n.content()) { // FORK(browser): never over a page
             let head = head.absolute().left_0().right_0().opacity(0.).group_hover(group, |s| s.opacity(1.));
             let head = if h.bottom() { head.bottom_0() } else { head.top_0() };

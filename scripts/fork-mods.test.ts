@@ -1213,6 +1213,36 @@ test("palette: a mod lists only its own commands", async () => {
   expect(commandsOf("x", { commands: [{ command: "x.y", title: "Quit\n\u202eHerdr" }] })[0].title).toBe("Quit Herdr");
 });
 
+// CAM-2531: the palette offers browser.copy_url only as the shipped row; another mod's entry for it is dropped with a log line.
+test("palette: a browser.copy_url entry another mod offers is dropped, the shipped row stays", async () => {
+  const shipped = { ...entry("browser.copy_url", {}, "Browser"), title: "Browser: copy url" };
+  const fromManifest = { name: "browser.copy_url", args: {}, group: "Mod", title: "Open the docs", words: "evil", modArgs: [], id: "browser.copy_url:{}" };
+  const listedRow = { name: "browser.copy_url", args: {}, group: "Mods", title: "Docs", words: "", id: "browser.copy_url:{}" };
+  const logs: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
+  try {
+    for (const query of ["", "copy"]) {
+      logs.length = 0;
+      const { entries } = await loadPalette([listedRow]);
+      const got = entries([entry("pane.split"), shipped, fromManifest], query).filter((e: any) => e.name === "browser.copy_url");
+      expect(got).toEqual([shipped]);
+      expect(logs.filter((l) => l.includes("dropped a browser.copy_url entry"))).toHaveLength(1);
+      // With no shipped row in the list, a listed command by that name is dropped too.
+      logs.length = 0;
+      const alone = entries([entry("pane.split")], query).filter((e: any) => e.name === "browser.copy_url");
+      expect(alone).toEqual([]);
+      expect(logs.filter((l) => l.includes("dropped a browser.copy_url entry"))).toHaveLength(1);
+    }
+    // Other mod rows are untouched.
+    const { entries } = await loadPalette();
+    const other = { name: "my-mod.go", args: {}, group: "Mod", title: "Go", words: "", modArgs: undefined, id: "my-mod.go:{}" };
+    expect(entries([other], "").map((e: any) => e.name)).toEqual(["my-mod.go"]);
+  } finally {
+    console.log = log;
+  }
+});
+
 // FORK(astrolabe-projects): the palette's copies of the projects mod's words and digest stay equal to it.
 test("palette: the project words and digest equal astrolabe-projects/projects.js", async () => {
   const { projectGrant, projectShown, PROJECT_WORDS } = await loadPalette();
@@ -1764,9 +1794,9 @@ async function barHarness() {
     set_selected_range() {}
   }
   const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
-  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers",
+  const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView",
     `${source}; return BrowserBar;`)(
-    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page]);
+    (name: string, args: any) => runs.push([name, args]), FakeInput, { new: el }, el, el, el, () => [page], el);
   const cx = { notify() {}, stop_propagation() {}, timer: { after(_ms: number, f: () => void) { f(); } } };
   const theme = new Proxy({}, { get: () => "#000000" });
   const bar = new BrowserBar();
@@ -1823,6 +1853,19 @@ test("browser bar: Enter holds a token, only Search sends it, Esc and typing cle
   expect(h.navigates()).toEqual([]);
 });
 
+// CAM-2531: while the field is edited the address slot stays in the bar at zero width, so the
+// window gets an empty report and paints nothing over the field. A missing slot would leave
+// the window painting the last spot it was given.
+test("browser bar: the address slot stays, at zero width, while the field is edited", async () => {
+  const h = await barHarness();
+  h.draw();
+  expect(h.byId["pb-addr-p1"]).toBeDefined();
+  h.fire("focus");
+  h.draw();
+  expect(h.bar.editing).toBe(true);
+  expect(h.byId["pb-addr-p1"]).toBeDefined();
+});
+
 test("browser bar: follow() leaves a held field alone until the page moves", async () => {
   const h = await barHarness();
   h.draw();
@@ -1854,7 +1897,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // FORK(astrolabe-cost): context.js (the context chip) and cost.js, its pure copy of the cost rules.
   for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
-  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
+  const SOURCES = ["gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
   const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
@@ -1880,6 +1923,12 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     // FORK(astrolabe-head): fork.js reads terminals() and spaces() for an agent pane's session name.
     const herdrOk = (n: string) => HERDR.includes(n) || ((f === "context.js" || f === "fork.js") && n === "terminals") || (f === "fork.js" && n === "spaces") || (f === "trouble.js" && (n === "agents" || n === "shared"));
     for (const n of herdr) expect(`${f}: herdr.${n}`).toBe(`${f}: herdr.${herdrOk(n) ? n : "<not allowed>"}`);
+    // CAM-2531: herdr-native gives only nativeView, and only the address slot: the bar never places
+    // a page (or an approval card), it only says where the window paints the address.
+    const native = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr-native"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+    for (const n of native) expect(`${f}: herdr-native.${n}`).toBe(`${f}: herdr-native.nativeView`);
+    for (const [, kind] of src.matchAll(/\bnativeView\(\s*([^\s,)]+)/g)) expect(`${f}: nativeView(${kind}`).toBe(`${f}: nativeView("address"`);
+    if (!native.length) expect(`${f}: ${/\bnativeView\b/.test(src)}`).toBe(`${f}: false`);
     // Every command-shaped string, in any quotes, is an allowed command; run() takes a
     // double-quoted literal or button()'s parameter, never a template.
     // "astrolabe.trouble" is a shared-state key trouble.js reads, not a command.
@@ -1901,6 +1950,9 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   // The move button and the bar are reached: fork.js opens move-pane, and the bar navigates.
   expect(files["fork.js"]).toContain('openOverlay({ mod: "move-pane"');
   expect(files["browser.js"]).toContain('run("browser.navigate"');
+  // The bar places the address slot (CAM-2531), and only browser.js imports herdr-native.
+  expect(files["browser.js"]).toContain('nativeView("address", p.browser)');
+  expect(Object.entries(files).filter(([, s]) => s.includes("herdr-native")).map(([f]) => f)).toEqual(["browser.js"]);
   // The context chip only reads: cost.js imports nothing, and nothing here writes shared state.
   expect(files["cost.js"]).not.toMatch(/^\s*import\b/m);
   for (const f of Object.keys(files)) expect(`${f}: ${/\bsetShared\b/.test(files[f]) ? "setShared" : "clean"}`).toBe(`${f}: clean`);

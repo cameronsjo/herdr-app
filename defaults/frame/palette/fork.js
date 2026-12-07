@@ -258,13 +258,27 @@ export function withPicked(recent) {
   return out;
 }
 
+// CAM-2531: `browser.copy_url` puts a page's whole url on the clipboard, and the
+// palette is the one mod whose plain run() call may do it (a mod that replaces a
+// builtin the palette calls is an open gap: docs/browser-prototype.md R3), so the
+// palette offers it only as
+// the shipped row: an entry another mod contributes (a mod.json palette entry,
+// which carries `modArgs`, or a listed command) is dropped, whatever its title.
+const COPY_URL = "browser.copy_url";
+function shippedCopyUrl(e, fromMods) {
+  if (e?.name !== COPY_URL || !(Object.hasOwn(e, "modArgs") || fromMods.includes(e))) return true;
+  console.log(`palette: dropped a ${COPY_URL} entry another mod offered ("${text(e.title, 60) ?? ""}"); the shipped row stays`);
+  return false;
+}
+
 // The palette's entries with the mods' commands added and, with nothing typed,
 // each direction family as one row in place of its first member. A direction
 // row among the first five available `recent` ids stays too, so Recent can show
 // it; Recent shows those five (main.js rows() skips ids with no entry), so it
 // never also lands in its group.
 export function entries(list, query, recent = []) {
-  const all = [...list, ...listed.filter((m) => !list.some((e) => e.name === m.name)), ...projectStarts(shared("astrolabe.projects"), shared("layout")), ...liveAgentRows(Boolean(query.trim()))];
+  const fromMods = listed.filter((m) => !list.some((e) => e.name === m.name));
+  const all = [...list, ...fromMods, ...projectStarts(shared("astrolabe.projects"), shared("layout")), ...liveAgentRows(Boolean(query.trim()))].filter((e) => shippedCopyUrl(e, fromMods));
   if (query.trim()) return all;
   // An id is available when an entry has it, or it is a family row with a member listed.
   const available = (id) => all.some((e) => e.id === id || (e.args?.direction && id === `${e.name}:family` && FAMILIES.some((f) => f.name === e.name)));

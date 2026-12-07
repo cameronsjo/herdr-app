@@ -175,6 +175,14 @@ impl Browsers {
         self.registry.get(browser).map(|e| e.json(focused))
     }
 
+    /// A page's whole url, from Herdr's own record, for the two Rust-only
+    /// uses that need it (CAM-2531): `browser.copy_url` and the address the
+    /// window paints. Never handed to a mod, the socket or a log;
+    /// `page_url_has_two_callers` pins the callers.
+    pub fn page_url(&self, browser: &str) -> Option<String> {
+        self.registry.get(browser).map(|e| e.page.url.clone())
+    }
+
     pub fn list(&self, focused_pane: Option<&str>) -> Vec<Value> {
         self.registry.list().iter().map(|e| e.json(e.pane.is_some() && e.pane.as_deref() == focused_pane)).collect()
     }
@@ -371,9 +379,18 @@ impl Browsers {
     }
 
     /// Painted after everything else: drops this frame's `nativeView`
-    /// reports no block took.
+    /// reports no block took, and records which page addresses the frame
+    /// painted (`address::end_frame`, which the shot check reads).
     pub fn frame_end(&self) -> Option<AnyElement> {
-        Some(canvas(|_, _, _| {}, |_, _, _, _| super::element::end_frame()).absolute().size_0().into_any_element())
+        Some(
+            canvas(|_, _, _| {}, |_, _, _, _| {
+                super::element::end_frame();
+                super::address::end_frame();
+            })
+            .absolute()
+            .size_0()
+            .into_any_element(),
+        )
     }
 }
 
@@ -456,7 +473,7 @@ impl Element for PageSlot {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        let spot = if self.whole { Some(bounds) } else { super::element::spot(&self.id, bounds) }?;
+        let spot = if self.whole { Some(bounds) } else { super::element::spot(super::element::Kind::Browser, &self.id, bounds) }?;
         let native = view::native(&self.id)?;
         native.set_background(self.surface, cx);
         view::fit(&self.id, spot.size);

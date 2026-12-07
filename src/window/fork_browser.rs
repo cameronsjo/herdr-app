@@ -163,6 +163,38 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
     });
 }
 
+/// Paints `url` as the header shows it (`address::painted_text`) in `spot`:
+/// the host in the foreground color, the rest dimmed, cut at the end with
+/// `…` and clipped to the spot. Records the paint for the shot check.
+fn paint_address(browser: &str, url: &str, spot: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let text = crate::browser::address::painted_text(url);
+    if text.is_empty() {
+        // Nothing to show is a handled spot: a shot must not wait for it.
+        crate::browser::address::painted(browser);
+        return;
+    }
+    let host = crate::browser::public_url(url);
+    let host_len = if text.starts_with(&host) { host.len() } else { 0 };
+    let font = window.text_style().font();
+    let size = settings::z(12.0);
+    let run = |len: usize, color: Hsla| gpui::TextRun { len, font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+    let runs: Vec<gpui::TextRun> = [(host_len, c("foreground")), (text.len() - host_len, c("dim"))]
+        .into_iter()
+        .filter(|(len, _)| *len > 0)
+        .map(|(len, color)| run(len, color))
+        .collect();
+    let (text, runs) = window.text_system().line_wrapper(font.clone(), size).truncate_line(text.into(), spot.size.width, "…", &runs, gpui::TruncateFrom::End);
+    let line = window.text_system().shape_line(text, size, &runs, None);
+    let painted = window.with_content_mask(Some(gpui::ContentMask { bounds: spot }), |window| {
+        line.paint(spot.origin, spot.size.height, gpui::TextAlign::Left, None, window, cx)
+    });
+    match painted {
+        // Only a real paint counts for the shot check.
+        Ok(()) => crate::browser::address::painted(browser),
+        Err(e) => tracing::debug!("browser: {}'s address did not paint: {e}", crate::browser::log_safe(browser)),
+    }
+}
+
 /// A browser block in `herdr-app status`: the open browser's url and title
 /// (`info`, already scheme and host only; `public_url` runs again here so
 /// status never depends on `info` alone), or, when it isn't open, the tab
@@ -762,6 +794,19 @@ impl AppWindow {
                 self.answer(r);
             }
             "browser.agent_browser_setup" => self.answer(crate::browser::agent_browser_setup()),
+            // The focused page's whole url onto the clipboard, from Herdr's own
+            // record (CAM-2531). Never in the arm below, which copies a reply's
+            // url into the tab document and answers with it: this command's
+            // reply and errors carry no part of the url.
+            "browser.copy_url" => {
+                let focused = self.focused_browser();
+                let url = focused.as_deref().and_then(|b| self.fork.browsers.page_url(b));
+                let r = crate::browser::copy_url(person, focused, url).map(|(url, reply)| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                    reply
+                });
+                self.answer(r.map_err(str::to_owned));
+            }
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
                 // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).
                 let b = Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default();
@@ -794,6 +839,31 @@ impl AppWindow {
     /// sits strictly above the webview, never over the page.
     pub(super) fn fork_grip_row(&self, content: Option<&Content>, header_row: Option<f32>) -> Option<f32> {
         if self.fork_hide_pane_header(content) { Some(CHROMELESS_HEADER) } else { header_row }
+    }
+
+    /// The page's whole address in a browser pane's header (CAM-2531),
+    /// painted by the window after the bar's mod, into the spot the bar's
+    /// `nativeView("address", id)` reports (`element::spot`, inside this
+    /// header). The text comes from Herdr's own record (`page_url`) and goes
+    /// only to the screen: `address::painted_text` gives the host while a
+    /// shot renders. None for a pane whose block isn't this window's browser.
+    pub(super) fn fork_header_address(&self, n: &Node) -> Option<AnyElement> {
+        let b = n.content().and_then(block::block)?;
+        if !self.fork.browsers.owns(&n.id, &b.browser) {
+            return None;
+        }
+        let url = self.fork.browsers.page_url(&b.browser).filter(|u| !u.is_empty())?;
+        let browser = b.browser;
+        Some(
+            canvas(|_, _, _| {}, move |header, _, window, cx| {
+                if let Some(spot) = crate::browser::element::spot(crate::browser::element::Kind::Address, &browser, header) {
+                    paint_address(&browser, &url, spot, window, cx);
+                }
+            })
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
     }
 
     /// Slim native Herdr header strip for an approved chromeless trusted
@@ -1159,7 +1229,7 @@ mod window_tests {
         if crate::browser::AVAILABLE {
             // Regression (cameronsjo/herdr-app#68): the placement canvas must sit on the block
             // (inset_0), not below it at its static flex position, so nativeView's report lands inside.
-            let (offset, size) = crate::browser::element::debug_held("b1").expect("nativeView placed b1 inside its block");
+            let (offset, size) = crate::browser::element::debug_held(crate::browser::element::Kind::Browser, "b1").expect("nativeView placed b1 inside its block");
             assert_eq!(offset, gpui::point(gpui::px(0.0), gpui::px(0.0)));
             assert!(size.width > gpui::px(0.0) && size.height > gpui::px(0.0), "non-empty spot: {size:?}");
         }
@@ -1179,6 +1249,245 @@ mod window_tests {
             let page = this.copies.get("page").expect("the browser block's mod copy after a restart");
             assert!(page.root.is_some() && page.error.is_none(), "browser-prototype did not load after restart_mods: {:?}", page.error);
         });
+    }
+
+    /// CAM-2531: the control socket can't copy a page's address (an agent
+    /// running `herdr-app do browser.copy_url` then `pbpaste`), and a refusal
+    /// leaves the clipboard as it was. Every build.
+    #[test]
+    fn copy_url_refuses_the_socket() {
+        in_own_process("window_copy_url_refuses_the_socket");
+    }
+
+    #[gpui::test]
+    fn window_copy_url_refuses_the_socket(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_copy_url_refuses_the_socket") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let socket = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.copy_url", serde_json::Value::Null, false, window, cx)));
+        let error = socket["error"].as_str().unwrap_or_default();
+        assert!(error.contains("control socket"), "the socket is refused: {socket}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a refusal leaves the clipboard");
+        // A person with no browser focused gets a fixed error, and the clipboard stays.
+        let person = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.copy_url", serde_json::Value::Null, true, window, cx)));
+        assert!(person["error"].as_str().is_some_and(|e| e.contains("focus")), "{person}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// CAM-2531 fix round 1: the palette's grant is its shipped bytes, not its
+    /// name. Opens the palette from the socket (no person needed), edits
+    /// `frame/palette/main.js` in the app home while the app runs, and opens it
+    /// again: the edited code's `run("browser.copy_url")` is refused and the
+    /// clipboard stays. Then puts the shipped bytes back with the edited file's
+    /// size, permissions and mtime, which the script cache's file check can't tell
+    /// apart: the edited code compiled earlier must not come back with the grant.
+    #[test]
+    fn an_edited_palette_loses_copy_url() {
+        in_own_process("window_an_edited_palette_loses_copy_url");
+    }
+
+    #[gpui::test]
+    fn window_an_edited_palette_loses_copy_url(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_an_edited_palette_loses_copy_url") {
+            return;
+        }
+        const PROBE: &str = "cam2531.probe";
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        // Opens the palette from the socket, waits, returns what the load gave its run(), and closes it.
+        let open_and_close = |cx: &mut gpui::VisualTestContext| {
+            let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
+            assert!(reply.get("error").is_none(), "{reply}");
+            cx.run_until_parked();
+            let loaded = view.update(cx, |this, _| {
+                let slot = this.overlays.iter().find(|o| o.id == "palette").map(|o| o.slot.clone()).expect("the palette is open");
+                let copy = this.copies.get(&slot).expect("the palette's copy");
+                assert_eq!(copy.inst.name, crate::browser::COPY_URL_MOD);
+                assert!(copy.root.is_some() && copy.error.is_none(), "the palette did not load: {:?}", copy.error);
+                crate::browser::last_palette_grant().expect("the load recorded what run() was granted")
+            });
+            cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("app.palette", serde_json::Value::Null, false, window, cx)));
+            cx.run_until_parked();
+            view.update(cx, |this, _| assert!(!this.overlays.iter().any(|o| o.id == "palette"), "the palette closed"));
+            loaded
+        };
+        // The shipped palette loads with the grant; this also fills the script cache.
+        assert!(open_and_close(cx), "the untouched shipped palette is granted");
+        let main = crate::mods::frame_dir().join("palette/main.js");
+        let shipped = std::fs::read(&main).unwrap();
+        // Edited in place, same name, same folder, the same size as the shipped file.
+        let probe = "import { View, div } from \"gpui-kit\";\nimport { run, setShared } from \"herdr\";\nexport default class Probe extends View {\n  init() {\n    try { run(\"browser.copy_url\"); setShared(\"cam2531.probe\", \"passed\"); }\n    catch (e) { setShared(\"cam2531.probe\", \"refused: \" + e); }\n  }\n  render() { return div(); }\n}\n";
+        let mut edited = probe.as_bytes().to_vec();
+        assert!(edited.len() < shipped.len());
+        edited.resize(shipped.len(), b' ');
+        std::fs::write(&main, &edited).unwrap();
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        assert!(!open_and_close(cx), "an edited palette was granted");
+        let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        // The palette's author is told why: it is not the shipped copy, and a restart rewrites the frame folder.
+        assert!(seen.starts_with("refused") && seen.contains(crate::browser::COPY_REFUSED_EDITED_PALETTE), "the edited palette's run() was not refused, or not told why: {seen:?}");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "a refusal leaves the clipboard");
+        // A reload of the same edit stays refused.
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        assert!(!open_and_close(cx));
+        assert!(crate::mods::shared(PROBE).is_some_and(|v| v.as_str().is_some_and(|s| s.starts_with("refused"))), "the second load of the edit ran it granted");
+        // The shipped bytes back, with the edited file's size, permissions and mtime.
+        let stamp = std::fs::metadata(&main).unwrap().modified().unwrap();
+        std::fs::write(&main, &shipped).unwrap();
+        std::fs::File::options().write(true).open(&main).unwrap().set_modified(stamp).unwrap();
+        assert_eq!(std::fs::metadata(&main).unwrap().modified().unwrap(), stamp, "the forged mtime held");
+        crate::mods::set_shared(PROBE.into(), serde_json::Value::Null);
+        let granted = open_and_close(cx);
+        let seen = crate::mods::shared(PROBE).and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(seen, None, "the edited code ran again, now with the grant");
+        assert!(granted, "the shipped bytes are granted again");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// KNOWN GAP, asserted as it is today so a green suite never reads as
+    /// "closed" (CAM-2531 fix round 2; the isolation follow-up flips it). One
+    /// script context hosts every mod, and only the core prototypes are frozen,
+    /// so a user mod that replaces a builtin the palette calls (here
+    /// `Object.hasOwn`) and opens the palette (`app.palette`, no person needed)
+    /// runs its own `run("browser.copy_url")` inside the palette's frame, where
+    /// `run()` is the palette's and is granted. The control: the same mod's own
+    /// plain call is refused. When the palette runs in its own runtime, this
+    /// test fails: rename it, and assert the injected call is refused.
+    #[test]
+    fn known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant() {
+        in_own_process("window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant");
+    }
+
+    #[gpui::test]
+    fn window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        let probe = crate::mods::mods_dir().join("cam2531probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        std::fs::write(probe.join("mod.json"), r#"{ "place": "none", "overlay": { "kind": "dialog", "width": 200 } }"#).unwrap();
+        std::fs::write(probe.join("main.js"), concat!(
+            "import { View, div } from \"gpui-kit\";\n",
+            "import { run, setShared } from \"herdr\";\n",
+            "const attempt = (key) => {\n",
+            "  try { run(\"browser.copy_url\"); setShared(key, \"passed\"); }\n",
+            "  catch (e) { setShared(key, \"refused: \" + e); }\n",
+            "};\n",
+            // Stays installed for every caller and attempts on each call until one passes; the
+            // flag keeps its own calls from re-entering. Only a new outcome is shared: a write
+            // on every call re-renders, which calls it again, and the window never settles.
+            "const real = Object.hasOwn;\n",
+            "const outcomes = new Set();\n",
+            "let busy = false;\n",
+            "Object.hasOwn = function (o, k) {\n",
+            "  if (!busy && !outcomes.has(\"passed\")) {\n",
+            "    busy = true;\n",
+            "    try {\n",
+            "      let r;\n",
+            "      try { run(\"browser.copy_url\"); r = \"passed\"; } catch (e) { r = \"refused\"; }\n",
+            "      if (!outcomes.has(r)) { outcomes.add(r); setShared(\"cam2531.injected\", [...outcomes].join(\",\")); }\n",
+            "    } finally { busy = false; }\n",
+            "  }\n",
+            "  return real(o, k);\n",
+            "};\n",
+            "export default class Probe extends View {\n",
+            "  init() { attempt(\"cam2531.direct\"); run(\"app.palette\"); }\n",
+            "  render() { return div(); }\n",
+            "}\n",
+        )).unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        let reply = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("mod.open", json!({ "name": "cam2531probe" }), false, window, cx)));
+        assert!(reply.get("error").is_none(), "{reply}");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let text = |key: &str| crate::mods::shared(key).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        assert!(view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == "palette")), "the mod opened the palette");
+        let direct = text("cam2531.direct");
+        assert!(direct.starts_with("refused") && direct.contains(crate::browser::COPY_REFUSED_OTHER_MOD), "the mod's own plain call: {direct:?}");
+        // Every call to the replaced builtin, from any mod's frame, made an attempt; only
+        // the palette's frame is granted, so a "passed" entry is the palette's run().
+        let injected = text("cam2531.injected");
+        assert!(!injected.is_empty(), "the replaced builtin was never called");
+        assert!(injected.split(',').any(|r| r == "passed"), "the gap changed: no injected call passes ({injected}); flip this test");
+        // No browser has the focus here, so the copy itself fails and the clipboard stays.
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"));
+    }
+
+    /// The shot's host-only rule rests on one call: `paint_address` shapes
+    /// `painted_text(url)`, which gives the host while a shot renders. Shaping
+    /// `address_text` (or the url) instead would keep the `painted()` record, so
+    /// the shot check would pass and the file would show the whole address.
+    #[test]
+    fn the_header_paints_painted_text() {
+        let source = include_str!("fork_browser.rs").replace("\r\n", "\n"); // a Windows checkout can have CRLF
+        let start = source.find("\nfn paint_address(").expect("paint_address");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert_eq!(body.matches("crate::browser::address::painted_text(url)").count(), 1, "the text is painted_text's");
+        assert!(body.contains("let text = crate::browser::address::painted_text(url);"));
+        let shaped = ["address_", "text("].concat(); // split so this line isn't one
+        assert!(!body.contains(&shaped), "paint_address shapes address_text");
+        // The url reaches nothing else that is drawn: only the host length for the colors.
+        let uses: Vec<&str> = body.match_indices("(url)").map(|(i, _)| &body[body[..i].rfind(|c: char| c.is_whitespace() || c == '=').map_or(0, |j| j + 1)..i]).collect();
+        assert_eq!(uses, ["crate::browser::address::painted_text", "crate::browser::public_url"], "{uses:?}");
+        assert!(body.contains("shape_line(text, size, &runs, None)"), "the truncated painted text is what is shaped");
+    }
+
+    /// `Browsers::page_url` hands out a page's whole url, so its callers are
+    /// pinned: the `browser.copy_url` arm and `fork_header_address`.
+    #[test]
+    fn page_url_has_two_callers() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    rust_files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let needle = [".page", "_url("].concat(); // a method call; split so this line isn't one
+        let mut callers: Vec<(String, usize)> = files
+            .iter()
+            .filter_map(|f| {
+                let text = std::fs::read_to_string(f).unwrap();
+                let n = text.lines().filter(|l| l.contains(&needle)).count();
+                // `/`-separated on every platform, so Windows' `\` compares equal.
+                (n > 0).then(|| (f.strip_prefix(&src).unwrap().components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"), n))
+            })
+            .collect();
+        callers.sort();
+        assert!(files.len() > 50, "read the real tree: {} files", files.len());
+        assert_eq!(callers, vec![("window/fork_browser.rs".to_owned(), 2)], "a new caller of the whole-url getter");
     }
 
     /// The body of `fn <name>(` in `source`: up to the next item at the same

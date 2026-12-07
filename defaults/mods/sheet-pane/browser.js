@@ -2,8 +2,12 @@
 // back, forward, reload, the address, zoom, the viewport, open in the default
 // browser, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
-// host, never a page's path or query (CAM-2398; a copy-url command and a
-// Rust-drawn address are CAM-2531). Enter opens a clear url, searches plain
+// host, never a page's path or query (CAM-2398). Beside it, while nobody
+// edits the field, an `address` slot (nativeView) where the window paints the
+// page's whole address: this mod never holds that text (CAM-2531). The slot is
+// the bar's only child that shrinks to nothing, so the held note, zoom and
+// the rest keep their room; `browser.copy_url` (cmd-shift-c, the palette)
+// copies the whole address, and this bar never runs it. Enter opens a clear url, searches plain
 // words, and holds anything else with a "Not searched" note and a Search
 // button (decide()); Enter on the unchanged field only hands the keyboard
 // back to the page; Esc puts the page's address back. Zoom (- NN% +, the percent resets it) and the viewport button
@@ -17,6 +21,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
 import { browsers, layout, run } from "herdr";
+import { nativeView } from "herdr-native";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -104,6 +109,10 @@ export const NARROW = 340;
 
 /** The least width (px) the address field keeps. */
 const ADDRESS_MIN = 64;
+
+/** The most width (px) the field takes while nobody edits it: room for a host.
+ *  The address slot beside it takes the rest. */
+const FIELD_W = 168;
 
 /** The viewport button's order: each click moves to the next. */
 const VIEWPORTS = ["fit", "phone", "tablet"];
@@ -294,6 +303,9 @@ export default class BrowserBar {
         .flex_1()
         // A floor for the address: in a very narrow pane what's right of it clips first.
         .min_w(ADDRESS_MIN)
+        // While nobody edits it, the field holds the host and the slot beside it the whole address;
+        // while editing, a typed url gets the whole bar.
+        .when(!this.editing, (el) => el.max_w(FIELD_W))
         .h(22)
         .mx(4)
         .px(8)
@@ -308,6 +320,12 @@ export default class BrowserBar {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_key_down((e, cx) => this.key(e, cx))
         .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground)))
+      // The window paints the page's whole address here (nativeView "address"); min_w(0): it gives up its width first.
+      // While editing the slot stays at zero width: an empty report tells the window to paint nothing
+      // (a missing one would leave it painting the last spot over the field).
+      .child(div().id(`pb-addr-${pane}`).when(this.editing, (el) => el.w(0).flex_none()).when(!this.editing, (el) => el.flex_1())
+        .min_w(0).h(22).relative()
+        .child(nativeView("address", p.browser).absolute().inset_0()))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.
       .when(Boolean(b?.loading), (el) => el.child(layout()?.terminal_menu === "astrolabe-menu"
