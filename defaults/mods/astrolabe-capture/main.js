@@ -6,14 +6,14 @@
 // Where things go on this Mac: <app home>/astrolabe/capture.json (capture.js `settingsOf`),
 // else inbox.md, tasks.md and notes/ beside it. Inside the app home the box writes with
 // writeTextFile (compare-and-swap); outside it, through /bin/sh with the text and paths as
-// positional parameters only. "Hand to an agent" sends the thought to the agent the person was
-// in (`hc send`, which pastes and presses Enter), and only while that agent is done or idle:
-// a blocked agent shows a prompt that typed text could answer.
+// positional parameters only. "Hand to an agent" is shown and refuses for now: typing into a
+// running agent can answer a permission prompt that appears between a status check and the
+// Enter, and no key may approve anything (capture.js `HAND_OFF`).
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, focused, hc, home, notify, props, readTextFile, run, theme, window, writeTextFile } from "herdr";
-import { APPEND, DESTINATIONS, NEW, agentLabel, clip, entryOf, expandHome, handRefusal, noteOf, settingsOf, thoughtOf, withoutEnter } from "./capture.js";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, props, readTextFile, run, theme, window, writeTextFile } from "herdr";
+import { APPEND, DESTINATIONS, HAND_OFF, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, thoughtOf, withoutEnter } from "./capture.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -91,14 +91,7 @@ export default class Capture extends View {
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
     const at = Date.now();
-    if (this.dest === "agent") {
-      const no = handRefusal(a);
-      if (no) throw new Error(`Can't hand it over: ${no}. Pick another place, or Esc.`);
-      // `--` keeps a thought that starts with "-" from reading as an option.
-      const r = await hc(["send", a.address, ...(thought.startsWith("-") ? ["--"] : []), thought]);
-      if (r.code !== 0) throw new Error(`Can't hand it to ${from}: ${clip(r.stderr || r.stdout, 200) || `hc exited ${r.code}`}`);
-      return `Handed to ${from}.`;
-    }
+    if (this.dest === "agent") throw new Error(`Can't hand it over yet: ${HAND_OFF} Pick another place, or Esc.`);
     const app = appHome().replace(/[\\/]+$/, "");
     const homeDir = home();
     const set = settingsOf(await readTextFile(`${app}/astrolabe/capture.json`).catch(() => null), app);
@@ -116,7 +109,8 @@ export default class Capture extends View {
 
   async append(path, text, app) {
     if (inside(path, app)) {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      // writeTextFile makes missing folders; any other refusal (too big, not a regular file) stands.
+      for (let attempt = 0; ; attempt++) {
         const now = await readTextFile(path).catch(() => null);
         const before = now == null || now === "" || now.endsWith("\n") ? now ?? "" : `${now}\n`;
         try {
@@ -124,9 +118,8 @@ export default class Capture extends View {
           return;
         } catch (e) {
           const why = String(e?.message ?? e);
-          if (attempt === 1 && /changed/i.test(why)) throw new Error(`Can't write ${clip(path, 200)}: it kept changing. Try again.`);
-          // A missing folder: the shell below makes it.
-          if (!/changed/i.test(why)) break;
+          if (attempt === 0 && /changed/i.test(why)) continue;
+          throw new Error(`Can't write ${clip(path, 200)}: ${/changed/i.test(why) ? "it kept changing. Try again." : clip(why, 160)}`);
         }
       }
     }
@@ -135,29 +128,38 @@ export default class Capture extends View {
     if (r.code !== 0) throw new Error(`Can't write ${clip(path, 200)}: ${clip(r.stderr, 160) || `exit ${r.code}`}`);
   }
 
+  // A new note; a name already taken gets " 2", " 3"… before ".md". Never replaces a file.
   async newFile(folder, name, text, app) {
-    if (inside(folder, app)) {
-      try {
-        await writeTextFile(`${folder}/${name}`, text, null);
-        return;
-      } catch (e) {
-        if (!/no such|not found|exist/i.test(String(e?.message ?? e)) || window()?.platform === "windows") throw new Error(`Can't save ${clip(name, 80)}: ${clip(String(e?.message ?? e), 160)}`);
+    const named = (i) => (i === 1 ? name : name.replace(/\.md$/, ` ${i}.md`));
+    if (!inside(folder, app) && window()?.platform === "windows") throw new Error(`Saving outside ${clip(app, 200)} needs /bin/sh, so it is off on Windows. Point capture.json inside it.`);
+    let why = "";
+    for (let i = 1; i <= 5; i++) {
+      if (inside(folder, app)) {
+        try {
+          await writeTextFile(`${folder}/${named(i)}`, text, null);
+          return;
+        } catch (e) {
+          why = String(e?.message ?? e);
+          if (!/exist|changed/i.test(why)) break;
+        }
+      } else {
+        const r = await exec("/bin/sh", ["-c", NEW, "sh", text, named(i), folder], { timeout: 10000 });
+        if (r.code === 0) return;
+        why = r.stderr || `exit ${r.code}`;
+        if (!/exist|overwrite/i.test(why)) break;
       }
     }
-    if (window()?.platform === "windows") throw new Error(`Saving outside ${clip(app, 200)} needs /bin/sh, so it is off on Windows. Point capture.json inside it.`);
-    const r = await exec("/bin/sh", ["-c", NEW, "sh", text, name, folder], { timeout: 10000 });
-    if (r.code !== 0) throw new Error(`Can't save ${clip(name, 80)} in ${clip(folder, 200)}: ${clip(r.stderr, 160) || `exit ${r.code}`}`);
+    throw new Error(`Can't save ${clip(name, 80)} in ${clip(folder, 200)}: ${clip(why, 160)}`);
   }
 
   render(_props, cx) {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
-    const handNo = handRefusal(a);
     const key = (k) => div().font_family(MONO).text_size(11).px(6).py(1).border_1().border_color(t.border).rounded(4).child(k);
     const chip = (d) => {
       const on = this.dest === d.id;
-      const off = d.id === "agent" && handNo != null;
+      const off = d.id === "agent";
       return div()
         .id(`capture-dest-${d.id}`)
         .px(12)
@@ -168,14 +170,17 @@ export default class Capture extends View {
         .border_color(on ? t.accent : t.border)
         .text_color(off ? t.dim : t.foreground)
         .when(on, (el) => el.bg(t.selected))
-        .when(off, (el) => el.tooltip(`Not now: ${handNo}`))
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          this.dest = d.id;
-          this.problem = null;
-          cx.notify();
-        })
+        .when(off, (el) => el.tooltip(`Not yet: ${HAND_OFF}`))
+        .when(!off, (el) =>
+          el
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              this.dest = d.id;
+              this.problem = null;
+              cx.notify();
+            }),
+        )
         .child(d.label);
     };
     const button = (id, label, k, primary, onClick) =>
@@ -235,13 +240,12 @@ export default class Capture extends View {
           .child(button("capture-cancel", "Cancel", "Esc", false, () => this.leave()))
           .child(button("capture-file", this.busy ? "Filing…" : "File it", "Enter", true, (_e, cx) => this.file(cx))),
       );
-    // The whole window: a light veil, the box hanging 150 px below the top.
+    // The whole window (the dialog's own veil dims it), the box hanging 150 px below the top.
     return v_flex()
       .id("capture-veil")
       .size_full()
       .items_center()
       .pt(150)
-      .bg("#00000040")
       .on_mouse_down("left", () => this.leave())
       .on_key_down((e, cx) => {
         if (e.key === "escape") {

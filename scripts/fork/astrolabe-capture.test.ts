@@ -42,23 +42,12 @@ test("capture: capture.json picks places per Mac and refuses anything odd", () =
   const d = C.settingsOf(null, "/h/app/");
   expect(d).toEqual({ inbox: "/h/app/astrolabe/inbox.md", tasks: "/h/app/astrolabe/tasks.md", notes: "/h/app/astrolabe/notes", problem: null });
   expect(C.settingsOf(JSON.stringify({ inbox: "~/vault/Inbox.md", notes: "/v/Notes/" }), "/h/app")).toMatchObject({ inbox: "~/vault/Inbox.md", notes: "/v/Notes", tasks: "/h/app/astrolabe/tasks.md" });
-  for (const bad of ["{", "[]", JSON.stringify({ inbox: "rel.md" }), JSON.stringify({ inbox: "/a/../b" }), JSON.stringify({ other: "/x" }), JSON.stringify({ inbox: 3 })]) {
+  for (const bad of ["{", "[]", JSON.stringify({ inbox: "rel.md" }), JSON.stringify({ inbox: "/a/../b.md" }), JSON.stringify({ other: "/x" }), JSON.stringify({ inbox: 3 }), JSON.stringify({ inbox: "~/.zshrc" }), JSON.stringify({ tasks: "~/notes/tasks.txt" }), JSON.stringify({ notes: "~/.config/x" })]) {
     const r = C.settingsOf(bad, "/h/app");
     expect(r.problem).toBeTruthy();
     expect(r.inbox).toBe("/h/app/astrolabe/inbox.md");
   }
   expect(C.expandHome("~/v/x.md", "/h/")).toBe("/h/v/x.md");
-});
-
-test("capture: an agent is handed a thought only while it waits for its next message", () => {
-  const a = (status: string, address = "t1") => ({ address, status, pane_name: "auth-fix" });
-  expect(C.handRefusal(a("idle"))).toBeNull();
-  expect(C.handRefusal(a("done"))).toBeNull();
-  expect(C.handRefusal(a("blocked"))).toContain("waiting on you");
-  expect(C.handRefusal(a("working"))).toContain("working");
-  expect(C.handRefusal(a("unknown"))).toBeTruthy();
-  expect(C.handRefusal(a("idle", "vps/t1"))).toContain("another machine");
-  expect(C.handRefusal(null)).toBeTruthy();
 });
 
 // ---- main.js with stand-ins for its herdr imports ----
@@ -79,8 +68,7 @@ async function box(over: Record<string, unknown> = {}) {
     appHome: () => "/h/app", checking: () => false, closeOverlay: (id: unknown) => calls.push(["closeOverlay", id]),
     exec: async (cmd: string, args: string[]) => { calls.push(["exec", cmd, args]); return { code: 0, stdout: "", stderr: "" }; },
     focused: () => ({ pane: "p1", terminal: "t1" }),
-    hc: async (args: string[]) => { calls.push(["hc", args]); return { code: 0, stdout: "", stderr: "" }; },
-    home: () => "/h", notify: (o: any) => calls.push(["notify", o]), props: () => ({ overlay: "mod-astrolabe-capture" }),
+        home: () => "/h", notify: (o: any) => calls.push(["notify", o]), props: () => ({ overlay: "mod-astrolabe-capture" }),
     readTextFile: async (p: string) => files[p] ?? null, run: (c: string, a: any) => calls.push([c, a]),
     theme: () => ({}), window: () => ({ platform: "macos" }),
     writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); files[path] = text; },
@@ -145,22 +133,43 @@ test("capture: outside the app home the text and path reach /bin/sh only as para
   expect(nx[2][5]).toBe("/v/Notes");
 });
 
-test("capture: Hand to an agent sends to the agent you were in only while it is idle or done", async () => {
+test("capture: Hand to an agent refuses for now and types nothing into any terminal", async () => {
   const b = await box();
   b.v.dest = "agent";
-  b.type("-look at the asks panel");
+  b.type("approve it");
   await b.enter();
-  expect(b.calls).toContainEqual(["hc", ["send", "t1", "--", "-look at the asks panel"]]);
-  for (const status of ["blocked", "working"]) {
-    const x = await box({ agents: () => [{ address: "t1", status, pane_name: "auth-fix" }] });
-    x.v.dest = "agent";
-    x.type("approve it");
-    await x.enter();
-    expect(x.calls.filter(([c]) => c === "hc")).toEqual([]);
-    // The box stays open and says why.
-    expect(x.calls.filter(([c]) => c === "closeOverlay")).toEqual([]);
-    expect(x.v.problem).toContain("Can't hand it over");
-  }
+  expect(b.calls.filter(([c]) => c === "exec" || c === "hc")).toEqual([]);
+  expect(b.writes).toEqual([]);
+  // The box stays open and says why.
+  expect(b.calls.filter(([c]) => c === "closeOverlay")).toEqual([]);
+  expect(b.v.problem).toContain("Can't hand it over yet");
+  expect(b.v.problem).toContain(C.HAND_OFF);
+});
+
+test("capture: a note name already taken gets a number; an app-home refusal is not retried through the shell", async () => {
+  const taken = new Set<string>();
+  const b = await box({
+    readTextFile: async () => null,
+    writeTextFile: async (path: string) => { if (taken.has(path)) throw new Error("already exists"); taken.add(path); },
+  });
+  b.v.dest = "note";
+  b.type("Same thought");
+  await b.enter();
+  const c = await box({
+    readTextFile: async () => null,
+    writeTextFile: async (path: string) => { if (taken.has(path)) throw new Error("already exists"); taken.add(path); },
+  });
+  c.v.dest = "note";
+  c.type("Same thought");
+  await c.enter();
+  const names = [...taken].map((p) => p.split("/").pop());
+  expect(names.length).toBe(2);
+  expect(names[1]).toMatch(/ Same thought 2\.md$/);
+  const d = await box({ writeTextFile: async () => { throw new Error("not a regular file"); } });
+  d.type("x");
+  await d.enter();
+  expect(d.calls.filter(([k]) => k === "exec")).toEqual([]);
+  expect(d.v.problem).toContain("not a regular file");
 });
 
 test("capture: Cancel and Esc close without filing and still give the pane back", async () => {
@@ -176,7 +185,8 @@ test("capture: Cancel and Esc close without filing and still give the pane back"
 
 test("capture: one key opens it, and the palette lists it", async () => {
   const mod = JSON.parse(await readFile(here("mod.json"), "utf8"));
-  expect(mod.overlay).toMatchObject({ kind: "popup", frame: "none" });
+  // A dialog of the window's full size: its veil covers the window and Esc closes it.
+  expect(mod.overlay).toEqual({ kind: "dialog", width: 1, height: 1, frame: "none" });
   expect(mod.palette[0]).toMatchObject({ command: "mod.open", args: { name: "astrolabe-capture" } });
   const mac = JSON.parse(await readFile(new URL("../../defaults/keys.macos.json", import.meta.url), "utf8"));
   const other = JSON.parse(await readFile(new URL("../../defaults/keys.json", import.meta.url), "utf8"));

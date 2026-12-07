@@ -1,6 +1,6 @@
 {
   "place": "none",
   "title": "Capture",
-  "overlay": { "kind": "popup", "at": "top", "offset": 0, "width": 1, "height": 1, "frame": "none" },
+  "overlay": { "kind": "dialog", "width": 1, "height": 1, "frame": "none" },
   "palette": [{ "title": "Capture a thought", "command": "mod.open", "args": { "name": "astrolabe-capture" }, "words": "inbox note task idea jot" }]
 }

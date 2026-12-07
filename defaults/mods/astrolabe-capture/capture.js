@@ -87,6 +87,10 @@ export function settingsOf(text, appHome) {
     if (typeof p !== "string" || !/^(\/|~\/)/.test(p) || /[\p{Cc}]/u.test(p) || p.split("/").includes("..") || p.length > 400) {
       return { ...out, problem: `capture.json: "${key}" must be an absolute path or start with ~/; using the defaults` };
     }
+    // Only Markdown files, and no hidden file or folder (a shell's startup file, say).
+    if ((key !== "notes" && !p.endsWith(".md")) || p.split("/").slice(1).some((part) => part.startsWith("."))) {
+      return { ...out, problem: `capture.json: "${key}" must be a .md file outside hidden folders; using the defaults` };
+    }
     out[key] = p.replace(/\/+$/, "");
   }
   return out;
@@ -100,14 +104,7 @@ export const expandHome = (p, home) => (p.startsWith("~/") ? `${String(home).rep
 export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && printf "%s" "$1" >> "$2"';
 export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 
-// Whether an agent may be handed a thought now: only a local agent waiting for its next message
-// (done or idle). A blocked agent shows a prompt, and typed text could answer it; a working one
-// is busy. → null when it may, else why not.
-export function handRefusal(a) {
-  if (!a) return "you weren't in an agent";
-  if (String(a.address ?? "").includes("/")) return `${agentLabel(a)} runs on another machine`;
-  if (a.status === "blocked") return `${agentLabel(a)} is waiting on you`;
-  if (a.status === "working") return `${agentLabel(a)} is working`;
-  if (a.status !== "done" && a.status !== "idle") return `${agentLabel(a)} isn't ready for a message`;
-  return null;
-}
+// Why "Hand to an agent" refuses for now. Typing into a running agent ends with Enter, and an
+// agent idle at the check can raise a permission prompt before the Enter lands (a background
+// task finishing); that Enter would answer it.
+export const HAND_OFF = "typing into a running agent could answer a prompt it raises meanwhile.";
