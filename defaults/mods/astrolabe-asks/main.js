@@ -10,14 +10,15 @@
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
 //   script, its hash and Skip. It has no Run: see rows.js.
 //
-// Every row opens where the yes happens; nothing here approves, runs or merges anything.
+// Every row opens where the yes happens (a PR in the Diff pane, which has its own Merge); nothing
+// here approves, runs or merges anything.
 // The script detail's Skip, on a click, is the one action, and the desk dashboard undoes it.
 // forgectl reads its sources without writing, and so does this mod.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, props, run, settings, setShared, shared, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, awaySpend, spendShown } from "./rows.js";
+import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
+import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -108,7 +109,8 @@ function togglePanel(now = Date.now()) {
 function openRow(row) {
   const o = row?.open;
   if (!o) return;
-  if (o.kind === "url") run("browser.open", { url: o.url, place: "tab" });
+  // A PR opens in the Diff pane beside its repo's terminal, else in a browser tab.
+  if (o.kind === "pr") { const split = prPane(o, panes(), spaces()); if (split) run("pane.split", split); else run("browser.open", { url: o.url, place: "tab" }); }
   else if (o.kind === "pane") run("pane.focus", { pane: o.pane });
   else if (o.kind === "script") openScript(o.name);
 }
@@ -120,9 +122,16 @@ function openScript(name) {
   setShared(OPEN, { id });
 }
 
+// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
+// true on a timer just after the first render, and `transition` eases the change natively.
+const RISE_MS = 200;
+const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
+const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
+
 export default class Asks extends View {
   init(_props, cx) {
     this.role = copyRole(props());
+    if (this.role === "panel" || this.role === "script") RISE_TIMER(this, cx);
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
     if (checking()) return;
@@ -209,8 +218,8 @@ export default class Asks extends View {
 
   render() {
     const t = theme();
-    if (this.role === "panel") return this.panel(t);
-    if (this.role === "script") return this.script(t);
+    if (this.role === "panel") return rise(this.panel(t), this.risen);
+    if (this.role === "script") return rise(this.script(t), this.risen);
     return this.row(t);
   }
 
@@ -241,7 +250,7 @@ export default class Asks extends View {
 
     const row = h_flex().id("asks-row").h(30).px(8).rounded(4).items_center().gap(8).cursor_pointer()
       .text_size(13)
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => togglePanel());
     let styled;
     if (changes > 0) {
@@ -348,7 +357,7 @@ export default class Asks extends View {
           const on = r.open.name === this.sel;
           return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(8).cursor_pointer()
             .bg(on ? t.selected ?? t.hover : t.popover).when(on, (el) => el.border_l(3).border_color(t.accent))
-            .hover((s) => s.bg(t.hover))
+            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
             .on_click((_e, cx) => this.select(r.open.name, cx))
             .child(div().font_family(mono).truncate().child(r.title))
             .when(Boolean(r.detail), (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(r.detail)));
@@ -472,7 +481,7 @@ export default class Asks extends View {
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)
             .child(div().flex_1().text_color(t.dim).child(moreLine(hidden)))
-            .child(div().id("asks-show").text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.ansi11 ?? t.accent))
+            .child(div().id("asks-show").text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.ansi11 ?? t.accent)).active((s) => s.bg("#0000001f"))
               .on_click((_e, cx) => { this.all = true; cx.notify(); }).child("Show")))))
       .children(notes.map((n, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.dim).child(n)));
   }
@@ -484,7 +493,7 @@ export default class Asks extends View {
   button(t, id, label, click) {
     return h_flex().id(id).flex_none().h(32).px(16).rounded(4).items_center().border_1().border_color(t.accent)
       .text_color(t.accent).text_size(13).font_medium().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).on_click(click).child(label);
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
   chipEl(t, c, n) {
@@ -492,7 +501,7 @@ export default class Asks extends View {
     return div().id(`asks-chip-${c.id}`).px(12).py(4).rounded(999).border_1().cursor_pointer()
       .border_color(on ? t.accent : t.input ?? t.border).bg(on ? t.selected ?? t.hover : t.popover)
       .text_size(12).text_color(on ? t.foreground : t.muted)
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
       .child(`${c.label} ${n}`);
   }

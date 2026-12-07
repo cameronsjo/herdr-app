@@ -1970,6 +1970,8 @@ const CLONED_FROM: Record<string, { from: string; sha256: string }> = {
   // A change upstream makes only in a part astrolabe-tabs cut (the +, close, status dot, tab icons,
   // panel buttons and Needs you button) needs no port: re-pin the hash.
   "astrolabe-tabs/main.js": { from: "sheet-tabs/main.js", sha256: "c4c2f9932a8237dab321c437243e2114d2dd73857bf75f15613625821c4378f4" },
+  // CAM-2392: the astrolabe layout's toast, plus the fade-in and the 3.6 s close.
+  "astrolabe-toast/main.js": { from: "toast/main.js", sha256: "4be29bedfe89622626f16284e93c8cc1323c8aef0ca648f23a5b6ace128267c6" },
 };
 test("astrolabe clones: upstream agents, menu and sheet-tabs are still the versions the clones came from", async () => {
   const { createHash } = await import("node:crypto");
@@ -2885,18 +2887,21 @@ const busyScene = (width?: number) => treeScene({
 // Any loop wakes the whole agents view about 30 times a second while it is drawn, and a blocked
 // agent can wait for hours, so nothing in this list moves: not the Needs you chip, not a helper's
 // or an Elsewhere row's status, not the working dot.
-test("astrolabe-agents: nothing in the tree moves, blocked rows included", async () => {
+// CAM-2392: the Needs you chip (and the rail's "!") breathes; nothing else in the tree moves.
+test("astrolabe-agents: only the Needs you chip moves in the tree", async () => {
   const wide = await busyScene();
   // The blocked agent, the blocked helper and the blocked Elsewhere row each drew a Needs you chip.
   const chipUnder = (id: string) => nodesOf(wide.nodes.find((n) => n.id === id)).some((n) => n.id?.startsWith("needs-"));
   expect(["ag-o1", "sub-h3", "outside-row-cm1"].map((id) => `${id}: ${chipUnder(id)}`)).toEqual(["ag-o1: true", "sub-h3: true", "outside-row-cm1: true"]);
   for (const scene of [wide, await busyScene(60)]) {
     expect(scene.nodes.some((n) => n.id?.startsWith("needs-") || textOf(n) === "!")).toBe(true);
-    expect(scene.nodes.filter((n) => n.motion?.length).map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
+    const moving = scene.nodes.filter((n) => n.motion?.length);
+    expect(moving.length).toBeGreaterThan(0);
+    expect(moving.filter((n) => !(n.id?.startsWith("needs-") || textOf(n) === "!") || n.motion.join() !== "loop").map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
   }
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const code = (await Promise.all(["main.js", "tree.js", "fork.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
-  expect(code).not.toMatch(/\.(loop|spin|frames)\s*\(/);
+  expect(code).not.toMatch(/\.(spin|frames)\s*\(/);
 });
 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
@@ -4467,4 +4472,62 @@ test("astrolabe-trouble: the mod types nothing into a terminal, starts only a ch
   expect(main).toContain('run("tab.new", { space: c.space, folder: c.cwd, name, argv: r.argv });');
   // A restart forgets its crash before it starts, so a second press starts nothing.
   expect(main.indexOf("this.forget(pane);")).toBeLessThan(main.indexOf('run("tab.new"'));
+});
+
+// FORK(astrolabe): CAM-2392's states and motion pass. Motion is opacity, size and position only, and
+// the one thing that loops is the Needs you chip's breath.
+test("astrolabe motion: no spinner or frames; the only loop is the Needs you breath", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = new URL("../defaults/mods/", import.meta.url);
+  const mods = (await readdir(root)).filter((m) => m.startsWith("astrolabe-"));
+  let loops = 0;
+  for (const mod of mods) {
+    for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
+      const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
+      expect(src, `${mod}/${file}`).not.toMatch(/\.(spin|frames)\(/);
+      for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
+        expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
+      }
+      const here = [...src.matchAll(/\.loop\(([^)]*)\)/g)];
+      for (const m of here) expect(`${mod}/${file}: ${m[1]}`).toBe(`astrolabe-agents/main.js: "opacity", BREATHE`);
+      loops += here.length;
+    }
+  }
+  expect(loops).toBe(2); // the full chip and the rail's "!"
+  const { BREATHE } = await load("astrolabe-agents", ["BREATHE"], Object.fromEntries(
+    ["h_flex", "v_flex", "svg", "img", "props", "theme", "run", "shared", "setShared", "terminals", "spaces", "panes", "layout", "machines", "keys", "focused", "agents", "openOverlay", "notify", "window"].map((k) => [k, () => null])));
+  expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
+});
+
+test("astrolabe press: every hover on an astrolabe mod has a press state", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = new URL("../defaults/mods/", import.meta.url);
+  for (const mod of (await readdir(root)).filter((m) => m.startsWith("astrolabe-"))) {
+    for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
+      if (`${mod}/${file}` === "astrolabe-agents/fork.js") continue; // upstream's agents/fork.js, byte for byte
+      const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
+      // Each hover call is followed, in the same chain, by its press.
+      const missing: string[] = [];
+      for (let at = src.indexOf(".hover("); at >= 0; at = src.indexOf(".hover(", at + 1)) {
+        let i = at + ".hover(".length;
+        for (let depth = 1; depth > 0; i++) depth += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;
+        if (!src.startsWith(".active(", i)) missing.push(src.slice(at, i));
+      }
+      expect(missing, `${mod}/${file}`).toEqual([]);
+      expect(src.split(".active(").length, `${mod}/${file}: a press with no hover`).toBe(src.split(".hover(").length);
+    }
+  }
+});
+
+test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones keep the app's timing", async () => {
+  const { closesEarly, FADE_IN_MS, GONE_MS } = await load("astrolabe-toast", ["closesEarly", "FADE_IN_MS", "GONE_MS"]);
+  expect([FADE_IN_MS, GONE_MS]).toEqual([200, 3600]);
+  expect(closesEarly({})).toBe(true);
+  expect(closesEarly({ level: "info" })).toBe(true);
+  expect(closesEarly({ level: "success" })).toBe(true);
+  expect(closesEarly({ level: "error" })).toBe(false);
+  expect(closesEarly({ level: "warning" })).toBe(false);
+  expect(closesEarly({ level: "info", timeout: 12000 })).toBe(false);
+  const layout = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
+  expect(layout.toast).toBe("astrolabe-toast");
 });

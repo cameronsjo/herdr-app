@@ -354,7 +354,7 @@ Properties any node can have:
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
   is optional). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`.
+  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) -->
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.
@@ -1306,7 +1306,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Cost pane beside the focused pane. The astrolabe tab row's cost chip shows the pace and spend
   today, and a pane header shows `Context 86%` only past 80%. Limits warn; nothing stops an agent.
 <!-- FORK(move): moving and parking panes, in one block. -->
-- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`). <!-- FORK(astrolabe-diff) -->
+- The astrolabe layout's Diff toggle opens `astrolabe-diff`, a PR (or a branch against its base) by file, with line notes sent to the agent that has the branch checked out and Merge. Open one on a PR with `pane.split {direction, mod: "astrolabe-diff", props: {bare: true, folder, on?, pr?, repo?}}` (`pr` a number, `repo` `owner/name`, which must be the folder's `origin` on github.com, any case, or the pane refuses the folder). <!-- FORK(astrolabe-diff) -->
 - Move a pane: the pane header's move button (terminal panes, on hover) opens the `move-pane`
   dialog, which lists this machine's tabs (same repo first), a new tab and a new space; Enter
   lands it right of the target tab's focused pane, Shift+Enter below. Open it from a key with

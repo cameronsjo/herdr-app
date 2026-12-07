@@ -122,13 +122,13 @@ export default class Queue extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).truncate().cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).truncate().cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, enabled, onClick, tip) {
     return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(4).border_1().border_color(t.border).text_size(12).font_medium()
       .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)))
+      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 

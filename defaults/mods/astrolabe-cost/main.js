@@ -157,7 +157,7 @@ export default class Cost extends View {
     const spendTile = tile("cost-spend", "Spend today", money(spend),
       h_flex().gap(6).items_center().flex_wrap().text_size(12).text_color(t.dim)
         .child("Daily line $")
-        .child(Input.new(this.line).w(64).h(22).px(6).rounded(4).border(1).border_color(t.input).bg(t.background).text_color(t.foreground))
+        .child(Input.new(this.line).w(64).h(22).px(6).rounded(4).border(1).border_color(t.input).focus((s) => s.border_color(t.ring)).bg(t.background).text_color(t.foreground))
         .child(yesterday === null ? "" : `Yesterday ${money(yesterday)}.`),
       track("cost-spend-bar", linePct, warn(linePct)));
     const harness = limit?.terminal?.program?.name;

@@ -4304,7 +4304,7 @@ impl AppWindow {
         }
         props["overlay"] = json!(id);
         let num = |k: &str, d: f32| spec.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
-        let bundled_toast = kind == OverlayKind::Toast && name == "toast";
+        let bundled_toast = kind == OverlayKind::Toast && (name == "toast" || name == "astrolabe-toast"); // FORK(astrolabe): the clone fits its height too
         let fit_toast = bundled_toast && spec.get("height").and_then(Value::as_f64).is_none();
         if bundled_toast {
             props["fitHeight"] = json!(fit_toast);

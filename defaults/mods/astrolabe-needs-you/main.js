@@ -485,7 +485,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.accent_foreground ?? t.background)
                 .cursor_pointer()
-                .hover((s) => s.opacity(0.9))
+                .hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
                 .on_click(() => void this.openSessionPane(item.sessionId))
                 .child("Open form"),
             ),
@@ -513,7 +513,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.foreground)
                 .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
+                .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
                 .on_click(() => run(focusCmd.command, focusCmd.args))
                 .child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none().text_color(t.muted))
                 .child("Jump to terminal"),

@@ -919,3 +919,28 @@ test("astrolabe-diff: the open file's whole path is drawn above its diff and as 
   expect(children.filter((c) => c === long).length).toBe(2);
   expect(tips).toContain(long);
 });
+
+test("astrolabe-diff: a caller's repo must be the folder's origin, in any case", async () => {
+  const other = await pane({ props: { bare: true, folder: "/repo", pr: 212, repo: "someone/app" }, exec: repoExec() });
+  other.view.init({}, other.cx);
+  await other.settle();
+  expect(other.view.pr).toBeNull();
+  expect(other.view.message).toMatch(/origin is me\/app, not someone\/app/);
+  expect(other.calls.exec.some((c: any[]) => c[0] === "gh")).toBe(false);
+  const same = await pane({ props: { bare: true, folder: "/repo", pr: 212, repo: "Me/App" }, exec: repoExec() });
+  same.view.init({}, same.cx);
+  await same.settle();
+  expect(same.view.pr?.number).toBe(212);
+  // An empty repo prop is no repo: the folder's origin decides.
+  const empty = await pane({ props: { bare: true, folder: "/repo", repo: "" }, exec: repoExec() });
+  empty.view.init({}, empty.cx);
+  await empty.settle();
+  expect(empty.view.repo).toBe("me/app");
+});
+
+test("astrolabe-diff: a PR is from a fork unless GitHub says it isn't", () => {
+  expect(pr().crossRepo).toBe(true);
+  expect(pr({ isCrossRepository: true }).crossRepo).toBe(true);
+  expect(pr({ isCrossRepository: false }).crossRepo).toBe(false);
+  expect(review.PR_FIELDS.split(",")).toContain("isCrossRepository");
+});
