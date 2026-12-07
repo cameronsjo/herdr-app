@@ -1255,10 +1255,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   folder and message the palette's hand-off dialog showed ("Hand <agent> to another agent…"),
   so send it from that dialog; the old agent keeps running. Any mod or terminal can send the
   command; the dialog is where a person sees what is sent).
-  `astrolabe-projects.capture:<terminal>:<check>` is the Capture box's "Hand to an agent": it
-  starts the one project covering that agent's folder, in a new tab there, with the thought
-  from shared `astrolabe.capture.handoff` (`{terminal, thought, at}`, under 30 s old, used once,
-  `<check>` its digest) as the first message after fixed words.
+  `astrolabe-projects.capture:<terminal>:<grant>:<check>:<name>` is the Capture box's "Hand to
+  an agent": it starts project `<name>` (grant unchanged, covering that agent's folder) in a new
+  tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
+  at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
+  The box shows the project, harness and mode before Enter.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
   for the astrolabe layout's pane headers, sidebar and `trouble-banner` block;

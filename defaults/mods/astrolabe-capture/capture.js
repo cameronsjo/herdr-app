@@ -108,10 +108,31 @@ export const APPEND = 'mkdir -p -- "$(dirname -- "$2")" && if [ -L "$2" ]; then 
 export const NEW = 'mkdir -p -- "$3" && set -C && printf "%s" "$1" > "$3/$2"';
 
 // "Hand to an agent" starts a new agent; it never types into a running one, whose Enter could
-// answer a permission prompt. The thought waits in shared HANDOFF_KEY for the astrolabe-projects
-// background copy, which starts the one project covering the folder of the agent the person was in.
+// answer a permission prompt. The box shows the project, harness and mode first (`targetOf`);
+// the thought waits in shared HANDOFF_KEY for the astrolabe-projects background copy, which
+// starts that project only when its grant is unchanged and it covers the agent's folder.
 export const HANDOFF_KEY = "astrolabe.capture.handoff";
-export const HAND_OFF = "Starts a new agent in the project you were in, with this thought as its first message.";
+const HARNESS_LABEL = { claude: "Claude Code", codex: "Codex", pi: "Pi" };
+
+// The project "Hand to an agent" would start, from astrolabe-projects' published list (shared
+// "astrolabe.projects"): the startable local project whose folder holds `cwd`, the deepest when
+// folders nest. → {name, grant, words} or null. The start checks it again against its own parse
+// of projects.json, the grant included, and refuses when the folder is not that project's.
+export function targetOf(data, cwd, home) {
+  if (typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+  const h = String(home ?? "").replace(/\/+$/, "");
+  let best = null;
+  for (const p of Array.isArray(data?.projects) ? data.projects : []) {
+    if (p?.startable !== true || p.machine != null || typeof p.name !== "string" || !/^[A-Za-z0-9._ -]{1,40}$/.test(p.name)) continue;
+    if (typeof p.grant !== "string" || !/^[0-9a-f]{8}$/.test(p.grant) || !Object.hasOwn(HARNESS_LABEL, p.harness) || typeof p.folder !== "string") continue;
+    const f = (p.folder === "~" || p.folder.startsWith("~/") ? h + p.folder.slice(1) : p.folder).replace(/\/+$/, "") || "/";
+    if (f === "/" || f === h || !(cwd === f || cwd.startsWith(`${f}/`))) continue;
+    if (best && best.folder.length >= f.length) continue;
+    const mode = p.harness === "pi" ? "no permission control" : clip(String(p.mode ?? ""), 40);
+    best = { name: p.name, grant: p.grant, folder: f, words: `${HARNESS_LABEL[p.harness]} (${mode}) in ${p.name}` };
+  }
+  return best && { name: best.name, grant: best.grant, words: best.words };
+}
 
 // FNV-1a, 32 bits, as 8 hex digits: astrolabe-projects `thoughtCheck`, byte for byte.
 export function thoughtCheck(thought) {

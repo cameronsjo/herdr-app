@@ -9,7 +9,7 @@
 //   the `work-main` stack between `main` and `first-open`, and owns
 //   astrolabe-projects.start:<name>:<grant> and
 //   astrolabe-projects.handoff:<terminal>:<grant>:<check>:<name>[:<plan>] and
-//   astrolabe-projects.capture:<terminal>:<check> (the Capture box), the only paths
+//   astrolabe-projects.capture:<terminal>:<grant>:<check>:<name> (the Capture box), the only paths
 //   that start anything;
 // - the layout block (`first-open` in the `work-main` stack) draws one pane per
 //   project and "Other…" while no space has a tab. It reads no commands;
@@ -84,7 +84,7 @@ function astrolabeStack(lay) {
 const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
-// {action: "capture", terminal, check}, or null.
+// {action: "capture", terminal, grant, check, name}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
   if (s.startsWith("capture:")) {
@@ -225,6 +225,8 @@ export default class Projects extends View {
         }
       }
     });
+    // A thought left in the saved shared store by an earlier run is never handed over.
+    setShared(CAPTURED, null);
     this.seen = null; // {address: session} at the last look
     this.last = null; // the newest finished session known, as in LAST_FILE
     this.lastFileText = undefined;
@@ -424,7 +426,7 @@ export default class Projects extends View {
   }
 
   // astrolabe-projects.<command>: start:<name>:<grant>, handoff:<terminal>:<grant>:<check>:<name>[:<plan>]
-  // and capture:<terminal>:<check>.
+  // and capture:<terminal>:<grant>:<check>:<name>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant);
@@ -464,11 +466,13 @@ export default class Projects extends View {
     notify({ title: "Hand off", body: `Started ${HARNESSES[p.harness].label} in a new tab in ${clip(a.space_name, 40)}, in ${clip(start, 200)}. ${who} is still running.` });
   }
 
-  // Hands a captured thought to a new agent (Linear CAM-2387): the Capture box put the
-  // thought in shared CAPTURED and its digest in the command. Only the one project that
-  // covers the folder of the agent the person was in, from this process's own parse, with
-  // that project's allowlisted argv; the thought rides as the agent's first-message argument
-  // after fixed words, never typed into a terminal. The agent the person was in is untouched.
+  // Hands a captured thought to a new agent (Linear CAM-2387): the Capture box showed the
+  // project, harness and mode it would start, put the thought in shared CAPTURED and sends that
+  // project's name and grant with the thought's digest. Only that project, from this process's
+  // own parse, with the grant unchanged, and only when it covers the folder of the agent the
+  // person was in; the project's allowlisted argv; the thought rides as the agent's
+  // first-message argument after fixed words, never typed into a terminal. The agent the
+  // person was in is untouched.
   async capture(c) {
     const fail = (why) => notify({ title: "Capture", body: `Can't hand it to a new agent: ${why}`, level: "error" });
     const held = shared(CAPTURED);
@@ -483,16 +487,17 @@ export default class Projects extends View {
     const a = (agents() ?? []).find((x) => x.address === c.terminal);
     if (!a) return fail("the agent you were in has closed. Nothing started.");
     if (!this.parsed) return fail("projects.json has not been read since Herdr started. Nothing started.");
-    const candidates = this.parsed.projects.filter((p) => p.startable && p.machine == null);
-    const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
-    const [mine, theirs] = await Promise.all([probeFolder(cwd), probeMany(candidates.map((p) => expandHome(p.folder, this.homeDir)))]);
-    if (mine.timeout || theirs.some((q) => q?.timeout)) return fail("checking folders timed out. Nothing started; try again.");
-    const { start, projects } = covering(candidates, mine.probe, theirs.map((q) => q?.probe));
-    if (!projects.length) return fail(`the agent you were in is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not a project folder or another checkout of its repo. Nothing started.`);
-    if (projects.length > 1) return fail(`${projects.length} projects cover ${clip(start, 200)} (${projects.map((p) => clip(p.name, 40)).join(", ")}), so which agent to start is unclear. Nothing started.`);
-    const p = projects[0];
+    const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
+    if (!p || p.machine != null) return fail("no project of that name on this computer in projects.json. Nothing started.");
+    if (!p.startable) return fail(`${clip(p.reason, 160)}. Nothing started.`);
+    if (grant(p) !== c.grant) return fail(`${p.name} changed in projects.json since the box showed it. Nothing started.`);
     let argv;
     try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. Nothing started.`); }
+    const cwd = (panes() ?? []).find((x) => x.terminal === c.terminal)?.cwd ?? null;
+    const [mine, theirs] = await Promise.all([probeFolder(cwd), probeFolder(expandHome(p.folder, this.homeDir))]);
+    if (mine.timeout || theirs.timeout) return fail("checking its folder timed out. Nothing started; try again.");
+    const { start, projects } = covering([p], mine.probe, [theirs.probe]);
+    if (!projects.length) return fail(`the agent you were in is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not ${p.name}'s folder or another checkout of its repo. Nothing started.`);
     run("tab.new", { space: a.space, folder: start, name: "Captured thought", argv, task: captureMessage(thought, a.app) });
     notify({ title: "Capture", body: `Started ${HARNESSES[p.harness].label} (${p.name}) in a new tab in ${clip(a.space_name, 40)}, with your thought as its first message.` });
   }

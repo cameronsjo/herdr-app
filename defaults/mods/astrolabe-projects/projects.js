@@ -462,6 +462,7 @@ export const THOUGHT_MAX = 4000;
 
 // The thought's digest: the Capture box puts it in the command, and the start reads the
 // thought from shared state only when it matches (astrolabe-capture `thoughtCheck` is the same).
+// It ties the command to the thought against mix-ups and stale values; it authenticates no one.
 export const thoughtCheck = (thought) => fnv(String(thought ?? ""));
 
 // The thought as a new agent gets it: line breaks and tabs kept, every other control,
@@ -479,11 +480,14 @@ export function captureMessage(thought, app) {
   return `The person typed this in Herdr's Capture box while working with another agent${from ? ` (${from})` : ""} in this folder, and asked for a new agent to take it. Their words, as typed:\n\n${thought}`;
 }
 
-// `capture:<terminal>:<check>` without its `capture:`: {terminal, check} or null.
+// `capture:<terminal>:<grant>:<check>:<name>` without its `capture:`: {terminal, grant, check,
+// name} or null. The grant and name are what the box showed; a project name holds no `:`.
 export function captureCommand(rest) {
   const f = String(rest ?? "").split(":");
-  if (f.length !== 2 || !TERMINAL.test(f[0]) || !HEX8.test(f[1])) return null;
-  return { terminal: f[0], check: f[1] };
+  if (f.length !== 4) return null;
+  const [terminal, g, check, name] = f;
+  if (!TERMINAL.test(terminal) || !HEX8.test(g) || !HEX8.test(check) || nameFault(name)) return null;
+  return { terminal, grant: g, check, name };
 }
 
 // `handoff:<terminal>:<grant>:<check>:<name>[:<plan>]` without its `handoff:`:

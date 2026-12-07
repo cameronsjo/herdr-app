@@ -52,6 +52,8 @@ test("capture: capture.json picks places per Mac and refuses anything odd", () =
 
 // ---- main.js with stand-ins for its herdr imports ----
 
+const PROJECT = { name: "app", startable: true, machine: null, harness: "claude", mode: "plan", folder: "~/app", grant: "0123abcd" };
+
 async function box(over: Record<string, unknown> = {}) {
   const calls: any[] = [];
   const writes: any[] = [];
@@ -70,6 +72,8 @@ async function box(over: Record<string, unknown> = {}) {
     focused: () => ({ pane: "p1", terminal: "t1" }),
         home: () => "/h", notify: (o: any) => calls.push(["notify", o]), props: () => ({ overlay: "mod-astrolabe-capture" }),
     readTextFile: async (p: string) => files[p] ?? null, run: (c: string, a: any) => calls.push([c, a]), setShared: () => {},
+    panes: () => [{ terminal: "t1", pane: "p1", cwd: "/h/app/src" }],
+    shared: (k: string) => (k === "astrolabe.projects" ? { projects: [PROJECT] } : null),
     theme: () => ({}), window: () => ({ platform: "macos" }),
     writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); files[path] = text; },
     ...over,
@@ -146,30 +150,43 @@ test("capture: Hand to an agent asks astrolabe-projects for a new agent and type
   const held = shared[C.HANDOFF_KEY] as any;
   expect(held).toMatchObject({ terminal: "t1", thought: "look at the flaky test" });
   const cmd = b.calls.find(([c]) => String(c).startsWith("astrolabe-projects."));
-  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:${C.thoughtCheck("look at the flaky test")}`);
+  expect(cmd?.[0]).toBe(`astrolabe-projects.capture:t1:0123abcd:${C.thoughtCheck("look at the flaky test")}:app`);
   // Nothing typed, run or written; the box closes as after filing.
   expect(b.calls.filter(([c]) => c === "exec" || c === "hc" || c === "pane.send" || c === "terminal.send")).toEqual([]);
   expect(b.writes).toEqual([]);
   expect(b.calls).toContainEqual(["closeOverlay", "mod-astrolabe-capture"]);
 });
 
-test("capture: Hand to an agent refuses when the person was in no local agent", async () => {
-  for (const list of [[], [{ address: "vps/t1", status: "idle", pane_name: "far" }]]) {
+test("capture: Hand to an agent refuses with no local agent, no project holding its folder, or on Windows", async () => {
+  for (const over of [{ agents: () => [] }, { agents: () => [{ address: "vps/t1", status: "idle", pane_name: "far" }] }, { panes: () => [{ terminal: "t1", cwd: "/tmp/x" }] }, { window: () => ({ platform: "windows" }) }] as Record<string, unknown>[]) {
     const shared: Record<string, unknown> = {};
-    const b = await box({ agents: () => list, setShared: (k: string, v: unknown) => { shared[k] = v; } });
+    const b = await box({ ...over, setShared: (k: string, v: unknown) => { shared[k] = v; } });
     b.v.dest = "agent";
     b.type("x");
     await b.enter();
     expect(shared).toEqual({});
     expect(b.calls.filter(([c]) => String(c).startsWith("astrolabe-projects."))).toEqual([]);
-    expect(b.v.problem).toContain("weren't in an agent");
+    expect(b.v.problem).toContain("Pick another place");
   }
+});
+
+test("capture: the start target is the deepest startable local project holding the folder, as published", () => {
+  const P1 = { ...PROJECT };
+  const deep = { ...PROJECT, name: "api", folder: "/h/app/src", harness: "pi", mode: null, grant: "89abcdef" };
+  const data = { projects: [P1, deep, { ...PROJECT, name: "far", machine: "vps", folder: "/h/app/src/x" }, { ...PROJECT, name: "home", folder: "~" }] };
+  expect(C.targetOf(data, "/h/app/src/lib", "/h")).toEqual({ name: "api", grant: "89abcdef", words: "Pi (no permission control) in api" });
+  expect(C.targetOf(data, "/h/app/docs", "/h")).toEqual({ name: "app", grant: "0123abcd", words: "Claude Code (plan) in app" });
+  expect(C.targetOf(data, "/h/application", "/h")).toBeNull();
+  expect(C.targetOf(data, "/h/other", "/h")).toBeNull();
+  for (const bad of [{ ...PROJECT, startable: false }, { ...PROJECT, grant: "x" }, { ...PROJECT, harness: "sh" }, { ...PROJECT, name: "a:b" }]) expect(C.targetOf({ projects: [bad] }, "/h/app", "/h")).toBeNull();
+  expect(C.targetOf(null, "/h/app", "/h")).toBeNull();
 });
 
 test("capture: its thought digest is astrolabe-projects' own", async () => {
   const P = await import("../../defaults/mods/astrolabe-projects/projects.js");
   for (const t of ["", "a", "Group asks by repo", "über ✓ 😀 line\nbreak"]) expect(C.thoughtCheck(t)).toBe(P.thoughtCheck(t));
   expect(C.HANDOFF_KEY).toBe("astrolabe.capture.handoff");
+  expect(C.MAX_CHARS).toBe(P.THOUGHT_MAX);
 });
 
 test("capture: a note name already taken gets a number; an app-home refusal is not retried through the shell", async () => {
