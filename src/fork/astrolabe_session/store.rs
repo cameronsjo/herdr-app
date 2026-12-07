@@ -478,7 +478,7 @@ impl ThreadStore {
                 for ev in events {
                     self.ingest_logged_event(ev);
                 }
-                self.last_seq = latest_seq;
+                self.last_seq = self.last_seq.max(latest_seq);
                 self.reproject_incremental();
             }
             SessionSocketFrame::Live { seq, .. } => {
@@ -518,7 +518,7 @@ impl ThreadStore {
                     for ev in events {
                         self.ingest_logged_event(ev);
                     }
-                    self.last_seq = latest_seq;
+                    self.last_seq = self.last_seq.max(latest_seq);
                 }
                 SessionSocketFrame::Live { seq, .. } => {
                     self.connection = ConnectionState::Live;
@@ -541,6 +541,7 @@ impl ThreadStore {
     }
 
     fn reset_arena_for_reseed(&mut self) {
+        self.last_seq = 0;
         self.blocks.clear();
         self.msg_block_index.clear();
         self.tool_index.clear();
@@ -1494,6 +1495,61 @@ mod tests {
         assert_eq!(store.scroll_mode, ScrollMode::DetachedReading);
         assert_eq!(store.composer_draft, "unsent draft text");
         assert_eq!(store.active_tab, SessionTab::Files);
+    }
+
+    #[test]
+    fn reseed_with_lower_seq_replays_events_and_preserves_ui_state() {
+        let mut store = ThreadStore::new("s1");
+        store.apply_frame(ev(10, tool_call("t1", "Bash", json!({"command": "echo old"}))));
+        assert_eq!(store.last_seq, 10);
+        let key = store.timeline_row(0).unwrap().row_key().to_owned();
+        store.toggle_row(&key, false, false);
+        assert!(store.is_row_open(&key, false, false));
+
+        store.scroll_mode = ScrollMode::DetachedReading;
+        store.composer_draft = "keep my draft".into();
+
+        // Relay restarted / log truncated: Reseed replays seq 1..=3 (all <= old last_seq=10).
+        store.apply_frame(SessionSocketFrame::Reseed {
+            session_id: "s1".into(),
+            reason: "relay_restart".into(),
+            earliest_seq: 1,
+            latest_seq: 3,
+            events: vec![
+                LoggedEvent {
+                    seq: 1,
+                    ts_ms: 10,
+                    session_id: "s1".into(),
+                    event: RelayEvent::UserMessage {
+                        session_id: "s1".into(),
+                        message_id: "u1".into(),
+                        text: "hello after restart".into(),
+                        client_id: None,
+                        queued: false,
+                        behavior: None,
+                    },
+                },
+                LoggedEvent {
+                    seq: 2,
+                    ts_ms: 20,
+                    session_id: "s1".into(),
+                    event: tool_call("t1", "Bash", json!({"command": "echo replayed"})),
+                },
+                LoggedEvent {
+                    seq: 3,
+                    ts_ms: 30,
+                    session_id: "s1".into(),
+                    event: tool_result("t1", "replayed\n", false),
+                },
+            ],
+        });
+
+        assert_eq!(store.last_seq, 3);
+        assert_eq!(store.earliest_seq, 1);
+        assert_eq!(store.timeline_len(), 2, "all 3 reseeded events must replay into timeline");
+        assert!(store.is_row_open(&key, false, false), "user_toggled must survive reseed");
+        assert_eq!(store.scroll_mode, ScrollMode::DetachedReading);
+        assert_eq!(store.composer_draft, "keep my draft");
     }
 
     #[test]

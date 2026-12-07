@@ -3769,7 +3769,7 @@ impl AppWindow {
             n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
-            "session.flip" => self.fork_session_flip(a, cx), // FORK(astrolabe-session)
+            "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "terminal.select_all" => {
                 let view = match Self::owned(a, "terminal") {
                     Some(address) => self.shown_terminal_view(&address, window, cx),

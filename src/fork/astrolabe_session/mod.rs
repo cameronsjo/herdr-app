@@ -12,7 +12,7 @@ pub mod view;
 
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
-use gpui::{AnyElement, Entity, WindowId, div, prelude::*, px};
+use gpui::{AnyElement, Entity, Subscription, WindowId, div, prelude::*, px};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor,
     ComponentMaterializer, ComponentPayload, ComponentRegistry, ConstructorDescriptor,
@@ -32,6 +32,24 @@ thread_local! {
     /// so mod re-renders reuse the live GPUI view, scroll position, Markdown
     /// chunk cache, and Unix socket connection without recreating them.
     static VIEWS: RefCell<HashMap<(WindowId, String), Entity<SessionView>>> = RefCell::default();
+    /// Per-window `on_window_closed` cleanup subscriptions so closing a window
+    /// evicts all retained `SessionView` entries belonging to that window.
+    static WINDOW_CLOSE_SUBS: RefCell<HashMap<WindowId, Subscription>> = RefCell::default();
+}
+
+/// Evicts a single retained `SessionView` for `(window_id, session_id)`,
+/// releasing its GPUI entity and background socket client.
+pub fn evict_session(window_id: WindowId, session_id: &str) {
+    VIEWS.with_borrow_mut(|map| {
+        map.remove(&(window_id, session_id.to_owned()));
+    });
+}
+
+/// Evicts all retained `SessionView` entries belonging to `window_id`.
+pub fn evict_window(window_id: WindowId) {
+    VIEWS.with_borrow_mut(|map| {
+        map.retain(|(wid, _), _| *wid != window_id);
+    });
 }
 
 /// Registers method-free `sessionView(id)` in `herdr-native`'s catalog (`src/browser/element.rs`).
@@ -89,16 +107,35 @@ impl ComponentMaterializer for Materializer {
         }
 
         request.with_window_app(|window, cx| {
-            let key = (window.window_handle().window_id(), id.clone());
-            let view = VIEWS.with_borrow_mut(|map| {
-                if let Some(existing) = map.get(&key) {
-                    return existing.clone();
-                }
-                let created = cx.new(|cx| SessionView::new(id, window, cx));
+            let window_id = window.window_handle().window_id();
+            let key = (window_id, id.clone());
+            if let Some(existing) = VIEWS.with_borrow(|map| map.get(&key).cloned()) {
+                return Ok(existing.into_any_element());
+            }
+
+            let created = cx.new(|cx| SessionView::new(id, window, cx));
+            VIEWS.with_borrow_mut(|map| {
                 map.insert(key, created.clone());
-                created
             });
-            Ok(view.into_any_element())
+
+            let needs_hook = WINDOW_CLOSE_SUBS.with_borrow(|subs| !subs.contains_key(&window_id));
+            if needs_hook {
+                let sub = cx.on_window_closed(move |cx, closed_id| {
+                    if closed_id == window_id {
+                        evict_window(closed_id);
+                        cx.defer(move |_| {
+                            WINDOW_CLOSE_SUBS.with_borrow_mut(|subs| {
+                                subs.remove(&closed_id);
+                            });
+                        });
+                    }
+                });
+                WINDOW_CLOSE_SUBS.with_borrow_mut(|subs| {
+                    subs.insert(window_id, sub);
+                });
+            }
+
+            Ok(created.into_any_element())
         })
     }
 }

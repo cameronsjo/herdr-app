@@ -44,6 +44,8 @@ pub struct SessionView {
     selected_file: Option<String>,
     /// Monotonic client message id counter for optimistic echo reconciliation.
     next_client_id: u64,
+    /// Retained foreground event-drain task; cancels deterministically on drop.
+    _drain_task: gpui::Task<()>,
 }
 
 impl SessionView {
@@ -92,7 +94,7 @@ impl SessionView {
 
         // Background 16 ms coalescing drain loop on GPUI foreground executor.
         let events_rx = client.events.clone();
-        cx.spawn_in(window, async move |weak, cx| {
+        let drain_task = cx.spawn_in(window, async move |weak, cx| {
             while let Ok(first) = events_rx.recv().await {
                 let mut batch = vec![first];
                 // Coalesce bursts arriving within a single 16 ms frame budget.
@@ -110,8 +112,7 @@ impl SessionView {
                     break;
                 }
             }
-        })
-        .detach();
+        });
 
         Self {
             store,
@@ -124,14 +125,21 @@ impl SessionView {
             markdown_cache: HashMap::new(),
             selected_file: None,
             next_client_id: 1,
+            _drain_task: drain_task,
         }
     }
 
     fn apply_client_batch(&mut self, batch: Vec<ClientEvent>, cx: &mut Context<Self>) {
         let mut frames = Vec::with_capacity(batch.len());
+        let mut saw_reseed = false;
         for ev in batch {
             match ev {
-                ClientEvent::Frame(f) => frames.push(f),
+                ClientEvent::Frame(f) => {
+                    if matches!(f, super::protocol::SessionSocketFrame::Reseed { .. }) {
+                        saw_reseed = true;
+                    }
+                    frames.push(f);
+                }
                 ClientEvent::Reconnecting { attempt, error } => {
                     self.store.connection = ConnectionState::Reconnecting { attempt, error };
                 }
@@ -143,7 +151,18 @@ impl SessionView {
         if !frames.is_empty() {
             self.store.apply_frames(frames);
         }
-        self.sync_list_state();
+        if saw_reseed {
+            self.markdown_cache.clear();
+            self.rendered_row_count = 0;
+            let new_len = self.store.timeline_len();
+            self.list_state.reset(new_len);
+            self.rendered_row_count = new_len;
+            if self.store.scroll_mode == ScrollMode::PinnedBottom && new_len > 0 {
+                self.list_state.scroll_to_end();
+            }
+        } else {
+            self.sync_list_state();
+        }
         cx.notify();
     }
 
@@ -431,7 +450,7 @@ impl SessionView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.request_terminal_handoff(cx);
                             }))
-                            .child("⇄ Terminal"),
+                            .child("Handoff to terminal"),
                     ),
             )
     }
@@ -446,11 +465,11 @@ impl SessionView {
         let inner: AnyElement = match row {
             TimelineRow::User { block_index, .. } => self.render_user_block(block_index),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
-            TimelineRow::Thinking { row_key, block_index } => self.render_thinking_block(&row_key, block_index, cx),
+            TimelineRow::Thinking { row_key, block_index } => self.render_thinking_block(ix, &row_key, block_index, cx),
             TimelineRow::ActivityGroup { row_key, preceding_thinking, tool_indices } => {
-                self.render_activity_group(&row_key, preceding_thinking, &tool_indices, cx)
+                self.render_activity_group(ix, &row_key, preceding_thinking, &tool_indices, cx)
             }
-            TimelineRow::ToolCall { row_key, block_index } => self.render_tool_call_block(&row_key, block_index, cx),
+            TimelineRow::ToolCall { row_key, block_index } => self.render_tool_call_block(ix, &row_key, block_index, cx),
             TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index),
             TimelineRow::SystemNotice { block_index, .. } => self.render_system_notice(block_index),
         };
@@ -522,7 +541,7 @@ impl SessionView {
         container.into_any_element()
     }
 
-    fn render_thinking_block(&self, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thinking_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(block) = self.store.blocks.get(block_index) else {
             return div().into_any_element();
         };
@@ -558,6 +577,9 @@ impl SessionView {
                     .text_color(dim)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, false, false);
+                        if ix < this.rendered_row_count {
+                            this.list_state.splice(ix..ix + 1, 1);
+                        }
                         cx.notify();
                     }))
                     .child(if open { "▾" } else { "▸" })
@@ -583,6 +605,7 @@ impl SessionView {
 
     fn render_activity_group(
         &self,
+        ix: usize,
         row_key: &str,
         preceding_thinking: Option<usize>,
         tool_indices: &[usize],
@@ -632,6 +655,9 @@ impl SessionView {
                     .text_color(dim)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, false, false);
+                        if ix < this.rendered_row_count {
+                            this.list_state.splice(ix..ix + 1, 1);
+                        }
                         cx.notify();
                     }))
                     .child(if open { "▾" } else { "▸" })
@@ -675,17 +701,17 @@ impl SessionView {
         card.into_any_element()
     }
 
-    fn render_tool_call_block(&self, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tool_call_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(block) = self.store.blocks.get(block_index) else {
             return div().into_any_element();
         };
         let BlockKind::ToolCall(node) = &block.kind else {
             return div().into_any_element();
         };
-        self.render_tool_node(row_key, node, cx)
+        self.render_tool_node(ix, row_key, node, cx)
     }
 
-    fn render_tool_node(&self, row_key: &str, node: &ToolCallNode, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tool_node(&self, ix: usize, row_key: &str, node: &ToolCallNode, cx: &mut Context<Self>) -> AnyElement {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
         let surface = crate::settings::color("surface");
@@ -735,6 +761,9 @@ impl SessionView {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, default_open, has_active_nested);
+                        if ix < this.rendered_row_count {
+                            this.list_state.splice(ix..ix + 1, 1);
+                        }
                         cx.notify();
                     }))
                     .child(div().text_size(px(11.5)).text_color(status_color).child(status_mark))
@@ -1064,7 +1093,7 @@ impl SessionView {
             box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(err.clone())));
         }
 
-        // Queued / steering tray with Withdraw.
+        // Queued / steering tray with Cancel queued.
         if !self.store.queued_messages.is_empty() {
             let mut tray = div().w_full().flex().flex_col().gap(px(4.));
             for q in &self.store.queued_messages {
@@ -1101,7 +1130,7 @@ impl SessionView {
                                     this.store.withdraw_queued(&cid);
                                     this.send_interrupt(true, cx);
                                 }))
-                                .child("Withdraw"),
+                                .child("Cancel queued"),
                         ),
                 );
             }
