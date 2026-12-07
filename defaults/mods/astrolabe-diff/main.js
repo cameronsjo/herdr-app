@@ -122,8 +122,8 @@ export default class Diff extends View {
         const origin = remoteRepo((await this.git(["remote", "get-url", "origin"])).stdout);
         // A caller's repo (a PR row) must be the one this folder's config names as origin: catches a
         // same-named checkout of another owner's repo. Not proof of a clone: config can name anything.
-        const asked = typeof props()?.repo === "string" ? props().repo : null;
-        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a GitHub repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}`); return; }
+        const asked = typeof props()?.repo === "string" && props().repo ? props().repo : null;
+        if (asked && asked.toLowerCase() !== (origin ?? "").toLowerCase()) { this.clear(`This folder's origin is ${visible(origin ?? "not a github.com repo").slice(0, 120)}, not ${visible(asked).slice(0, 120)}. Open the PR from its GitHub page, or from a checkout of that repo`); return; }
         const repo = asked ?? origin;
         next.repo = repo && REPO.test(repo) ? repo : null;
         this.repo = next.repo;
