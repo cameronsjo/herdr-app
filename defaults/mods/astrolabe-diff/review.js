@@ -59,11 +59,11 @@ const CHECK_WORDS = { green: "checks green", failing: "checks failing", pending:
 export function subtitle(pr, branch, base) {
   if (pr) {
     const state = pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : pr.draft ? "draft" : CHECK_WORDS[pr.checks];
-    return `${pr.head} → ${pr.base} · ${state}`;
+    return `${visible(pr.head)} → ${visible(pr.base)} · ${state}`;
   }
-  return branch ? `${branch} → ${base || "?"} · no PR yet` : "";
+  return branch ? `${visible(branch)} → ${visible(base) || "?"} · no PR yet` : "";
 }
-export const title = (pr, branch) => pr ? `PR ${pr.number} · ${clean(pr.title, 300).replace(/\n/g, " ")}` : branch || "Changes";
+export const title = (pr, branch) => pr ? `PR ${pr.number} · ${visible(pr.title).slice(0, 300)}` : visible(branch) || "Changes";
 
 // Why Merge is off, or null. Merge also binds to the head this pane showed (--match-head-commit).
 export function mergeBlock(pr) {
@@ -73,6 +73,7 @@ export function mergeBlock(pr) {
   if (pr.draft) return "The PR is a draft";
   if (pr.checks === "failing") return "Checks are failing";
   if (pr.checks === "pending") return "Checks are still running";
+  if (pr.checks === "none") return "No checks ran on this PR";
   if (pr.mergeable === "CONFLICTING") return "The PR has conflicts";
   if (pr.mergeable !== "MERGEABLE") return "GitHub hasn't said the PR can merge yet";
   if (!/^[0-9a-f]{40}$/.test(pr.headOid)) return "No head commit to bind the merge to";
@@ -89,9 +90,12 @@ export function remoteRepo(url) {
 }
 
 // The agent that owns a branch: an agent whose pane has that branch checked out, in this tab first.
-export function ownerAgent(agents, panes, branch, tab) {
-  if (!branch) return null;
-  const onBranch = (agents ?? []).filter((a) => (panes ?? []).some((p) => p.pane === a.pane && p.branch === branch));
+// The pane's folder must be inside this repo, on the same machine (a remote address is "vps/t7").
+export function ownerAgent(agents, panes, branch, tab, root, on) {
+  if (!branch || !root) return null;
+  const inRepo = (cwd) => typeof cwd === "string" && (cwd === root || cwd.startsWith(root.endsWith("/") ? root : root + "/"));
+  const here = (a) => on ? String(a.address).startsWith(`${on}/`) : !String(a.address).includes("/");
+  const onBranch = (agents ?? []).filter((a) => here(a) && (panes ?? []).some((p) => p.pane === a.pane && p.branch === branch && inRepo(p.cwd)));
   return onBranch.find((a) => a.tab === tab) ?? onBranch[0] ?? null;
 }
 
@@ -109,14 +113,22 @@ export function sendBlock(agent) {
 }
 export { agentName };
 
-// Text that reaches a terminal as a paste. Control characters (ESC above all, which could end a
-// bracketed paste and type keys) become spaces; line breaks stay; the length is capped.
+// Characters that draw as nothing or reorder text: controls, zero-width and direction marks.
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+// Text that reaches a terminal as a paste, on one line. Control characters (ESC above all, which
+// could end a bracketed paste and type keys) and line breaks become spaces, because a terminal
+// without bracketed paste turns a line break into Enter. The length is capped.
 export function clean(text, max = 2000) {
-  const s = String(text ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+  const s = String(text ?? "").replace(HIDDEN, " ");
   return s.length > max ? s.slice(0, max) + "…" : s;
 }
 
-const where = (n) => `${clean(n.path, 300)} ${n.side === "old" ? "removed line" : "line"} ${n.line}`;
+// Text from the repo or GitHub, for the screen: those characters drawn as visible escapes.
+export const visible = (text) => String(text ?? "").replace(HIDDEN, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
+
+// A note names the commit its line numbers belong to (`at`, a short sha, or "working tree").
+const where = (n) => `${clean(n.path, 300)} ${n.side === "old" ? "removed line" : "line"} ${n.line}${n.at ? ` (at ${clean(n.at, 40)})` : ""}`;
 
 // Every message starts with fixed words, so a note can never start with "/" or "!" (a slash
 // command or a shell escape at Claude Code's prompt).
@@ -126,8 +138,8 @@ export function noteMessage(note, pr) {
 }
 export function fixMessage(notes, pr) {
   const about = pr ? `PR ${pr.number}` : "this branch";
-  const lines = notes.map((n) => `- ${where(n)}: ${clean(n.text)}`);
-  return clean(`Please fix these review notes on ${about}, then commit:\n${lines.join("\n")}`, 8000);
+  const items = notes.map((n, i) => `(${i + 1}) ${where(n)}: ${clean(n.text)}`);
+  return clean(`Please fix these review notes on ${about}, then commit: ${items.join("; ")}`, 8000);
 }
 
 // Review by: the commits a mode compares. `to: null` is the working tree (an agent's uncommitted
