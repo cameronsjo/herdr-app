@@ -3,9 +3,10 @@
 //! the menu on its screen and a token for that exact prompt;
 //! `herdr-app approval answer <terminal> <answer> --token <t>` presses the
 //! answer's key only while the agent is still blocked on that same prompt.
-//! On a permission prompt it only denies: any process can run this command,
-//! and no session approves anything (CAM-2611). Approve in the pane, or on
-//! the Astrolabe card.
+//! On a permission prompt it only presses the plain deny: any process can
+//! run this command, and no session approves anything (CAM-2611). Approve in
+//! the pane, or on the Astrolabe card. A key the core still holds when the
+//! prompt changes can land on the next one (`docs/fork/approval.md`, Limits).
 //! Without the screen check this would be a blind send-keys: the token is
 //! what keeps an answer from landing on a prompt that changed.
 //!
@@ -225,7 +226,8 @@ const STANDING: &[&str] = &[
 
 /// The whole labels `approve` takes, after [`plain`]: answers that grant
 /// this once and nothing more. Anything else (a grant this list doesn't
-/// know, a label cut short) needs its number.
+/// know, a label cut short) needs its number. `answer` refuses `approve`
+/// on every prompt since CAM-2611; [`choose`] keeps the rule.
 const ONCE: &[&str] = &["yes", "allow", "approve", "proceed", "allow once", "approve once", "allow this once", "yes, once", "yes, proceed", "yes, allow once", "yes, just this once", "yes, allow this once"];
 
 /// A label as `approve` and `deny` compare it: lower case, straight
@@ -408,12 +410,22 @@ fn answer(core: &dyn Rpc, args: &AnswerArgs) -> Result<Value, Stop> {
     if matches!(answer, "approve" | "yes" | "allow" | "deny" | "no" | "reject") && kind.as_deref().is_some_and(|k| k != "permission") {
         return Err((2, format!("terminal {terminal} is asking a {}, not for permission: answer with an option's number", kind.unwrap_or_default())));
     }
-    let n = choose(&p, answer).map_err(|e| (2, e))?;
     // Only a question takes any option. A permission prompt, or a menu
     // whose program says no kind, takes only its one plain deny.
-    if kind.as_deref() != Some("question") && choose(&p, "deny").ok() != Some(n) {
-        return Err((2, format!("herdr-app approval answer only denies a permission prompt; option {n} is not its plain deny. Approve it in terminal {terminal}'s pane or on the Astrolabe card")));
-    }
+    let n = if kind.as_deref() == Some("question") {
+        choose(&p, answer).map_err(|e| (2, e))?
+    } else {
+        let only = "herdr-app approval answer only denies a permission prompt";
+        let deny = choose(&p, "deny").map_err(|e| (2, format!("{only}, and found no plain deny to press ({e}): answer it in terminal {terminal}'s pane")))?;
+        if matches!(answer, "approve" | "yes" | "allow") {
+            return Err((2, format!("{only}: approve it in terminal {terminal}'s pane or on the Astrolabe card")));
+        }
+        let n = choose(&p, answer).map_err(|e| (2, e))?;
+        if n != deny {
+            return Err((2, format!("{only}; option {n} is not its plain deny (option {deny} is): approve it in terminal {terminal}'s pane or on the Astrolabe card")));
+        }
+        n
+    };
     // The core holds keys while a person types in the pane, and a person
     // answering there moves the agent on: its turn then differs, and this
     // key went to whatever came next.
@@ -849,7 +861,16 @@ some earlier output
         let cut = "   rm -rf x\n Proceed?\n 1. Yes\n 2. No\n";
         let core = Fake::blocked(Some("permission"), Some(1), cut);
         let t = token("t3", 1, &current(&core, "t3").unwrap().2);
-        assert_eq!(answer(&core, &ask("2", &t)).unwrap_err().0, 2);
+        let (code, e) = answer(&core, &ask("2", &t)).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(e.contains("found no plain deny"), "{e}");
+        // Two denies, neither bare: no plain deny, nothing pressed.
+        let two = "────────────────────\n Bash command\n   ls\n Proceed?\n 1. Yes\n 2. No, skip it\n 3. No, and stop\n";
+        let core = Fake::blocked(Some("permission"), Some(1), two);
+        let t = token("t3", 1, &current(&core, "t3").unwrap().2);
+        for a in ["deny", "2", "3"] {
+            assert!(answer(&core, &ask(a, &t)).unwrap_err().1.contains("found no plain deny"), "{a}");
+        }
         assert!(core.pressed.borrow().is_empty());
     }
 

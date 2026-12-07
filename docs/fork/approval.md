@@ -15,13 +15,16 @@ herdr-app approval answer t3 deny --token 9f2c4e…
 # {"terminal":"t3","answered":3,"label":"No, and tell Claude what to do differently (esc)"}
 ```
 
-**It never approves a permission prompt** (CAM-2611). Any process running
+**It only denies a permission prompt** (CAM-2611). Any process running
 as you can run this command, and no session approves anything. On a
-`permission` prompt, or a menu whose program says no kind, `answer` takes
-only the prompt's one plain deny, by `deny` or by its number. `approve`, a
-yes by number, a standing grant, or any option on a prompt that isn't
-`complete` exits 2 and presses nothing. Approve in the agent's pane or on
-the Astrolabe card. A `question` still takes any option by number.
+`permission` prompt, or a menu whose program says no kind, `answer` presses
+only the prompt's one plain deny, by `deny` or by its number. `approve`,
+`yes`, `allow`, any other number, or any answer on a prompt with no plain
+deny (cut off at the top, or two denies) exits 2 and presses nothing.
+Approve in the agent's pane or on the Astrolabe card. A `question` still
+takes any option by number. Two limits, both under Limits below: "plain
+deny" is read from the label on screen, and a key the core is still holding
+when the prompt changes lands on the next one, which can be a yes.
 
 - `show` works only while the terminal's program reports `blocked`, and,
   when the program says what it is blocked on (OSC 7501 `kind`), only for
@@ -53,16 +56,7 @@ the Astrolabe card. A `question` still takes any option by number.
 - `answer` reads the status and the screen again and presses the option's
   number key (`terminal.keys`) only if the terminal is still blocked and
   the token still matches. The answer is a number or `deny`; `approve`
-  is refused on a permission prompt (above), and the matching rules below
-  are kept for reading a menu. `approve` is the one option whose whole label is a one-time yes: `Yes`,
-  `Allow`, `Approve`, `Proceed`, `Allow once`, `Yes, proceed`, `Yes, just
-  this once` and a few more (`ONCE` in the code), ignoring case, a trailing
-  key hint such as `(y)` and a full stop. Any one character in parentheses
-  counts as a key hint, so a label `Yes (a)` that meant "always" would read
-  as `Yes`. Any other label, a grant this list
-  doesn't know or one cut short, needs its number, so `approve` fails
-  closed. When several match, only a bare `Yes`, `Allow` or `Approve`
-  counts; otherwise give the number. `deny` is the one that starts with no,
+  is always refused. `deny` is the one that starts with no,
   deny or reject and sets nothing for later (not "No, and block this host
   in the future"). On a prompt
   that isn't `complete`, `approve` and `deny` refuse: read it in its pane.
@@ -118,9 +112,13 @@ the Astrolabe card. A `question` still takes any option by number.
   treated as a permission prompt: only its plain deny goes through. A
   question it asks has to be answered in its pane.
 - Any process running as you can call this, as it already can call
-  `hc keys`. That is why `answer` never approves: an agent told to unblock
-  another agent can deny its prompt or answer its question, never say yes
-  for it. Pressing the key with `hc keys` directly is not stopped here.
+  `hc keys`. That is why `answer` only denies: an agent told to unblock
+  another agent can deny its prompt or answer its question, not say yes
+  for it here. Three gaps stay open. Pressing a key with `hc keys` directly
+  is not stopped. A key still queued in the core (above) lands on whatever
+  prompt shows next, so a deny meant for a two-option menu can press `2`
+  on a three-option one, which may be a yes. And "plain deny" is the label
+  as drawn: a program that draws a yes worded as "No, …" gets it pressed.
 - Holding approvals in an agent's permission hook (Claude Code's
   `PermissionRequest`) until `answer` replies is not built:
   cameronsjo/herdr-app#37.
