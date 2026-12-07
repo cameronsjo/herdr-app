@@ -222,17 +222,23 @@ impl SessionView {
         if cancel_queued {
             self.store.queued_messages.clear();
         }
-        self.client.send(SessionSocketRequest::Interrupt {
+        if !self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
             cancel_queued,
-        });
+        }) {
+            self.store.record_control_not_sent("Interrupt", cancel_queued);
+            self.sync_list_state();
+        }
         cx.notify();
     }
 
     fn send_stop(&mut self, cx: &mut Context<Self>) {
-        self.client.send(SessionSocketRequest::Stop {
+        if !self.client.send(SessionSocketRequest::Stop {
             session_id: self.store.session_id.clone(),
-        });
+        }) {
+            self.store.record_control_not_sent("Stop", true);
+            self.sync_list_state();
+        }
         cx.notify();
     }
 

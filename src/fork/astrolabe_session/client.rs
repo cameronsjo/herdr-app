@@ -29,8 +29,8 @@ struct StreamSlot {
     /// User messages of the current `offline_epoch` queued while
     /// disconnected and not yet handled.
     offline_sends: usize,
-    /// Bumped by a Stop or a cancel-queued Interrupt clicked while
-    /// disconnected; a `Send` from an older epoch is dropped, not written.
+    /// Bumped by every Stop or cancel-queued Interrupt; a `Send` from an
+    /// older epoch is dropped, not written.
     offline_epoch: u64,
 }
 
@@ -133,25 +133,26 @@ impl SessionClient {
     /// While disconnected, a `Send` (the user's message) waits for the next
     /// connection, up to `MAX_OFFLINE_SENDS`. Any other request is dropped
     /// here, so a mode change clicked offline never fires after a reconnect.
-    /// A Stop or a cancel-queued Interrupt clicked offline also discards the
-    /// messages still waiting, so they don't start a turn the user halted.
+    /// A Stop or a cancel-queued Interrupt discards the messages not yet
+    /// written, so they don't start a turn the user halted.
     #[cfg(unix)]
     pub fn send(&self, req: SessionSocketRequest) -> bool {
         let is_send = matches!(req, SessionSocketRequest::Send { .. });
         let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        // A Stop or cancel-queued Interrupt discards every message not yet written,
+        // also when made online: the writer may be stuck on a dying socket.
+        if matches!(
+            req,
+            SessionSocketRequest::Stop { .. } | SessionSocketRequest::Interrupt { cancel_queued: true, .. }
+        ) {
+            guard.offline_epoch = guard.offline_epoch.wrapping_add(1);
+            guard.offline_sends = 0;
+        }
         let made_on = if guard.stream.is_some() {
             Some(guard.generation)
         } else if is_send && guard.offline_sends < MAX_OFFLINE_SENDS {
             None
         } else {
-            if matches!(
-                req,
-                SessionSocketRequest::Stop { .. }
-                    | SessionSocketRequest::Interrupt { cancel_queued: true, .. }
-            ) {
-                guard.offline_epoch = guard.offline_epoch.wrapping_add(1);
-                guard.offline_sends = 0;
-            }
             return false;
         };
         let epoch = guard.offline_epoch;
@@ -233,7 +234,7 @@ fn signal_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) {
 /// for the next connection. Any other request is written only on the
 /// connection it was made on: one queued behind a waiting `Send`, or made just
 /// before the socket died, is dropped so a stale click never fires later. A
-/// `Send` from an older offline epoch is dropped too.
+/// `Send` from before a later Stop or cancel-queued Interrupt is dropped too.
 #[cfg(unix)]
 fn run_writer_loop(
     cmd_rx: async_channel::Receiver<Outgoing>,
