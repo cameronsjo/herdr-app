@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
-import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, SETTLED } from "./review.js";
+import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, untab, SETTLED } from "./review.js";
 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
 // always a literal path, never a pattern, `refs/replace` swaps no object, and git reaches no
@@ -23,9 +23,22 @@ const READ = ["--no-optional-locks", "--literal-pathspecs", "--no-replace-object
 const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color"];
 const SHA = /^[0-9a-f]{40}$/, REPO = /^[\w.-]+\/[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
-const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86;
+const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
+
+// What a file's lines lose when drawn, as cut entries (each keeps Merge off): lines past
+// MAX_LINES, a line wider than 4000 columns, or a blank run wide enough to push code out of sight.
+function lineCuts(label, lines) {
+  const cut = [];
+  if (lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${lines.length} lines`);
+  // Measured as drawn: the marker off, tabs expanded, invisible characters as escapes.
+  const shown = lines.slice(0, MAX_LINES).map((l) => visible(untab(l.slice(1))));
+  if (lines.some((l) => l.length > 4000) || shown.some((l) => displayWidth(l) > 4000)) cut.push(`${label}: long lines cut`);
+  if (shown.some((l) => blankRun(l) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
+  return cut;
+}
+const drawn = (lines) => lines.slice(0, MAX_LINES).map((l) => l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l);
 
 function location() {
   const pin = props();
@@ -223,14 +236,17 @@ export default class Diff extends View {
         // script with one past its first line still runs), so it is never counted as seen.
         if (f.binary) cut.push(`${label}: binary, not shown`);
         else if (!f.lines.length) cut.push(`${label}: not shown`);
-        if (f.lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${f.lines.length} lines`);
-        if (f.lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
+        cut.push(...lineCuts(label, f.lines));
       }
       // A diff cut short in transit (herdr's exec keeps 8 MiB) loses files or hunks: the counts
       // GitHub gives for the PR must match what was read.
-      if (pr.changedFiles !== null && files.length !== pr.changedFiles) cut.push(`GitHub's diff lists ${files.length} of ${pr.changedFiles} files`);
-      const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
-      if ((pr.additions !== null && add !== pr.additions) || (pr.deletions !== null && del !== pr.deletions)) cut.push(`GitHub's diff shows +${add} -${del} of +${pr.additions} -${pr.deletions}`);
+      // Counts GitHub didn't give can't vouch for the diff either.
+      if (pr.changedFiles === null || pr.additions === null || pr.deletions === null) cut.push("GitHub didn't give the PR's file and line counts");
+      else {
+        if (files.length !== pr.changedFiles) cut.push(`GitHub's diff lists ${files.length} of ${pr.changedFiles} files`);
+        const add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
+        if (add !== pr.additions || del !== pr.deletions) cut.push(`GitHub's diff shows +${add} -${del} of +${pr.additions} -${pr.deletions}`);
+      }
     } else {
       range = this.missing ? { empty: this.missing } : rangeFor(this.mode, this.state());
       if (!range.empty && range.from && range.to) files = parseNumstat(await this.ok(["diff", "--numstat", "-z", "--no-renames", ...DIFF, "--end-of-options", range.from, range.to]));
@@ -245,7 +261,7 @@ export default class Diff extends View {
     if (!this.open) { this.setLines([]); this.shown = null; return; }
     await this.loadDiff(this.open, ++this.diffGen);
     // What Merge may act on: the PR whose diff is drawn, as it was when drawn.
-    if (gen === this.gen) this.shown = range.github && this.pr === pr ? { repo: this.repo, number: pr.number, headOid: pr.headOid, base: pr.base } : null;
+    if (gen === this.gen) this.shown = range.github && this.pr === pr ? { repo: this.repo, number: pr.number, headOid: pr.headOid, base: pr.base, baseOid: pr.baseOid } : null;
   }
 
   // One file's diff. `diffGen` is per diff: a newer pick or list load wins over this one.
@@ -255,7 +271,7 @@ export default class Diff extends View {
     if (range.github) {
       // GitHub's diff, read whole by loadFiles, which also counted what it cuts.
       if (diffGen !== this.diffGen || this.open !== path || this.range !== range) return;
-      this.setLines((file.lines.length ? file.lines : ["No text diff available"]).slice(0, MAX_LINES).map((l) => l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l));
+      this.setLines(drawn(file.lines.length ? file.lines : ["No text diff available"]));
       return;
     }
     let lines, failed = false;
@@ -273,15 +289,15 @@ export default class Diff extends View {
     if (diffGen !== this.diffGen || this.open !== path || this.range !== range) return;
     const label = visible(path), cut = this.cut.filter((c) => !c.startsWith(`${label}:`));
     if (failed) cut.push(`${label}: not shown`);
-    if (lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${lines.length} lines`);
-    if (lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
+    cut.push(...lineCuts(label, lines));
     this.cut = cut;
-    this.setLines(lines.slice(0, MAX_LINES).map((l) => l.length > 4000 ? l.slice(0, 4000) + "… (line truncated)" : l));
+    this.setLines(drawn(lines));
   }
 
   setLines(lines) {
     this.rows = diffRows(lines).map((r) => ({ ...r, text: visible(r.text) }));
-    this.longest = Math.max(0, ...this.rows.map((r) => r.text.length));
+    // Columns as drawn (tabs expanded, wide characters two), so the row's box fits its text.
+    this.longest = Math.max(0, ...this.rows.map((r) => displayWidth(r.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map((r) => r.number ?? 0))).length);
   }
 
@@ -385,7 +401,7 @@ export default class Diff extends View {
   merge(cx) {
     if (this.mergeOff()) return;
     const shown = this.shown;
-    const same = (a) => a && a.repo === shown.repo && a.number === shown.number && a.headOid === shown.headOid && a.base === shown.base;
+    const same = (a) => a && a.repo === shown.repo && a.number === shown.number && a.headOid === shown.headOid && a.base === shown.base && a.baseOid === shown.baseOid;
     if (!this.armed || Date.now() > this.armed.until || !same(this.armed.pr)) { this.armed = { until: Date.now() + 5000, pr: { ...shown } }; cx.notify(); return; }
     this.armed = null; this.busy = true; this.status = `Merging PR ${shown.number} in ${visible(shown.repo)}…`;
     cx.spawn(async (cx) => {
@@ -393,7 +409,8 @@ export default class Diff extends View {
         const now = await this.fetchPr(shown.number, null, shown.repo);
         if (!now) throw new Error("couldn't read the PR again");
         const block = mergeBlock(now) ?? (now.headOid !== shown.headOid ? "New commits arrived since this pane drew the PR. Look again"
-          : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again` : null);
+          : now.base !== shown.base ? `The PR now targets ${visible(now.base)}. Look again`
+          : now.baseOid !== shown.baseOid ? `${visible(now.base)} moved since this pane drew the PR. Look again` : null);
         if (block) throw new Error(block);
         const r = await exec("gh", ["pr", "merge", String(shown.number), "-R", shown.repo, "--merge", "--match-head-commit", shown.headOid], { cwd: this.root, on: this.on, timeout: 60000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh pr merge failed").trim());
@@ -430,7 +447,8 @@ export default class Diff extends View {
       .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
       .when(row.number !== undefined, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.startNote(row, cx)))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
-      .child(div().flex_1().min_w(0).truncate().child(row.text));
+      // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
+      .child(div().flex_1().min_w(0).whitespace_nowrap().child(row.text));
   }
 
   noteCard(n, t, owner, block) {

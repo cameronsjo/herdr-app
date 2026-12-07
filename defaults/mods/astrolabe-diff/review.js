@@ -2,7 +2,7 @@
 // every rule here (what a note sends, who may get it, when Merge is allowed) is tested in bun.
 
 // Numbers each diff line once, so a frame only draws the rows on screen. From upstream's changes mod.
-const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+export const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
 export function diffRows(lines) {
   let old = 0, next = 0;
   return lines.map((line) => {
@@ -242,8 +242,30 @@ export function sendBlock(agent, now = Date.now()) {
 }
 export { agentName };
 
-// Characters that draw as nothing or reorder text: controls, zero-width and direction marks.
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufeff\u{e0000}-\u{e007f}]/gu;
+// Characters that draw as nothing or reorder text, by class so none is missed: controls (Cc),
+// format characters (Cf: zero-width, direction marks, tags), lone surrogates, line and paragraph
+// separators, then the Default_Ignorable code points outside those classes (the Hangul fillers,
+// valid in a JS identifier; variation selectors; the combining grapheme joiner) and the braille
+// blank. The test checks every Default_Ignorable code point is caught.
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}]/gu;
+
+// East Asian wide and fullwidth characters take two columns.
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]/u;
+// Columns a line takes once its tabs are expanded.
+export function displayWidth(text) {
+  let w = 0;
+  for (const c of untab(String(text ?? ""))) w += WIDE.test(c) ? 2 : 1;
+  return w;
+}
+// The widest run of blank columns in a line (tabs, ideographic and other spaces): enough of
+// them pushes the rest of the line out of sight.
+export function blankRun(text) {
+  let run = 0, most = 0;
+  for (const c of untab(String(text ?? ""))) {
+    if (/\s/u.test(c)) { run += WIDE.test(c) ? 2 : 1; if (run > most) most = run; } else run = 0;
+  }
+  return most;
+}
 
 // Text that reaches a terminal as a paste, on one line. Control characters (ESC above all, which
 // could end a bracketed paste and type keys) and line breaks become spaces, because a terminal

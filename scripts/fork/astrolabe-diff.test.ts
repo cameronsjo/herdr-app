@@ -211,7 +211,7 @@ async function pane(scene: Scene) {
 function showing(view: any, p = pr()) {
   Object.assign(view, {
     notes: [], files: [{ path: "src/a.ts", add: 1, del: 0 }], rows: [], cut: [], mode: "whole", root: "/repo", on: null, repo: "me/app", branch: "auth-fix",
-    handle: { focus() {} }, pr: p, shown: { repo: "me/app", number: p.number, headOid: p.headOid, base: p.base }, gen: 0, load() {},
+    handle: { focus() {} }, pr: p, shown: { repo: "me/app", number: p.number, headOid: p.headOid, base: p.base, baseOid: p.baseOid }, gen: 0, load() {},
   });
 }
 
@@ -236,7 +236,7 @@ test("astrolabe-diff: Send goes to the idle owner, as fixed words, and never to 
 });
 
 const ghView = (state: Record<string, unknown>) => (cmd: string, args: string[]) => cmd === "gh" && args[1] === "view"
-  ? { code: 0, stdout: JSON.stringify({ number: 212, title: "t", url: "https://github.com/me/app/pull/212", headRefName: "auth-fix", baseRefName: "main", headRefOid: SHA_B, baseRefOid: SHA_A, state: "OPEN", isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], ...state }), stderr: "" }
+  ? { code: 0, stdout: JSON.stringify({ number: 212, title: "t", url: "https://github.com/me/app/pull/212", headRefName: "auth-fix", baseRefName: "main", headRefOid: SHA_B, baseRefOid: SHA_A, state: "OPEN", isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }], changedFiles: 1, additions: 1, deletions: 0, ...state }), stderr: "" }
   : undefined;
 const merges = (calls: any) => calls.exec.filter((c: any[]) => c[0] === "gh" && c[2] === "merge");
 
@@ -326,7 +326,7 @@ test("astrolabe-diff: a load reads the PR, draws its whole diff and saves the la
   expect(p.view.pr?.number).toBe(212);
   expect(p.view.files.map((f: any) => f.path)).toEqual(["src/a.ts"]);
   expect(p.view.rows.map((r: any) => r.kind)).toEqual(["@", " ", "+"]);
-  expect(p.view.shown).toEqual({ repo: "me/app", number: 212, headOid: SHA_B, base: "main" });
+  expect(p.view.shown).toEqual({ repo: "me/app", number: 212, headOid: SHA_B, base: "main", baseOid: SHA_A });
   expect(p.view.mergeOff()).toBeNull();
   expect(p.sharedState["astrolabe-diff.looks"]).toEqual({ "astrolabe-diff.look:me/app:auth-fix": SHA_B });
   // Every git call after the first carries each protocol off, so no fetch can reach a remote.
@@ -373,7 +373,7 @@ test("astrolabe-diff: the whole PR is drawn from GitHub's compare of the exact b
 
 test("astrolabe-diff: every file of GitHub's diff must be drawable, and all files listed, or Merge stays off", async () => {
   const many = GH_DIFF + "diff --git a/b.bin b/b.bin\nindex 1..2 100644\n";
-  const p = await pane({ exec: repoExec({ ghDiff: many }) });
+  const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "view" ? ghView({ changedFiles: 2 })(cmd, args) : repoExec({ ghDiff: many })(cmd, args) });
   p.view.init({}, p.cx);
   await p.settle();
   expect(p.view.open).toBe("src/a.ts");
@@ -744,7 +744,7 @@ test.skipIf(process.platform === "win32")("astrolabe-diff: with NO_FETCH, a miss
 test("astrolabe-diff: GitHub's diff blocks Merge for a binary file, short totals, or a failed read, and the old view goes", async () => {
   const bin = GH_DIFF + "diff --git a/deploy.sh b/deploy.sh\nindex 1..2 100755\nBinary files a/deploy.sh and b/deploy.sh differ\n";
   const withPr = (state: Record<string, unknown>, opts = {}) => (cmd: string, args: string[]) => cmd === "gh" && args[1] === "view" ? ghView(state)(cmd, args) : repoExec(opts)(cmd, args);
-  const b = await pane({ exec: withPr({}, { ghDiff: bin }) });
+  const b = await pane({ exec: withPr({ changedFiles: 2 }, { ghDiff: bin }) });
   b.view.init({}, b.cx);
   await b.settle();
   expect(b.view.cut).toEqual(["deploy.sh: binary, not shown"]);
@@ -753,10 +753,14 @@ test("astrolabe-diff: GitHub's diff blocks Merge for a binary file, short totals
   totals.view.init({}, totals.cx);
   await totals.settle();
   expect(totals.view.cut).toEqual(["GitHub's diff shows +1 -0 of +5 -0"]);
-  const whole = await pane({ exec: withPr({ changedFiles: 1, additions: 1, deletions: 0 }) });
+  const whole = await pane({ exec: withPr({}) });
   whole.view.init({}, whole.cx);
   await whole.settle();
   expect(whole.view.mergeOff()).toBeNull();
+  const unknown = await pane({ exec: withPr({ additions: null }) });
+  unknown.view.init({}, unknown.cx);
+  await unknown.settle();
+  expect(unknown.view.cut).toEqual(["GitHub didn't give the PR's file and line counts"]);
   // A new head whose diff GitHub won't give: nothing of the old head stays, and Merge says why.
   let head = SHA_B, down = false;
   const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[0] === "api" && down ? { code: 1, stdout: "", stderr: "HTTP 502" } : withPr({ headRefOid: head })(cmd, args) });
@@ -814,4 +818,44 @@ test("astrolabe-diff: GitHub-style diffs parse as git counts them", async () => 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("astrolabe-diff: every invisible character is drawn as an escape", () => {
+  const missed: string[] = [];
+  for (let c = 0; c <= 0x10ffff; c++) {
+    if (c >= 0xd800 && c <= 0xdfff) continue;
+    const ch = String.fromCodePoint(c);
+    if (/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(ch) && review.visible(ch) === ch) missed.push(c.toString(16));
+  }
+  expect(missed).toEqual([]);
+  // The Hangul fillers are valid in a JS identifier; one must never read as nothing.
+  expect(review.visible("const { a, ﾠ } = q")).toBe("const { a, \\u{ffa0} } = q");
+  expect(review.visible("⠀")).toBe("\\u{2800}");
+});
+
+test("astrolabe-diff: a line that pushes code out of sight with blank columns keeps Merge off", async () => {
+  expect(review.displayWidth("ab")).toBe(2);
+  expect(review.displayWidth("　　x")).toBe(5);
+  expect(review.blankRun("x\t\ty")).toBe(7);
+  const hide = (pad: string) => `diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n x\n+${pad}run()\n`;
+  for (const [pad, cuts] of [["\t".repeat(40), true], ["　".repeat(70), true], [" ".repeat(100), false]] as [string, boolean][]) {
+    const p = await pane({ exec: repoExec({ ghDiff: hide(pad) }) });
+    p.view.init({}, p.cx);
+    await p.settle();
+    expect(`${JSON.stringify(pad.slice(0, 1))}: ${p.view.cut.join("; ")}`).toBe(`${JSON.stringify(pad.slice(0, 1))}: ${cuts ? "src/a.ts: a line with 120+ blank columns" : ""}`);
+    expect(p.view.mergeOff() === null).toBe(!cuts);
+  }
+});
+
+test("astrolabe-diff: Merge refuses when the base branch moved after the pane drew the PR", async () => {
+  let state: Record<string, unknown> = {};
+  const p = await pane({ exec: (cmd, args) => cmd === "gh" && args[1] === "view" ? ghView(state)(cmd, args) : repoExec()(cmd, args) });
+  p.view.init({}, p.cx);
+  await p.settle();
+  p.view.merge(p.cx);
+  state = { baseRefOid: "d".repeat(40) };
+  p.view.merge(p.cx);
+  await p.settle();
+  expect(p.calls.exec.some((c) => c[0] === "gh" && c[2] === "merge")).toBe(false);
+  expect(p.view.status).toMatch(/main moved since this pane drew the PR/);
 });
