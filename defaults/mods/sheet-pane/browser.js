@@ -16,7 +16,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, run } from "herdr";
+import { browsers, layout, run } from "herdr";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
  *  too, which has no IPv6 case): localhost, an IPv4 address, a bracketed IPv6 literal, or labels of
@@ -309,7 +309,10 @@ export default class BrowserBar {
         .on_key_down((e, cx) => this.key(e, cx))
         .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground)))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
-      .when(Boolean(b?.loading), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
+      // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.
+      .when(Boolean(b?.loading), (el) => el.child(layout()?.terminal_menu === "astrolabe-menu"
+        ? div().id(`pb-loading-${pane}`).size(7).flex_none().rounded(4).bg(t.dim).tooltip("Loading")
+        : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.dim).spin(900)))
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zout-${pane}`, "zoom-out", "browser.zoom", zoom > 25, { step: "out" })))
       .when(Boolean(b) && (this.narrow ? zoom !== 100 : hovered || zoom !== 100), (el) => el.child(this.percent(t, pane, zoom)))
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-zin-${pane}`, "zoom-in", "browser.zoom", zoom < 500, { step: "in" })))
