@@ -151,7 +151,18 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
-  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", text: "x", wait: "", go: "Open" });
+  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, text: "x", wait: "", go: "Open" });
+  // What a blocked agent asked for, from its reason, and its harness mark.
+  expect(R.askedFor({ reason: "permission" })).toBe("Asked to run a command.");
+  expect(R.askedFor({ reason: "question" })).toBe("Asked you a question.");
+  expect(R.askedFor({ reason: "attention", attention: "Pick a branch\u202e" })).toBe("Pick a branch.");
+  expect(R.askedFor({ reason: null })).toBe("Asked for you.");
+  expect(R.markOf({ program: { key: "claude", name: "Claude Code" } })).toEqual({ letter: "C", color: "ansi13" });
+  expect(R.markOf({ app: "codex" })).toEqual({ letter: "X", color: "ansi6" });
+  expect(R.markOf({ program: { name: "aider" } })).toEqual({ letter: "A", color: null });
+  // A mark from shared state: one letter, a known color, or the neutral mark.
+  expect(R.recapLine({ address: "t1", mark: { letter: "<b>", color: "red" } }).mark).toEqual({ letter: "?", color: null });
+  expect(R.recapLine({ address: "t1", mark: { letter: "X", color: "ansi6" } }).mark).toEqual({ letter: "X", color: "ansi6" });
 });
 
 test("astrolabe-asks: three copies, two commands, and the panel opens at the sheet's top left", async () => {
