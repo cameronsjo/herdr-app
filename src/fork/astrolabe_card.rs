@@ -611,9 +611,13 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
         return None;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    // A long folder loses its start, not its end.
-    let runs_in = card.cwd.as_deref().map(|cwd| context_line(&format!("Runs in {}", super::astrolabe_context::runs_in(cwd, home.as_deref()))).text_ellipsis_start());
-    let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("Last from {}, in the agent's words:", card.session_id)).text_size(px(10.)));
+    // The label stays; a long folder loses its start, not its end.
+    let runs_in = card.cwd.as_deref().map(|cwd| {
+        let path = context_line(&super::astrolabe_context::runs_in(cwd, home.as_deref())).flex_1().min_w(px(0.)).text_ellipsis_start();
+        div().w_full().flex().flex_row().gap(px(4.)).child(div().flex_none().child("Runs in")).child(path)
+    });
+    // The fixed words first, so a long session id is what gets cut.
+    let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("The agent's words, last from {}:", card.session_id)).text_size(px(10.)));
     let lines = card.last_lines.iter().map(|l| context_line(l).font_family(SharedString::from(crate::settings::terminal_font())));
     Some(
         div()

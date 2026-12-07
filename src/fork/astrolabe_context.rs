@@ -124,5 +124,4 @@ mod tests {
         assert_eq!(calm(&piled), "a\u{301}\u{301}b\u{301}c");
         assert_eq!(calm("plain"), "plain");
     }
-
 }
