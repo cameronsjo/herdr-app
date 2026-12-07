@@ -894,3 +894,28 @@ test("astrolabe-diff: sparse padding, stacked marks and hidden path ends keep Me
   const prose = await cutsFor(one("- **Merge** is drawn off, with the reason as a tooltip, unless ".repeat(25)));
   expect(prose.view.cut).toEqual([]);
 });
+
+test("astrolabe-diff: the open file's whole path is drawn above its diff and as the list row's tooltip", async () => {
+  const children: string[] = [], tips: string[] = [];
+  const el = (): any => new Proxy(() => {}, {
+    get: (_t, k) => {
+      if (typeof k !== "string") return undefined;
+      if (k === "when") return (c: unknown, f: (e: any) => any) => (c ? f(el()) : el());
+      if (k === "hover") return (f: (s: any) => any) => (f(el()), el());
+      if (k === "child") return (x: unknown) => { if (typeof x === "string") children.push(x); return el(); };
+      if (k === "tooltip") return (x: unknown) => { if (typeof x === "string") tips.push(x); return el(); };
+      return () => el();
+    },
+  });
+  const long = "tests/fixtures/snapshot-data-for-a-very-long-case-name-that-the-list-truncates/conftest.py";
+  const p = await pane({});
+  const v = p.view;
+  showing(v);
+  Object.assign(v, { files: [{ path: long, add: 1, del: 0, binary: false }], open: long, range: { from: SHA_A, to: SHA_B } });
+  v.setLines(["@@ -1 +1 @@", "+x"]);
+  Object.setPrototypeOf(v, await strictPane(el, () => {}));
+  v.render({ notify() {} });
+  // Once in the (truncated) list row, once whole above the diff.
+  expect(children.filter((c) => c === long).length).toBe(2);
+  expect(tips).toContain(long);
+});

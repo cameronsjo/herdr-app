@@ -28,7 +28,7 @@ const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
 
 // What a file's lines lose when drawn, as cut entries (each keeps Merge off): lines past
-// MAX_LINES, a line wider than 4000 columns, a blank run wide enough to push code out of sight, a
+// MAX_LINES, a line longer than 4000 characters, a blank run wide enough to push code out of sight, a
 // long line that is mostly blank (padding broken up by the odd character), or stacked combining
 // marks that paint over their neighbours.
 function lineCuts(label, lines) {
@@ -36,7 +36,8 @@ function lineCuts(label, lines) {
   if (lines.length > MAX_LINES) cut.push(`${label}: showing ${MAX_LINES} of ${lines.length} lines`);
   // Measured as drawn: the marker off, tabs expanded, invisible characters as escapes.
   const shown = lines.slice(0, MAX_LINES).map((l) => visible(untab(l.slice(1))));
-  if (lines.some((l) => l.length > 4000) || shown.some((l) => displayWidth(l) > 4000)) cut.push(`${label}: long lines cut`);
+  // Rows draw at most 4000 characters. Width needs no cut: the row box is sized to its upper bound.
+  if (lines.some((l) => l.length > 4000)) cut.push(`${label}: long lines cut`);
   if (shown.some((l) => blankRun(l) > MAX_BLANK)) cut.push(`${label}: a line with ${MAX_BLANK}+ blank columns`);
   // Blank columns at most, against ink at least: a few wide-counted characters can't dilute it.
   if (shown.some((l) => { const b = blankColumns(l), ink = inkColumns(l); return b + ink > 160 && b > (b + ink) * 0.6; })) cut.push(`${label}: a long line that is mostly blank`);
@@ -515,7 +516,7 @@ export default class Diff extends View {
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
               h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(4).cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
                 .when(this.open === f.path, (e) => e.bg(t.selected).font_medium()).hover((s) => s.bg(t.hover))
-                .on_click((_e, cx) => this.pick(f.path, cx))
+                .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
@@ -529,6 +530,10 @@ export default class Diff extends View {
             .child(div().id("commit-next").px(6).rounded(4).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.step(1, cx)).child("›"))))
           .when(Boolean(commit), (e) => e.child(div().text_color(t.dim).truncate().child(visible(commit.subject)))))
         .child(v_flex().flex_1().min_w(0).min_h(0)
+          // The open file's whole path, wrapped (gpui breaks a long word where it must): the list
+          // truncates it, and its end (conftest.py, build.rs) decides what runs it.
+          .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(14).pt(10).text_size(12).text_color(t.muted)
+            .font_family(settings().font_family ?? "JetBrains Mono").whitespace_normal().child(visible(this.open))))
           .child(div().flex_1().min_h(0).relative().pt(12).font_family(settings().font_family ?? "JetBrains Mono").text_size(size)
             .child(div().id("diff-x").size_full().overflow_x_scrollbar()
               .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 40)).h_full()
