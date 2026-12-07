@@ -338,16 +338,6 @@
             "px": 8
           },
           "children": []
-        },
-        {
-          "id": "status",
-          "type": "block",
-          "size": {
-            "px": 28
-          },
-          "content": {
-            "mod": "astrolabe-status"
-          }
         }
       ]
     }
