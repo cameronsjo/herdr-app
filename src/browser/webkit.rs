@@ -27,24 +27,30 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSBitmapImageFileType, NSBitmapImageRep, NSControlStateValueOn,
+    NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSTextField, NSView,
+};
 use objc2_foundation::{
-    NSArray, NSData, NSDataBase64EncodingOptions, NSDictionary, NSError, NSJSONSerialization, NSJSONWritingOptions, NSKeyValueObservingOptions,
-    NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
+    NSArray, NSData, NSDataBase64EncodingOptions, NSDictionary, NSError, NSHTTPURLResponse, NSJSONSerialization, NSJSONWritingOptions,
+    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSURLResponse, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKSnapshotConfiguration,
-    WKUIDelegate, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
-    WKWindowFeatures,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
+    WKFindResult, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
+    WKScriptMessageHandler, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +61,7 @@ use super::proxy;
 use super::registry::{BLANK, Page};
 use super::translate::{self, Button, Key, Mods, Mouse, MouseKind, Shot, Step};
 use super::view;
+use super::webkit_helpers::{self, MediaCaptureKind};
 
 /// The isolated world's CDP helper.
 const RUNTIME: &str = include_str!("webkit.js");
@@ -105,6 +112,22 @@ struct Wk {
     size: Option<(f64, f64)>,
     /// A full-page screenshot has the page laid out taller for a moment.
     growing: bool,
+    /// Number of JS dialogs shown on the current document (resets on navigation).
+    js_dialogs_shown: u32,
+    /// User checked "Prevent this page from creating additional dialogs" on this document.
+    js_dialogs_suppressed: bool,
+}
+
+/// An in-flight person-profile download. `WKDownload.delegate` is weak, so we
+/// retain both the download and its delegate until `downloadDidFinish:` or
+/// `download:didFailWithError:resumeData:`.
+struct ActiveDownload {
+    page_id: String,
+    _generation: u64,
+    download: Retained<WKDownload>,
+    _delegate: Retained<Delegate>,
+    filename: Option<String>,
+    dest: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -114,6 +137,8 @@ struct State {
     down: bool,
     pages: HashMap<String, Wk>,
     next_generation: u64,
+    /// Active person-profile downloads.
+    downloads: Vec<ActiveDownload>,
     /// The agent profile's store: dedicated persistent store (macOS 14+) or
     /// non-persistent store depending on `browser.persistent_agent_profile`.
     agent_store: Option<Retained<WKWebsiteDataStore>>,
@@ -244,10 +269,14 @@ fn shutdown() {
     for b in proxy::revoke_all() {
         tracing::info!("{}", super::access_line(false, &b, super::Source::Quit));
     }
-    let ids: Vec<String> = STATE.with_borrow_mut(|s| {
+    let (ids, downloads): (Vec<String>, Vec<ActiveDownload>) = STATE.with_borrow_mut(|s| {
         s.down = true;
-        s.pages.keys().cloned().collect()
+        (s.pages.keys().cloned().collect(), std::mem::take(&mut s.downloads))
     });
+    for dl in downloads {
+        // SAFETY: main-thread cancellation of an active download during shutdown.
+        unsafe { dl.download.cancel(None) };
+    }
     for id in ids {
         close(&id);
     }
@@ -369,7 +398,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         s.next_generation += 1;
         s.next_generation
     });
-    let delegate = Delegate::new(mtm, id, generation);
+    let delegate = Delegate::new(mtm, id, generation, agent_profile);
     let store = if agent_profile {
         agent_store(mtm)
     } else {
@@ -385,7 +414,12 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         let config = WKWebViewConfiguration::new(mtm);
         config.setWebsiteDataStore(&store);
         config.setUpgradeKnownHostsToHTTPS(true);
-        config.preferences().setFraudulentWebsiteWarningEnabled(true);
+        let prefs = config.preferences();
+        prefs.setFraudulentWebsiteWarningEnabled(true);
+        let has_fullscreen: bool = msg_send![&*prefs, respondsToSelector: sel!(setElementFullscreenEnabled:)];
+        if has_fullscreen {
+            prefs.setElementFullscreenEnabled(webkit_helpers::fullscreen_enabled(agent_profile));
+        }
         let ucc = config.userContentController();
         if let Some(rules) = &tracker_rules {
             ucc.addContentRuleList(rules);
@@ -416,7 +450,21 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     STATE.with_borrow_mut(|s| {
         s.pages.insert(
             id.to_owned(),
-            Wk { generation, web: web.clone(), delegate, agent_profile, page: page.clone(), loader: 0, user_agent: String::new(), buttons_down: false, waiting: Vec::new(), size: None, growing: false },
+            Wk {
+                generation,
+                web: web.clone(),
+                delegate,
+                agent_profile,
+                page: page.clone(),
+                loader: 0,
+                user_agent: String::new(),
+                buttons_down: false,
+                waiting: Vec::new(),
+                size: None,
+                growing: false,
+                js_dialogs_shown: 0,
+                js_dialogs_suppressed: false,
+            },
         )
     });
     send(Event::Page { browser: id.to_owned(), page });
@@ -429,7 +477,24 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 
 /// Closes browser `id`'s page and detaches everything that points at it.
 pub fn close(id: &str) {
-    let Some(wk) = STATE.with_borrow_mut(|s| s.pages.remove(id)) else { return };
+    let (wk, downloads) = STATE.with_borrow_mut(|s| {
+        let wk = s.pages.remove(id);
+        let mut cancelled = Vec::new();
+        let mut i = 0;
+        while i < s.downloads.len() {
+            if s.downloads[i].page_id == id {
+                cancelled.push(s.downloads.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        (wk, cancelled)
+    });
+    for dl in downloads {
+        // SAFETY: main-thread cancellation of an in-flight download for a closing page.
+        unsafe { dl.download.cancel(None) };
+    }
+    let Some(wk) = wk else { return };
     let (web, delegate) = (wk.web, wk.delegate);
     // SAFETY: main-thread calls on a live view; the observers were added in `open`.
     unsafe {
@@ -475,6 +540,28 @@ pub fn history(id: &str, step: i32) -> Result<(), String> {
 pub fn reload(id: &str) -> Result<(), String> {
     // SAFETY: a main-thread call on a live view.
     drop(unsafe { need(id)?.reload() });
+    Ok(())
+}
+
+/// Native find-in-page (`WKWebView.findString:withConfiguration:completionHandler:`).
+/// When `clear` is true or `query` is empty, clears the current selection/highlight.
+pub fn find(id: &str, query: &str, backwards: bool, case_sensitive: bool, clear: bool) -> Result<(), String> {
+    let web = need(id)?;
+    let mtm = mtm()?;
+    if clear || query.is_empty() {
+        // SAFETY: a main-thread call on a live view.
+        unsafe { web.evaluateJavaScript_completionHandler(&ns("window.getSelection()?.removeAllRanges()"), None) };
+        return Ok(());
+    }
+    // SAFETY: main-thread WebKit constructor and setters on a live view.
+    unsafe {
+        let config = WKFindConfiguration::new(mtm);
+        config.setBackwards(backwards);
+        config.setCaseSensitive(case_sensitive);
+        config.setWraps(true);
+        let done = RcBlock::new(|_result: NonNull<WKFindResult>| {});
+        web.findString_withConfiguration_completionHandler(&ns(query), Some(&config), &done);
+    }
     Ok(())
 }
 
@@ -1083,6 +1170,135 @@ fn encode(image: &NSImage, jpeg: bool) -> Result<String, String> {
 struct Ivars {
     id: String,
     generation: u64,
+    agent_profile: bool,
+}
+
+/// True only when `id` at `generation` is still open AND belongs to the person
+/// profile. Agent-profile pages and closed pages always fail closed.
+fn is_person_page(id: &str, generation: u64, agent_profile: bool) -> bool {
+    if !webkit_helpers::allow_person_capability(agent_profile) {
+        return false;
+    }
+    STATE.with_borrow(|s| {
+        s.pages
+            .get(id)
+            .is_some_and(|p| p.generation == generation && webkit_helpers::allow_person_capability(p.agent_profile))
+    })
+}
+
+/// Human-readable reason why a person-only capability was skipped.
+const fn person_skip_reason(agent_profile: bool) -> &'static str {
+    if agent_profile { "agent profile" } else { "page closed" }
+}
+
+/// Checks whether a person-profile page may show a JS dialog on the current
+/// document. Returns `None` if the page is an agent profile, closed, or the
+/// user suppressed further dialogs on this document. Otherwise increments
+/// `js_dialogs_shown` and returns `Some(show_suppression_checkbox)`.
+fn begin_js_dialog(id: &str, generation: u64, agent_profile: bool) -> Option<bool> {
+    if !webkit_helpers::allow_person_capability(agent_profile) {
+        return None;
+    }
+    STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id).filter(|p| p.generation == generation)?;
+        if !webkit_helpers::allow_person_capability(p.agent_profile) || p.js_dialogs_suppressed {
+            return None;
+        }
+        p.js_dialogs_shown = p.js_dialogs_shown.saturating_add(1);
+        Some(p.js_dialogs_shown > 1)
+    })
+}
+
+/// Enables the suppression checkbox on subsequent JS dialogs from the same document.
+fn configure_js_dialog_suppression(alert: &NSAlert, show_suppression: bool) {
+    if show_suppression {
+        alert.setShowsSuppressionButton(true);
+        if let Some(btn) = alert.suppressionButton() {
+            btn.setTitle(&ns("Prevent this page from creating additional dialogs"));
+        }
+    }
+}
+
+/// Records whether the user checked the suppression checkbox on a JS dialog.
+fn record_js_dialog_suppression(id: &str, generation: u64, alert: &NSAlert) {
+    if alert.suppressionButton().is_some_and(|b| b.state() == NSControlStateValueOn) {
+        STATE.with_borrow_mut(|s| {
+            if let Some(p) = s.pages.get_mut(id).filter(|p| p.generation == generation) {
+                p.js_dialogs_suppressed = true;
+            }
+        });
+    }
+}
+
+/// Resolves `<passwd_home>/Downloads` (never `$HOME`) and ensures it exists.
+fn downloads_dir() -> Result<PathBuf, String> {
+    let dir = crate::fork::astrolabe::account_home()?.join("Downloads");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create Downloads directory: {e}"))?;
+    Ok(dir)
+}
+
+/// Presents `alert` as a non-blocking sheet on `web`'s host window when
+/// available, or falls back to `runModal()` if the view has no window.
+fn present_alert(web: &WKWebView, alert: Retained<NSAlert>, on_response: impl FnOnce(NSModalResponse, &NSAlert) + 'static) {
+    if let Some(window) = web.window() {
+        let on_response = Cell::new(Some(on_response));
+        let alert_ref = alert.clone();
+        let block = RcBlock::new(move |response: NSModalResponse| {
+            if let Some(f) = on_response.take() {
+                f(response, &alert_ref);
+            }
+        });
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&block));
+    } else {
+        let response = alert.runModal();
+        on_response(response, &alert);
+    }
+}
+
+/// Extracts `(protocol, host, port)` from a `WKSecurityOrigin`.
+fn origin_parts(origin: &WKSecurityOrigin) -> (String, String, isize) {
+    // SAFETY: main-thread reads of a live WKSecurityOrigin.
+    unsafe { (origin.protocol().to_string(), origin.host().to_string(), origin.port()) }
+}
+
+/// Extracts `(protocol, host, port)` from a `WKFrameInfo`'s security origin.
+fn frame_origin_parts(frame: &WKFrameInfo) -> (String, String, isize) {
+    // SAFETY: main-thread read of a live WKFrameInfo.
+    let origin = unsafe { frame.securityOrigin() };
+    origin_parts(&origin)
+}
+
+/// Removes and returns the matching `ActiveDownload` entry from `STATE`.
+fn take_download(download: &WKDownload) -> Option<ActiveDownload> {
+    let target = download as *const WKDownload;
+    STATE.with_borrow_mut(|s| {
+        let pos = s.downloads.iter().position(|d| Retained::as_ptr(&d.download) == target)?;
+        Some(s.downloads.remove(pos))
+    })
+}
+
+/// Attaches `delegate` to a person-profile `WKDownload` and retains both until
+/// finish or failure. On agent profile (defense in depth), cancels immediately.
+fn attach_download(delegate: &Delegate, download: &WKDownload) {
+    let Ivars { id, generation, agent_profile } = delegate.ivars();
+    if !is_person_page(id, *generation, *agent_profile) {
+        tracing::info!("browser: {} download refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
+        // SAFETY: main-thread cancellation on a live WKDownload.
+        unsafe { download.cancel(None) };
+        return;
+    }
+    // SAFETY: main-thread setter; both download and delegate are retained in STATE.downloads.
+    unsafe { download.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
+    STATE.with_borrow_mut(|s| {
+        s.downloads.push(ActiveDownload {
+            page_id: id.clone(),
+            _generation: *generation,
+            download: download.retain(),
+            _delegate: delegate.retain(),
+            filename: None,
+            dest: None,
+        });
+    });
 }
 
 define_class!(
@@ -1096,7 +1312,7 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl WKNavigationDelegate for Delegate {
-        /// The URL gate for the main frame (`translate::may_load`), and no downloads.
+        /// The URL gate for the main frame (`translate::may_load`), and person-only downloads.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_action(&self, _web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
             // SAFETY: main-thread reads of the action WebKit passed in.
@@ -1104,35 +1320,65 @@ define_class!(
                 let url = action.request().URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
                 (url, action.targetFrame().map(|f| f.isMainFrame()), action.shouldPerformDownload())
             };
-            let id = super::log_safe(&self.ivars().id);
-            let policy = if download {
-                tracing::info!("browser: {id} download of {} refused (no downloads on WebKit)", agent::loggable(&url));
-                WKNavigationActionPolicy::Cancel
-            } else if !translate::may_load(&url, target) {
+            let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
+            let id = super::log_safe(raw_id);
+            let policy = if !translate::may_load(&url, target) {
                 tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(&url));
                 WKNavigationActionPolicy::Cancel
+            } else if download {
+                if is_person_page(raw_id, *generation, *agent_profile) {
+                    tracing::info!("browser: {id} starting download from {}", agent::loggable(&url));
+                    WKNavigationActionPolicy::Download
+                } else {
+                    tracing::info!("browser: {id} download of {} refused ({})", agent::loggable(&url), person_skip_reason(*agent_profile));
+                    WKNavigationActionPolicy::Cancel
+                }
             } else {
                 WKNavigationActionPolicy::Allow
             };
             handler.call((policy,));
         }
 
-        /// A response the view can't show would be a download: refused.
+        /// A response the view can't show (or with `Content-Disposition: attachment`)
+        /// becomes a download on person profile, refused on agent profile.
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn decide_response(&self, _web: &WKWebView, response: &WKNavigationResponse, handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
-            // SAFETY: a main-thread read of the response WebKit passed in.
-            let policy = if unsafe { response.canShowMIMEType() } {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            // SAFETY: main-thread reads of the response WebKit passed in.
+            let (can_show, is_attachment) = unsafe {
+                let can_show = response.canShowMIMEType();
+                let resp = response.response();
+                let is_attachment = resp
+                    .downcast_ref::<NSHTTPURLResponse>()
+                    .and_then(|http| http.valueForHTTPHeaderField(&ns("Content-Disposition")))
+                    .is_some_and(|v| webkit_helpers::is_attachment_disposition(&v.to_string()));
+                (can_show, is_attachment)
+            };
+            let policy = if can_show && !is_attachment {
                 WKNavigationResponsePolicy::Allow
+            } else if is_person_page(id, *generation, *agent_profile) {
+                tracing::info!("browser: {} starting download ({})", super::log_safe(id), if is_attachment { "Content-Disposition: attachment" } else { "non-viewable MIME type" });
+                WKNavigationResponsePolicy::Download
             } else {
-                tracing::info!("browser: {} download refused (no downloads on WebKit)", super::log_safe(&self.ivars().id));
+                tracing::info!("browser: {} download refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
                 WKNavigationResponsePolicy::Cancel
             };
             handler.call((policy,));
         }
 
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_did_become_download(&self, _web: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            attach_download(self, download);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_did_become_download(&self, _web: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            attach_download(self, download);
+        }
+
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
         fn did_start(&self, _web: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_some() {
                 emit(id, &translate::started());
             }
@@ -1140,12 +1386,14 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             // SAFETY: a main-thread read of a live view.
             let url = unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
             let loader = STATE.with_borrow_mut(|s| {
                 let p = s.pages.get_mut(id).filter(|p| p.generation == *generation)?;
                 p.loader += 1;
+                p.js_dialogs_shown = 0;
+                p.js_dialogs_suppressed = false;
                 Some(p.loader)
             });
             let Some(loader) = loader else { return };
@@ -1157,7 +1405,7 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_none() {
                 return;
             }
@@ -1182,7 +1430,7 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn crashed(&self, web: &WKWebView) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_some() {
                 tracing::warn!("browser: {}'s web content process ended; reloading", super::log_safe(id));
                 // SAFETY: a main-thread call on a live view.
@@ -1191,12 +1439,137 @@ define_class!(
         }
     }
 
+    unsafe impl WKDownloadDelegate for Delegate {
+        /// Chooses a sanitized, non-clobbering destination inside `<passwd_home>/Downloads`
+        /// on person profile; refuses and cancels on agent profile.
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn decide_download_destination(
+            &self,
+            download: &WKDownload,
+            _response: &NSURLResponse,
+            suggested_filename: &NSString,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            if !is_person_page(id, *generation, *agent_profile) {
+                tracing::info!("browser: {} download destination refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
+                completion_handler.call((std::ptr::null_mut(),));
+                // SAFETY: main-thread cancellation on a live WKDownload.
+                unsafe { download.cancel(None) };
+                let _ = take_download(download);
+                return;
+            }
+            let dir = match downloads_dir() {
+                Ok(dir) => dir,
+                Err(e) => {
+                    tracing::warn!("browser: {} download failed: {e}", super::log_safe(id));
+                    completion_handler.call((std::ptr::null_mut(),));
+                    let _ = take_download(download);
+                    send(Event::Notice {
+                        browser: id.clone(),
+                        title: "Download failed".to_owned(),
+                        body: e,
+                        error: true,
+                    });
+                    return;
+                }
+            };
+            let suggested = suggested_filename.to_string();
+            let reserved: Vec<PathBuf> = STATE.with_borrow(|s| s.downloads.iter().filter_map(|d| d.dest.clone()).collect());
+            let dest = webkit_helpers::unique_download_path_excluding(&dir, &suggested, &reserved);
+            let final_name = dest
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(webkit_helpers::FALLBACK_DOWNLOAD_FILENAME)
+                .to_owned();
+            let target = download as *const WKDownload;
+            STATE.with_borrow_mut(|s| {
+                if let Some(active) = s.downloads.iter_mut().find(|d| Retained::as_ptr(&d.download) == target) {
+                    active.filename = Some(final_name.clone());
+                    active.dest = Some(dest.clone());
+                }
+            });
+            let Some(path_str) = dest.to_str() else {
+                tracing::warn!("browser: {} download destination path is not valid UTF-8", super::log_safe(id));
+                completion_handler.call((std::ptr::null_mut(),));
+                let _ = take_download(download);
+                return;
+            };
+            let url = NSURL::fileURLWithPath(&ns(path_str));
+            tracing::info!("browser: {} downloading {} to Downloads", super::log_safe(id), super::log_safe(&final_name));
+            completion_handler.call((Retained::as_ptr(&url) as *mut NSURL,));
+        }
+
+        /// Enforces the URL scheme gate on download HTTP redirects and cancels on agent profile.
+        #[unsafe(method(download:willPerformHTTPRedirection:newRequest:decisionHandler:))]
+        fn download_will_redirect(
+            &self,
+            _download: &WKDownload,
+            _response: &NSHTTPURLResponse,
+            request: &NSURLRequest,
+            decision_handler: &block2::DynBlock<dyn Fn(WKDownloadRedirectPolicy)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            let url = request.URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+            let policy = if !is_person_page(id, *generation, *agent_profile) {
+                tracing::info!("browser: {} download redirect refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
+                WKDownloadRedirectPolicy::Cancel
+            } else if !agent::allowed_url(&url) {
+                tracing::warn!("browser: {} download redirect to {} refused: only http and https allowed", super::log_safe(id), agent::loggable(&url));
+                WKDownloadRedirectPolicy::Cancel
+            } else {
+                WKDownloadRedirectPolicy::Allow
+            };
+            decision_handler.call((policy,));
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        fn download_did_finish(&self, download: &WKDownload) {
+            let Ivars { id, .. } = self.ivars();
+            let filename = take_download(download)
+                .and_then(|d| d.filename)
+                .unwrap_or_else(|| webkit_helpers::FALLBACK_DOWNLOAD_FILENAME.to_owned());
+            tracing::info!("browser: {} download finished: {}", super::log_safe(id), super::log_safe(&filename));
+            send(Event::Notice {
+                browser: id.clone(),
+                title: "Download complete".to_owned(),
+                body: format!("Saved {filename} to Downloads"),
+                error: false,
+            });
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn download_did_fail(&self, download: &WKDownload, error: &NSError, _resume_data: Option<&NSData>) {
+            let Ivars { id, .. } = self.ivars();
+            let Some(active) = take_download(download) else {
+                // Already removed and cancelled by `close` or `shutdown`: do not emit a spurious failure toast.
+                return;
+            };
+            let filename = active
+                .filename
+                .unwrap_or_else(|| webkit_helpers::FALLBACK_DOWNLOAD_FILENAME.to_owned());
+            let domain = error.domain().to_string();
+            let code = error.code();
+            if code == -999 && domain == "NSURLErrorDomain" {
+                tracing::debug!("browser: {} download cancelled: {}", super::log_safe(id), super::log_safe(&filename));
+                return;
+            }
+            tracing::warn!("browser: {} download failed ({domain} {code}): {}", super::log_safe(id), super::log_safe(&filename));
+            send(Event::Notice {
+                browser: id.clone(),
+                title: "Download failed".to_owned(),
+                body: format!("Could not download {filename}"),
+                error: true,
+            });
+        }
+    }
+
     unsafe impl WKUIDelegate for Delegate {
         /// No new windows: a popup or a new-tab link opens in this pane, if
         /// the popup rule (`agent::popup_allowed`) lets it.
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn popup(&self, web: &WKWebView, _config: &WKWebViewConfiguration, action: &WKNavigationAction, _features: &WKWindowFeatures) -> *mut WKWebView {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_none() {
                 return std::ptr::null_mut();
             }
@@ -1234,11 +1607,235 @@ define_class!(
         /// The page closed itself (`window.close()`): its pane goes.
         #[unsafe(method(webViewDidClose:))]
         fn did_close(&self, _web: &WKWebView) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_some() {
                 tracing::info!("browser: {} asked to close", super::log_safe(id));
                 send(Event::CloseAsked(id.clone()));
             }
+        }
+
+        /// File upload picker (`<input type="file">`): person profile only; agent profile fails closed with nil.
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn run_open_panel(
+            &self,
+            web: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            if !is_person_page(id, *generation, *agent_profile) {
+                tracing::info!("browser: {} file upload picker refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
+                completion_handler.call((std::ptr::null_mut(),));
+                return;
+            }
+            let Ok(mtm) = mtm() else {
+                completion_handler.call((std::ptr::null_mut(),));
+                return;
+            };
+            let panel = NSOpenPanel::openPanel(mtm);
+            // SAFETY: main-thread reads of WKOpenPanelParameters.
+            let (allows_multi, allows_dirs) = unsafe { (parameters.allowsMultipleSelection(), parameters.allowsDirectories()) };
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(allows_dirs);
+            panel.setAllowsMultipleSelection(allows_multi);
+
+            let completion = Cell::new(Some(completion_handler.copy()));
+            let panel_ref = panel.clone();
+            let handler = RcBlock::new(move |response: NSModalResponse| {
+                let Some(completion) = completion.take() else { return };
+                if response == NSModalResponseOK {
+                    let urls = panel_ref.URLs();
+                    completion.call((Retained::as_ptr(&urls) as *mut NSArray<NSURL>,));
+                } else {
+                    completion.call((std::ptr::null_mut(),));
+                }
+            });
+            if let Some(window) = web.window() {
+                panel.beginSheetModalForWindow_completionHandler(&window, &handler);
+            } else {
+                panel.beginWithCompletionHandler(&handler);
+            }
+        }
+
+        /// `window.alert()`: person profile only; agent profile (or suppressed document) auto-dismisses immediately.
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_js_alert(
+            &self,
+            web: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            let Some(show_suppression) = begin_js_dialog(id, *generation, *agent_profile) else {
+                completion_handler.call(());
+                return;
+            };
+            let Ok(mtm) = mtm() else {
+                completion_handler.call(());
+                return;
+            };
+            let (proto, host, port) = frame_origin_parts(frame);
+            let origin = webkit_helpers::format_dialog_origin(&proto, &host, port);
+            let body = webkit_helpers::truncate_dialog_message(&message.to_string());
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Informational);
+            alert.setMessageText(&ns(&format!("{origin} says")));
+            alert.setInformativeText(&ns(&body));
+            alert.addButtonWithTitle(&ns("OK"));
+            configure_js_dialog_suppression(&alert, show_suppression);
+
+            let (id, generation) = (id.clone(), *generation);
+            let completion = completion_handler.copy();
+            present_alert(web, alert, move |_, alert| {
+                record_js_dialog_suppression(&id, generation, alert);
+                completion.call(());
+            });
+        }
+
+        /// `window.confirm()`: person profile only; agent profile (or suppressed document) auto-dismisses with `false`.
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_js_confirm(
+            &self,
+            web: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            let Some(show_suppression) = begin_js_dialog(id, *generation, *agent_profile) else {
+                completion_handler.call((Bool::NO,));
+                return;
+            };
+            let Ok(mtm) = mtm() else {
+                completion_handler.call((Bool::NO,));
+                return;
+            };
+            let (proto, host, port) = frame_origin_parts(frame);
+            let origin = webkit_helpers::format_dialog_origin(&proto, &host, port);
+            let body = webkit_helpers::truncate_dialog_message(&message.to_string());
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Informational);
+            alert.setMessageText(&ns(&format!("{origin} says")));
+            alert.setInformativeText(&ns(&body));
+            alert.addButtonWithTitle(&ns("OK"));
+            alert.addButtonWithTitle(&ns("Cancel"));
+            configure_js_dialog_suppression(&alert, show_suppression);
+
+            let (id, generation) = (id.clone(), *generation);
+            let completion = completion_handler.copy();
+            present_alert(web, alert, move |response, alert| {
+                record_js_dialog_suppression(&id, generation, alert);
+                completion.call((Bool::new(response == NSAlertFirstButtonReturn),));
+            });
+        }
+
+        /// `window.prompt()`: person profile only; agent profile (or suppressed document) auto-dismisses with `nil`.
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn run_js_prompt(
+            &self,
+            web: &WKWebView,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            frame: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            let Some(show_suppression) = begin_js_dialog(id, *generation, *agent_profile) else {
+                completion_handler.call((std::ptr::null_mut(),));
+                return;
+            };
+            let Ok(mtm) = mtm() else {
+                completion_handler.call((std::ptr::null_mut(),));
+                return;
+            };
+            let (proto, host, port) = frame_origin_parts(frame);
+            let origin = webkit_helpers::format_dialog_origin(&proto, &host, port);
+            let body = webkit_helpers::truncate_dialog_message(&prompt.to_string());
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Informational);
+            alert.setMessageText(&ns(&format!("{origin} says")));
+            alert.setInformativeText(&ns(&body));
+            alert.addButtonWithTitle(&ns("OK"));
+            alert.addButtonWithTitle(&ns("Cancel"));
+            configure_js_dialog_suppression(&alert, show_suppression);
+
+            let field = NSTextField::initWithFrame(
+                NSTextField::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 24.0)),
+            );
+            if let Some(default) = default_text {
+                let text = webkit_helpers::truncate_dialog_message(&default.to_string());
+                field.setStringValue(&ns(&text));
+            }
+            alert.setAccessoryView(Some(&field));
+            alert.window().setInitialFirstResponder(Some(&field));
+
+            let (id, generation) = (id.clone(), *generation);
+            let completion = completion_handler.copy();
+            present_alert(web, alert, move |response, alert| {
+                record_js_dialog_suppression(&id, generation, alert);
+                if response == NSAlertFirstButtonReturn {
+                    let value = field.stringValue();
+                    completion.call((Retained::as_ptr(&value) as *mut NSString,));
+                } else {
+                    completion.call((std::ptr::null_mut(),));
+                }
+            });
+        }
+
+        /// Camera/microphone permissions (`getUserMedia`): person profile prompts explicitly;
+        /// agent profile denies immediately with zero UI.
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn request_media_capture(
+            &self,
+            web: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            decision_handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            if !is_person_page(id, *generation, *agent_profile) {
+                tracing::info!("browser: {} media capture permission denied ({})", super::log_safe(id), person_skip_reason(*agent_profile));
+                decision_handler.call((WKPermissionDecision::Deny,));
+                return;
+            }
+            let Ok(mtm) = mtm() else {
+                decision_handler.call((WKPermissionDecision::Deny,));
+                return;
+            };
+            let (proto, host, port) = origin_parts(origin);
+            let origin_str = webkit_helpers::format_permission_origin(&proto, &host, port);
+            let capture_kind = if kind == WKMediaCaptureType::Camera {
+                MediaCaptureKind::Camera
+            } else if kind == WKMediaCaptureType::Microphone {
+                MediaCaptureKind::Microphone
+            } else {
+                MediaCaptureKind::CameraAndMicrophone
+            };
+            let device = webkit_helpers::media_capture_label(capture_kind);
+
+            let alert = NSAlert::new(mtm);
+            alert.setAlertStyle(NSAlertStyle::Warning);
+            alert.setMessageText(&ns(&format!("{origin_str} wants to use your {device}")));
+            alert.setInformativeText(&ns("Allow this site to access the requested device?"));
+            // Deny is first (default button: Return and Esc) so accidental keypresses never grant.
+            let deny = alert.addButtonWithTitle(&ns("Deny"));
+            deny.setKeyEquivalent(&ns("\r"));
+            let allow = alert.addButtonWithTitle(&ns("Allow"));
+            allow.setKeyEquivalent(&ns(""));
+
+            let completion = decision_handler.copy();
+            present_alert(web, alert, move |response, _| {
+                let decision = if response == NSAlertSecondButtonReturn {
+                    WKPermissionDecision::Grant
+                } else {
+                    WKPermissionDecision::Deny
+                };
+                completion.call((decision,));
+            });
         }
     }
 
@@ -1246,7 +1843,7 @@ define_class!(
         /// The console relay (agent pages only): to the agent, if one is connected.
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn message(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             if current(id, *generation).is_none() {
                 return;
             }
@@ -1268,21 +1865,21 @@ define_class!(
         /// KVO on the view's title, url, loading and history state.
         #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
         fn observe(&self, _key: Option<&NSString>, _object: Option<&AnyObject>, _change: Option<&AnyObject>, _context: *mut c_void) {
-            let Ivars { id, generation } = self.ivars();
+            let Ivars { id, generation, .. } = self.ivars();
             refresh(id, *generation);
         }
     }
 );
 
 impl Delegate {
-    fn new(mtm: MainThreadMarker, id: &str, generation: u64) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { id: id.to_owned(), generation });
+    fn new(mtm: MainThreadMarker, id: &str, generation: u64, agent_profile: bool) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars { id: id.to_owned(), generation, agent_profile });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
     }
 
     fn failed(&self, error: &NSError) {
-        let Ivars { id, generation } = self.ivars();
+        let Ivars { id, generation, .. } = self.ivars();
         if current(id, *generation).is_none() {
             return;
         }

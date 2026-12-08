@@ -24,7 +24,7 @@ fn in_an_hour() -> String {
 #[gpui::test]
 fn the_cost_pane_shows_spend_pace_context_and_a_row_per_session(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
-    let setup = r#"setShared("astrolabe.cost.ledger", {v:1, day:"2026-12-07", closed:0, yesterday:9.5, seen:{t1:{base:0, last:3.1}}}); setShared("astrolabe.cost.dailyLine", 40);"#;
+    let setup = r#"const _d = new Date(); const _day = `${_d.getFullYear()}-${String(_d.getMonth() + 1).padStart(2, "0")}-${String(_d.getDate()).padStart(2, "0")}`; setShared("astrolabe.cost.ledger", {v:1, day:_day, closed:0, yesterday:9.5, seen:{t1:{base:0, last:3.1}}}); setShared("astrolabe.cost.dailyLine", 40);"#;
     let reset = in_an_hour();
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-cost", json!({"view":"pane"}), 268, setup, |values| {
         let terminals = values.get_mut("terminals").unwrap();

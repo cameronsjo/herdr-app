@@ -22,6 +22,8 @@ pub enum Event {
     CloseAsked(String),
     /// A mouse press on Herdr (outside every page) while a page had the keyboard.
     ClickedHerdr,
+    /// A user-visible notification (e.g., download complete or failed).
+    Notice { browser: String, title: String, body: String, error: bool },
 }
 
 pub struct Browsers {
@@ -73,6 +75,7 @@ impl Browsers {
             }
             Event::CloseAsked(browser) => Update { browser, close: true, ..Update::default() },
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
+            Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
         }
     }
 
@@ -166,6 +169,11 @@ impl Browsers {
                 let shown = viewport.as_ref().map(emulate::Viewport::json);
                 engine::set_viewport(browser, viewport)?;
                 Ok(json!({ "browser": browser, "viewport": shown }))
+            }
+            "browser.find" => {
+                let req = super::webkit_helpers::parse_find_args(args)?;
+                engine::find(browser, &req.query, req.backwards, req.case_sensitive, req.clear)?;
+                Ok(json!({ "browser": browser, "query": req.query, "cleared": req.is_clear() }))
             }
             other => Err(format!("{other} is not a browser command")),
         }

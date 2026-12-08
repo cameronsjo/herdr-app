@@ -84,9 +84,14 @@ reaches a terminal, a keys.json action or a menu. Gaps against CEF:
 - **The accessibility tree is built in script**: common HTML roles and a
   subset of the ARIA name rules. Frames aren't expanded and closed shadow
   roots aren't seen; real sites may get thinner snapshots than on CEF.
-- **No JavaScript dialogs, downloads or file pickers.** `alert`, `confirm`
-  and `prompt` show nothing; a download is refused and logged, in both
-  profiles.
+- **JavaScript dialogs, downloads, file pickers, media permissions, and
+  fullscreen are person-profile only.** On the person profile, `alert`,
+  `confirm` and `prompt` show origin-attributed macOS sheets (with dialog-spam
+  suppression on repeat dialogs), `<input type="file">` opens `NSOpenPanel`,
+  downloads save with sanitized, non-clobbering filenames into
+  `<passwd_home>/Downloads` with toast feedback, camera/microphone requests
+  prompt with Deny as default, and HTML element fullscreen is enabled. On the
+  agent profile, every one of those fails closed immediately with zero UI.
 - **Profiles.** The agent profile is in memory: its cookies and storage
   last until the app quits. The person's profile is WebKit's default store
   for the app's bundle id, so every Herdr home of that bundle shares it
@@ -762,3 +767,10 @@ Smaller ones:
   shows. A script in the page can't do it: an agent's `eval` runs in that
   page and could undo it. Until the bridge exists, nothing can raise a
   passkey sheet on either engine (above).
+- **WebKit interactive capabilities are person-profile only.** On the WebKit
+  engine, file upload pickers (`NSOpenPanel`), downloads (sanitized,
+  non-clobbering into `<passwd_home>/Downloads` with toast feedback),
+  JavaScript dialogs (`alert`, `confirm`, `prompt`), camera/microphone
+  permission prompts, and HTML element fullscreen are enabled on person-profile
+  pages and fail closed with zero UI on agent-profile pages. `browser.find`
+  uses `WKWebView`'s native find-in-page API on WebKit (not implemented on CEF).
