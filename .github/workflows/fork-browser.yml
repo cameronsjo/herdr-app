@@ -25,7 +25,49 @@ env:
   SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Decide whether browser-webkit must run
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Fail closed: any API error, empty file list, or >= 299 files runs browser-webkit.
+          if ! raw=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename'); then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$raw" | python3 -c '
+          import sys
+
+          files = [line for line in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines() if line]
+          if not files or len(files) >= 299:
+              print("run=true")
+              raise SystemExit(0)
+
+          def is_skip_safe(path: str) -> bool:
+              if path.startswith(("docs/", ".claude/", "scripts/fork/")):
+                  return True
+              if "/" not in path and path.endswith(".md") and path != "CHANGELOG.md":
+                  return True
+              return False
+
+          print("run=false" if all(is_skip_safe(f) for f in files) else "run=true")
+          ' >> "$GITHUB_OUTPUT"
+
   browser-webkit:
+    needs: [changes]
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.run != 'false') }}
     runs-on: macos-15
     timeout-minutes: 60
     defaults:

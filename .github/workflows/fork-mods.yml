@@ -20,7 +20,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - name: Decide whether fork-mods must run
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Fail closed: any API error, empty file list, or >= 299 files runs fork-mods.
+          if ! raw=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename'); then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$raw" | python3 -c '
+          import sys
+
+          files = [line for line in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines() if line]
+          if not files or len(files) >= 299:
+              print("run=true")
+              raise SystemExit(0)
+
+          def triggers_mods(path: str) -> bool:
+              return (
+                  path.startswith(("defaults/", "scripts/"))
+                  or path in (
+                      ".github/workflows/fork-mods.yml",
+                      ".github/workflows/fork-sync-paths.yml",
+                  )
+              )
+
+          print("run=true" if any(triggers_mods(f) for f in files) else "run=false")
+          ' >> "$GITHUB_OUTPUT"
+
   fork-mods:
+    needs: [changes]
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.run != 'false') }}
     # Windows too: open-folder's Windows paths are otherwise only checked on Linux.
     # macOS too: scripts/fork/daily-update*.test.ts run the updater under /bin/bash
     # 3.2 there, as launchd does; bash 5 hides the ERR-trap bugs it had.
