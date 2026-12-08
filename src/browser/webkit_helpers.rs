@@ -36,6 +36,13 @@ pub const fn fullscreen_enabled(agent_profile: bool) -> bool {
     !agent_profile
 }
 
+/// The application name WebKit appends to its own user agent. WebKit's
+/// default ends at `(KHTML, like Gecko)`, which sites that sniff for Safari
+/// (Google's home page) answer with their basic page. WebKit keeps the
+/// prefix (OS and engine versions) current; this only adds Safari's tail.
+/// A CDP `setUserAgentOverride` still replaces the whole string.
+pub const SAFARI_APPLICATION_NAME: &str = "Version/26.0 Safari/605.1.15";
+
 /// Returns true if a `Content-Disposition` header value requests an attachment
 /// download (e.g. `"attachment"`, `"Attachment; filename=\"report.csv\""`),
 /// without matching unrelated disposition types like `"inline"` or `"attachment-x"`.
@@ -458,6 +465,14 @@ pub fn parse_find_args(args: &Value) -> Result<FindRequest, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn safari_application_name_has_the_tail_sites_sniff_for() {
+        let name = SAFARI_APPLICATION_NAME;
+        assert!(name.starts_with("Version/"), "{name}");
+        assert!(name.ends_with(" Safari/605.1.15"), "{name}");
+        assert!(name.is_ascii() && !name.contains(['(', ')', ';']), "{name}");
+    }
 
     #[test]
     fn sanitize_download_filename_blocks_traversal_and_separators() {
