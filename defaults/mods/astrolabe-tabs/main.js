@@ -15,8 +15,9 @@ import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 // "100% · $188" at 12.5 px (about 80 px).
 const CHIP_WIDTH = 160;
 
-// The all-tabs button's room when the tabs overflow: a 4 px gap and the 36 px chip.
-const LIST_WIDTH = 40;
+// The all-tabs button's room when the tabs overflow: a 4 px gap and the chip (a two-digit count,
+// a 2 px gap and a 12 px chevron, in 6 px padding).
+const LIST_WIDTH = 48;
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -48,6 +49,19 @@ export default class Tabs extends View {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.overflow = false;
+  }
+
+  // Whether the tabs are wider than their scroll area, read after layout (a size change). While the
+  // all-tabs button shows, the area is that much narrower: the tabs fit again only once they fit
+  // without it, so the button doesn't flicker on and off at the edge.
+  checkOverflow(count, cx) {
+    const room = this.scroll.viewport_size().width + (this.overflow ? LIST_WIDTH : 0);
+    const overflow = count > 1 && this.scroll.content_size().width > room + 1;
+    if (overflow !== this.overflow) {
+      this.overflow = overflow;
+      cx.notify();
+    }
   }
 
   syncSidebar(sidebar) {
@@ -156,9 +170,9 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Read from
-    // the last layout; the scroll area's size change asks for a new frame.
-    const overflow = shown.length > 1 && this.scroll.content_size().width > this.scroll.viewport_size().width + 1;
+    // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Set by
+    // checkOverflow after layout.
+    const overflow = this.overflow && shown.length > 1;
     const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH - (overflow ? LIST_WIDTH : 0);
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
     const toggles = selected ? shownToggles(w?.platform) : [];
@@ -206,7 +220,11 @@ export default class Tabs extends View {
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename on this or an earlier tab can push the active one out.
-        .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
+        // Any tab that appears or changes width can tip the row into overflow or out of it.
+        .on_size_change((_size, cx) => {
+          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+          this.checkOverflow(shown.length, cx);
+        })
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
@@ -243,13 +261,13 @@ export default class Tabs extends View {
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
+          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); })
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
         .child(h_flex().id("all-tabs").h(28).px(6).gap(2).flex_none().items_center().rounded(7).text_size(12).text_color(t.muted)
           .hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
-          .tooltip("All tabs").accessibility_label(`All tabs, ${shown.length}`).on_mouse_down("left", stop)
+          .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${shown.length} tabs`).on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
           .child(div().child(String(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
       .child(div().flex_1())
