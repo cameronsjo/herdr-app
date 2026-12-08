@@ -73,7 +73,7 @@ pub const COMMANDS: &[Command] = &[
         "Lay a browser's page out at another screen size (default: the focused browser): preset \"phone\" (390x844), \"tablet\" (820x1180), both mobile with touch, or \"fit\" (the pane's own size again); or width and height in pixels, with mobile true or false. A size bigger than the pane is shrunk to fit it. The WebKit engine sets the size only: no mobile, touch or pixel ratio."),
     // FORK(browser): native find-in-page on WebKit.
     cmd("browser.find", &[opt("pane"), opt("browser"), opt("query"), opt("backwards"), opt("case_sensitive"), opt("clear")],
-        "Find text in a browser's page (default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection."),
+        "Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection."),
     // FORK(browser): WebExtension toolbar action + native popover on WebKit (person profile only).
     cmd("browser.extension_action", &[opt("pane"), opt("browser"), opt("extension")],
         "Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes."),

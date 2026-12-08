@@ -36,6 +36,21 @@ pub const fn fullscreen_enabled(agent_profile: bool) -> bool {
     !agent_profile
 }
 
+/// Returns true if a `Content-Disposition` header value requests an attachment
+/// download (e.g. `"attachment"`, `"Attachment; filename=\"report.csv\""`),
+/// without matching unrelated disposition types like `"inline"` or `"attachment-x"`.
+pub fn is_attachment_disposition(value: &str) -> bool {
+    let trimmed = value.trim();
+    let Some(rest) = trimmed
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("attachment"))
+        .map(|_| &trimmed[10..])
+    else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with(';') || rest.starts_with(|c: char| c.is_ascii_whitespace())
+}
+
 /// Returns true for characters that should never appear in a downloaded
 /// filename or dialog origin: ASCII/Unicode control characters (including NUL)
 /// and Unicode bidirectional override/isolate format characters.
@@ -490,6 +505,18 @@ mod tests {
         assert!(parse_find_args(&json!({ "backwards": "yes" })).is_err());
         assert!(parse_find_args(&json!({ "case_sensitive": 1 })).is_err());
         assert!(parse_find_args(&json!({ "clear": "true" })).is_err());
+    }
+
+    #[test]
+    fn is_attachment_disposition_matches_rfc6266_attachment_header() {
+        assert!(is_attachment_disposition("attachment"));
+        assert!(is_attachment_disposition("ATTACHMENT"));
+        assert!(is_attachment_disposition("  Attachment; filename=\"report.csv\""));
+        assert!(is_attachment_disposition("attachment ; filename*=UTF-8''hello.txt"));
+        assert!(!is_attachment_disposition(""));
+        assert!(!is_attachment_disposition("inline"));
+        assert!(!is_attachment_disposition("inline; filename=\"attachment.pdf\""));
+        assert!(!is_attachment_disposition("attachment-custom"));
     }
 
     #[test]

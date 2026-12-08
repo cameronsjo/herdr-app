@@ -74,6 +74,8 @@ plist() {
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSMinimumSystemVersion</key><string>$min_os</string>
+    <key>NSCameraUsageDescription</key><string>Allow websites in Herdr browser panes to use your camera when you grant permission.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Allow websites in Herdr browser panes to use your microphone when you grant permission.</string>
 </dict></plist>
 PLIST
 }

@@ -128,7 +128,7 @@ fn in_an_hour() -> String {
 /// ledger the background copy keeps; past 80% its bar takes the blocked color. It only warns.
 #[gpui::test]
 fn astrolabe_tabs_cost_chip_shows_pace_and_spend_today(cx: &mut TestAppContext) {
-    let ledger = r#"setShared("astrolabe.cost.ledger", {v:1, day:"2026-12-07", closed:0, yesterday:null, seen:{t1:{base:0, last:12.4}}});"#;
+    let ledger = r#"const _d = new Date(); const _day = `${_d.getFullYear()}-${String(_d.getMonth() + 1).padStart(2, "0")}-${String(_d.getDate()).padStart(2, "0")}`; setShared("astrolabe.cost.ledger", {v:1, day:_day, closed:0, yesterday:null, seen:{t1:{base:0, last:12.4}}});"#;
     let pace = |pct: &'static str| {
         let reset = in_an_hour();
         move |values: &mut BTreeMap<String, Value>| values.get_mut("terminals").unwrap()[0]["labels"] = json!({"limit_pct": pct, "limit_reset": reset})
