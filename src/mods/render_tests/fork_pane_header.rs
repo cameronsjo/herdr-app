@@ -93,15 +93,16 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 
-/// CAM-2531: while nobody edits the field, the bar places the `address` slot
-/// the window paints the whole address into; while editing, no slot.
+/// CAM-2531, #224/#228: while nobody edits the field, the bar draws only the
+/// `address` slot the window paints the whole address into (the address reads
+/// once); while editing, the field and a zero-width slot.
 #[gpui::test]
 fn a_browser_pane_places_the_address_slot(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = head(cx, browser_values(), None);
     let slot = line_of(&tree, "pb-addr-p1");
-    assert!(slot.contains(".flex_1") && slot.contains(".h[Number(22.0)]"), "{slot}");
-    assert!(line_of(&tree, "pb-url-p1").contains(".max_w[Number(168.0)]"), "the field keeps room for a host only: {tree}");
+    assert!(slot.contains(".flex_1") && slot.contains(".h[Number(22.0)]") && slot.contains(".min_w[Number(64.0)]"), "{slot}");
+    assert!(!tree.contains("\"pb-url-p1\""), "no field beside the painted address: {tree}");
     let tree = head(cx, browser_values(), Some("this.bar.editing = true;"));
     // The slot stays at zero width, so the window gets an empty report and paints
     // nothing; a missing slot would leave it painting the last spot over the field.
@@ -140,15 +141,19 @@ fn the_bar_holds_only_the_host_and_the_slot(cx: &mut TestAppContext) {
     }
 }
 
-/// CAM-2531 (claim 6): the address slot is the only bar child that may
-/// shrink to nothing, so the held note, the spinner, zoom and the rest keep
-/// their room; the field keeps its floor.
+/// CAM-2531 (claim 6): whichever of the field and the address slot shows
+/// keeps a 64 px floor, so the held note, the spinner, zoom and the rest clip
+/// first; only the zero-width slot beside an open field may shrink to nothing.
 #[gpui::test]
 fn the_address_slot_is_the_only_shrinkable_child(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = head(cx, browser_values(), Some(HOVERED));
     let children = bar_children(&tree);
-    assert!(children.len() >= 7, "the bar's children: {children:#?}");
+    assert!(children.len() >= 6, "the bar's children: {children:#?}");
+    assert!(!children.iter().any(|l| l.contains(".min_w[Number(0.0)]")), "{children:#?}");
+    assert!(line_of(&tree, "pb-addr-p1").contains(".min_w[Number(64.0)]"), "the painted address keeps its floor");
+    let tree = head(cx, browser_values(), Some("this.hovered = true; this.bar.editing = true;"));
+    let children = bar_children(&tree);
     let shrinkable: Vec<&str> = children.iter().filter(|l| l.contains(".min_w[Number(0.0)]")).copied().collect();
     assert_eq!(shrinkable.len(), 1, "{children:#?}");
     assert!(shrinkable[0].contains("\"pb-addr-p1\""), "{shrinkable:?}");
