@@ -771,11 +771,20 @@ Smaller ones:
   engine, file upload pickers (`NSOpenPanel`), downloads (sanitized,
   non-clobbering into `<passwd_home>/Downloads` with toast feedback),
   JavaScript dialogs (`alert`, `confirm`, `prompt`), camera/microphone
-  permission prompts, and HTML element fullscreen are enabled on person-profile
-  pages and fail closed with zero UI on agent-profile pages. `browser.find`
-  uses `WKWebView`'s native find-in-page API on WebKit (not implemented on CEF).
-- **WebKit WebExtensions and 1Password autofill + passkeys (macOS 15.4+, person
-  profile only).** On `browser-webkit`, Herdr hosts a persistent
+  permission prompts, HTML element fullscreen, OAuth/SSO popup windows (native
+  `NSWindow` hosting a child `WKWebView` created with WebKit's passed-in
+  configuration so `window.opener`, `postMessage`, cookies, and session state
+  are preserved), external app deep-link prompts (`mailto:`, `slack:`,
+  `linear:`, `zoommtg:`, `vscode:`, `1password:`, `tel:`, etc., with Cancel as
+  default), HTTP Basic/Digest auth dialogs, homelab self-signed TLS certificate
+  prompts (valid HTTPS certificates are evaluated with `SecTrustEvaluateWithError`
+  first and never prompt; trusted hosts persist for the session), the inline
+  `Cmd+F` find bar, the clickable `"Ext"` toolbar button, and native printing
+  (`browser.print` / `Cmd+P`) are enabled on person-profile pages and fail
+  closed with zero UI on agent-profile pages. `browser.find` uses `WKWebView`'s
+  native find-in-page API on WebKit (not implemented on CEF).
+- **WebKit WebExtensions and password manager autofill + passkeys (macOS 15.4+,
+  person profile only).** On `browser-webkit`, Herdr hosts a persistent
   `WKWebExtensionController` (`src/browser/webkit_extensions.rs`) strictly for
   person-profile panes; agent-profile `WKWebView`s keep
   `webExtensionController = nil` and are never exposed as extension tabs or
@@ -783,18 +792,26 @@ Smaller ones:
   discovered from `~/.config/herdr/extensions/*/` and `settings.json`'s
   `browser.extensions` (`[{ "path": "...", "native_origin": "..." }]`). Native
   messaging is restricted to an explicit host allowlist
-  (`com.1password.browser-support` → `1Password-BrowserSupport` over 4-byte LE
-  framed stdio); unknown hosts or missing binaries fail closed.
-  - **1Password setup:** unpack the 1Password Chrome WebExtension into
-    `~/.config/herdr/extensions/1password` (or point `browser.extensions` at it),
+  (`com.1password.browser-support` → `1Password-BrowserSupport` and
+  `com.apple.passwordmanager` → `PasswordManagerBrowserExtensionHelper` over
+  4-byte LE framed stdio); unknown hosts or missing binaries fail closed.
+  - **1Password / iCloud Passwords setup:** unpack the Chrome WebExtension into
+    `~/.config/herdr/extensions/<name>` (or point `browser.extensions` at it),
     then authorize your Developer ID–signed `Herdr Browser.app` (in
     `/Applications` or `~/Applications`, non-symlinked; ad-hoc dev bundles are
     rejected by 1Password) in **1Password → Settings → Browser → Add Browser**.
-    Invoke the extension's native `NSPopover` toolbar popup with
-    `herdr-app do browser.extension_action`.
-  - **Why Apple's native passkey entitlement is deferred:** macOS WebKit still
-    exposes no public API to disable WebAuthn per-`WKWebView` or per-data-store,
-    so adding `com.apple.developer.web-browser.public-key-credential` would
-    expose native passkey prompts to agent-profile pages. Hosting 1Password as a
-    person-profile-only `WKWebExtension` delivers autofill and passkeys now
-    while keeping agent-profile pages strictly isolated.
+    Invoke the extension's native `NSPopover` toolbar popup via the `"Ext"`
+    button in the person-profile pane bar or `herdr-app do browser.extension_action`.
+  - **Opting into Apple's native WebAuthn/passkey managed entitlement:**
+    macOS WebKit still exposes no public API to disable WebAuthn per-`WKWebView`
+    or per-data-store, so Herdr's default signing entitlements omit
+    `com.apple.developer.web-browser.public-key-credential` (keeping default
+    ad-hoc and Developer ID signing working without a managed provisioning
+    profile, and preventing agent-profile pages from raising native passkey
+    sheets). If you have Apple's approval for the
+    `com.apple.developer.web-browser.public-key-credential` managed entitlement
+    on your own Developer ID bundle identifier, embed the matching provisioning
+    profile at `Herdr Browser.app/Contents/embedded.provisionprofile` and sign
+    with a local entitlements override that adds
+    `<key>com.apple.developer.web-browser.public-key-credential</key><true/>`
+    before notarization; default builds remain untouched.

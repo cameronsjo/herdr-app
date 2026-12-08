@@ -347,6 +347,7 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
                 super::log_safe(&display_name),
                 super::log_safe(&unique_id)
             );
+            super::webkit::notify_extensions_changed();
 
             if ext.hasBackgroundContent() {
                 let bg_name = display_name.clone();
@@ -476,6 +477,16 @@ pub fn did_change_tab_properties(browser_id: &str, properties: WKWebExtensionTab
             ctrl.didChangeTabProperties_forTab(properties, ProtocolObject::from_ref(&*tab));
         }
     }
+}
+
+/// Returns the number of loaded person-profile WebExtensions.
+pub fn loaded_extension_count() -> usize {
+    EXT_STATE.with_borrow(|s| s.extensions.len())
+}
+
+/// Returns true when at least one person-profile WebExtension is loaded.
+pub fn has_loaded_extensions() -> bool {
+    loaded_extension_count() > 0
 }
 
 /// Invokes a loaded WebExtension's toolbar action for `browser_id` (person profile only).

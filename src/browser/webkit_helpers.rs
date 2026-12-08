@@ -271,6 +271,138 @@ pub const fn media_capture_label(kind: MediaCaptureKind) -> &'static str {
     }
 }
 
+/// Default and clamped dimensions for person-profile OAuth/SSO popup windows.
+pub const DEFAULT_POPUP_WIDTH: f64 = 520.0;
+pub const DEFAULT_POPUP_HEIGHT: f64 = 680.0;
+pub const MIN_POPUP_WIDTH: f64 = 360.0;
+pub const MAX_POPUP_WIDTH: f64 = 1400.0;
+pub const MIN_POPUP_HEIGHT: f64 = 320.0;
+pub const MAX_POPUP_HEIGHT: f64 = 1000.0;
+
+/// Maximum character count of a deep-link URL displayed inside the external
+/// application confirmation alert.
+pub const MAX_EXTERNAL_LINK_DISPLAY_CHARS: usize = 240;
+
+/// Clamps optional popup window dimensions from `WKWindowFeatures` to
+/// `[360..1400] x [320..1000]`, falling back to `520x680` when absent,
+/// non-finite, or non-positive.
+pub fn clamp_popup_size(width: Option<f64>, height: Option<f64>) -> (f64, f64) {
+    let w = width
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(DEFAULT_POPUP_WIDTH, |v| v.clamp(MIN_POPUP_WIDTH, MAX_POPUP_WIDTH));
+    let h = height
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(DEFAULT_POPUP_HEIGHT, |v| v.clamp(MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT));
+    (w, h)
+}
+
+/// Schemes that MUST NEVER be handed off to an external macOS application via
+/// `NSWorkspace.openURL:`.
+const FORBIDDEN_EXTERNAL_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "about",
+    "javascript",
+    "data",
+    "file",
+    "blob",
+    "webkit-extension",
+    "vbscript",
+    "filesystem",
+];
+
+/// Validates `url` as an external application deep link (e.g. `mailto:`,
+/// `slack:`, `linear:`, `zoommtg:`, `vscode:`, `1password:`, `tel:`) and
+/// returns its lowercased RFC 3986 scheme.
+///
+/// Rejects web/internal/script/local schemes (`http`, `https`, `about`,
+/// `javascript`, `data`, `file`, `blob`, `webkit-extension`, `vbscript`,
+/// `filesystem`), empty/invalid schemes, and any URL containing ASCII/Unicode
+/// control characters (`\r`, `\n`, `\0`, etc.).
+pub fn external_link_scheme(url: &str) -> Option<String> {
+    if url.is_empty() || url.chars().any(char::is_control) {
+        return None;
+    }
+    let (scheme, rest) = url.split_once(':')?;
+    if scheme.is_empty() || rest.is_empty() {
+        return None;
+    }
+    // RFC 3986 scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ), plus allow
+    // leading digits for real-world macOS schemes like `1password:`.
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphanumeric() {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    let lower = scheme.to_ascii_lowercase();
+    if FORBIDDEN_EXTERNAL_SCHEMES.contains(&lower.as_str()) {
+        return None;
+    }
+    Some(lower)
+}
+
+/// Returns true if `url` is a valid external application deep link that may
+/// prompt the person on a person-profile browser pane.
+#[allow(dead_code)]
+pub fn is_external_deep_link_url(url: &str) -> bool {
+    external_link_scheme(url).is_some()
+}
+
+/// Formats the title and informative body for an external deep-link confirmation
+/// alert, stripping unsafe characters and truncating long URLs.
+pub fn format_external_link_prompt(scheme: &str, url: &str) -> (String, String) {
+    let clean_scheme = clean_origin_piece(scheme);
+    let clean_url: String = url.chars().filter(|&c| !is_unsafe_char(c)).collect();
+    let mut chars = clean_url.chars();
+    let prefix: String = chars.by_ref().take(MAX_EXTERNAL_LINK_DISPLAY_CHARS).collect();
+    let shown_url = if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    };
+    (
+        "Open in external application?".to_owned(),
+        format!("This page wants to open a \"{clean_scheme}:\" link:\n\n{shown_url}"),
+    )
+}
+
+/// Normalizes a protection space's `(host, port)` into a `host:port` key
+/// (or `host` when `port <= 0`), stripping control/bidi characters and
+/// lowercasing the host for consistent session-trust lookup.
+pub fn host_port_key(host: &str, port: isize) -> String {
+    let clean_host = clean_origin_piece(host).to_ascii_lowercase();
+    if clean_host.is_empty() {
+        return "this server".to_owned();
+    }
+    if port > 0 {
+        format!("{clean_host}:{port}")
+    } else {
+        clean_host
+    }
+}
+
+/// Formats the alert message text for an untrusted TLS certificate challenge.
+pub fn format_cert_prompt_title(host: &str, port: isize) -> String {
+    format!("Untrusted certificate for {}", host_port_key(host, port))
+}
+
+/// Formats the alert message text for an HTTP Basic/Digest authentication
+/// challenge, including the optional realm when non-empty.
+pub fn format_auth_prompt_title(host: &str, port: isize, realm: Option<&str>) -> String {
+    let target = host_port_key(host, port);
+    let realm = realm
+        .map(clean_origin_piece)
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty());
+    match realm {
+        Some(r) => format!("Sign in to {target} ({r})"),
+        None => format!("Sign in to {target}"),
+    }
+}
+
 /// Parsed arguments for `browser.find`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FindRequest {
@@ -525,5 +657,97 @@ mod tests {
         assert!(!allow_person_capability(true));
         assert!(fullscreen_enabled(false));
         assert!(!fullscreen_enabled(true));
+    }
+
+    #[test]
+    fn clamp_popup_size_defaults_and_bounds() {
+        assert_eq!(clamp_popup_size(None, None), (DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT));
+        assert_eq!(clamp_popup_size(Some(0.0), Some(-50.0)), (DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT));
+        assert_eq!(clamp_popup_size(Some(f64::NAN), Some(f64::INFINITY)), (DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT));
+        assert_eq!(clamp_popup_size(Some(100.0), Some(100.0)), (MIN_POPUP_WIDTH, MIN_POPUP_HEIGHT));
+        assert_eq!(clamp_popup_size(Some(5000.0), Some(4000.0)), (MAX_POPUP_WIDTH, MAX_POPUP_HEIGHT));
+        assert_eq!(clamp_popup_size(Some(600.0), Some(720.0)), (600.0, 720.0));
+    }
+
+    #[test]
+    fn external_deep_link_accepts_known_app_schemes_and_rejects_unsafe_ones() {
+        for (url, expected) in [
+            ("mailto:alice@example.com", "mailto"),
+            ("MAILTO:alice@example.com", "mailto"),
+            ("slack://channel?team=T1&id=C1", "slack"),
+            ("linear://issue/ABC-1", "linear"),
+            ("zoommtg://zoom.us/join?confno=123", "zoommtg"),
+            ("vscode://file/path/to/file.rs:10", "vscode"),
+            ("1password://open", "1password"),
+            ("tel:+15551234567", "tel"),
+            ("custom+app-1.0://launch", "custom+app-1.0"),
+        ] {
+            assert!(is_external_deep_link_url(url), "expected external deep link: {url}");
+            assert_eq!(external_link_scheme(url).as_deref(), Some(expected));
+        }
+
+        for rejected in [
+            "",
+            "://no-scheme",
+            "mailto:",
+            "http://example.com",
+            "https://example.com/path",
+            "HTTP://example.com",
+            "about:blank",
+            "javascript:alert(1)",
+            "JavaScript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "file:///etc/passwd",
+            "blob:https://example.com/uuid",
+            "webkit-extension://ext-id/popup.html",
+            "vbscript:msgbox(1)",
+            "filesystem:https://example.com/temp/a",
+            "slack://open\nInjected",
+            "slack://open\r\nHeader",
+            "slack://open\0null",
+            "-bad://scheme",
+            "bad scheme://x",
+        ] {
+            assert!(!is_external_deep_link_url(rejected), "expected rejected URL: {rejected:?}");
+            assert_eq!(external_link_scheme(rejected), None);
+        }
+    }
+
+    #[test]
+    fn external_link_prompt_truncates_and_sanitizes() {
+        let (title, body) = format_external_link_prompt("slack", "slack://open?id=123");
+        assert_eq!(title, "Open in external application?");
+        assert!(body.contains("\"slack:\""));
+        assert!(body.contains("slack://open?id=123"));
+
+        let long_url = format!("slack://open?data={}", "a".repeat(400));
+        let (_, long_body) = format_external_link_prompt("slack", &long_url);
+        assert!(long_body.ends_with('…'));
+    }
+
+    #[test]
+    fn auth_and_cert_prompt_formatting() {
+        assert_eq!(host_port_key("proxmox.local", 8006), "proxmox.local:8006");
+        assert_eq!(host_port_key("NAS.LOCAL", 443), "nas.local:443");
+        assert_eq!(host_port_key("router.lan", 0), "router.lan");
+        assert_eq!(host_port_key("evil\n.local", 8443), "evil.local:8443");
+        assert_eq!(host_port_key("", 443), "this server");
+
+        assert_eq!(
+            format_cert_prompt_title("proxmox.local", 8006),
+            "Untrusted certificate for proxmox.local:8006"
+        );
+        assert_eq!(
+            format_auth_prompt_title("router.lan", 80, Some("Admin Area")),
+            "Sign in to router.lan:80 (Admin Area)"
+        );
+        assert_eq!(
+            format_auth_prompt_title("router.lan", 80, Some("   ")),
+            "Sign in to router.lan:80"
+        );
+        assert_eq!(
+            format_auth_prompt_title("router.lan", 0, None),
+            "Sign in to router.lan"
+        );
     }
 }

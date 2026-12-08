@@ -6,9 +6,14 @@
 
 use super::*;
 use crate::browser::block::{self, BrowserNode};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
 /// The height of an agent browser's header (`AppWindow::agent_bar`).
 const AGENT_HEADER: f32 = 26.0;
+
+/// The height of a person-profile browser's inline find / extension strip
+/// (`AppWindow::person_bar`), rendered strictly above the `WKWebView`.
+const PERSON_HEADER: f32 = 28.0;
 
 /// The height of a chromeless trusted loopback pane's slim native header strip
 /// (`AppWindow::fork_chromeless_header`): tall enough to house the 18px
@@ -54,6 +59,10 @@ pub(super) struct ForkBrowser {
     /// Whether the Astrolabe review modal was open in this window at the
     /// last render: a change syncs the keyboard (`fork_astrolabe_layer`).
     modal_open: bool,
+    /// Person-profile browser whose inline `Cmd+F` find bar is currently open.
+    find_browser: Option<String>,
+    /// Shared GPUI input state for the inline `Cmd+F` browser find bar.
+    find_input: Option<Entity<InputState>>,
 }
 
 impl ForkBrowser {
@@ -72,7 +81,39 @@ impl ForkBrowser {
             taken_checked: None,
             prototype_edited: prototype_edited(),
             modal_open: false,
+            find_browser: None,
+            find_input: None,
         }
+    }
+}
+
+/// Whether `browser.find` arguments represent an interactive find-bar open
+/// (e.g. `Cmd+F` or command palette with no explicit `query` or `clear`).
+pub(super) fn should_open_find_bar(args: &Value) -> bool {
+    match args {
+        Value::Null => true,
+        Value::Object(map) => !map.contains_key("query") && !map.contains_key("clear"),
+        _ => false,
+    }
+}
+
+/// Whether a browser pane should render the person-profile inline header strip
+/// (find bar and/or extension toolbar button) strictly above its `WKWebView`.
+/// Agent-profile panes and chromeless panes NEVER show it.
+pub(super) fn should_show_person_bar(is_agent: bool, chromeless: bool, find_open: bool, has_extensions: bool) -> bool {
+    !is_agent && !chromeless && (find_open || has_extensions)
+}
+
+/// Editor colors for the inline browser find bar, following the current theme.
+fn browser_find_input_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: c("foreground"),
+        muted_foreground: c("muted"),
+        background: c("input"),
+        border: c("border"),
+        selection: c("selection"),
+        caret: c("foreground"),
+        ..InputEditorStyle::default()
     }
 }
 
@@ -380,6 +421,20 @@ impl AppWindow {
         // own input on open, with no press for `capture_press` to see) is a
         // Herdr control too: the page under it doesn't take the keys.
         let control = control || self.overlays.iter().any(|o| o.focus.contains_focused(window, cx));
+        // The inline person-profile find bar keeps keyboard focus while focused
+        // so typing reaches the find field instead of the WKWebView below it.
+        if let Some(b) = self.fork.find_browser.as_deref()
+            && self.fork.browsers.info(b, false).is_none()
+        {
+            self.fork.find_browser = None;
+        }
+        let find_focused = self.fork.find_browser.is_some()
+            && self
+                .fork
+                .find_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        let control = control || find_focused;
         if let Some(b) = &self.fork.layout_page
             && !self.shown_chrome().visible_blocks().iter().any(|n| n.browser() == Some(b.as_str()))
         {
@@ -472,6 +527,188 @@ impl AppWindow {
         self.sync_browser_keys(window, cx);
         self.publish(cx);
         cx.notify();
+    }
+
+    /// Opens (or refocuses) the compact inline `Cmd+F` find bar for a
+    /// person-profile browser pane. Refused on agent-profile panes.
+    fn open_browser_find(&mut self, browser: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if browser.is_empty() {
+            return Err("browser.find needs browser (an id from `herdr-app ls`), or a focused browser pane".to_owned());
+        }
+        if self.fork.browsers.info(browser, false).is_none() {
+            return Err(format!("no open browser {browser:?}: see `herdr-app ls`"));
+        }
+        if self.fork.browsers.agent_state(browser).is_some() {
+            return Err("browser find bar is disabled on the agent profile".to_owned());
+        }
+        let reopening = self.fork.find_browser.as_deref() != Some(browser);
+        let input = if let Some(input) = self.fork.find_input.clone() {
+            input
+        } else {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
+            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    let query = input.read(cx).value().to_string();
+                    if let Some(b) = this.fork.find_browser.clone() {
+                        let args = if query.is_empty() {
+                            json!({ "clear": true })
+                        } else {
+                            json!({ "query": query })
+                        };
+                        let _ = this.fork.browsers.command("browser.find", &b, &args);
+                    }
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.run_browser_find_step(*shift, cx);
+                }
+                _ => {}
+            })
+            .detach();
+            self.fork.find_input = Some(input.clone());
+            input
+        };
+        input.update(cx, |state, _| state.set_editor_style(browser_find_input_style()));
+        self.fork.find_browser = Some(browser.to_owned());
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            if reopening && !state.value().is_empty() {
+                state.select_all(window, cx);
+            }
+        });
+        self.sync_browser_keys(window, cx);
+        cx.notify();
+        Ok(json!({ "browser": browser, "find_bar": true }))
+    }
+
+    /// Steps to the next (`backwards == false`) or previous (`backwards == true`)
+    /// match for the active inline browser find bar.
+    fn run_browser_find_step(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let Some(browser) = self.fork.find_browser.clone() else { return };
+        let Some(input) = self.fork.find_input.as_ref() else { return };
+        let query = input.read(cx).value().to_string();
+        if query.is_empty() {
+            return;
+        }
+        let _ = self
+            .fork
+            .browsers
+            .command("browser.find", &browser, &json!({ "query": query, "backwards": backwards }));
+    }
+
+    /// Closes the inline browser find bar, clears the active find highlight, and
+    /// returns keyboard focus to the browser pane.
+    fn close_browser_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = self.fork.find_browser.take() {
+            let _ = self.fork.browsers.command("browser.find", &browser, &json!({ "clear": true }));
+        }
+        self.sync_browser_keys(window, cx);
+        cx.notify();
+    }
+
+    /// Compact person-profile strip rendered strictly above the `WKWebView`
+    /// inside `fork_render_browser`: houses the inline `Cmd+F` find bar (when
+    /// open for this pane) and/or the clickable `"Ext"` toolbar button (when at
+    /// least one WebExtension is loaded). Never rendered on agent-profile panes.
+    fn person_bar(&self, node: &str, browser: &str, find_open: bool, has_extensions: bool, cx: &mut Context<Self>) -> AnyElement {
+        let find_input = find_open.then(|| self.fork.find_input.clone()).flatten();
+        let b_ext = browser.to_owned();
+        let mut strip = div()
+            .id(SharedString::from(format!("person-bar-{node}")))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(settings::z(PERSON_HEADER))
+            .bg(c("raised"))
+            .border_b_1()
+            .border_color(c("border"))
+            .text_size(settings::z(12.0))
+            .text_color(c("foreground"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if let Some(input) = find_input {
+            let input_prev = input.clone();
+            let input_next = input.clone();
+            strip = strip
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.close_browser_find(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().flex_1().min_w(settings::z(80.0)).max_w(settings::z(360.0)).child(Input::new(&input)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("browser-find-prev-{node}")))
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("hover")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_browser_find_step(true, cx);
+                            input_prev.update(cx, |s, cx| s.focus(window, cx));
+                        }))
+                        .child("↑"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("browser-find-next-{node}")))
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("hover")))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_browser_find_step(false, cx);
+                            input_next.update(cx, |s, cx| s.focus(window, cx));
+                        }))
+                        .child("↓"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("browser-find-close-{node}")))
+                        .flex_none()
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("hover")))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_browser_find(window, cx);
+                        }))
+                        .child("×"),
+                );
+        }
+
+        // Spacer pushes the extension button to the right edge.
+        strip = strip.child(div().flex_1());
+
+        if has_extensions {
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("browser-ext-action-{node}")))
+                    .flex_none()
+                    .px_2()
+                    .rounded_sm()
+                    .bg(c("surface"))
+                    .border_1()
+                    .border_color(c("border"))
+                    .text_color(c("foreground"))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("hover")))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Err(e) = this.fork.browsers.command("browser.extension_action", &b_ext, &json!({})) {
+                            let spec = json!({ "kind": "toast", "notification": { "title": "Extensions", "body": e, "level": "error" } });
+                            this.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                        }
+                    }))
+                    .child("Ext"),
+            );
+        }
+
+        strip.into_any_element()
     }
 
     /// The header of an agent-profile browser block: a warning that this is
@@ -819,7 +1056,7 @@ impl AppWindow {
                 });
                 self.answer(r.map_err(str::to_owned));
             }
-            "browser.find" | "browser.extension_action" => {
+            "browser.find" | "browser.extension_action" | "browser.print" => {
                 let b = if let Some(pane) = Self::arg(a, "pane") {
                     let found = self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.id == pane).and_then(|n| n.browser()).map(str::to_owned);
                     match found {
@@ -832,7 +1069,11 @@ impl AppWindow {
                 } else {
                     Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
                 };
-                let r = self.fork.browsers.command(name, &b, a);
+                let r = if name == "browser.find" && should_open_find_bar(a) {
+                    self.open_browser_find(&b, window, cx)
+                } else {
+                    self.fork.browsers.command(name, &b, a)
+                };
                 self.answer(r);
             }
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
@@ -1008,11 +1249,23 @@ impl AppWindow {
     pub(super) fn fork_render_browser(&self, n: &Node, browser: &str, url: &str, cx: &mut Context<Self>) -> AnyElement {
         let id = n.id.clone();
         let has_agent = self.fork.browsers.agent_state(browser).is_some();
+        let chromeless = n
+            .content()
+            .and_then(block::block)
+            .is_some_and(|b| should_hide_chrome(&b, self.fork.browsers.is_chromeless(browser)));
         let show_agent_bar = n
             .content()
             .and_then(block::block)
             .map_or(has_agent, |b| should_show_agent_bar(has_agent, &b, self.fork.browsers.is_chromeless(browser)));
-        let bar = show_agent_bar.then(|| self.agent_bar(&n.id, browser, cx));
+        let find_open = self.fork.find_browser.as_deref() == Some(browser);
+        let has_extensions = self.fork.browsers.has_loaded_extensions();
+        let bar = if show_agent_bar {
+            Some(self.agent_bar(&n.id, browser, cx))
+        } else if should_show_person_bar(has_agent, chromeless, find_open, has_extensions) {
+            Some(self.person_bar(&n.id, browser, find_open, has_extensions, cx))
+        } else {
+            None
+        };
         let look = crate::browser::Look { surface: c("surface"), text: c("foreground"), dim: c("dim") };
         let root = self.copies.get(&n.id).and_then(|c| c.root.clone());
         let owns = self.fork.browsers.owns(&n.id, browser);
@@ -1072,7 +1325,10 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings `gpui::test`, which shadows `#[test]`.
-    use super::{CHROMELESS_HEADER, browser_status, header_over, needs_model_pane, should_hide_chrome, should_show_agent_bar, structural, validate_open_chrome};
+    use super::{
+        CHROMELESS_HEADER, browser_status, header_over, needs_model_pane, should_hide_chrome, should_open_find_bar,
+        should_show_agent_bar, should_show_person_bar, structural, validate_open_chrome,
+    };
     use crate::browser::block;
     use crate::layout::Content;
     use serde_json::json;
@@ -1188,6 +1444,27 @@ mod tests {
             grip_bottom < CHROMELESS_HEADER,
             "pane_grip bottom ({grip_bottom}) must be strictly above webview top ({CHROMELESS_HEADER})"
         );
+    }
+
+    #[test]
+    fn person_find_and_extension_bar_rules() {
+        // Empty/null args open the interactive inline find bar (e.g. Cmd+F).
+        assert!(should_open_find_bar(&serde_json::Value::Null));
+        assert!(should_open_find_bar(&json!({})));
+        assert!(should_open_find_bar(&json!({ "pane": "p1" })));
+        // Explicit query or clear executes browser.find directly.
+        assert!(!should_open_find_bar(&json!({ "query": "hello" })));
+        assert!(!should_open_find_bar(&json!({ "clear": true })));
+
+        // Person profile shows bar when find is open or extensions are loaded.
+        assert!(!should_show_person_bar(false, false, false, false));
+        assert!(should_show_person_bar(false, false, true, false));
+        assert!(should_show_person_bar(false, false, false, true));
+        assert!(should_show_person_bar(false, false, true, true));
+
+        // Agent profile and chromeless panes NEVER show the person bar.
+        assert!(!should_show_person_bar(true, false, true, true));
+        assert!(!should_show_person_bar(false, true, true, true));
     }
 }
 
