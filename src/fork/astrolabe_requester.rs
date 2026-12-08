@@ -13,7 +13,7 @@
 //! machine's terminals. This stops accidents (a hook from another terminal, a
 //! stale item, a hand-edited pid). It is advice, not a boundary: a process
 //! that runs a program named `claude` on purpose, or that rewrites the
-//! `hook` object in `state.json` to name a process that is a Claude child,
+//! `hook` object in `state.json` to name another running `astrolabe-hook`,
 //! still passes. The relay's own Approve checks (`shown` v3) are what decide.
 
 // Off macOS nothing reads the process table, so the checks run only in tests.
