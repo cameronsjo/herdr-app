@@ -199,6 +199,23 @@ pub fn session_socket_path() -> Result<std::path::PathBuf, String> {
     crate::fork::astrolabe::state_dir().map(|dir| dir.join("session.sock"))
 }
 
+/// Why `session.sock` can't be reached, in words that say what to do
+/// (cameronsjo/herdr-app#234). `operator_up`: the relay's `operator.sock`
+/// accepts, so a relay is running.
+#[cfg(unix)]
+fn unavailable_message(err: &std::io::Error, operator_up: bool) -> String {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    match (err.kind(), operator_up) {
+        (NotFound, true) => "the running Astrolabe relay has no session.sock: it is older than this app. \
+            Update it (`just install` in the astrolabe repo), then start a new Chat"
+            .into(),
+        (NotFound | ConnectionRefused, false) => "the Astrolabe relay is not running (it stopped or was \
+            restarted, which ends its sessions). Start a new Chat from the palette"
+            .into(),
+        _ => format!("session.sock unavailable: {err}"),
+    }
+}
+
 #[cfg(unix)]
 fn is_shutdown(stream_state: &Arc<(Mutex<StreamSlot>, Condvar)>) -> bool {
     stream_state.0.lock().unwrap_or_else(|e| e.into_inner()).shutdown
@@ -471,9 +488,12 @@ fn run_reader_loop(
             }
             Err(e) => {
                 attempt = attempt.saturating_add(1);
+                let operator_up = sock.parent().is_some_and(|dir| {
+                    UnixStream::connect(dir.join("operator.sock")).is_ok()
+                });
                 let _ = ev_tx.send_blocking(ClientEvent::Reconnecting {
                     attempt,
-                    error: Some(format!("session.sock unavailable: {e}")),
+                    error: Some(unavailable_message(&e, operator_up)),
                 });
                 if wait_backoff(&stream_state, backoff(attempt)) {
                     break;
@@ -502,6 +522,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn an_unreachable_session_sock_says_what_to_do() {
+        use std::io::{Error, ErrorKind};
+        let old = unavailable_message(&Error::from(ErrorKind::NotFound), true);
+        assert!(old.contains("older than this app") && old.contains("just install"), "{old}");
+        for kind in [ErrorKind::NotFound, ErrorKind::ConnectionRefused] {
+            let down = unavailable_message(&Error::from(kind), false);
+            assert!(down.contains("not running") && down.contains("new Chat"), "{down}");
+        }
+        let other = unavailable_message(&Error::from(ErrorKind::PermissionDenied), true);
+        assert!(other.starts_with("session.sock unavailable: "), "{other}");
+    }
 
     fn temp_sock_path(tag: &str) -> std::path::PathBuf {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
