@@ -144,6 +144,8 @@ export default class Asks extends View {
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
     if (checking()) return;
+    // The dock has no open of its own: ask the background copy for a read now, not at the next poll.
+    if (this.role === "dock") run("astrolabe-asks.refresh", {});
     if (this.role === "script") {
       this.sel = String(props().name ?? "");
       this.view = null;

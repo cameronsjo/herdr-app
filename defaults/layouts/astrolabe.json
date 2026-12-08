@@ -387,8 +387,6 @@
               "size": {
                 "px": 360
               },
-              "min": 280,
-              "max": 560,
               "hidden": true,
               "content": {
                 "mod": "astrolabe-asks",
