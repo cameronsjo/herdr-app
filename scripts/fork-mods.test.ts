@@ -1741,7 +1741,11 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // The frame's order: lookups by id find a node anywhere, so pin each container's children.
   const ids = (id: string) => (id === "root" ? doc : find(doc, id)).children.map((c: any) => c.id);  expect(ids("root")).toEqual(["sidebar", "work"]);
   expect(ids("sidebar")).toEqual(["sidebar-top", "sidebar-lists", "asks", "sidebar-footer"]);
-  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin"]);
+  // FORK(astrolabe-asks): the Asks dock sits right of the sheet, hidden unless the Asks panel option is on.
+  expect(ids("work-body")).toEqual(["sheet-left-margin", "sheet", "sheet-right-margin", "asks-dock"]);
+  expect(content("asks-dock")).toEqual({ mod: "astrolabe-asks", props: { part: "dock" } });
+  expect(find(doc, "asks-dock").hidden).toBe(true);
+  expect(doc.options.asks_panel).toMatchObject({ kind: "switch", default: false, set: { on: { "asks-dock": { hidden: false } } } });
   // FORK(astrolabe-projects): main shares a stack with the projects view shown while no space has a tab (CAM-2352).
   expect(ids("sheet")).toEqual(["work-main"]);
   expect(ids("work-main")).toEqual(["main", "first-open"]);
@@ -1788,7 +1792,13 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(JSON.stringify(doc.options)).not.toContain('"panel"');
 
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
-  expect(Object.keys(doc.options).sort()).toEqual(["pane_gaps", "space_marks"]);
+  // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
+  const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "pane_gaps", "space_marks"].sort());
+  for (const k of chips) {
+    expect(doc.options[k]).toMatchObject({ kind: "switch", default: true });
+    expect(doc.options[k].set).toBeUndefined();
+  }
   expect(doc.preview).toBeUndefined();
 });
 
@@ -2123,6 +2133,17 @@ test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on m
   expect(TOGGLES.find((t: any) => t.key === "queue").mod).toBe("astrolabe-queue");
 });
 
+test("astrolabe-tabs: a chip switched off in the layout's options is not shown; a missing option shows it", async () => {
+  const { shownToggles, chipShown } = await tabsModule("toggles.js");
+  expect(shownToggles("macos", { chip_web: false, chip_diff: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue"]);
+  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue"]);
+  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue"]);
+  expect(chipShown("cost", undefined)).toBe(true);
+  expect(chipShown("cost", { chip_cost: false })).toBe(false);
+  // Only false hides: a stray value from another layout is not a no.
+  expect(chipShown("cost", { chip_cost: "off" })).toBe(true);
+});
+
 test("astrolabe-tabs: a toggle is lit by its own kind of pane in the shown tab, and Web only by a person's browser", async () => {
   const { TOGGLES, litToggles } = await tabsModule("toggles.js");
   const panes = [
@@ -2244,7 +2265,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     "cost.js": [],
   };
   const HERDR: Record<string, string[]> = {
-    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "settings", "terminals"],
+    "main.js": ["spaces", "panes", "browsers", "run", "notify", "openOverlay", "theme", "window", "shared", "setShared", "layout", "layoutOptions", "settings", "terminals"],
     "sidebar.js": ["layout", "layoutOptions", "run", "setShared", "shared", "window"],
   };
   const COMMANDS = [
@@ -2296,7 +2317,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown> }) {
+async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown> }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
@@ -2332,7 +2353,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     shared: () => null,
     setShared: () => null,
     layout: () => ({ id: "root", children: [{ id: "sidebar", hidden: Boolean(scene.sidebarHidden), size: { px: 268 } }, { id: "sheet-left-margin", hidden: !scene.sidebarHidden }] }),
-    layoutOptions: () => ({}),
+    layoutOptions: () => scene.options ?? {},
     settings: () => ({ zoom: 1 }),
     terminals: () => [],
   };
@@ -2342,7 +2363,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: el } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   row.init();
@@ -2379,6 +2400,12 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
   expect(await chip(scenes[0].panes)).toEqual(["astrolabe-cost.open"]);
   expect(await chip([...scenes[0].panes, tp("k1", "t1", { mod: "astrolabe-cost" }), tp("k2", "t2", { mod: "astrolabe-cost" })])).toEqual(["pane.close k1"]);
   expect(await chip([tp("k1", "t1", { mod: "astrolabe-cost", focused: true })])).toEqual([]);
+  // Chips switched off in the layout's options are not drawn (the cost chip included); the rest are.
+  const off = await tabRowScene({ panes: scenes[0].panes, options: { chip_web: false, chip_diff: false, chip_cost: false } });
+  for (const gone of ["toggle-web", "toggle-diff", "cost-chip", "cost-slot"]) expect(off.ids).not.toContain(gone);
+  for (const kept of ["toggle-doc", "toggle-files", "toggle-queue"]) expect(off.ids).toContain(kept);
+  const on = await tabRowScene({ panes: scenes[0].panes });
+  for (const kept of ["toggle-web", "toggle-diff", "cost-chip"]) expect(on.ids).toContain(kept);
   // As the tree's click test on master: every command any fired handler (or render) sends is in one
   // allowed set, and the scenes reach every toggle command, so that check is not empty.
   const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close"]);

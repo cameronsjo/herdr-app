@@ -60,6 +60,22 @@ fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
     assert!(tree.find("SINCE YOU LEFT") < tree.find("PR 212"), "the recap comes first: {tree}");
 }
 
+/// The dock (the layout's Asks panel option): the panel's list in its block, with no Close, since
+/// the option hides it, and all clear drawn smaller to fit the narrow block.
+#[gpui::test]
+fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, ROWS, astrolabe_layout);
+    for want in ["asks-dock", "Asks · 3", "All 3", "PR 212", "asks-open-00000000000000d4"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("asks-close") && !tree.contains("asks-row"), "{tree}");
+    assert!(!effects.iter().any(|(name, _)| name == "exec"), "the dock only draws: {effects:?}");
+    let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &empty, astrolabe_layout);
+    assert!(tree.contains("all clear.") && !tree.contains("asks-close"), "{tree}");
+}
+
 /// The sidebar row: the count, the changes while away, all clear, and the rail's count.
 #[gpui::test]
 fn the_row_counts_the_asks(cx: &mut TestAppContext) {
