@@ -96,8 +96,9 @@ pub struct TerminalRec {
 
 /// The local, live terminals in a `terminals` snapshot list. A remote
 /// terminal's address carries its machine (`mac/t7`): its pids are another
-/// machine's, so it is left out. So is a finished one: the core keeps its
-/// old shell pid, which the system may since have given to another process.
+/// machine's, so it is left out. So is any terminal not `live`: a finished
+/// one keeps its old shell pid, which the system may since have given to
+/// another process.
 pub fn terminals_from(list: &Value) -> Vec<TerminalRec> {
     let pid = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 1);
     let text = |t: &Value, key: &str| t.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
@@ -105,7 +106,8 @@ pub fn terminals_from(list: &Value) -> Vec<TerminalRec> {
         .into_iter()
         .flatten()
         .filter_map(|t| {
-            if t.get("state").and_then(Value::as_str) == Some("finished") {
+            // Only a terminal the core calls live; any other or missing state fails closed.
+            if t.get("state").and_then(Value::as_str) != Some("live") {
                 return None;
             }
             let address = text(t, "address").filter(|a| !a.contains('/'))?;
@@ -417,11 +419,12 @@ mod tests {
     #[test]
     fn only_local_terminals_are_listed() {
         let list = serde_json::json!([
-            {"address": "t23y", "pid": 100, "foreground": {"pid": 200, "name": "claude"}, "title": "api work", "labels": {}},
-            {"address": "mac/t7", "pid": 100, "title": "remote"},
-            {"address": "t2", "pid": null, "title": "  "},
-            {"address": "t3", "name": "Build", "title": "x", "pid": "7"},
+            {"address": "t23y", "state": "live", "pid": 100, "foreground": {"pid": 200, "name": "claude"}, "title": "api work", "labels": {}},
+            {"address": "mac/t7", "state": "live", "pid": 100, "title": "remote"},
+            {"address": "t2", "state": "live", "pid": null, "title": "  "},
+            {"address": "t3", "state": "live", "name": "Build", "title": "x", "pid": "7"},
             {"address": "t4", "state": "finished", "pid": 300, "title": "done"},
+            {"address": "t5", "pid": 301, "title": "no state"},
             {"pid": 5}
         ]);
         let got = terminals_from(&list);
