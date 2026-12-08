@@ -15,6 +15,11 @@ import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 // "100% · $188" at 12.5 px (about 80 px).
 const CHIP_WIDTH = 160;
 
+// Less than the all-tabs button's narrowest width (4 px gap, 6 px padding each side, one digit,
+// 2 px gap, 12 px chevron: about 37 px). Counting this much of it back in when the button shows
+// leaves a band where either state is stable, so the button can't blink at the edge.
+const LIST_MARGIN = 32;
+
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -41,10 +46,42 @@ function inkOn(hex) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.overflow = false;
+    // Whether the last render drew the all-tabs button: what the measured layout holds.
+    this.drawn = false;
+    // A closed trailing tab can shrink the tabs with no element changing size, so no size handler
+    // fires. A task waits for render to see the tab count change, lets that frame lay out, and
+    // rechecks. It sleeps on a promise in between: no timer runs while nothing changes.
+    this.count = 0;
+    this.countChanged = null;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((resolve) => { this.countChanged = resolve; });
+        // Recheck until the count holds still across a frame's wait.
+        for (let seen = -1; seen !== this.count; ) {
+          seen = this.count;
+          await cx.sleep(50);
+          this.checkOverflow(this.count, cx);
+        }
+      }
+    });
+  }
+
+  // Whether the tabs are wider than their scroll area, read after layout (a size change). While the
+  // all-tabs button shows, the area is that much narrower: the tabs fit again only once they fit
+  // without it, so the button doesn't flicker on and off at the edge. The allowance follows what
+  // was laid out, not this.overflow, so several handlers reading one layout agree.
+  checkOverflow(count, cx) {
+    const room = this.scroll.viewport_size().width + (this.drawn ? LIST_MARGIN : 0);
+    const overflow = count > 1 && this.scroll.content_size().width > room + 1;
+    if (overflow !== this.overflow) {
+      this.overflow = overflow;
+      cx.notify();
+    }
   }
 
   syncSidebar(sidebar) {
@@ -153,7 +190,17 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    // Chips the person switched off in the layout's options take no room.
+    // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Set by
+    // checkOverflow after layout.
+    const overflow = this.overflow && shown.length > 1;
+    this.drawn = overflow;
+    if (shown.length !== this.count) {
+      this.count = shown.length;
+      this.countChanged?.();
+    }
+    // Chips the person switched off in the layout's options take no room. The all-tabs button isn't
+    // taken from tabRoom: the active tab's width would then depend on the button, and the button on
+    // the tabs' width. The tab box shrinks around it instead.
     const options = layoutOptions() ?? {};
     const cost = chipShown("cost", options);
     const tabRoom = rowWidth - left - right - restore - captionWidth - (cost ? CHIP_WIDTH : 0);
@@ -203,7 +250,11 @@ export default class Tabs extends View {
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
         .when(c.active && !compact, el => el.px(9))
         // A rename on this or an earlier tab can push the active one out.
-        .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
+        // Any tab that appears or changes width can tip the row into overflow or out of it.
+        .on_size_change((_size, cx) => {
+          if (i <= active) { this.scroll.scroll_to_item(active); cx.notify(); }
+          this.checkOverflow(shown.length, cx);
+        })
         .child(tab)
         .when(c.active && !compact, el => el.child(foot("left").left(0)))
         .when(c.active && !compact, el => el.child(foot("right").right(0)));
@@ -240,9 +291,15 @@ export default class Tabs extends View {
           .on_click(toggleSidebar).child(svg("mods/workspace-chrome/sidebar.svg").size(15)))))
       .child(div().relative().flex_initial().min_w(0).h_full()
         .child(h_flex().id("tab-scroll").h_full().items_end().overflow_x_scroll().track_scroll(this.scroll)
-          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
+          .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } this.checkOverflow(shown.length, cx); })
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
+      .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
+        .child(h_flex().id("all-tabs").h(28).px(6).gap(2).flex_none().items_center().rounded(7).text_size(12).text_color(t.muted)
+          .hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${shown.length} tabs`).on_mouse_down("left", stop)
+          .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
+          .child(div().child(String(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
       .child(div().flex_1())
       .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))

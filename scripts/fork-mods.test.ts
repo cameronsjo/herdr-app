@@ -2347,15 +2347,16 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
     // No browser it opens names a profile or chrome: it gets the person's, with full chrome.
     expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
-    // The only overlay is the tab's right-click menu.
-    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"menu"/);
+    // The only overlays are the tab's right-click menu and, when the tabs overflow, the tab picker
+    // (the one cmd-p opens) to list them all.
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
 });
 
 // The tab row's main.js and sidebar.js, imports replaced by stand-ins: every element records its id
 // and the handlers it is given, and run() records each call with the element whose handler made it.
-async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown> }) {
+async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: string; platform?: string; sidebarHidden?: boolean; rowWidth?: number; clickCount?: number; event?: Record<string, unknown>; options?: Record<string, unknown>; scroll?: { viewport: number; content: number }; tabs?: any[] }) {
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-tabs/" + p, import.meta.url), "utf8");
   const strip = (s: string) => s.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1").replace(/^export /gm, "");
   const nodes: { id: string | null; handlers: [string, Function][] }[] = [];
@@ -2376,7 +2377,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   let from = "render";
   const notes: any[] = [];
   const herdr = {
-    spaces: () => [{ id: "s1", active: true, folder: "/s", machine: null, tabs: [{ id: "t1", name: "Work", active: true, status: "working" }, { id: "t2", name: "Other", active: false, status: "blocked" }] }],
+    spaces: () => [{ id: "s1", active: true, folder: "/s", machine: null, tabs: scene.tabs ?? [{ id: "t1", name: "Work", active: true, status: "working" }, { id: "t2", name: "Other", active: false, status: "blocked" }] }],
     panes: () => scene.panes,
     browsers: () => scene.browsers ?? [],
     run: (command: string, args: any) => {
@@ -2400,12 +2401,16 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   const toggles = await tabsModule("toggles.js");
   const marks = await tabsModule("marks.js");
   const cost = await tabsModule("cost.js");
-  const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: el } };
+  const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
+    ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), scroll_to_item() {} }
+    : el() } };
   const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
-  row.init();
+  let task: ((cx: any) => Promise<unknown>) | null = null;
+  row.init({}, { spawn(body: (cx: any) => Promise<unknown>) { task = body; } });
   row.rowWidth = scene.rowWidth ?? 1400;
+  const rendered = nodes.length;
   row.render({ notify() {} });
   const cx = { stop_propagation() {}, notify() {} };
   const event = { click_count: scene.clickCount ?? 1, pressed_button: "left", delta: { y: 0 }, delta_lines: null, touch_phase: "ended", width: 1400, ...(scene.event ?? {}) };
@@ -2413,8 +2418,66 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     from = node.id ?? "<no id>";
     handler(event, cx);
   }
-  return { calls, notes, ids: nodes.map((n) => n.id), clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")) };
+  return { calls, notes, row, task: () => task, ids: nodes.map((n) => n.id), clicks: (id: string) => nodes.filter((n) => n.id === id).flatMap((n) => n.handlers.filter(([k]) => k === "on_click")),
+    // The size-change handlers of the first render: the scroll area's and every tab slot's.
+    sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
+
+// FORK(astrolabe-tabs): the all-tabs button (overflow). Every handler reading one layout agrees,
+// and a tab count change with no size change still gets a recheck.
+test("astrolabe-tabs: overflow handlers reading one layout agree on the all-tabs button", async () => {
+  const scroll = { viewport: 300, content: 310 };
+  const scene = await tabRowScene({ panes: [], scroll });
+  const handlers = scene.sizeHandlers();
+  expect(handlers.length).toBeGreaterThan(1);
+  const cx = { notify() {} };
+  // The first layout had no button drawn: every handler reading it says overflow (a second
+  // handler used to add the allowance after the first flipped the flag, and flip it back).
+  for (const h of handlers) { h({ width: 300, height: 35 }, cx); expect(scene.row.overflow).toBe(true); }
+  // The next layout draws the button, so the area is narrower; with the allowance the tabs still
+  // overflow, so every handler keeps it on. (Only the first loop above goes red on a revert.)
+  scene.row.render(cx);
+  scroll.viewport = 263;
+  for (const h of handlers) { h({ width: 263, height: 35 }, cx); expect(scene.row.overflow).toBe(true); }
+});
+
+test("astrolabe-tabs: a closed trailing tab rechecks overflow with no size change", async () => {
+  const tabs = [{ id: "t1", name: "Work", active: true }, { id: "t2", name: "A", active: false }, { id: "t3", name: "B", active: false }, { id: "t4", name: "C", active: false }];
+  const scroll = { viewport: 300, content: 450 };
+  const scene = await tabRowScene({ panes: [], scroll, tabs });
+  for (const h of scene.sizeHandlers()) h({ width: 300, height: 35 }, { notify() {} });
+  scene.row.render({ notify() {} });
+  expect(scene.row.overflow).toBe(true);
+  // The task waits for render to signal a count change, sleeps a frame, then rechecks, and goes
+  // on rechecking until the count holds still across a sleep.
+  let notified = 0;
+  const slept: (() => void)[] = [];
+  const cx = { sleep: () => new Promise<void>((r) => slept.push(r)), notify: () => notified++ };
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+  void scene.task()!(cx);
+  await flush();
+  // A trailing tab closes. Nothing changed size, so no size handler runs; the tabs still overflow.
+  tabs.pop();
+  scroll.content = 400;
+  scene.row.render({ notify() {} });
+  await flush();
+  expect(slept.length).toBe(1);
+  // Another closes during that sleep: the first recheck still sees overflow, and the count moved,
+  // so a second sleep starts.
+  tabs.pop();
+  scene.row.render({ notify() {} });
+  slept.shift()!();
+  await flush();
+  expect(scene.row.overflow).toBe(true);
+  expect(slept.length).toBe(1);
+  // By the second recheck the tabs fit in the drawn area plus the allowance.
+  scroll.content = 280;
+  slept.shift()!();
+  await flush();
+  expect(scene.row.overflow).toBe(false);
+  expect(notified).toBe(1);
+  expect(slept.length).toBe(0);
+});
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
   const TOGGLE_COMMANDS = ["pane.split", "pane.close", "browser.open", "browser.close"];
