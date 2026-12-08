@@ -3,6 +3,8 @@
 //! and media-permission formatting, `browser.find` argument parsing, and
 //! person-only capability gating.
 
+#![cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -120,14 +122,33 @@ pub fn sanitize_download_filename(raw: &str) -> String {
     }
 }
 
-/// Computes a non-clobbering destination path inside `dir` for `filename`:
-/// `name.ext`, then `name (1).ext`, `name (2).ext`, etc. Uses
-/// `symlink_metadata` so existing files, directories, and dangling symlinks
-/// are never overwritten.
-pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+/// Returns true if `candidate` collides with any path in `reserved`, comparing
+/// filenames case-insensitively so concurrent downloads on case-insensitive
+/// filesystems (APFS/HFS+, Windows) cannot race onto the same destination.
+fn is_reserved_path(candidate: &Path, reserved: &[PathBuf]) -> bool {
+    let cand_parent = candidate.parent();
+    let cand_name = candidate.file_name().and_then(|n| n.to_str()).map(str::to_lowercase);
+    reserved.iter().any(|r| {
+        if r == candidate {
+            return true;
+        }
+        if r.parent() == cand_parent
+            && let (Some(cn), Some(rn)) = (&cand_name, r.file_name().and_then(|n| n.to_str()))
+        {
+            return *cn == rn.to_lowercase();
+        }
+        false
+    })
+}
+
+/// Computes a non-clobbering destination path inside `dir` for `filename`,
+/// avoiding both existing filesystem entries (via `symlink_metadata`) and any
+/// in-flight `reserved` destinations: `name.ext`, then `name (1).ext`,
+/// `name (2).ext`, etc.
+pub fn unique_download_path_excluding(dir: &Path, filename: &str, reserved: &[PathBuf]) -> PathBuf {
     let safe = sanitize_download_filename(filename);
     let candidate = dir.join(&safe);
-    if std::fs::symlink_metadata(&candidate).is_err() {
+    if !is_reserved_path(&candidate, reserved) && std::fs::symlink_metadata(&candidate).is_err() {
         return candidate;
     }
 
@@ -138,7 +159,7 @@ pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
             None => format!("{stem} ({n})"),
         };
         let path = dir.join(next);
-        if std::fs::symlink_metadata(&path).is_err() {
+        if !is_reserved_path(&path, reserved) && std::fs::symlink_metadata(&path).is_err() {
             return path;
         }
     }
@@ -152,6 +173,15 @@ pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
         None => format!("{stem} ({nanos})"),
     };
     dir.join(fallback)
+}
+
+/// Computes a non-clobbering destination path inside `dir` for `filename`:
+/// `name.ext`, then `name (1).ext`, `name (2).ext`, etc. Uses
+/// `symlink_metadata` so existing files, directories, and dangling symlinks
+/// are never overwritten.
+#[allow(dead_code)]
+pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    unique_download_path_excluding(dir, filename, &[])
 }
 
 /// Strips control/bidi characters from a single-line origin component.
@@ -360,6 +390,32 @@ mod tests {
         let safe = unique_download_path(&dir, "../../evil.sh");
         assert_eq!(safe.parent(), Some(dir.as_path()));
         assert_eq!(safe.file_name().and_then(|s| s.to_str()), Some("evil.sh"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_download_path_excluding_separates_concurrent_downloads() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("herdr-dl-concurrent-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut reserved = Vec::new();
+        let first = unique_download_path_excluding(&dir, "file.pdf", &reserved);
+        assert_eq!(first, dir.join("file.pdf"));
+        reserved.push(first);
+
+        // Concurrent download with identical name gets (1) even before first writes to disk.
+        let second = unique_download_path_excluding(&dir, "file.pdf", &reserved);
+        assert_eq!(second, dir.join("file (1).pdf"));
+        reserved.push(second);
+
+        // Case-variant collision on case-insensitive filesystems (APFS) gets (2).
+        let third = unique_download_path_excluding(&dir, "FILE.PDF", &reserved);
+        assert_eq!(third, dir.join("FILE (2).PDF"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

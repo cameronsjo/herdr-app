@@ -59,8 +59,8 @@ browser = ["browser-pane", "dep:cef"]
 browser-webkit = [
     "browser-pane", "dep:objc2-web-kit",
     "objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep",
-    # FORK(browser): file upload picker (NSOpenPanel) and JS prompt input (NSTextField).
-    "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSTextField",
+    # FORK(browser): file upload picker (NSOpenPanel), JS prompt input (NSTextField), and alert suppression checkbox (NSCell).
+    "objc2-app-kit/NSCell", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSTextField",
     "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError",
     "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest", "objc2-foundation/NSURLResponse",
     "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
