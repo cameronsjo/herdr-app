@@ -1,0 +1,1 @@
+[{"kCFProxyTypeKey":"kCFProxyTypeSOCKS","kCFProxyHostNameKey":"socks.example","kCFProxyPortNumberKey":1080},{"kCFProxyTypeKey":"kCFProxyTypeHTTPS","kCFProxyHostNameKey":"proxy.example","kCFProxyPortNumberKey":8080},{"kCFProxyTypeKey":"kCFProxyTypeNone"}]

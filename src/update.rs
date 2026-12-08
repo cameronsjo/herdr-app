@@ -310,7 +310,8 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
 /// Downloads, checks and unpacks a release into `work`; returns the app inside.
 fn unpack(url: &str, sha: &str, work: &Path) -> Result<PathBuf, String> {
     let tarball = work.join("app.tar.gz");
-    run(crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
+    // FORK(proxy): the system proxy, when one applies to the URL.
+    run(crate::spawn::command(system("curl")).args(crate::fork::proxy::curl_args(url)).args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(url))?;
     let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
     if sha256(&bytes) != sha.to_ascii_lowercase() {
         return Err("the download is damaged (checksum mismatch)".into());
@@ -366,7 +367,8 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 }
 
 fn curl_text(url: &str) -> Result<String, String> {
-    let out = crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
+    // FORK(proxy): the system proxy, when one applies to the URL.
+    let out = crate::spawn::command(system("curl")).args(crate::fork::proxy::curl_args(url)).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
