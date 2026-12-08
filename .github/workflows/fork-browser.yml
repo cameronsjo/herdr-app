@@ -43,17 +43,52 @@ jobs:
         run: |
           set -euo pipefail
           # Fail closed: any API error, empty file list, or >= 299 files runs browser-webkit.
-          if ! raw=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename'); then
+          if ! raw=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | {filename, previous_filename}'); then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           printf '%s\n' "$raw" | python3 -c '
+          import json
           import sys
 
-          files = [line for line in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines() if line]
-          if not files or len(files) >= 299:
+          text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+          decoder = json.JSONDecoder()
+          entries = []
+          idx = 0
+          n = len(text)
+          try:
+              while idx < n:
+                  while idx < n and text[idx].isspace():
+                      idx += 1
+                  if idx >= n:
+                      break
+                  obj, idx = decoder.raw_decode(text, idx)
+                  entries.append(obj)
+          except Exception:
               print("run=true")
               raise SystemExit(0)
+
+          if not entries or len(entries) >= 299:
+              print("run=true")
+              raise SystemExit(0)
+
+          paths = []
+          for entry in entries:
+              if not isinstance(entry, dict):
+                  print("run=true")
+                  raise SystemExit(0)
+              filename = entry.get("filename")
+              prev = entry.get("previous_filename")
+              if not isinstance(filename, str) or not filename:
+                  print("run=true")
+                  raise SystemExit(0)
+              paths.append(filename)
+              if prev is not None:
+                  if not isinstance(prev, str):
+                      print("run=true")
+                      raise SystemExit(0)
+                  if prev:
+                      paths.append(prev)
 
           def is_skip_safe(path: str) -> bool:
               if path.startswith(("docs/", ".claude/", "scripts/fork/")):
@@ -62,7 +97,7 @@ jobs:
                   return True
               return False
 
-          print("run=false" if all(is_skip_safe(f) for f in files) else "run=true")
+          print("run=false" if all(is_skip_safe(p) for p in paths) else "run=true")
           ' >> "$GITHUB_OUTPUT"
 
   browser-webkit:
