@@ -42,6 +42,8 @@ pub const ONLY_MACOS: &str = "only checked on macOS";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Hook {
     pub pid: Option<u32>,
+    /// The hook process's own program, as the relay read it (astrolabe#31).
+    pub exe: Option<String>,
     pub parent_pid: Option<u32>,
     pub parent_exe: Option<String>,
     /// Claimed by the requester.
@@ -61,6 +63,7 @@ pub fn hook_of(item: &Value) -> Option<Hook> {
     let text = |key: &str| hook.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(Hook {
         pid: pid("pid"),
+        exe: text("exe"),
         parent_pid: pid("parentPid"),
         parent_exe: text("parentExe"),
         agent_session_id: text("agentSessionId"),
@@ -136,8 +139,13 @@ pub fn agent_binary(path: &str, home: Option<&Path>) -> bool {
     path.file_name().is_some() && versions.is_some_and(|v| path.parent() == Some(v.as_path()))
 }
 
+/// The program name of Astrolabe's hook client.
+pub const HOOK_PROGRAM: &str = "astrolabe-hook";
+
 /// Who asked for a hook item. Verified only when all of these hold:
-/// the hook is still running with the parent the relay read; that parent is
+/// the hook is still running as the `astrolabe-hook` program the relay read
+/// (so it is not some other child of the agent, such as its Bash tool's
+/// shell), with the parent the relay read; that parent is
 /// still the program the relay read, and it is a Claude binary
 /// ([`agent_binary`]); walking up from it reaches a local terminal's shell or
 /// foreground program; and the terminal the requester claims, if any, is that one.
@@ -145,6 +153,17 @@ pub fn attribute(hook: &Hook, procs: &impl ProcTable, terminals: &[TerminalRec],
     let (Some(pid), Some(parent)) = (hook.pid, hook.parent_pid) else {
         return Requester::unverified("the relay did not record the hook's process");
     };
+    let Some(own) = hook.exe.as_deref() else {
+        return Requester::unverified("the relay did not record the hook's program");
+    };
+    if Path::new(own).file_name().is_none_or(|n| n != HOOK_PROGRAM) {
+        return Requester::unverified("the asking program is not astrolabe-hook");
+    }
+    match procs.exe(pid) {
+        None => return Requester::unverified("the hook process is gone"),
+        Some(exe) if exe != own => return Requester::unverified("the hook's program changed since the relay read it"),
+        Some(_) => {}
+    }
     match procs.ppid(pid) {
         None => return Requester::unverified("the hook process is gone"),
         Some(p) if p != parent => return Requester::unverified("the hook's parent changed since the relay read it"),
@@ -279,6 +298,7 @@ mod tests {
 
     const CLAUDE: &str = "/opt/homebrew/bin/claude";
     const VERSIONED: &str = "/Users/op/.local/share/claude/versions/2.1.3";
+    const HOOK_EXE: &str = "/Users/op/.local/bin/astrolabe-hook";
 
     fn home() -> PathBuf {
         PathBuf::from("/Users/op")
@@ -286,11 +306,19 @@ mod tests {
 
     /// launchd 1 -> Herdr core 50 -> zsh 100 (terminal t23y's shell) -> claude 200 -> hook 300.
     fn table(claude_exe: &'static str) -> Fake {
-        Fake::default().with(50, 1, "/Applications/Herdr.app/herdr-core").with(100, 50, "/bin/zsh").with(200, 100, claude_exe).with(300, 200, "/Users/op/.local/bin/astrolabe-hook")
+        Fake::default().with(50, 1, "/Applications/Herdr.app/herdr-core").with(100, 50, "/bin/zsh").with(200, 100, claude_exe).with(300, 200, HOOK_EXE)
     }
 
     fn hook(exe: &str) -> Hook {
-        Hook { pid: Some(300), parent_pid: Some(200), parent_exe: Some(exe.into()), agent_session_id: Some("sess-1".into()), agent_type: None, terminal_claim: None }
+        Hook {
+            pid: Some(300),
+            exe: Some(HOOK_EXE.into()),
+            parent_pid: Some(200),
+            parent_exe: Some(exe.into()),
+            agent_session_id: Some("sess-1".into()),
+            agent_type: None,
+            terminal_claim: None,
+        }
     }
 
     fn terminal(address: &str, pid: Option<u32>, fg: Option<u32>) -> TerminalRec {
@@ -322,6 +350,20 @@ mod tests {
         // A matching claim changes nothing.
         let claimed = Hook { terminal_claim: Some("t23y".into()), ..hook(CLAUDE) };
         assert_eq!(run(&claimed, &table(CLAUDE), &t23y()), verified("t23y"));
+    }
+
+    /// Some other child of the agent (its Bash tool's shell) is not the hook, even with
+    /// the right parent; nor is a hook item the relay recorded no program for.
+    #[test]
+    fn only_the_astrolabe_hook_program_is_verified() {
+        let shell = Hook { exe: Some("/bin/zsh".into()), ..hook(CLAUDE) };
+        let procs = table(CLAUDE).with(300, 200, "/bin/zsh");
+        assert_eq!(reason(run(&shell, &procs, &t23y())), "the asking program is not astrolabe-hook");
+        let unrecorded = Hook { exe: None, ..hook(CLAUDE) };
+        assert_eq!(reason(run(&unrecorded, &table(CLAUDE), &t23y())), "the relay did not record the hook's program");
+        // A recorded astrolabe-hook whose pid now runs something else.
+        let procs = table(CLAUDE).with(300, 200, "/bin/zsh");
+        assert_eq!(reason(run(&hook(CLAUDE), &procs, &t23y())), "the hook's program changed since the relay read it");
     }
 
     #[test]
@@ -390,7 +432,7 @@ mod tests {
         let looped = table(CLAUDE).with(100, 200, "/bin/zsh");
         assert!(matches!(run(&hook(CLAUDE), &looped, &[terminal("t1", Some(900), None)]), Requester::Unverified { .. }));
         // A chain longer than the bound: the terminal above it is not reached.
-        let mut long = Fake::default().with(300, 200, "/hook").with(200, 1000, CLAUDE);
+        let mut long = Fake::default().with(300, 200, HOOK_EXE).with(200, 1000, CLAUDE);
         for pid in 1000..1000 + WALK_MAX as u32 + 5 {
             long = long.with(pid, pid + 1, "/bin/sh");
         }
@@ -409,7 +451,7 @@ mod tests {
     #[test]
     fn the_hook_reads_tolerantly() {
         let item = serde_json::json!({"hook": {"pid": 300, "parentPid": "200", "parentExe": 5, "agentSessionId": "s", "agentType": "Explore", "terminalClaim": null}});
-        assert_eq!(hook_of(&item), Some(Hook { pid: Some(300), agent_session_id: Some("s".into()), agent_type: Some("Explore".into()), ..Hook::default() }));
+        assert_eq!(hook_of(&item), Some(Hook { pid: Some(300), exe: None, agent_session_id: Some("s".into()), agent_type: Some("Explore".into()), ..Hook::default() }));
         assert_eq!(hook_of(&serde_json::json!({"hook": {"pid": 0, "parentPid": 4_294_967_296_u64}})), Some(Hook::default()));
         assert_eq!(hook_of(&serde_json::json!({"hook": "x"})), Some(Hook::default()), "a hook of the wrong type is still a hook item");
         assert_eq!(hook_of(&serde_json::json!({"hook": null})), None);

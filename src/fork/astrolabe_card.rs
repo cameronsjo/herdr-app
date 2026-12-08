@@ -1311,7 +1311,7 @@ pub(super) mod tests {
         it["title"] = "Allow Bash?".into();
         it["cwd"] = "/w/app".into();
         it["lastLines"] = serde_json::json!(["running the tests"]);
-        it["hook"] = serde_json::json!({"pid": 300, "parentPid": 200, "parentExe": "/opt/homebrew/bin/claude", "agentSessionId": "sess-\u{202e}1", "agentType": "Explore", "terminalClaim": "t23y"});
+        it["hook"] = serde_json::json!({"pid": 300, "exe": "/Users/op/.local/bin/astrolabe-hook", "parentPid": 200, "parentExe": "/opt/homebrew/bin/claude", "agentSessionId": "sess-\u{202e}1", "agentType": "Explore", "terminalClaim": "t23y"});
         it
     }
 
