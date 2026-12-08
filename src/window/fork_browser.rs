@@ -512,9 +512,13 @@ impl AppWindow {
             // click does), or the page could never take it back from a mod an
             // agent focused through the socket (`pane.go`).
             self.focused_block = None;
-            if let Some(f) = self.fork.control_focus.take()
-                && f.is_focused(window)
-            {
+            let control_focused = self.fork.control_focus.take().is_some_and(|f| f.is_focused(window));
+            let find_focused = self
+                .fork
+                .find_input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
+            if control_focused || find_focused {
                 self.restore_focus(window, cx);
             }
             self.fork.layout_page = pane.is_none().then(|| u.browser.clone());
@@ -540,6 +544,9 @@ impl AppWindow {
         }
         if self.fork.browsers.agent_state(browser).is_some() {
             return Err("browser find bar is disabled on the agent profile".to_owned());
+        }
+        if self.fork.browsers.is_chromeless(browser) == Some(true) {
+            return Err("browser find bar is disabled on chromeless panes".to_owned());
         }
         let reopening = self.fork.find_browser.as_deref() != Some(browser);
         let input = if let Some(input) = self.fork.find_input.clone() {

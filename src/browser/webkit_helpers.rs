@@ -369,19 +369,22 @@ pub fn format_external_link_prompt(scheme: &str, url: &str) -> (String, String) 
     )
 }
 
-/// Normalizes a protection space's `(host, port)` into a `host:port` key
-/// (or `host` when `port <= 0`), stripping control/bidi characters and
-/// lowercasing the host for consistent session-trust lookup.
-pub fn host_port_key(host: &str, port: isize) -> String {
+/// Returns `Some("host:port")` (or `Some("host")` when `port <= 0`) suitable
+/// for keying session-trusted self-signed TLS hosts, or `None` when the
+/// sanitized host is empty so empty hosts are never cached under a fallback label.
+pub fn trusted_host_cache_key(host: &str, port: isize) -> Option<String> {
     let clean_host = clean_origin_piece(host).to_ascii_lowercase();
     if clean_host.is_empty() {
-        return "this server".to_owned();
+        return None;
     }
-    if port > 0 {
-        format!("{clean_host}:{port}")
-    } else {
-        clean_host
-    }
+    Some(if port > 0 { format!("{clean_host}:{port}") } else { clean_host })
+}
+
+/// Normalizes a protection space's `(host, port)` into a `host:port` key
+/// (or `host` when `port <= 0`), stripping control/bidi characters and
+/// lowercasing the host for consistent display.
+pub fn host_port_key(host: &str, port: isize) -> String {
+    trusted_host_cache_key(host, port).unwrap_or_else(|| "this server".to_owned())
 }
 
 /// Formats the alert message text for an untrusted TLS certificate challenge.
@@ -732,6 +735,9 @@ mod tests {
         assert_eq!(host_port_key("router.lan", 0), "router.lan");
         assert_eq!(host_port_key("evil\n.local", 8443), "evil.local:8443");
         assert_eq!(host_port_key("", 443), "this server");
+        assert_eq!(trusted_host_cache_key("proxmox.local", 8006).as_deref(), Some("proxmox.local:8006"));
+        assert_eq!(trusted_host_cache_key("", 443), None);
+        assert_eq!(trusted_host_cache_key("\n\r\0", 443), None);
 
         assert_eq!(
             format_cert_prompt_title("proxmox.local", 8006),

@@ -1425,12 +1425,14 @@ fn handle_auth_challenge(
 
         let host = space.host().to_string();
         let port = space.port();
-        let key = webkit_helpers::host_port_key(&host, port);
+        let cache_key = webkit_helpers::trusted_host_cache_key(&host, port);
         // SAFETY: creates a session credential wrapping `trust` before returning from this callback.
         let cred: Option<Retained<NSURLCredential>> =
             unsafe { msg_send![objc2::class!(NSURLCredential), credentialForTrust: trust] };
 
-        if STATE.with_borrow(|s| s.trusted_hosts.contains(&key)) {
+        if let Some(key) = cache_key.as_deref()
+            && STATE.with_borrow(|s| s.trusted_hosts.contains(key))
+        {
             if let Some(cred) = cred {
                 handler.call((
                     NSURLSessionAuthChallengeDisposition::UseCredential,
@@ -1464,14 +1466,21 @@ fn handle_auth_challenge(
             if response == NSAlertSecondButtonReturn
                 && let Some(cred) = cred
             {
-                tracing::info!(
-                    "browser: {} user trusted certificate for {} for this session",
-                    super::log_safe(&log_id_owned),
-                    super::log_safe(&key)
-                );
-                STATE.with_borrow_mut(|s| {
-                    s.trusted_hosts.insert(key);
-                });
+                if let Some(key) = cache_key {
+                    tracing::info!(
+                        "browser: {} user trusted certificate for {} for this session",
+                        super::log_safe(&log_id_owned),
+                        super::log_safe(&key)
+                    );
+                    STATE.with_borrow_mut(|s| {
+                        s.trusted_hosts.insert(key);
+                    });
+                } else {
+                    tracing::info!(
+                        "browser: {} user trusted certificate for unnamed host (not cached)",
+                        super::log_safe(&log_id_owned),
+                    );
+                }
                 completion.call((
                     NSURLSessionAuthChallengeDisposition::UseCredential,
                     Retained::as_ptr(&cred) as *mut NSURLCredential,
@@ -1614,6 +1623,7 @@ define_class!(
     unsafe impl WKUIDelegate for PopupDelegate {
         #[unsafe(method(webViewDidClose:))]
         fn popup_did_close(&self, _web: &WKWebView) {
+            let _keep = self.retain();
             remove_popup(self.ivars().popup_id, true);
         }
     }
@@ -1621,6 +1631,7 @@ define_class!(
     unsafe impl NSWindowDelegate for PopupDelegate {
         #[unsafe(method(windowWillClose:))]
         fn popup_window_will_close(&self, _notification: &NSNotification) {
+            let _keep = self.retain();
             remove_popup(self.ivars().popup_id, false);
         }
     }
