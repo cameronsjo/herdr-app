@@ -6,6 +6,8 @@ pub mod a11y;
 pub mod approval;
 pub mod arrange;
 pub mod astrolabe;
+#[cfg(unix)]
+pub mod astrolabe_autostart;
 pub mod astrolabe_card;
 pub mod astrolabe_context;
 pub mod astrolabe_modal;

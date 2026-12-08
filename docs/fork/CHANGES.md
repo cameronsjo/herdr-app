@@ -188,6 +188,12 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Chat start starts the Astrolabe relay
+
+The relay exits after 10 idle minutes with no live session, and `session.start` used to fail with a bare connect error when it was down (cameronsjo/herdr-app#233). `src/fork/astrolabe_autostart.rs` now starts it first when `operator.sock` has no listener (missing, or a stale file), then waits up to 5 s for it. It runs only the fixed `<passwd home>/.local/bin/astrolabe-relay` the peer check trusts, with a cleared environment: `HOME` from the password database, a fixed `PATH` (`~/.local/bin`, mise shims, Homebrew, system) so it finds `claude` and `pi` however the app was launched, and the app's `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `SHELL`. No `ASTROLABE_*` variable reaches it (cameronsjo/astrolabe#3 for this path). It is detached in its own process group, its stderr appended to `relay.stderr.log` in the state folder, and reaped by a thread. `session_new` is still sent once, through the usual peer check. A relay that is not installed is named with its install command.
+
+The Chat pane's retry line now says what to do (cameronsjo/herdr-app#234): with `operator.sock` up and no `session.sock`, the relay is older than the app (update it); with neither, the relay stopped and its sessions ended (start a new Chat). The retry itself is unchanged.
+
 ## README
 
 Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what the fork is, how to run it, and a plain-English list of what it changes, ending in a `---` rule. Everything after the rule is upstream's README, untouched, so upstream's edits there merge cleanly.

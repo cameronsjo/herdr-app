@@ -471,11 +471,16 @@ pub fn start_session_on(
 
 /// Starts a new Astrolabe relay session on this account's `operator.sock`,
 /// verifying the listener is `<passwd_home>/.local/bin/astrolabe-relay` on macOS.
+/// A relay that is not running (it idle-exits) is started first
+/// (`astrolabe_autostart`); the request is sent once, never retried.
 /// Blocking: call it off the UI thread.
 pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String> {
     #[cfg(unix)]
-    return operator_socket_path()
-        .and_then(|sock| start_session_on(&sock, req, Some(&relay_exe()?)));
+    return operator_socket_path().and_then(|sock| {
+        validate_start_request(req)?;
+        super::astrolabe_autostart::ensure_running(&sock)?;
+        start_session_on(&sock, req, Some(&relay_exe()?))
+    });
     #[cfg(not(unix))]
     return start_session_on(Path::new(""), req, None);
 }
