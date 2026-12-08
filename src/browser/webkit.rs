@@ -122,6 +122,8 @@ struct Wk {
 /// retain both the download and its delegate until `downloadDidFinish:` or
 /// `download:didFailWithError:resumeData:`.
 struct ActiveDownload {
+    page_id: String,
+    _generation: u64,
     download: Retained<WKDownload>,
     _delegate: Retained<Delegate>,
     filename: Option<String>,
@@ -475,7 +477,24 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 
 /// Closes browser `id`'s page and detaches everything that points at it.
 pub fn close(id: &str) {
-    let Some(wk) = STATE.with_borrow_mut(|s| s.pages.remove(id)) else { return };
+    let (wk, downloads) = STATE.with_borrow_mut(|s| {
+        let wk = s.pages.remove(id);
+        let mut cancelled = Vec::new();
+        let mut i = 0;
+        while i < s.downloads.len() {
+            if s.downloads[i].page_id == id {
+                cancelled.push(s.downloads.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        (wk, cancelled)
+    });
+    for dl in downloads {
+        // SAFETY: main-thread cancellation of an in-flight download for a closing page.
+        unsafe { dl.download.cancel(None) };
+    }
+    let Some(wk) = wk else { return };
     let (web, delegate) = (wk.web, wk.delegate);
     // SAFETY: main-thread calls on a live view; the observers were added in `open`.
     unsafe {
@@ -1272,6 +1291,8 @@ fn attach_download(delegate: &Delegate, download: &WKDownload) {
     unsafe { download.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
     STATE.with_borrow_mut(|s| {
         s.downloads.push(ActiveDownload {
+            page_id: id.clone(),
+            _generation: *generation,
             download: download.retain(),
             _delegate: delegate.retain(),
             filename: None,
@@ -1318,15 +1339,25 @@ define_class!(
             handler.call((policy,));
         }
 
-        /// A response the view can't show becomes a download on person profile, refused on agent profile.
+        /// A response the view can't show (or with `Content-Disposition: attachment`)
+        /// becomes a download on person profile, refused on agent profile.
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn decide_response(&self, _web: &WKWebView, response: &WKNavigationResponse, handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>) {
             let Ivars { id, generation, agent_profile } = self.ivars();
-            // SAFETY: a main-thread read of the response WebKit passed in.
-            let policy = if unsafe { response.canShowMIMEType() } {
+            // SAFETY: main-thread reads of the response WebKit passed in.
+            let (can_show, is_attachment) = unsafe {
+                let can_show = response.canShowMIMEType();
+                let resp = response.response();
+                let is_attachment = resp
+                    .downcast_ref::<NSHTTPURLResponse>()
+                    .and_then(|http| http.valueForHTTPHeaderField(&ns("Content-Disposition")))
+                    .is_some_and(|v| webkit_helpers::is_attachment_disposition(&v.to_string()));
+                (can_show, is_attachment)
+            };
+            let policy = if can_show && !is_attachment {
                 WKNavigationResponsePolicy::Allow
             } else if is_person_page(id, *generation, *agent_profile) {
-                tracing::info!("browser: {} starting download for non-viewable MIME type", super::log_safe(id));
+                tracing::info!("browser: {} starting download ({})", super::log_safe(id), if is_attachment { "Content-Disposition: attachment" } else { "non-viewable MIME type" });
                 WKNavigationResponsePolicy::Download
             } else {
                 tracing::info!("browser: {} download refused ({})", super::log_safe(id), person_skip_reason(*agent_profile));
@@ -1510,8 +1541,12 @@ define_class!(
         #[unsafe(method(download:didFailWithError:resumeData:))]
         fn download_did_fail(&self, download: &WKDownload, error: &NSError, _resume_data: Option<&NSData>) {
             let Ivars { id, .. } = self.ivars();
-            let filename = take_download(download)
-                .and_then(|d| d.filename)
+            let Some(active) = take_download(download) else {
+                // Already removed and cancelled by `close` or `shutdown`: do not emit a spurious failure toast.
+                return;
+            };
+            let filename = active
+                .filename
                 .unwrap_or_else(|| webkit_helpers::FALLBACK_DOWNLOAD_FILENAME.to_owned());
             let domain = error.domain().to_string();
             let code = error.code();

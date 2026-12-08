@@ -330,7 +330,7 @@ Lay a browser's page out at another screen size (default: the focused browser): 
 
 ## `browser.find`
 
-Find text in a browser's page (default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
+Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
 
 | Argument | Required |
 |---|---|
