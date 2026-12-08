@@ -32,6 +32,16 @@ pub const ONEPASSWORD_HOST_BIN: &str =
 /// Default Chrome WebExtension origin expected on argv by `1Password-BrowserSupport`.
 pub const ONEPASSWORD_DEFAULT_ORIGIN: &str = "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/";
 
+/// Allowlisted native messaging application identifier for Apple iCloud Passwords.
+pub const APPLE_PASSWORD_MANAGER_APP_ID: &str = "com.apple.passwordmanager";
+
+/// Expected macOS binary path for the Apple iCloud Passwords native messaging helper.
+pub const APPLE_PASSWORD_MANAGER_HOST_BIN: &str =
+    "/System/Cryptexes/App/System/Library/CoreServices/PasswordManagerBrowserExtensionHelper.app/Contents/MacOS/PasswordManagerBrowserExtensionHelper";
+
+/// Default Chrome WebExtension origin expected on argv by `PasswordManagerBrowserExtensionHelper`.
+pub const APPLE_PASSWORD_MANAGER_DEFAULT_ORIGIN: &str = "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/";
+
 /// Resolved specification for an allowlisted native messaging host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeHostSpec {
@@ -47,6 +57,10 @@ pub fn resolve_native_host(app_id: &str) -> Option<NativeHostSpec> {
         ONEPASSWORD_APP_ID => Some(NativeHostSpec {
             binary_path: ONEPASSWORD_HOST_BIN,
             default_origin: ONEPASSWORD_DEFAULT_ORIGIN,
+        }),
+        APPLE_PASSWORD_MANAGER_APP_ID => Some(NativeHostSpec {
+            binary_path: APPLE_PASSWORD_MANAGER_HOST_BIN,
+            default_origin: APPLE_PASSWORD_MANAGER_DEFAULT_ORIGIN,
         }),
         _ => None,
     }
@@ -271,10 +285,15 @@ mod tests {
         assert_eq!(spec.binary_path, ONEPASSWORD_HOST_BIN);
         assert_eq!(spec.default_origin, ONEPASSWORD_DEFAULT_ORIGIN);
 
+        let apple = resolve_native_host("com.apple.passwordmanager").expect("iCloud Passwords allowlisted");
+        assert_eq!(apple.binary_path, APPLE_PASSWORD_MANAGER_HOST_BIN);
+        assert_eq!(apple.default_origin, APPLE_PASSWORD_MANAGER_DEFAULT_ORIGIN);
+
         assert!(resolve_native_host("").is_none());
         assert!(resolve_native_host("/bin/sh").is_none());
         assert!(resolve_native_host("com.example.unknown").is_none());
         assert!(resolve_native_host("com.1password.browser-support ").is_none());
+        assert!(resolve_native_host("com.apple.passwordmanager ").is_none());
     }
 
     #[test]

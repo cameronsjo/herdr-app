@@ -23,7 +23,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 
 Upstream files the fork changes that can't carry a `FORK(` comment. A sync resolver re-applies these from the fork's diff.
 
-- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`).
+- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
