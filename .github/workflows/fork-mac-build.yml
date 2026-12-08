@@ -24,11 +24,6 @@ on:
 permissions:
   contents: read
 
-# One build per commit, never cancelled: a cancelled run publishes nothing.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.sha }}
-  cancel-in-progress: false
-
 env:
   RUST_TOOLCHAIN: 1.95.0
   ZIG_VERSION: 0.16.0
@@ -43,6 +38,9 @@ jobs:
   # written by other runs.
   build:
     if: github.ref == 'refs/heads/master'
+    concurrency:
+      group: fork-mac-build-compile-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 60
     defaults:
@@ -85,6 +83,9 @@ jobs:
   sign:
     needs: build
     if: github.ref == 'refs/heads/master'
+    concurrency:
+      group: fork-mac-build-sign-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: macos-15
     timeout-minutes: 80
     environment: apple-signing
@@ -213,6 +214,9 @@ jobs:
   # scripts/fork/daily-update as a file; runs none of the repo's code.
   publish:
     needs: sign
+    concurrency:
+      group: fork-mac-build-publish-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
