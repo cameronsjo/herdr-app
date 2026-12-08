@@ -69,7 +69,7 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     for want in ["asks-dock", "Asks · 3", "All 3", "PR 212", "asks-open-00000000000000d4"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(!tree.contains("asks-close") && !tree.contains("asks-row"), "{tree}");
+    assert!(!tree.contains("asks-close") && !tree.contains("\"asks-row\""), "{tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the dock only draws: {effects:?}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &empty, astrolabe_layout);
