@@ -163,7 +163,8 @@ Signing paragraph under § Agents drive a page has the trade-off).
 Anything else is refused, logged, and notified once; a GitHub API that does
 not answer is logged and tried again at the next check. Like the main Mac,
 it installs only while Herdr Browser is not running; quit it and the next
-check installs.
+check installs, or run `apply` (below) to quit, install and reopen in one
+step.
 
 It does not update its own script on its own. A newer `daily-update` from a
 release is verified, staged and announced; `bash
@@ -256,6 +257,8 @@ anything. When it does not quit in time (a dialog is open, say), `apply`
 installs nothing and exits 1.
 
 `daily-update verify <file> <sha>` checks any file against the same pins.
+Remove the agent with `daily-update uninstall`; the Keychain item stays until
+`security delete-generic-password -s herdr-fork-gh-token`.
 
 #### The app's own update check behind a proxy
 
@@ -267,7 +270,8 @@ as Safari does), else the Secure Web Proxy (HTTPS) and its bypass list. With
 a proxy it calls curl with `-x http://<proxy> --proxy-negotiate -U :`, so a
 proxy that wants Kerberos takes the login's ticket; otherwise the request
 goes direct as before. Proxy auto-discovery (WPAD) is not followed. A PAC
-file that will not load or evaluate is logged and the request goes direct.
+file that will not load, evaluate, or answer within 10 seconds is logged, and
+the request uses the static HTTPS proxy when one is set, else goes direct.
 
 #### herdr-core from a fork release
 
@@ -276,23 +280,28 @@ Each `browser-<sha>` release also carries upstream's `herdr-core` for macOS
 a `.sha256`), the version `releases.herdr.dev/core/latest.json` named when it
 was published, checked against that manifest's sha256 (the release notes name
 the version). It is there for a network that resets downloads from
-`releases.herdr.dev` but lets GitHub release assets through. It is not
-attested: the fork did not build it. Install it with `hc update --from`
-(terminals keep running):
+`releases.herdr.dev` but lets GitHub release assets through. The fork does
+not attest it, since it did not build it, and the `.sha256` beside it only
+shows the file arrived whole; what shows it is upstream's is upstream's own
+Developer ID signature on `herdr-core` (team `2W9652Q7QR`), which the recipe
+checks. When `releases.herdr.dev` failed during a publish, that release has
+no core files; take an older `browser-<sha>` release. Install it with
+`hc update --from` (terminals keep running):
 
 ```sh
-tag=$(gh release list -R cameronsjo/herdr-app --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+tag=$(gh release list -R cameronsjo/herdr-app --exclude-drafts --limit 30 --json tagName \
+  --jq '[.[] | select(.tagName | startswith("browser-"))][0].tagName')
 d=$(mktemp -d)
 gh release download "$tag" -R cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d"
 (cd "$d" && shasum -a 256 -c herdr-core-macos-aarch64.tar.gz.sha256)
 tar -xzf "$d/herdr-core-macos-aarch64.tar.gz" -C "$d"
-hc update --from "$d/herdr-core"
+codesign --verify --strict \
+  -R='anchor apple generic and certificate leaf[subject.OU] = "2W9652Q7QR"' "$d/herdr-core" &&
+  hc update --from "$d/herdr-core"
 ```
 
 On an Intel Mac use `macos-x86_64`. `hc update --from` refuses an older
 version than the running one unless given `--force`.
-Remove the agent with `daily-update uninstall`; the Keychain item stays until
-`security delete-generic-password -s herdr-fork-gh-token`.
 
 ## Try it
 

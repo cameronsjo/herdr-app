@@ -264,23 +264,30 @@ jobs:
       # release and install it with `hc update --from` (docs/browser-dev.md §
       # herdr-core from a fork release). The version core/latest.json names
       # when this runs; each tarball must match the sha256 that manifest gives.
-      # Not attested: this workflow did not build it.
+      # Not attested: this workflow did not build it (upstream's own Developer
+      # ID signature on herdr-core is what proves where it came from).
+      # Optional: when that host or its manifest fails, the browser build is
+      # still released, without the core files (Publish checks CORE_VERSION).
       - name: Add herdr-core for macOS
+        continue-on-error: true
         run: |
           set -euo pipefail
           base=https://releases.herdr.dev/core
-          curl -fsSL --retry 3 --max-time 60 -o core.json "$base/latest.json"
-          version=$(jq -r .version core.json)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::core/latest.json has no plain version: $version"; exit 1; }
+          mkdir -p core
+          curl -fsSL --retry 3 --max-time 60 -o core/latest.json "$base/latest.json"
+          version=$(jq -r .version core/latest.json)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::warning::core/latest.json has no plain version: $version"; exit 1; }
           for target in macos-aarch64 macos-x86_64; do
             name="herdr-core-$target.tar.gz"
-            url=$(jq -r --arg t "$target" '.targets[$t].url' core.json)
-            want=$(jq -r --arg t "$target" '.targets[$t].sha256' core.json)
-            [[ $url == "$base/$version/$name" && $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::core/latest.json: $target is $url ($want), not $base/$version/$name with a sha256"; exit 1; }
-            curl -fsSL --retry 3 --max-time 300 -o "dist/$name" "$url"
-            echo "$want  $name" > "dist/$name.sha256"
-            (cd dist && sha256sum -c "$name.sha256")
+            url=$(jq -r --arg t "$target" '.targets[$t].url' core/latest.json)
+            want=$(jq -r --arg t "$target" '.targets[$t].sha256 | ascii_downcase' core/latest.json)
+            [[ $url == "$base/$version/$name" && $want =~ ^[0-9a-f]{64}$ ]] || { echo "::warning::core/latest.json: $target is $url ($want), not $base/$version/$name with a sha256"; exit 1; }
+            curl -fsSL --retry 3 --max-time 300 -o "core/$name" "$url"
+            echo "$want  $name" > "core/$name.sha256"
+            (cd core && sha256sum -c "$name.sha256")
           done
+          # Into dist only once both are complete and checked.
+          mv core/herdr-core-macos-* dist/
           echo "CORE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Attest where it was built
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
@@ -299,7 +306,14 @@ jobs:
           else
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi
-          notes="$notes herdr-core-macos-*.tar.gz: upstream's herdr-core $CORE_VERSION from releases.herdr.dev (checked against its manifest's sha256; not built or attested here), for hc update --from."
+          files=(dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256 dist/daily-update)
+          if [ -n "${CORE_VERSION:-}" ]; then
+            files+=(dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256
+              dist/herdr-core-macos-x86_64.tar.gz dist/herdr-core-macos-x86_64.tar.gz.sha256)
+            notes="$notes herdr-core-macos-*.tar.gz: upstream's herdr-core $CORE_VERSION from releases.herdr.dev (checked against its manifest's sha256; signed by upstream, not built or attested here), for hc update --from."
+          else
+            echo "::warning::no herdr-core files: the Add herdr-core step did not complete"
+          fi
           if draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then echo "$tag is already published"; exit 0; fi
             # An earlier run stopped part-way: start that release again.
@@ -307,9 +321,7 @@ jobs:
           fi
           # A draft first, published once every file is up, so a reader never
           # sees a release whose files are still uploading.
-          gh release create "$tag" dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256 dist/daily-update \
-            dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256 \
-            dist/herdr-core-macos-x86_64.tar.gz dist/herdr-core-macos-x86_64.tar.gz.sha256 \
+          gh release create "$tag" "${files[@]}" \
             -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
             --title "Browser build ${GITHUB_SHA:0:8}" --notes "$notes"
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false

@@ -563,6 +563,34 @@ test.skipIf(skip)("apply reopens Herdr Browser even when the check installs noth
   expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
+test.skipIf(skip)("apply keeps the check's errexit: a failing step trips its ERR trap, and the app reopens", () => {
+  // Recording the build after the install fails on a directory in its place;
+  // nothing checks that write but errexit.
+  mkdirSync(join(state, "built"));
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(1);
+  expect(notified()).toContain("The daily update check failed");
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply passes the check's exit code through and still reopens", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  const r = run(["apply"], { STUB_RUNNING: "1", GH_TOKEN: "" });
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("nothing new installed (check exit 2");
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply waits for no one: with another run holding the lock it quits nothing", () => {
+  mkdirSync(join(state, "lock"));
+  writeFileSync(join(state, "lock/pid"), `${process.pid}\n`);
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("skipped");
+  expect(notified()).not.toContain("to quit");
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
 test.skipIf(skip)("no token: exits 2 and never uses gh's own login", () => {
   const r = run(["check"], { GH_TOKEN: "" });
   expect(r.code).toBe(2);

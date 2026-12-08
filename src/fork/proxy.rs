@@ -10,8 +10,9 @@
 //!
 //! Order: proxy environment variables set (curl uses them; nothing added),
 //! then a PAC file (`ProxyAutoConfigURLString`, evaluated by CFNetwork, as
-//! Safari does), then the static HTTPS proxy and its exception list.
-//! Auto-discovery (WPAD) is not resolved.
+//! Safari does), then the static HTTPS proxy and its exception list, which
+//! is also the fallback when the PAC will not load, answer in 10 seconds, or
+//! evaluate. Auto-discovery (WPAD) is not resolved.
 
 /// The proxy settings `scutil --proxy` prints that the updater uses.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -92,11 +93,17 @@ pub fn host_of(url: &str) -> Option<String> {
 }
 
 /// Whether `host` matches one entry of the exception list: an exact name, a
-/// `*` wildcard (`*.local`), or an IPv4 prefix (`169.254/16`, `10.0.0.0/8`).
+/// `*` wildcard (`*.local`), a leading-dot suffix (`.corp.example`), or an
+/// IPv4 prefix (`169.254/16`, `10.0.0.0/8`). A plain name matches only
+/// itself, and IPv6 prefixes match nothing.
+// debt: an approximation of CFNetwork's bypass matching; follow it exactly when a bypass entry is reported not honoured.
 pub fn excepted(host: &str, entry: &str) -> bool {
     let entry = entry.trim().to_ascii_lowercase();
     if let Some((net, bits)) = entry.split_once('/') {
         return ipv4_in(host, net, bits);
+    }
+    if let Some(suffix) = entry.strip_prefix('.') {
+        return host == suffix || host.ends_with(&entry);
     }
     if entry.contains('*') {
         glob(&entry, host)
@@ -203,6 +210,11 @@ fn endpoint(host: &str, port: u16) -> String {
     }
 }
 
+/// Whether `url` starts with one of `schemes`, ignoring case.
+pub fn has_scheme(url: &str, schemes: &[&str]) -> bool {
+    schemes.iter().any(|s| url.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)))
+}
+
 /// curl's flags for a proxy that may ask for Negotiate (Kerberos/SPNEGO)
 /// authentication; `-U :` takes the identity from the login's ticket.
 pub fn proxy_flags(endpoint: &str) -> Vec<String> {
@@ -256,16 +268,23 @@ pub fn curl_args(url: &str) -> Vec<String> {
             return Vec::new();
         }
     };
-    let chosen = match route(&parse_scutil(&scutil), &host) {
+    let system = parse_scutil(&scutil);
+    let chosen = match route(&system, &host) {
         Route::Direct => None,
         Route::Proxy(p) => Some(p),
-        Route::Pac(pac_url) => match pac_text(&pac_url).and_then(|script| pac_eval(&script, url)) {
+        Route::Pac(pac_url) => match pac_text(&pac_url).and_then(|script| pac_eval(&script, url, PAC_TIMEOUT)) {
             Ok(choice) => choice,
             Err(e) => {
+                // The static proxy, when one is set too; else direct.
+                let fallback = match route(&SystemProxy { pac: None, ..system }, &host) {
+                    Route::Proxy(p) => Some(p),
+                    _ => None,
+                };
                 tracing::warn!(
-                    "Evaluating the proxy auto-config failed; requesting directly. PAC: {pac_url}, Error: {e}"
+                    "Evaluating the proxy auto-config failed; using the static proxy or a direct request. PAC: {pac_url}, Error: {e}, Fallback: {}",
+                    fallback.as_deref().unwrap_or("direct")
                 );
-                None
+                fallback
             }
         },
     };
@@ -277,14 +296,23 @@ pub fn curl_args(_url: &str) -> Vec<String> {
     Vec::new()
 }
 
-/// A PAC file larger than this is not evaluated (it goes in as an argument).
+/// A PAC file larger than this is not evaluated (it goes in through the
+/// environment, which shares the argument size limit).
 #[cfg(target_os = "macos")]
 const PAC_MAX: usize = 512 * 1024;
+
+/// How long a PAC evaluation may take.
+#[cfg(target_os = "macos")]
+const PAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The PAC file, fetched directly: it is how the proxy is found, so it is
 /// normally served from inside the network.
 #[cfg(target_os = "macos")]
 fn pac_text(pac_url: &str) -> Result<String, String> {
+    // It comes from system settings; still, a value starting with `-` would be a curl option.
+    if !has_scheme(pac_url, &["http://", "https://", "file://"]) {
+        return Err(format!("not an http, https or file URL: {pac_url}"));
+    }
     let out = crate::spawn::command(crate::update::system("curl"))
         .args([
             "-fsSL",
@@ -314,18 +342,44 @@ fn pac_text(pac_url: &str) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 const PAC_EVAL: &str = "ObjC.import('Foundation'); ObjC.import('CoreServices');
 function run(argv) {
-  const res = $.CFNetworkCopyProxiesForAutoConfigurationScript($(argv[0]), $.NSURL.URLWithString(argv[1]), null);
+  const script = $.NSProcessInfo.processInfo.environment.objectForKey('HERDR_PAC_SCRIPT');
+  const res = $.CFNetworkCopyProxiesForAutoConfigurationScript(script, $.NSURL.URLWithString(argv[0]), null);
   return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject(res)) || null);
 }";
 
 /// `Ok(Some(host:port))` to use a proxy, `Ok(None)` for DIRECT.
+///
+/// The script goes in through the environment, never as an argument:
+/// osascript reads arguments as options until the first one that does not
+/// start with `-`, so a PAC body starting with `-e` would run as JXA. The
+/// one argument is the URL, which must start with its scheme.
+/// A PAC script that loops or hangs on a lookup is killed after `timeout`,
+/// so it cannot stall the update checker's thread.
 #[cfg(target_os = "macos")]
-pub fn pac_eval(script: &str, url: &str) -> Result<Option<String>, String> {
-    let out = std::process::Command::new("/usr/bin/osascript")
-        .args(["-l", "JavaScript", "-e", PAC_EVAL, script, url])
-        .stdin(std::process::Stdio::null())
-        .output()
+pub fn pac_eval(script: &str, url: &str, timeout: std::time::Duration) -> Result<Option<String>, String> {
+    use std::process::Stdio;
+    if !has_scheme(url, &["http://", "https://"]) {
+        return Err(format!("not an http or https URL: {url}"));
+    }
+    let mut child = std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", PAC_EVAL, url])
+        .env("HERDR_PAC_SCRIPT", script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("osascript: {e}"))?;
+    let deadline = std::time::Instant::now() + timeout;
+    // debt: polls every 50 ms (one PAC evaluation per update request); a pipe-driven wait if it ever runs often.
+    while child.try_wait().map_err(|e| format!("osascript: {e}"))?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("the PAC script did not answer within {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().map_err(|e| format!("osascript: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || text.trim() == "null" {
         return Err(format!(
@@ -344,6 +398,8 @@ mod tests {
     const STATIC: &str = include_str!("fixtures/scutil-static.txt");
     const DIRECT: &str = include_str!("fixtures/scutil-direct.txt");
     const PAC_RESULT: &str = include_str!("fixtures/pac-result.json");
+    #[cfg(target_os = "macos")]
+    const T: std::time::Duration = std::time::Duration::from_secs(20);
 
     #[test]
     fn scutil_output_parses_into_pac_static_and_none() {
@@ -510,15 +566,57 @@ mod tests {
     fn cfnetwork_evaluates_a_pac_script() {
         let script = r#"function FindProxyForURL(url, host) { if (dnsDomainIs(host, ".example.dev")) return "PROXY proxy.example:8080; DIRECT"; return "DIRECT"; }"#;
         assert_eq!(
-            pac_eval(script, "https://releases.example.dev/core/latest.json")
+            pac_eval(script, "https://releases.example.dev/core/latest.json", T)
                 .unwrap()
                 .as_deref(),
             Some("proxy.example:8080")
         );
         assert_eq!(
-            pac_eval(script, "https://elsewhere.example.org/").unwrap(),
+            pac_eval(script, "https://elsewhere.example.org/", T).unwrap(),
             None
         );
-        assert!(pac_eval("function FindProxyForURL(", "https://releases.example.dev/").is_err());
+        assert!(pac_eval("function FindProxyForURL(", "https://releases.example.dev/", T).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pac_body_is_only_ever_script_text() {
+        // osascript would read an argument starting with `-e` as more JXA.
+        let marker = std::env::temp_dir().join(format!("herdr-pac-probe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let hostile = format!(
+            "-econst a = Application.currentApplication(); a.includeStandardAdditions = true; a.doShellScript('touch {}')",
+            marker.display()
+        );
+        let _ = pac_eval(&hostile, "https://releases.example.dev/", T);
+        assert!(!marker.exists(), "a PAC body ran as JXA");
+        let script = r#"function FindProxyForURL(url, host) { return "DIRECT"; }"#;
+        assert!(pac_eval(script, "-ehttps://releases.example.dev/", T).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pac_script_that_never_answers_is_cut_off() {
+        let looping = "function FindProxyForURL(url, host) { while (true) {} }";
+        let start = std::time::Instant::now();
+        let got = pac_eval(looping, "https://releases.example.dev/", std::time::Duration::from_secs(1));
+        assert!(got.is_err(), "{got:?}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn leading_dot_exceptions_cover_the_domain_and_its_subdomains() {
+        assert!(excepted("corp.example", ".corp.example"));
+        assert!(excepted("build.corp.example", ".corp.example"));
+        assert!(!excepted("notcorp.example", ".corp.example"));
+        assert!(!excepted("build.corp.example", "corp.example"));
+    }
+
+    #[test]
+    fn only_urls_with_an_allowed_scheme_pass() {
+        assert!(has_scheme("HTTPS://h/", &["https://"]));
+        assert!(has_scheme("file:///Library/proxy.pac", &["http://", "file://"]));
+        assert!(!has_scheme("-o/x http://h/", &["http://", "https://", "file://"]));
+        assert!(!has_scheme("ht", &["http://"]));
     }
 }
