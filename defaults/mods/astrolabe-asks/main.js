@@ -6,6 +6,8 @@
 //   Since you left recap as shared "astrolabe.recap", and takes astrolabe-asks.open and
 //   astrolabe-asks.refresh;
 // - the sidebar block (props {part: "row"}): one Asks row with the count, which opens the panel;
+// - the dock (props {part: "dock"}): the panel's list kept open right of the sheet, a layout
+//   block shown only while the layout's Asks panel option is on;
 // - the panel (an overlay): the relay's waiting approvals and forms first (CAM-2541), then the
 //   rows, the filter chips, the recap and the all-clear state;
 // - the script detail (an overlay, props {part: "script", name}, CAM-2361): a staged desk
@@ -63,7 +65,7 @@ function find(node, id) {
 export function copyRole(p) {
   if (p?.background === true) return "background";
   if (typeof p?.overlay === "string" && p.overlay) return p.part === "script" ? "script" : "panel";
-  return "row";
+  return p?.part === "dock" ? "dock" : "row";
 }
 
 // What an astrolabe-asks.<command> asks of the background copy, or null. "show" opens the panel
@@ -228,6 +230,7 @@ export default class Asks extends View {
     const t = theme();
     if (this.role === "panel") return rise(this.panel(t), this.risen);
     if (this.role === "script") return rise(this.script(t), this.risen);
+    if (this.role === "dock") return this.panel(t, true);
     return this.row(t);
   }
 
@@ -449,12 +452,15 @@ export default class Asks extends View {
       .text_color(t.dim).text_size(13).tooltip(why).child(label);
   }
 
+  // The dock is a layout block, not an overlay: a row's Open leaves it where it is.
   closePanel() {
+    if (this.role === "dock") return;
     closeOverlay(props().overlay);
     setShared(OPEN, { closedAt: Date.now() });
   }
 
-  panel(t) {
+  // `docked`: drawn as the dock, filling its block with no Close (the layout option hides it).
+  panel(t, docked = false) {
     const data = shared(ASKS);
     const recap = shared(RECAP);
     const rows = asksFrom(data?.raw);
@@ -469,22 +475,27 @@ export default class Asks extends View {
     const waiting = relayCount(relay);
     const mono = settings()?.font ?? "JetBrains Mono";
 
-    const frame = v_flex().id("asks-panel").w(PANEL_W).h(PANEL_H).p(24).gap(8)
-      .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
-      .text_size(13).text_color(t.foreground)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+    const frame = docked
+      ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(8)
+        .bg(t.background).border_1().border_color(t.border).rounded(11).text_size(13).text_color(t.foreground)
+      : v_flex().id("asks-panel").w(PANEL_W).h(PANEL_H).p(24).gap(8)
+        .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
+        .text_size(13).text_color(t.foreground)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
     const close = this.button(t, "asks-close", "Close", () => this.closePanel());
-    const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).child(close);
+    // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
+    const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
+    const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).when(!docked, (el) => el.child(close));
 
     if (rows.length === 0 && lines.length === 0 && known && relay.read && waiting === 0) {
-      return frame.gap(16)
+      return placed(frame.gap(16)
         .child(header(this.eyebrow(t, "Asks · 0")))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
           .child(this.mascot(t, mono))
-          .child(div().font_family(mono).text_size(48).font_bold().text_color(t.accent).child("all clear."))
+          .child(div().font_family(mono).text_size(docked ? 32 : 48).font_bold().text_color(t.accent).child("all clear."))
           .child(div().text_size(14).text_color(t.muted).child("Nothing is waiting on you."))
-          .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n))));
+          .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n)))));
     }
 
     const shown = filterRows(rows, this.chip);
@@ -494,21 +505,24 @@ export default class Asks extends View {
     const hidden = this.all ? [] : shown.slice(firstRows);
     const counts = chipCounts(rows);
 
-    return frame
+    return placed(frame
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
-      .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
+      // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
+      // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
+      .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
       .when(rows.length === 0 && !(known && (!relay.read || relay.unreadable)), (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
       .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children(this.relayEls(t, relay))
-        .children(first.map((r) => this.rowEl(t, r)))
+        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
+        .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)
             .child(div().flex_1().text_color(t.dim).child(moreLine(hidden)))
             .child(div().id("asks-show").text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.ansi11 ?? t.accent)).active((s) => s.bg("#0000001f"))
               .on_click((_e, cx) => { this.all = true; cx.notify(); }).child("Show")))))
-      .children(notes.map((n, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.dim).child(n)));
+      .children(notes.map((n, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.dim).child(n))));
   }
 
   // The relay's part of the list: each approval as the app's own card, named by id and nothing
@@ -551,10 +565,19 @@ export default class Asks extends View {
       .child(`${c.label} ${n}`);
   }
 
-  rowEl(t, r) {
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(16).items_center().pl(16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
-      .child(div().w(96).flex_none().font_semibold().truncate().child(r.label))
-      .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(r.title)).when(Boolean(r.detail), (el) => el.child(div().flex_none().text_color(t.dim).child(r.detail))))
+  // `docked`: the narrow dock stacks the label, the title and the detail, so the title (a PR's
+  // repo, say) keeps its width instead of truncating beside a fixed label.
+  rowEl(t, r, docked = false) {
+    const words = docked
+      ? v_flex().flex_1().min_w(0).gap(2)
+        .child(div().font_semibold().truncate().child(r.label))
+        .child(div().min_w(0).whitespace_normal().child(r.title))
+        .when(Boolean(r.detail), (el) => el.child(div().truncate().text_color(t.dim).child(r.detail)))
+      : null;
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(docked ? 8 : 16).items_center().pl(docked ? 12 : 16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
+      .when(docked, (el) => el.child(words))
+      .when(!docked, (el) => el.child(div().w(96).flex_none().font_semibold().truncate().child(r.label))
+        .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(r.title)).when(Boolean(r.detail), (el) => el.child(div().flex_none().text_color(t.dim).child(r.detail)))))
       .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, "Open", () => { this.closePanel(); openRow(r); })));
   }
 

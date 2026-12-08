@@ -4,9 +4,9 @@
 // the right, then the cost chip (CAM-2386). No +, close, done dot, spinner, panel buttons or Needs you button: those stay in upstream's sheet-tabs for the main layout.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, settings, terminals } from "herdr";
+import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { ICON_WIDTH, costAction, costPane, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, chipShown, costAction, costPane, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 
@@ -174,11 +174,14 @@ export default class Tabs extends View {
     // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Set by
     // checkOverflow after layout.
     const overflow = this.overflow && shown.length > 1;
-    // The button isn't taken from tabRoom: the active tab's width would then depend on the button,
-    // and the button on the tabs' width. The tab box shrinks around it instead.
-    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH;
+    // Chips the person switched off in the layout's options take no room. The all-tabs button isn't
+    // taken from tabRoom: the active tab's width would then depend on the button, and the button on
+    // the tabs' width. The tab box shrinks around it instead.
+    const options = layoutOptions() ?? {};
+    const cost = chipShown("cost", options);
+    const tabRoom = rowWidth - left - right - restore - captionWidth - (cost ? CHIP_WIDTH : 0);
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
-    const toggles = selected ? shownToggles(w?.platform) : [];
+    const toggles = selected ? shownToggles(w?.platform, options) : [];
     const lit = litToggles(toggles, allPanes, browsers(), selected);
     const labelWidths = toggles.reduce((sum, toggle) => sum + toggle.width, 0);
     const toggleLabels = tabRoom >= 110 + labelWidths;
@@ -276,8 +279,8 @@ export default class Tabs extends View {
       .child(div().flex_1())
       .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))
-      // The cost chip (CAM-2386): always on screen, a readout that opens the Cost pane.
-      .child(h_flex().id("cost-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(8).child(this.costChip(t, allPanes, selected, stop)))
+      // The cost chip (CAM-2386): on screen unless switched off, a readout that opens the Cost pane.
+      .when(cost, el => el.child(h_flex().id("cost-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(8).child(this.costChip(t, allPanes, selected, stop))))
       .when(w?.buttons, el => el.child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
         .child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()
           .child(button("minimize", windowIcon("min"), "Minimize", () => run("window.minimize"), !windows, captionSize))

@@ -171,6 +171,9 @@ test("astrolabe-asks: three copies, two commands, and the panel opens at the she
   expect(copyRole({ overlay: "o3" })).toBe("panel");
   expect(copyRole({ overlay: "o4", part: "script", name: "17-a.sh" })).toBe("script");
   expect(copyRole({ part: "row" })).toBe("row");
+  expect(copyRole({ part: "dock" })).toBe("dock");
+  // An overlay is never the dock, whatever part it names.
+  expect(copyRole({ overlay: "o5", part: "dock" })).toBe("panel");
   expect(commandAction("open")).toBe("open");
   expect(commandAction("refresh:x")).toBe("refresh");
   // show opens and never closes (the oldest-ask jump); it has no palette entry.

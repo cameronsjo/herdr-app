@@ -11,6 +11,7 @@ pub mod astrolabe_autostart;
 pub mod astrolabe_card;
 pub mod astrolabe_context;
 pub mod astrolabe_modal;
+pub mod astrolabe_requester;
 pub mod astrolabe_session;
 pub mod hardware;
 pub mod attention;

@@ -130,6 +130,55 @@
           "label": "Letter"
         }
       ]
+    },
+    "asks_panel": {
+      "kind": "switch",
+      "label": "Asks panel",
+      "description": "Keep the Asks list open on the right of the sheet.",
+      "default": false,
+      "set": {
+        "on": {
+          "asks-dock": {
+            "hidden": false
+          }
+        }
+      }
+    },
+    "chip_web": {
+      "kind": "switch",
+      "label": "Web chip",
+      "description": "Show the Web chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_doc": {
+      "kind": "switch",
+      "label": "Doc chip",
+      "description": "Show the Doc chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_diff": {
+      "kind": "switch",
+      "label": "Diff chip",
+      "description": "Show the Diff chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_files": {
+      "kind": "switch",
+      "label": "Files chip",
+      "description": "Show the Files chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_queue": {
+      "kind": "switch",
+      "label": "Queue chip",
+      "description": "Show the Queue chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_cost": {
+      "kind": "switch",
+      "label": "Cost chip",
+      "description": "Show the Cost chip at the right of the tab row.",
+      "default": true
     }
   },
   "titlebar": "none",
@@ -331,6 +380,20 @@
                 "px": 8
               },
               "children": []
+            },
+            {
+              "id": "asks-dock",
+              "type": "block",
+              "size": {
+                "px": 360
+              },
+              "hidden": true,
+              "content": {
+                "mod": "astrolabe-asks",
+                "props": {
+                  "part": "dock"
+                }
+              }
             }
           ]
         },
