@@ -39,6 +39,7 @@ use serde_json::Value;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use super::astrolabe::{self, Decision, Shown};
+use super::astrolabe_requester::{Hook, Requester};
 
 /// The constructor a mod imports from `herdr-native`.
 pub const CONSTRUCTOR: &str = "approvalCard";
@@ -87,6 +88,13 @@ pub struct Card {
     pub shown_v3: bool,
     /// The relay passes a Deny's reason on (`state.json` `denyReason: true`, CAM-2385).
     pub deny_reason: bool,
+    /// The item's `hook` object: a Claude Code hook asked (CAM-2611 H2).
+    /// None on every other item. Untrusted; display only.
+    pub hook: Option<Hook>,
+    /// Who asked for a hook item, as this app checked it
+    /// (`astrolabe_requester::attribute`); None exactly when `hook` is.
+    /// [`lookup`] marks it unchecked; [`current`] checks it.
+    pub requester: Option<Requester>,
 }
 
 /// What looking an id up in `state.json` found.
@@ -129,6 +137,7 @@ fn choice_from(option: &Value) -> Result<Choice, String> {
 
 fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Result<Card, String> {
     let options = item.get("options").and_then(Value::as_array).ok_or("its \"options\" is not a list")?.iter().map(choice_from).collect::<Result<Vec<_>, String>>()?;
+    let hook = super::astrolabe_requester::hook_of(item);
     Ok(Card {
         id: id.to_owned(),
         session_id: string_field(item, "sessionId")?,
@@ -143,6 +152,8 @@ fn card_from(item: &Value, id: &str, shown_v3: bool, deny_reason: bool) -> Resul
         last_lines: super::astrolabe_context::last_lines_of(item),
         shown_v3,
         deny_reason,
+        requester: hook.as_ref().map(|_| Requester::Unverified { reason: "not checked yet".into() }),
+        hook,
     })
 }
 
@@ -386,12 +397,13 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
 }
 
 /// What the modal shows that an Approve vouches for, plus the context drawn
-/// beside it (where it runs, the last lines): a change to any of it closes
+/// beside it (where it runs, the last lines, who asked): a change to any of it closes
 /// the modal. The time left is left out: the relay rewrites it as it counts
 /// down, and that must not close the modal or undo the reading.
 pub fn fingerprint(card: &Card) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&card.id, &card.session_id, &card.space_id, &card.harness, &card.kind, &card.title, &card.detail, &card.options, &card.cwd, &card.last_lines, card.shown_v3, card.deny_reason).hash(&mut h);
+    (&card.hook, &card.requester).hash(&mut h);
     h.finish()
 }
 
@@ -468,9 +480,16 @@ fn read_state() -> Result<Rc<str>, String> {
     Ok(text)
 }
 
-/// The approval `id` as `state.json` has it now.
+/// The approval `id` as `state.json` has it now, a hook item's requester
+/// checked against this machine.
 pub fn current(id: &str) -> Lookup {
-    read_state().map_or_else(Lookup::Unreadable, |text| lookup(&text, id))
+    match read_state().map_or_else(Lookup::Unreadable, |text| lookup(&text, id)) {
+        Lookup::Found(mut card) => {
+            card.requester = card.hook.as_ref().map(|hook| super::astrolabe_requester::requester_for(&card.id, hook));
+            Lookup::Found(card)
+        }
+        other => other,
+    }
 }
 
 /// Writes `line` to the relay off the UI thread, then calls `done` with the
@@ -647,9 +666,52 @@ pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
                 .text_color(crate::settings::color("blocked"))
                 .child(SharedString::from(format!("{} · {}", kind_label(&card.kind), visible(&card.kind, false)))),
         )
-        .child(small(format!("{} · session {}", visible(&card.harness, false), visible(&card.session_id, false))))
+        .child(who_line(card, true))
         .when(space && !card.space_id.is_empty(), |el| el.child(small(format!("space {}", visible(&card.space_id, false)))))
         .when_some(card.remaining_awake_ms.filter(|ms| *ms > 0), |el, ms| el.child(small(format!("{}m left", ms.div_ceil(60_000)))))
+}
+
+/// The most characters of one claimed value the who line draws.
+const CLAIM_CHARS: usize = 60;
+
+/// A name or claim as the who line draws it: escaped, calmed, and cut to [`CLAIM_CHARS`].
+fn short(text: &str) -> String {
+    let cut = text.chars().count() > CLAIM_CHARS;
+    let mut out = super::astrolabe_context::calm(&visible(&text.chars().take(CLAIM_CHARS).collect::<String>(), false));
+    if cut {
+        out.push('…');
+    }
+    out
+}
+
+/// Who asked, as one escaped line: harness and session for a relay item
+/// (`session_word`: "session " before the id, as the modal's header says).
+/// A hook item never shows its claimed session as who asked: a verified one
+/// names the terminal its agent runs in, an unverified one says why and
+/// shows each claim marked as one.
+pub fn who(card: &Card, session_word: bool) -> String {
+    let harness = visible(&card.harness, false);
+    let Some(hook) = &card.hook else {
+        return format!("{harness} · {}{}", if session_word { "session " } else { "" }, visible(&card.session_id, false));
+    };
+    let mut parts = vec![harness];
+    match &card.requester {
+        Some(Requester::Terminal { name, .. }) => parts.push(format!("from inside terminal {}", short(name))),
+        Some(Requester::Unverified { reason }) => {
+            parts.push(format!("Unverified requester · {}", visible(reason, false)));
+            parts.extend(hook.agent_session_id.as_deref().map(|s| format!("claims session {}", short(s))));
+            parts.extend(hook.terminal_claim.as_deref().map(|t| format!("claims terminal {}", short(t))));
+        }
+        None => parts.push("Unverified requester".into()),
+    }
+    parts.extend(hook.agent_type.as_deref().map(|t| format!("subagent {}", short(t))));
+    parts.join(" · ")
+}
+
+/// [`who`] drawn small, in the warning color when the requester is unverified.
+fn who_line(card: &Card, session_word: bool) -> gpui::Div {
+    let unverified = card.hook.is_some() && !matches!(card.requester, Some(Requester::Terminal { .. }));
+    small(who(card, session_word)).when(unverified, |el| el.text_color(crate::settings::color("blocked")))
 }
 
 /// One line of agent-influenced context, escaped and [`calm`]ed, clipped to
@@ -684,7 +746,9 @@ pub(super) fn context(card: &Card) -> Option<gpui::Div> {
         }
     });
     // The fixed words first, so a long session id is what gets cut.
-    let label = (!card.last_lines.is_empty()).then(|| context_line(&format!("The agent's words, last from {}:", card.session_id)).text_size(px(10.)));
+    // A hook item's session is only claimed, so it names none.
+    let label_text = if card.hook.is_some() { "The agent's words (claimed):".to_owned() } else { format!("The agent's words, last from {}:", card.session_id) };
+    let label = (!card.last_lines.is_empty()).then(|| context_line(&label_text).text_size(px(10.)));
     let lines = card.last_lines.iter().map(|l| context_line(l).font_family(SharedString::from(crate::settings::terminal_font())));
     Some(
         div()
@@ -866,7 +930,6 @@ fn summary(card: Card) -> AnyElement {
     // Compact, so several cards fit: kind and title with the time left, one
     // preview line, then the buttons beside who asked.
     let left = card.remaining_awake_ms.filter(|ms| *ms > 0).map(|ms| format!("{}m left", ms.div_ceil(60_000)));
-    let who = format!("{} · {}", visible(&card.harness, false), visible(&card.session_id, false));
     frame()
         .child(
             div()
@@ -890,7 +953,7 @@ fn summary(card: Card) -> AnyElement {
                 .when_some(left, |el, left| el.child(small(left).flex_none())),
         )
         .when_some(preview(&card), |el, p| el.child(preview_row(p)))
-        .child(row.child(small(who).flex_1().min_w(px(0.)).truncate()))
+        .child(row.child(who_line(&card, false).flex_1().min_w(px(0.)).truncate()))
         .children(status_line(status.outcome))
         .into_any_element()
 }
@@ -1234,6 +1297,70 @@ pub(super) mod tests {
         assert_eq!(visible_rows(r(10.0, -100.0, 200.0, 600.0), r(10.0, 0.0, 200.0, 240.0)), Some((100.0, 340.0)));
         assert_eq!(visible_rows(r(10.0, 0.0, 200.0, 600.0), r(10.0, 0.0, 150.0, 240.0)), None);
         assert_eq!(visible_rows(r(10.0, 500.0, 200.0, 600.0), r(10.0, 0.0, 200.0, 240.0)), None);
+    }
+
+    /// A hook item as the relay queues it (CAM-2611): unattributed, with the requester's `hook`.
+    fn hook_item() -> Value {
+        let mut it = item(r#"{"command":"cargo test"}"#);
+        it["id"] = "hk_1".into();
+        it["sessionId"] = "unattributed".into();
+        it["title"] = "Allow Bash?".into();
+        it["cwd"] = "/w/app".into();
+        it["lastLines"] = serde_json::json!(["running the tests"]);
+        it["hook"] = serde_json::json!({"pid": 300, "parentPid": 200, "parentExe": "/opt/homebrew/bin/claude", "agentSessionId": "sess-\u{202e}1", "agentType": "Explore", "terminalClaim": "t23y"});
+        it
+    }
+
+    /// `lookup` reads the hook and leaves the requester unchecked (it never
+    /// passes as verified); Approve still sends the raw `unattributed` session.
+    #[test]
+    fn a_hook_item_is_read_with_its_requester_unchecked() {
+        let card = found(&state(serde_json::json!([hook_item()])), "hk_1");
+        let hook = card.hook.clone().expect("a hook item");
+        assert_eq!((hook.pid, hook.parent_pid, hook.terminal_claim.as_deref(), hook.agent_type.as_deref()), (Some(300), Some(200), Some("t23y"), Some("Explore")));
+        assert!(matches!(card.requester, Some(Requester::Unverified { .. })));
+        assert_eq!(buttons(&card), [Button { label: "Allow once".into(), action: Action::Approve(0) }, Button { label: "Deny".into(), action: Action::Deny }]);
+        assert_eq!(shown_of(&request(&card, &Action::Approve(0)).unwrap())["session_id"], "unattributed");
+        // An ordinary item has neither.
+        let plain = found(&state(serde_json::json!([item("x")])), "apr_1");
+        assert_eq!((plain.hook, plain.requester), (None, None));
+    }
+
+    /// The who line: a verified hook names its terminal, never the claimed
+    /// session; an unverified one says why and marks each claim, escaped.
+    #[test]
+    fn the_who_line_names_the_terminal_or_says_unverified() {
+        let mut card = found(&state(serde_json::json!([hook_item()])), "hk_1");
+        card.requester = Some(Requester::Terminal { address: "t23y".into(), name: "api\u{202e} work".into() });
+        let verified = who(&card, true);
+        assert_eq!(verified, "claude-code · from inside terminal api\\u{202e} work · subagent Explore");
+        assert!(!verified.contains("sess") && !verified.contains("unattributed"), "{verified}");
+        card.requester = Some(Requester::Unverified { reason: "the hook's parent is not a Claude binary".into() });
+        assert_eq!(
+            who(&card, false),
+            "claude-code · Unverified requester · the hook's parent is not a Claude binary · claims session sess-\\u{202e}1 · claims terminal t23y · subagent Explore"
+        );
+        // A long claim is cut.
+        card.hook.as_mut().unwrap().agent_session_id = Some("s".repeat(500));
+        assert!(who(&card, false).contains(&format!("claims session {}… ·", "s".repeat(CLAIM_CHARS))));
+        // Ordinary items are drawn as before.
+        let plain = found(&state(serde_json::json!([item("x")])), "apr_1");
+        assert_eq!((who(&plain, true).as_str(), who(&plain, false).as_str()), ("claude-code · session cc-1", "claude-code · cc-1"));
+    }
+
+    /// A change of who asked closes the modal, as any other change does.
+    #[test]
+    fn the_fingerprint_covers_the_requester() {
+        let card = found(&state(serde_json::json!([hook_item()])), "hk_1");
+        let mut placed = card.clone();
+        placed.requester = Some(Requester::Terminal { address: "t23y".into(), name: "api".into() });
+        assert_ne!(fingerprint(&card), fingerprint(&placed));
+        let mut moved = placed.clone();
+        moved.requester = Some(Requester::Terminal { address: "t1".into(), name: "api".into() });
+        assert_ne!(fingerprint(&placed), fingerprint(&moved));
+        let mut claim = card.clone();
+        claim.hook.as_mut().unwrap().terminal_claim = Some("t1".into());
+        assert_ne!(fingerprint(&card), fingerprint(&claim));
     }
 
     /// An id that is not pending draws no buttons.
