@@ -164,6 +164,10 @@ pub fn reload(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn find(_id: &str, _query: &str, _backwards: bool, _case_sensitive: bool, _clear: bool) -> Result<(), String> {
+    Err("browser.find is only supported on the WebKit engine".into())
+}
+
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.
 pub const DEVTOOLS_NOTE: Option<&str> = None;
 /// CEF applies all of a viewport: size, mobile and pixel ratio.

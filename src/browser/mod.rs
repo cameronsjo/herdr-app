@@ -49,6 +49,8 @@ pub mod keys;
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod translate;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod webkit_helpers;
 
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod confirm;
@@ -100,6 +102,8 @@ pub struct Update {
     pub close: bool,
     /// The person pressed the mouse on Herdr, outside every page.
     pub clicked_herdr: bool,
+    /// A user-visible toast notification from the browser engine `(title, body, is_error)`.
+    pub notice: Option<(String, String, bool)>,
 }
 
 /// The theme colors a browser block's placeholder uses.

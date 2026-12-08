@@ -762,3 +762,10 @@ Smaller ones:
   shows. A script in the page can't do it: an agent's `eval` runs in that
   page and could undo it. Until the bridge exists, nothing can raise a
   passkey sheet on either engine (above).
+- **WebKit interactive capabilities are person-profile only.** On the WebKit
+  engine, file upload pickers (`NSOpenPanel`), downloads (sanitized,
+  non-clobbering into `<passwd_home>/Downloads` with toast feedback),
+  JavaScript dialogs (`alert`, `confirm`, `prompt`), camera/microphone
+  permission prompts, and HTML element fullscreen are enabled on person-profile
+  pages and fail closed with zero UI on agent-profile pages. `browser.find`
+  uses `WKWebView`'s native find-in-page API on WebKit (not implemented on CEF).

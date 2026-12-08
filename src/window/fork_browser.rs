@@ -430,6 +430,11 @@ impl AppWindow {
         if let Some(url) = &u.url {
             self.save_browser_url(&u.browser, url);
         }
+        if let Some((title, body, error)) = u.notice {
+            let level = if error { "error" } else { "info" };
+            let spec = json!({ "kind": "toast", "notification": { "title": title, "body": body, "level": level } });
+            self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        }
         if u.close && let Some(pane) = &pane {
             let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
             if let Some(e) = r.get("error") {
@@ -806,6 +811,22 @@ impl AppWindow {
                     reply
                 });
                 self.answer(r.map_err(str::to_owned));
+            }
+            "browser.find" => {
+                let b = if let Some(pane) = Self::arg(a, "pane") {
+                    let found = self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.id == pane).and_then(|n| n.browser()).map(str::to_owned);
+                    match found {
+                        Some(browser) => browser,
+                        None => {
+                            self.answer(Err(format!("pane {pane:?} is not a browser pane")));
+                            return true;
+                        }
+                    }
+                } else {
+                    Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
+                };
+                let r = self.fork.browsers.command(name, &b, a);
+                self.answer(r);
             }
             "browser.navigate" | "browser.back" | "browser.forward" | "browser.reload" | "browser.devtools" | "browser.zoom" | "browser.viewport" | "browser.open_external" => {
                 // Zoom and viewport default to the focused browser (keys.json's `browser` keys name none).

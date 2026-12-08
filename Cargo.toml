@@ -59,8 +59,10 @@ browser = ["browser-pane", "dep:cef"]
 browser-webkit = [
     "browser-pane", "dep:objc2-web-kit",
     "objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep",
+    # FORK(browser): file upload picker (NSOpenPanel) and JS prompt input (NSTextField).
+    "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSTextField",
     "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError",
-    "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest",
+    "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest", "objc2-foundation/NSURLResponse",
     "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
 ]
 # Automated tests of agent access only: a debug build with this feature,
@@ -120,8 +122,9 @@ raw-window-handle = { version = "0.6", optional = true }
 # The `browser-webkit` feature only: WKWebView, from the OS.
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation",
-    "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse",
-    "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSnapshotConfiguration", "WKUIDelegate",
+    "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult",
+    "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
+    "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate",
     "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures",
 ], optional = true }
 # The agent proxy's loopback websocket (src/browser/proxy.rs); already locked for gpui-shell.

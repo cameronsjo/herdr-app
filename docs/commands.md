@@ -328,6 +328,19 @@ Lay a browser's page out at another screen size (default: the focused browser): 
 | `height` | no |
 | `mobile` | no |
 
+## `browser.find`
+
+Find text in a browser's page (default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `browser` | no |
+| `query` | no |
+| `backwards` | no |
+| `case_sensitive` | no |
+| `clear` | no |
+
 ## `browser.agent_access`
 
 Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.
