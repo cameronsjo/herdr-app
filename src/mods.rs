@@ -856,6 +856,11 @@ pub fn publish_terminals(mut v: Value) -> bool {
         (std::mem::replace(&mut s.terminals, v.clone()), v)
     })
 }
+/// The terminal list as last published. FORK(hook-requester): read by fork code that places a process in a terminal.
+#[cfg(target_os = "macos")]
+pub(crate) fn terminal_list() -> Value {
+    SNAPSHOT.with_borrow(|s| s.terminals.clone())
+}
 /// Only selection changes refresh readers; output and cursor motion do not.
 pub fn publish_selection(address: &str, selection: Value) -> bool {
     publish("terminals", |s| {
