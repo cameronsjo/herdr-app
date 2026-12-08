@@ -616,42 +616,61 @@ stage_script() {
   notify "A newer daily-update (browser-${sha:0:8}) is verified and staged. To use it: bash $self adopt $sha"
 }
 
-cmd_check_download_only() {
-  lock
-  # shellcheck disable=SC2154  # trap_rc is assigned inside the trap string
-  trap 'trap_rc=$?; say "check failed at line $LINENO: $BASH_COMMAND (exit $trap_rc)"; notify "The daily update check failed; see $log"; exit 1' ERR
-  local tag sha installed dir="$state_dir/download" floor_why='' rc=0
-  use_scoped_token || exit 2
-  say "download-only check (gh token: $token_source)"
+# The read-only half of a download-only check: which release, if any, would
+# install now (it downloads nothing and changes nothing installed). Needs
+# use_scoped_token first. 0: gate_sha passed the tag, floor and CI gates;
+# 1: nothing to install now (logged; gate_installed is set when gate_sha is
+# already the installed one); 2: GitHub refused the token (token_error ran).
+# Callers use it as `gate_release || rc=$?`, so set -e is off in here: every
+# step checks its own result.
+gate_sha='' gate_installed=''
+gate_release() {
+  local sha tag installed floor_why='' rc=0
+  gate_sha='' gate_installed=''
   select_release || rc=$?
   case $rc in
     0 | 1) rm -f "$state_dir/token-refused" ;;   # GitHub took the token again
-    3) token_error "$api_why"; exit 2 ;;
-    *) say "the GitHub API did not answer (releases: $api_why); the next check tries again"; return 0 ;;
+    3) token_error "$api_why"; return 2 ;;
+    *) say "the GitHub API did not answer (releases: $api_why); the next check tries again"; return 1 ;;
   esac
-  [[ $rc -eq 0 ]] || { say "no browser-<sha> release on master yet"; return 0; }
+  [[ $rc -eq 0 ]] || { say "no browser-<sha> release on master yet"; return 1; }
   sha=$rel_sha tag="browser-$rel_sha"
   installed=$(state_of "$installed_file")
   if [[ $installed == "$sha" ]]; then
     say "browser-${sha:0:8} already installed"
-    stage_script "$sha"
-    return 0
+    gate_sha=$sha gate_installed=1
+    return 1
   fi
   rc=0; tag_points_at "$sha" || rc=$?
   case $rc in
     0) ;;
-    2) say "${sha:0:8}: the GitHub API did not answer (tag: $api_why); the next check tries again"; return 0 ;;
-    3) token_error "$api_why"; exit 2 ;;
-    *) refuse "$sha" "tag $tag does not point at commit $sha"; return 0 ;;
+    2) say "${sha:0:8}: the GitHub API did not answer (tag: $api_why); the next check tries again"; return 1 ;;
+    3) token_error "$api_why"; return 2 ;;
+    *) refuse "$sha" "tag $tag does not point at commit $sha"; return 1 ;;
   esac
   rc=0; above_floor "$installed" "$sha" "$rel_distance" || rc=$?
   case $rc in
     0) ;;
-    2) say "${sha:0:8}: the GitHub API did not answer (compare: $api_why); the next check tries again"; return 0 ;;
-    3) token_error "$api_why"; exit 2 ;;
-    *) refuse "$sha" "$floor_why"; return 0 ;;
+    2) say "${sha:0:8}: the GitHub API did not answer (compare: $api_why); the next check tries again"; return 1 ;;
+    3) token_error "$api_why"; return 2 ;;
+    *) refuse "$sha" "$floor_why"; return 1 ;;
   esac
-  if ! ci_passed "$sha"; then say "${sha:0:8}: not installing"; return 0; fi
+  if ! ci_passed "$sha"; then say "${sha:0:8}: not installing"; return 1; fi
+  gate_sha=$sha
+}
+
+cmd_check_download_only() {
+  lock
+  # shellcheck disable=SC2154  # trap_rc is assigned inside the trap string
+  trap 'trap_rc=$?; say "check failed at line $LINENO: $BASH_COMMAND (exit $trap_rc)"; notify "The daily update check failed; see $log"; exit 1' ERR
+  local tag sha dir="$state_dir/download" rc=0
+  use_scoped_token || exit 2
+  say "download-only check (gh token: $token_source)"
+  gate_release || rc=$?
+  if [[ $rc -eq 2 ]]; then exit 2; fi
+  if [[ -n $gate_installed ]]; then stage_script "$gate_sha"; return 0; fi
+  [[ $rc -eq 0 ]] || return 0
+  sha=$gate_sha tag="browser-$gate_sha"
   if running "$daily"; then
     say "${sha:0:8} is ready; Herdr Browser is running, so the next check installs it"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
@@ -759,10 +778,13 @@ cmd_check() {
 }
 
 # Download-only `apply`: a check installs only while Herdr Browser is not
-# running, so quit it (by its bundle path, through AppleScript, as a person
-# would; terminals keep running in herdr-core), wait for it to go, run that
-# check, and open it again whatever the check did. Exit: the check's status;
-# 1 when Herdr Browser does not quit in time (nothing installed).
+# running. First the read-only half of that check (gate_release): with
+# nothing to install, Herdr Browser is left alone. Otherwise quit it (by its
+# bundle path, through AppleScript, as a person would; terminals keep running
+# in herdr-core), wait for it to go, run the check, and open it again
+# whatever the check did. Exit: the check's status; 0 with nothing to
+# install; 2 when GitHub refuses the token; 1 when Herdr Browser does not
+# quit in time (nothing installed).
 quit_wait=${HERDR_DAILY_QUIT_WAIT:-30}   # seconds to wait for it to quit
 cmd_apply_download_only() {
   local before after rc=0 waited=0
@@ -770,10 +792,22 @@ cmd_apply_download_only() {
   # Held from before the quit to after the reopen, so the agent's own check
   # cannot install into, or reopen, a bundle in the middle of this.
   lock
+  use_scoped_token || exit 2
+  gate_release || rc=$?
+  if [[ $rc -eq 2 ]]; then exit 2; fi
+  if [[ $rc -ne 0 ]]; then
+    echo "nothing to install now (see $log); Herdr Browser left as it is"
+    exit 0
+  fi
+  rc=0
   before=$(state_of "$installed_file")
   if running "$daily"; then
-    say "apply: quitting Herdr Browser to install"
-    osascript -e 'on run argv' -e 'tell application (item 1 of argv) to quit' -e 'end run' "$daily" >/dev/null 2>&1 ||
+    say "apply: quitting Herdr Browser to install browser-${gate_sha:0:8}"
+    # `ignoring application responses`: send the quit and return at once, so
+    # the bounded wait below is the only wait (a reply would otherwise be
+    # awaited for AppleScript's default 120 seconds, e.g. behind a dialog).
+    osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+      -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
       say "apply: the quit request failed; waiting for it to quit anyway"
     while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
     if running "$daily"; then

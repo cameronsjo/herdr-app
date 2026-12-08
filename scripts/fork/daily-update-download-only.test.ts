@@ -217,8 +217,13 @@ esac`);
   const realMv = existsSync("/bin/mv") ? "/bin/mv" : "/usr/bin/mv";
   stub("mv", `case "$1" in *".app.next") [ -n "\${STUB_MV_FAIL:-}" ] && { echo "mv: stub failure" >&2; exit 1; } ;; esac\nexec ${realMv} "$@"`);
   // A quit request makes the app stop running, unless STUB_NO_QUIT is set.
+  // A quit that waits for the app's reply (no `ignoring application
+  // responses`) blocks for 20 s, as AppleScript does behind a dialog.
   stub("osascript", `echo "$*" >> "$HOME/notified.log"
-case " $* " in *" to quit "*) [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;; esac`);
+case " $* " in *" to quit "*)
+  case " $* " in *"ignoring application responses"*) ;; *) sleep 20 ;; esac
+  [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;;
+esac`);
   stub("open", `echo "open $*" >> "$HOME/open.log"`);
 });
 
@@ -530,7 +535,7 @@ test.skipIf(skip)("while Herdr Browser runs, nothing is downloaded", () => {
 test.skipIf(skip)("apply quits a running Herdr Browser, installs the release, and opens it again", () => {
   const r = run(["apply"], { STUB_RUNNING: "1" });
   expect(r.code).toBe(0);
-  expect(notified()).toContain(`to quit -e end run ${daily}`);
+  expect(notified()).toContain(`to quit -e end ignoring -e end run ${daily}`);
   expect(read(join(state, "installed")).trim()).toBe(SHA);
   expect(r.out).toContain(`installed browser-${SHA.slice(0, 8)}`);
   expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
@@ -545,7 +550,10 @@ test.skipIf(skip)("apply with Herdr Browser not running installs and opens it, q
 });
 
 test.skipIf(skip)("apply stops when Herdr Browser does not quit: nothing downloaded, nothing opened", () => {
+  const start = Date.now();
   const r = run(["apply"], { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  // The quit request does not wait for a reply: the bounded wait is the only wait.
+  expect(Date.now() - start).toBeLessThan(15_000);
   expect(r.code).toBe(1);
   expect(r.out).toContain("did not quit within 1s");
   expect(read(join(home, "gh.log"))).not.toContain("release download");
@@ -553,14 +561,26 @@ test.skipIf(skip)("apply stops when Herdr Browser does not quit: nothing downloa
   expect(read(join(home, "open.log"))).toBe("");
 });
 
-test.skipIf(skip)("apply reopens Herdr Browser even when the check installs nothing", () => {
+test.skipIf(skip)("apply with no release that would install leaves Herdr Browser running", () => {
   mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
   writeFileSync(join(state, "installed"), `${OLD}\n`);
   const r = run(["apply"], { STUB_RUNNING: "1", STUB_RUNS: ".github/workflows/ci.yml failure" });
   expect(r.code).toBe(0);
-  expect(r.out).toContain("nothing new installed");
+  expect(r.out).toContain("nothing to install now");
+  expect(notified()).not.toContain("to quit");
+  expect(read(join(home, "gh.log"))).not.toContain("release download");
   expect(read(join(state, "installed")).trim()).toBe(OLD);
-  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
+test.skipIf(skip)("apply with the newest release already installed quits nothing", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  writeFileSync(join(state, "installed"), `${SHA}\n`);
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("nothing to install now");
+  expect(notified()).not.toContain("to quit");
+  expect(read(join(home, "open.log"))).toBe("");
 });
 
 test.skipIf(skip)("apply keeps the check's errexit: a failing step trips its ERR trap, and the app reopens", () => {
@@ -573,12 +593,19 @@ test.skipIf(skip)("apply keeps the check's errexit: a failing step trips its ERR
   expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
-test.skipIf(skip)("apply passes the check's exit code through and still reopens", () => {
+test.skipIf(skip)("apply with no token exits 2 before quitting anything", () => {
   mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
   const r = run(["apply"], { STUB_RUNNING: "1", GH_TOKEN: "" });
   expect(r.code).toBe(2);
-  expect(r.out).toContain("nothing new installed (check exit 2");
-  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  expect(notified()).not.toContain("to quit");
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
+test.skipIf(skip)("apply with a token GitHub refuses exits 2 before quitting anything", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_LIST_HTTP: "401" });
+  expect(r.code).toBe(2);
+  expect(r.out).toContain("setup error: GitHub refused the token");
+  expect(notified()).not.toContain("to quit");
 });
 
 test.skipIf(skip)("apply waits for no one: with another run holding the lock it quits nothing", () => {

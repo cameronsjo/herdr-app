@@ -18,6 +18,9 @@
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SystemProxy {
     pub pac: Option<String>,
+    /// The Web Proxy (HTTP), for `http://` URLs.
+    pub http: Option<(String, u16)>,
+    /// The Secure Web Proxy (HTTPS), for `https://` URLs.
     pub https: Option<(String, u16)>,
     pub exceptions: Vec<String>,
     pub exclude_simple: bool,
@@ -62,18 +65,22 @@ pub fn parse_scutil(text: &str) -> SystemProxy {
         .then(|| keys.get("ProxyAutoConfigURLString").cloned())
         .flatten()
         .filter(|u| !u.is_empty());
-    let https = on("HTTPSEnable")
-        .then(|| {
-            let host = keys.get("HTTPSProxy")?;
-            let port = keys
-                .get("HTTPSPort")
-                .map_or(Some(443), |p| p.parse().ok())?;
-            valid_endpoint(host, port).then(|| (host.clone(), port))
-        })
-        .flatten();
+    // `prefix` is HTTP or HTTPS: <prefix>Enable, <prefix>Proxy, <prefix>Port.
+    let proxy_of = |prefix: &str, default_port: u16| {
+        on(&format!("{prefix}Enable"))
+            .then(|| {
+                let host = keys.get(&format!("{prefix}Proxy"))?;
+                let port = keys
+                    .get(&format!("{prefix}Port"))
+                    .map_or(Some(default_port), |p| p.parse().ok())?;
+                valid_endpoint(host, port).then(|| (host.clone(), port))
+            })
+            .flatten()
+    };
     SystemProxy {
         pac,
-        https,
+        http: proxy_of("HTTP", 80),
+        https: proxy_of("HTTPS", 443),
         exceptions,
         exclude_simple: on("ExcludeSimpleHostnames"),
     }
@@ -152,12 +159,28 @@ fn ipv4_in(host: &str, net: &str, bits: &str) -> bool {
     u32::from(addr) & mask == u32::from(std::net::Ipv4Addr::from(octets)) & mask
 }
 
-/// Where the system sends a request for `host`.
-pub fn route(proxy: &SystemProxy, host: &str) -> Route {
+/// `localhost` (and `*.localhost`), 127.0.0.0/8 and `::1`: never proxied.
+pub fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Where the system sends a request for `host`: loopback always direct, then
+/// the PAC, then the proxy for the URL's scheme (`https` picks the Secure Web
+/// Proxy, otherwise the Web Proxy; no proxy for that scheme is direct) and
+/// the exception list.
+pub fn route(proxy: &SystemProxy, host: &str, https: bool) -> Route {
+    if is_loopback(host) {
+        return Route::Direct;
+    }
     if let Some(pac) = &proxy.pac {
         return Route::Pac(pac.clone());
     }
-    let Some((p_host, port)) = &proxy.https else {
+    let for_scheme = if https { &proxy.https } else { &proxy.http };
+    let Some((p_host, port)) = for_scheme else {
         return Route::Direct;
     };
     let simple = !host.contains('.') && !host.contains(':');
@@ -210,9 +233,24 @@ fn endpoint(host: &str, port: u16) -> String {
     }
 }
 
+/// `url` with any `user:password@` in its authority dropped, for logs.
+pub fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..authority_end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_owned(),
+    }
+}
+
 /// Whether `url` starts with one of `schemes`, ignoring case.
 pub fn has_scheme(url: &str, schemes: &[&str]) -> bool {
-    schemes.iter().any(|s| url.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)))
+    schemes.iter().any(|s| {
+        url.get(..s.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(s))
+    })
 }
 
 /// curl's flags for a proxy that may ask for Negotiate (Kerberos/SPNEGO)
@@ -269,24 +307,35 @@ pub fn curl_args(url: &str) -> Vec<String> {
         }
     };
     let system = parse_scutil(&scutil);
-    let chosen = match route(&system, &host) {
+    let https = has_scheme(url, &["https://"]);
+    let chosen = match route(&system, &host, https) {
         Route::Direct => None,
         Route::Proxy(p) => Some(p),
-        Route::Pac(pac_url) => match pac_text(&pac_url).and_then(|script| pac_eval(&script, url, PAC_TIMEOUT)) {
-            Ok(choice) => choice,
-            Err(e) => {
-                // The static proxy, when one is set too; else direct.
-                let fallback = match route(&SystemProxy { pac: None, ..system }, &host) {
-                    Route::Proxy(p) => Some(p),
-                    _ => None,
-                };
-                tracing::warn!(
-                    "Evaluating the proxy auto-config failed; using the static proxy or a direct request. PAC: {pac_url}, Error: {e}, Fallback: {}",
-                    fallback.as_deref().unwrap_or("direct")
-                );
-                fallback
+        Route::Pac(pac_url) => {
+            match pac_text(&pac_url).and_then(|script| pac_eval(&script, url, PAC_TIMEOUT)) {
+                Ok(choice) => choice,
+                Err(e) => {
+                    // The static proxy, when one is set too; else direct.
+                    let fallback = match route(
+                        &SystemProxy {
+                            pac: None,
+                            ..system
+                        },
+                        &host,
+                        https,
+                    ) {
+                        Route::Proxy(p) => Some(p),
+                        _ => None,
+                    };
+                    tracing::warn!(
+                        "Evaluating the proxy auto-config failed; using the static proxy or a direct request. PAC: {}, Error: {e}, Fallback: {}",
+                        without_userinfo(&pac_url),
+                        fallback.as_deref().unwrap_or("direct")
+                    );
+                    fallback
+                }
             }
-        },
+        }
     };
     chosen.map(|p| proxy_flags(&p)).unwrap_or_default()
 }
@@ -311,7 +360,10 @@ const PAC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 fn pac_text(pac_url: &str) -> Result<String, String> {
     // It comes from system settings; still, a value starting with `-` would be a curl option.
     if !has_scheme(pac_url, &["http://", "https://", "file://"]) {
-        return Err(format!("not an http, https or file URL: {pac_url}"));
+        return Err(format!(
+            "not an http, https or file URL: {}",
+            without_userinfo(pac_url)
+        ));
     }
     let out = crate::spawn::command(crate::update::system("curl"))
         .args([
@@ -356,7 +408,11 @@ function run(argv) {
 /// A PAC script that loops or hangs on a lookup is killed after `timeout`,
 /// so it cannot stall the update checker's thread.
 #[cfg(target_os = "macos")]
-pub fn pac_eval(script: &str, url: &str, timeout: std::time::Duration) -> Result<Option<String>, String> {
+pub fn pac_eval(
+    script: &str,
+    url: &str,
+    timeout: std::time::Duration,
+) -> Result<Option<String>, String> {
     use std::process::Stdio;
     if !has_scheme(url, &["http://", "https://"]) {
         return Err(format!("not an http or https URL: {url}"));
@@ -371,15 +427,24 @@ pub fn pac_eval(script: &str, url: &str, timeout: std::time::Duration) -> Result
         .map_err(|e| format!("osascript: {e}"))?;
     let deadline = std::time::Instant::now() + timeout;
     // debt: polls every 50 ms (one PAC evaluation per update request); a pipe-driven wait if it ever runs often.
-    while child.try_wait().map_err(|e| format!("osascript: {e}"))?.is_none() {
+    while child
+        .try_wait()
+        .map_err(|e| format!("osascript: {e}"))?
+        .is_none()
+    {
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("the PAC script did not answer within {}s", timeout.as_secs()));
+            return Err(format!(
+                "the PAC script did not answer within {}s",
+                timeout.as_secs()
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let out = child.wait_with_output().map_err(|e| format!("osascript: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("osascript: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || text.trim() == "null" {
         return Err(format!(
@@ -409,6 +474,7 @@ mod tests {
         let fixed = parse_scutil(STATIC);
         assert_eq!(fixed.pac, None);
         assert_eq!(fixed.https, Some(("proxy.example".into(), 8080)));
+        assert_eq!(fixed.http, Some(("web-proxy.example".into(), 3128)));
         assert_eq!(
             fixed.exceptions,
             [
@@ -450,7 +516,7 @@ mod tests {
     fn static_proxy_routes_the_release_host_and_honours_exceptions() {
         let p = parse_scutil(STATIC);
         assert_eq!(
-            route(&p, "releases.example.dev"),
+            route(&p, "releases.example.dev", true),
             Route::Proxy("proxy.example:8080".into())
         );
         for host in [
@@ -461,20 +527,80 @@ mod tests {
             "10.20.30.40",
             "intranet",
         ] {
-            assert_eq!(route(&p, host), Route::Direct, "{host}");
+            assert_eq!(route(&p, host, true), Route::Direct, "{host}");
         }
         assert_eq!(
-            route(&p, "11.0.0.1"),
+            route(&p, "11.0.0.1", true),
             Route::Proxy("proxy.example:8080".into())
         );
         assert_eq!(
-            route(&parse_scutil(DIRECT), "releases.example.dev"),
+            route(&parse_scutil(DIRECT), "releases.example.dev", true),
             Route::Direct
         );
         assert_eq!(
-            route(&parse_scutil(PAC), "releases.example.dev"),
+            route(&parse_scutil(PAC), "releases.example.dev", true),
             Route::Pac("http://pac.example/proxy.pac".into())
         );
+    }
+
+    #[test]
+    fn loopback_is_always_direct_even_under_a_pac() {
+        for scutil in [STATIC, PAC] {
+            let p = parse_scutil(scutil);
+            for host in [
+                "localhost",
+                "app.localhost",
+                "127.0.0.1",
+                "127.8.9.10",
+                "::1",
+            ] {
+                assert_eq!(route(&p, host, true), Route::Direct, "{host}");
+                assert_eq!(route(&p, host, false), Route::Direct, "{host}");
+            }
+        }
+        assert!(!is_loopback("localhost.example"));
+        assert!(!is_loopback("128.0.0.1"));
+    }
+
+    #[test]
+    fn http_urls_use_the_web_proxy_and_https_urls_the_secure_one() {
+        let p = parse_scutil(STATIC);
+        assert_eq!(
+            route(&p, "releases.example.dev", false),
+            Route::Proxy("web-proxy.example:3128".into())
+        );
+        assert_eq!(
+            route(&p, "releases.example.dev", true),
+            Route::Proxy("proxy.example:8080".into())
+        );
+        // Only a Secure Web Proxy set: an http:// URL goes direct.
+        let https_only = parse_scutil(&STATIC.replace("HTTPEnable : 1", "HTTPEnable : 0"));
+        assert_eq!(https_only.http, None);
+        assert_eq!(
+            route(&https_only, "releases.example.dev", false),
+            Route::Direct
+        );
+        assert_eq!(
+            route(&https_only, "releases.example.dev", true),
+            Route::Proxy("proxy.example:8080".into())
+        );
+    }
+
+    #[test]
+    fn logged_urls_lose_their_userinfo() {
+        assert_eq!(
+            without_userinfo("http://user:secret@pac.example/proxy.pac"),
+            "http://pac.example/proxy.pac"
+        );
+        assert_eq!(
+            without_userinfo("http://pac.example/a@b.pac"),
+            "http://pac.example/a@b.pac"
+        );
+        assert_eq!(
+            without_userinfo("file:///Library/proxy.pac"),
+            "file:///Library/proxy.pac"
+        );
+        assert_eq!(without_userinfo("no-scheme"), "no-scheme");
     }
 
     #[test]
@@ -575,7 +701,14 @@ mod tests {
             pac_eval(script, "https://elsewhere.example.org/", T).unwrap(),
             None
         );
-        assert!(pac_eval("function FindProxyForURL(", "https://releases.example.dev/", T).is_err());
+        assert!(
+            pac_eval(
+                "function FindProxyForURL(",
+                "https://releases.example.dev/",
+                T
+            )
+            .is_err()
+        );
     }
 
     #[cfg(target_os = "macos")]
@@ -599,9 +732,17 @@ mod tests {
     fn a_pac_script_that_never_answers_is_cut_off() {
         let looping = "function FindProxyForURL(url, host) { while (true) {} }";
         let start = std::time::Instant::now();
-        let got = pac_eval(looping, "https://releases.example.dev/", std::time::Duration::from_secs(1));
+        let got = pac_eval(
+            looping,
+            "https://releases.example.dev/",
+            std::time::Duration::from_secs(1),
+        );
         assert!(got.is_err(), "{got:?}");
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -615,8 +756,14 @@ mod tests {
     #[test]
     fn only_urls_with_an_allowed_scheme_pass() {
         assert!(has_scheme("HTTPS://h/", &["https://"]));
-        assert!(has_scheme("file:///Library/proxy.pac", &["http://", "file://"]));
-        assert!(!has_scheme("-o/x http://h/", &["http://", "https://", "file://"]));
+        assert!(has_scheme(
+            "file:///Library/proxy.pac",
+            &["http://", "file://"]
+        ));
+        assert!(!has_scheme(
+            "-o/x http://h/",
+            &["http://", "https://", "file://"]
+        ));
         assert!(!has_scheme("ht", &["http://"]));
     }
 }
