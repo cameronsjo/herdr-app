@@ -26,6 +26,8 @@ pub enum Event {
     Notice { browser: String, title: String, body: String, error: bool },
     /// A WebExtension requested opening a new person-profile browser tab.
     OpenTab { url: String },
+    /// Loaded person-profile WebExtensions changed; refresh browser pane toolbars.
+    ExtensionsChanged,
 }
 
 pub struct Browsers {
@@ -79,6 +81,7 @@ impl Browsers {
             Event::ClickedHerdr => Update { clicked_herdr: true, ..Update::default() },
             Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
             Event::OpenTab { url } => Update { open_tab: Some(url), ..Update::default() },
+            Event::ExtensionsChanged => Update::default(),
         }
     }
 
@@ -182,6 +185,7 @@ impl Browsers {
                 let req = super::webkit_ext_helpers::parse_extension_action_args(args)?;
                 engine::extension_action(browser, req.extension.as_deref())
             }
+            "browser.print" => engine::print(browser).map(|()| json!({ "browser": browser })),
             other => Err(format!("{other} is not a browser command")),
         }
     }
@@ -250,6 +254,11 @@ impl Browsers {
     /// `chrome: "none"` AND its live URL is a trusted loopback Astrolabe URL).
     pub fn is_chromeless(&self, browser: &str) -> Option<bool> {
         self.registry.get(browser).map(registry::Entry::effective_chromeless)
+    }
+
+    /// Whether at least one person-profile WebExtension is loaded.
+    pub fn has_loaded_extensions(&self) -> bool {
+        engine::has_loaded_extensions()
     }
 
     /// An agent-profile browser's (access on, last attaching terminal).

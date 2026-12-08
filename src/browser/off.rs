@@ -56,6 +56,10 @@ impl Browsers {
         None
     }
 
+    pub fn has_loaded_extensions(&self) -> bool {
+        false
+    }
+
     pub fn agent_state(&self, _browser: &str) -> Option<(bool, Option<String>)> {
         None
     }
