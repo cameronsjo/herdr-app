@@ -46,18 +46,33 @@ function inkOn(hex) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.overflow = false;
+    // Whether the last render drew the all-tabs button: what the measured layout holds.
+    this.drawn = false;
+    // A closed trailing tab can shrink the tabs with no element changing size, so no size handler
+    // fires. A task waits for render to see the tab count change, lets that frame lay out, and
+    // rechecks. It sleeps on a promise in between: no timer runs while nothing changes.
+    this.count = 0;
+    this.countChanged = null;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await new Promise((resolve) => { this.countChanged = resolve; });
+        await cx.sleep(50);
+        this.checkOverflow(this.count, cx);
+      }
+    });
   }
 
   // Whether the tabs are wider than their scroll area, read after layout (a size change). While the
   // all-tabs button shows, the area is that much narrower: the tabs fit again only once they fit
-  // without it, so the button doesn't flicker on and off at the edge.
+  // without it, so the button doesn't flicker on and off at the edge. The allowance follows what
+  // was laid out, not this.overflow, so several handlers reading one layout agree.
   checkOverflow(count, cx) {
-    const room = this.scroll.viewport_size().width + (this.overflow ? LIST_MARGIN : 0);
+    const room = this.scroll.viewport_size().width + (this.drawn ? LIST_MARGIN : 0);
     const overflow = count > 1 && this.scroll.content_size().width > room + 1;
     if (overflow !== this.overflow) {
       this.overflow = overflow;
@@ -174,6 +189,11 @@ export default class Tabs extends View {
     // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Set by
     // checkOverflow after layout.
     const overflow = this.overflow && shown.length > 1;
+    this.drawn = overflow;
+    if (shown.length !== this.count) {
+      this.count = shown.length;
+      this.countChanged?.();
+    }
     // Chips the person switched off in the layout's options take no room. The all-tabs button isn't
     // taken from tabRoom: the active tab's width would then depend on the button, and the button on
     // the tabs' width. The tab box shrinks around it instead.

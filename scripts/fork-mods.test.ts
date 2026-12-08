@@ -2405,7 +2405,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
-  row.init();
+  row.init({}, { spawn() {} });
   row.rowWidth = scene.rowWidth ?? 1400;
   row.render({ notify() {} });
   const cx = { stop_propagation() {}, notify() {} };
