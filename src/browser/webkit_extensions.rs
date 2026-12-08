@@ -57,6 +57,13 @@ struct ActivePort {
 
 type ReplyBlock = RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>;
 
+/// One in-flight one-shot `sendNativeMessage` call and its child handle so
+/// shutdown can always kill and reap it.
+struct PendingReply {
+    reply: ReplyBlock,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
 /// Messages sent from native-messaging background threads back to the macOS main thread.
 enum NativeHostEvent {
     Message { port_id: u64, bytes: Vec<u8> },
@@ -83,8 +90,8 @@ struct ExtState {
     /// Active persistent native messaging ports, keyed by port id.
     ports: HashMap<u64, ActivePort>,
     next_port_id: u64,
-    /// Pending one-shot `sendNativeMessage` reply blocks on the main thread.
-    pending_replies: HashMap<u64, ReplyBlock>,
+    /// Pending one-shot `sendNativeMessage` reply blocks and child handles.
+    pending_replies: HashMap<u64, PendingReply>,
     next_reply_id: u64,
 }
 
@@ -312,15 +319,8 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
                 );
             }
 
-            if let Err(err) = controller.loadExtensionContext_error(&ctx) {
-                tracing::warn!(
-                    "browser: failed to load WebExtension {}: {}",
-                    super::log_safe(&display_name),
-                    err.localizedDescription()
-                );
-                return;
-            }
-
+            // Register before loadExtensionContext_error so any synchronous delegate
+            // callbacks during load can resolve this extension's configured native_origin.
             EXT_STATE.with_borrow_mut(|s| {
                 s.extensions.push(LoadedExtension {
                     unique_id: unique_id.clone(),
@@ -329,6 +329,18 @@ fn load_extension(mtm: MainThreadMarker, controller: &WKWebExtensionController, 
                     context: ctx.clone(),
                 });
             });
+
+            if let Err(err) = controller.loadExtensionContext_error(&ctx) {
+                EXT_STATE.with_borrow_mut(|s| {
+                    s.extensions.retain(|e| e.unique_id != unique_id);
+                });
+                tracing::warn!(
+                    "browser: failed to load WebExtension {}: {}",
+                    super::log_safe(&display_name),
+                    err.localizedDescription()
+                );
+                return;
+            }
 
             tracing::info!(
                 "browser: loaded WebExtension {} (id={})",
@@ -514,6 +526,7 @@ pub fn perform_action(browser_id: &str, extension: Option<&str>) -> Result<Value
 pub fn shutdown() {
     let (ctrl, window, contexts, ports, replies) = EXT_STATE.with_borrow_mut(|s| {
         s.down = true;
+        s.native_tx.take();
         let ctrl = s.controller.take();
         let window = s.window.take();
         let _delegate = s.delegate.take();
@@ -523,7 +536,7 @@ pub fn shutdown() {
         let contexts: Vec<Retained<WKWebExtensionContext>> =
             s.extensions.drain(..).map(|e| e.context).collect();
         let ports: Vec<ActivePort> = s.ports.drain().map(|(_, p)| p).collect();
-        let replies: Vec<ReplyBlock> = s.pending_replies.drain().map(|(_, r)| r).collect();
+        let replies: Vec<PendingReply> = s.pending_replies.drain().map(|(_, r)| r).collect();
         (ctrl, window, contexts, ports, replies)
     });
 
@@ -542,8 +555,9 @@ pub fn shutdown() {
 
     if !replies.is_empty() {
         let err = ns_error(100, "browser is shutting down");
-        for reply in replies {
-            reply.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
+        for pending in replies {
+            kill_and_reap_child(&pending.child);
+            pending.reply.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
         }
     }
 
@@ -572,9 +586,26 @@ fn kill_and_reap_child(slot: &Arc<Mutex<Option<Child>>>) {
     }
 }
 
+/// Kills and reaps a native messaging child process synchronously on a worker thread.
+fn kill_and_reap_child_sync(slot: &Arc<Mutex<Option<Child>>>) {
+    let child = slot.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Serializes an ObjC JSON-compatible object to UTF-8 JSON bytes.
+/// Validates via `isValidJSONObject:` inside a 1-element `NSArray` first so
+/// non-JSON values (like `NaN` or `NSDate`) return `Err` instead of throwing an
+/// uncaught `NSInvalidArgumentException`.
 fn serialize_ns_json(obj: &AnyObject) -> Result<Vec<u8>, String> {
-    // SAFETY: NSJSONSerialization accepts any JSON-serializable ObjC object.
+    let wrapper = NSArray::from_slice(&[obj]);
+    // SAFETY: `wrapper` is a valid NSArray; isValidJSONObject checks recursively without throwing.
+    if !unsafe { NSJSONSerialization::isValidJSONObject(&wrapper) } {
+        return Err("message is not valid JSON".to_owned());
+    }
+    // SAFETY: validated JSON-compatible ObjC object.
     let data = unsafe {
         NSJSONSerialization::dataWithJSONObject_options_error(obj, NSJSONWritingOptions::FragmentsAllowed)
     }
@@ -649,8 +680,10 @@ fn native_host_exited(port_id: u64, reason: Option<String>) {
 
 /// Completes a pending one-shot `sendNativeMessage` reply handler on the main thread.
 fn finish_one_shot_reply(reply_id: u64, outcome: Result<Option<Vec<u8>>, String>) {
-    let reply = EXT_STATE.with_borrow_mut(|s| s.pending_replies.remove(&reply_id));
-    let Some(reply) = reply else { return };
+    let pending = EXT_STATE.with_borrow_mut(|s| s.pending_replies.remove(&reply_id));
+    let Some(pending) = pending else { return };
+    kill_and_reap_child(&pending.child);
+    let reply = pending.reply;
     match outcome {
         Ok(Some(bytes)) => match deserialize_ns_json(&bytes) {
             Ok(obj) => reply.call((Retained::as_ptr(&obj) as *mut AnyObject, std::ptr::null_mut())),
@@ -1051,6 +1084,8 @@ define_class!(
             }
 
             if super::agent::allowed_url(&url_str) {
+                // `Event::OpenTab` creates the pane asynchronously via the window event loop,
+                // so we return `(nil, nil)` here rather than blocking the delegate callback.
                 super::webkit::open_tab_from_extension(url_str);
                 completion_handler.call((std::ptr::null_mut(), std::ptr::null_mut()));
             } else {
@@ -1212,7 +1247,7 @@ define_class!(
                 return;
             }
 
-            let Some(native_tx) = EXT_STATE.with_borrow(|s| s.native_tx.clone()) else {
+            let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
                 let err = ns_error(500, "browser foreground dispatcher unavailable");
                 completion_handler.call((Retained::as_ptr(&err) as *mut NSError,));
                 return;
@@ -1402,45 +1437,68 @@ define_class!(
                 }
             };
 
-            let Some(native_tx) = EXT_STATE.with_borrow(|s| s.native_tx.clone()) else {
+            let Some(native_tx) = EXT_STATE.with_borrow(|s| (!s.down).then(|| s.native_tx.clone()).flatten()) else {
                 let err = ns_error(500, "browser foreground dispatcher unavailable");
                 reply_handler.call((std::ptr::null_mut(), Retained::as_ptr(&err) as *mut NSError));
                 return;
             };
 
             let origin = origin_for_context(extension_context, spec);
+            let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
             let reply_id = EXT_STATE.with_borrow_mut(|s| {
                 s.next_reply_id += 1;
                 let id = s.next_reply_id;
-                s.pending_replies.insert(id, reply_handler.copy());
+                s.pending_replies.insert(
+                    id,
+                    PendingReply {
+                        reply: reply_handler.copy(),
+                        child: child_slot.clone(),
+                    },
+                );
                 id
             });
 
             std::thread::spawn(move || {
-                let outcome = (|| -> Result<Option<Vec<u8>>, String> {
-                    let mut child = Command::new(spec.binary_path)
-                        .arg(&origin)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .map_err(|e| format!("failed to start native messaging host: {e}"))?;
-                    if let Some(mut stdin) = child.stdin.take() {
-                        stdin
-                            .write_all(&frame)
-                            .and_then(|()| stdin.flush())
-                            .map_err(|e| format!("failed to write to native host: {e}"))?;
+                let outcome = match Command::new(spec.binary_path)
+                    .arg(&origin)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    Err(e) => Err(format!("failed to start native messaging host: {e}")),
+                    Ok(mut child) => {
+                        let stdin = child.stdin.take();
+                        let stdout = child.stdout.take();
+                        if let Ok(mut guard) = child_slot.lock() {
+                            *guard = Some(child);
+                        } else {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply {
+                                reply_id,
+                                outcome: Err("native messaging child lock poisoned".to_owned()),
+                            });
+                            return;
+                        }
+                        let io_result = (|| -> Result<Option<Vec<u8>>, String> {
+                            if let Some(mut stdin) = stdin {
+                                stdin
+                                    .write_all(&frame)
+                                    .and_then(|()| stdin.flush())
+                                    .map_err(|e| format!("failed to write to native host: {e}"))?;
+                            }
+                            if let Some(mut stdout) = stdout {
+                                webkit_ext_helpers::read_native_message(&mut stdout)
+                                    .map_err(|e| format!("failed to read from native host: {e}"))
+                            } else {
+                                Ok(None)
+                            }
+                        })();
+                        kill_and_reap_child_sync(&child_slot);
+                        io_result
                     }
-                    let resp = if let Some(mut stdout) = child.stdout.take() {
-                        webkit_ext_helpers::read_native_message(&mut stdout)
-                            .map_err(|e| format!("failed to read from native host: {e}"))?
-                    } else {
-                        None
-                    };
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Ok(resp)
-                })();
+                };
 
                 let _ = native_tx.send_blocking(NativeHostEvent::OneShotReply { reply_id, outcome });
             });
