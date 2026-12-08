@@ -61,8 +61,12 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         await new Promise((resolve) => { this.countChanged = resolve; });
-        await cx.sleep(50);
-        this.checkOverflow(this.count, cx);
+        // Recheck until the count holds still across a frame's wait.
+        for (let seen = -1; seen !== this.count; ) {
+          seen = this.count;
+          await cx.sleep(50);
+          this.checkOverflow(this.count, cx);
+        }
       }
     });
   }
