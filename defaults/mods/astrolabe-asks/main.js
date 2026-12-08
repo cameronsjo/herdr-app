@@ -516,7 +516,7 @@ export default class Asks extends View {
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children(this.relayEls(t, relay))
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
-        .children(first.map((r) => this.rowEl(t, r)))
+        .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)
             .child(div().flex_1().text_color(t.dim).child(moreLine(hidden)))
@@ -565,10 +565,19 @@ export default class Asks extends View {
       .child(`${c.label} ${n}`);
   }
 
-  rowEl(t, r) {
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(16).items_center().pl(16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
-      .child(div().w(96).flex_none().font_semibold().truncate().child(r.label))
-      .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(r.title)).when(Boolean(r.detail), (el) => el.child(div().flex_none().text_color(t.dim).child(r.detail))))
+  // `docked`: the narrow dock stacks the label, the title and the detail, so the title (a PR's
+  // repo, say) keeps its width instead of truncating beside a fixed label.
+  rowEl(t, r, docked = false) {
+    const words = docked
+      ? v_flex().flex_1().min_w(0).gap(2)
+        .child(div().font_semibold().truncate().child(r.label))
+        .child(div().min_w(0).whitespace_normal().child(r.title))
+        .when(Boolean(r.detail), (el) => el.child(div().truncate().text_color(t.dim).child(r.detail)))
+      : null;
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(docked ? 8 : 16).items_center().pl(docked ? 12 : 16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
+      .when(docked, (el) => el.child(words))
+      .when(!docked, (el) => el.child(div().w(96).flex_none().font_semibold().truncate().child(r.label))
+        .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(r.title)).when(Boolean(r.detail), (el) => el.child(div().flex_none().text_color(t.dim).child(r.detail)))))
       .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, "Open", () => { this.closePanel(); openRow(r); })));
   }
 

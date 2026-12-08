@@ -66,7 +66,8 @@ fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
 fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, ROWS, astrolabe_layout);
-    for want in ["asks-dock", "Asks · 3", "All 3", "PR 212", "asks-open-00000000000000d4"] {
+    // The dock stacks a row's words, so the PR's whole title (with its repo) is drawn, not truncated.
+    for want in ["asks-dock", "Asks · 3", "All 3", "PR 212", "Review marked clean · o/r", "asks-open-00000000000000d4", ".whitespace_normal"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("asks-close") && !tree.contains("\"asks-row\""), "{tree}");
@@ -81,7 +82,8 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &recap, astrolabe_layout);
     let list = tree.find("\"asks-rows\"").unwrap_or_else(|| panic!("no list: {tree}"));
     let since = tree.find("SINCE YOU LEFT").unwrap_or_else(|| panic!("no recap: {tree}"));
-    assert!(list < since && since < tree.find("PR 212").unwrap(), "{tree}");
+    let row = tree.find("PR 212").unwrap_or_else(|| panic!("no row: {tree}"));
+    assert!(list < since && since < row, "{tree}");
 }
 
 /// The sidebar row: the count, the changes while away, all clear, and the rail's count.
