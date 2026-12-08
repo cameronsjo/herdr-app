@@ -478,6 +478,8 @@ pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String
     #[cfg(unix)]
     return operator_socket_path().and_then(|sock| {
         validate_start_request(req)?;
+        // Off macOS the peer check refuses every start, so a started relay would only idle.
+        #[cfg(target_os = "macos")]
         super::astrolabe_autostart::ensure_running(&sock)?;
         start_session_on(&sock, req, Some(&relay_exe()?))
     });

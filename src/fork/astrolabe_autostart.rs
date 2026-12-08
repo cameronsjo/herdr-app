@@ -17,6 +17,9 @@
 //! The start request itself still goes through the normal peer check, so a
 //! process that took the socket in the meantime is refused as before.
 
+// Only macOS starts the relay (`start_session`); elsewhere these are kept for the tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,8 +30,10 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const PASSED: &[&str] = &["TMPDIR", "USER", "LOGNAME", "LANG", "SHELL"];
 
 /// Whether nothing is listening on `sock`: the file is gone, or left behind
-/// by a relay that exited. Any other error (a full backlog, a permission
-/// problem) is not "down", and nothing is started for it.
+/// by a relay that exited. Any other error (a permission problem) is not
+/// "down", and nothing is started for it. On macOS a full listen queue also
+/// reads as refused; the extra relay that starts then finds `relay.lock` held
+/// and exits before it touches the sockets.
 pub fn is_down(sock: &Path) -> bool {
     match std::os::unix::net::UnixStream::connect(sock) {
         Ok(_) => false,
@@ -96,6 +101,7 @@ fn log_file(state_dir: &Path) -> std::process::Stdio {
         .create(true)
         .append(true)
         .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(state_dir.join("relay.stderr.log"))
         .map(std::process::Stdio::from)
         .unwrap_or_else(|_| std::process::Stdio::null())
@@ -110,7 +116,7 @@ pub fn wait_ready(sock: &Path, ready: Duration) -> Result<(), String> {
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "started the Astrolabe relay, but {} did not open within {}s; see relay.stderr.log in that folder",
+                "started the Astrolabe relay, but {} did not open within {}s; see relay.stderr.log in that folder (if it could be opened)",
                 sock.display(),
                 ready.as_secs()
             ));
@@ -181,6 +187,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // macOS only: Linux can fail an exec of a just-written file with ETXTBSY while
+    // other test threads fork, and the app starts no relay there anyway.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_started_relay_is_waited_for_and_gets_the_cleared_environment() {
         use std::os::unix::fs::PermissionsExt;
@@ -199,7 +208,8 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&relay, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if std::process::Command::new("python3").arg("--version").output().is_err() {
+        // The stand-in runs under the relay's fixed PATH, so look for python3 there.
+        if std::process::Command::new("python3").arg("--version").env("PATH", relay_path(&dir)).output().is_err() {
             return;
         }
         start(&relay, &dir, &dir, &sock, Duration::from_secs(5)).unwrap();
