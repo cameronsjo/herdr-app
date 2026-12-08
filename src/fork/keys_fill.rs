@@ -131,7 +131,8 @@ mod tests {
 
     #[test]
     fn the_shipped_defaults_fill_an_old_file() {
-        let old = r#"{"global": {"cmd-t": "tab.new"}, "terminal": {"cmd-c": "terminal.copy"}}"#;
+        // Sections present but emptied, and one missing: every shipped key comes back.
+        let old = r#"{"global": {}, "terminal": {}}"#;
         let out: Value = serde_json::from_str(&fill(old, crate::keys::DEFAULTS)).unwrap();
         let shipped: Value = serde_json::from_str(crate::keys::DEFAULTS).unwrap();
         for (section, keys) in shipped.as_object().unwrap() {
