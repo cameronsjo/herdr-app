@@ -247,7 +247,50 @@ no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
   bash ~/.local/share/herdr-fork/daily-update install --download-only
 ```
 
+To install a waiting release without waiting for Herdr Browser to be quit,
+run `bash ~/.local/share/herdr-fork/daily-update apply`: it asks Herdr
+Browser to quit (terminals keep running in `herdr-core`), waits up to 30
+seconds for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait),
+runs `check`, and opens Herdr Browser again whether or not `check` installed
+anything. When it does not quit in time (a dialog is open, say), `apply`
+installs nothing and exits 1.
+
 `daily-update verify <file> <sha>` checks any file against the same pins.
+
+#### The app's own update check behind a proxy
+
+The app checks `releases.herdr.dev` with `/usr/bin/curl`, which ignores the
+system proxy. When no proxy variable is set (`https_proxy`, `HTTPS_PROXY`,
+`all_proxy`, `ALL_PROXY`), it now asks the system which proxy that URL takes:
+the PAC file in System Settings > Network > Proxies (evaluated by CFNetwork,
+as Safari does), else the Secure Web Proxy (HTTPS) and its bypass list. With
+a proxy it calls curl with `-x http://<proxy> --proxy-negotiate -U :`, so a
+proxy that wants Kerberos takes the login's ticket; otherwise the request
+goes direct as before. Proxy auto-discovery (WPAD) is not followed. A PAC
+file that will not load or evaluate is logged and the request goes direct.
+
+#### herdr-core from a fork release
+
+Each `browser-<sha>` release also carries upstream's `herdr-core` for macOS
+(`herdr-core-macos-aarch64.tar.gz`, `herdr-core-macos-x86_64.tar.gz`, each with
+a `.sha256`), the version `releases.herdr.dev/core/latest.json` named when it
+was published, checked against that manifest's sha256 (the release notes name
+the version). It is there for a network that resets downloads from
+`releases.herdr.dev` but lets GitHub release assets through. It is not
+attested: the fork did not build it. Install it with `hc update --from`
+(terminals keep running):
+
+```sh
+tag=$(gh release list -R cameronsjo/herdr-app --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+d=$(mktemp -d)
+gh release download "$tag" -R cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d"
+(cd "$d" && shasum -a 256 -c herdr-core-macos-aarch64.tar.gz.sha256)
+tar -xzf "$d/herdr-core-macos-aarch64.tar.gz" -C "$d"
+hc update --from "$d/herdr-core"
+```
+
+On an Intel Mac use `macos-x86_64`. `hc update --from` refuses an older
+version than the running one unless given `--force`.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
 `security delete-generic-password -s herdr-fork-gh-token`.
 

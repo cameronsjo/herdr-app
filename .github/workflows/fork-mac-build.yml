@@ -10,7 +10,8 @@
 #   sign     the only job on the apple-signing environment; runs no repo code
 #            but the fork's signing scripts
 #   publish  attests and releases what sign made, with this commit's
-#            scripts/fork/daily-update (for download-only Macs)
+#            scripts/fork/daily-update (for download-only Macs), and attaches
+#            upstream's herdr-core macOS tarballs (sha256-checked, unattested)
 name: fork-mac-build
 run-name: ${{ format('browser build {0}', github.sha) }}
 
@@ -258,6 +259,29 @@ jobs:
           [[ $got == "$want" ]] || { echo "::error::$f is blob $got, not $GITHUB_SHA's $want"; exit 1; }
           cp "$f" dist/daily-update
           sha256sum dist/daily-update
+      # Upstream's herdr-core for macOS, from releases.herdr.dev, so a Mac on a
+      # network that cuts off downloads from that host can take it from this
+      # release and install it with `hc update --from` (docs/browser-dev.md §
+      # herdr-core from a fork release). The version core/latest.json names
+      # when this runs; each tarball must match the sha256 that manifest gives.
+      # Not attested: this workflow did not build it.
+      - name: Add herdr-core for macOS
+        run: |
+          set -euo pipefail
+          base=https://releases.herdr.dev/core
+          curl -fsSL --retry 3 --max-time 60 -o core.json "$base/latest.json"
+          version=$(jq -r .version core.json)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::core/latest.json has no plain version: $version"; exit 1; }
+          for target in macos-aarch64 macos-x86_64; do
+            name="herdr-core-$target.tar.gz"
+            url=$(jq -r --arg t "$target" '.targets[$t].url' core.json)
+            want=$(jq -r --arg t "$target" '.targets[$t].sha256' core.json)
+            [[ $url == "$base/$version/$name" && $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::core/latest.json: $target is $url ($want), not $base/$version/$name with a sha256"; exit 1; }
+            curl -fsSL --retry 3 --max-time 300 -o "dist/$name" "$url"
+            echo "$want  $name" > "dist/$name.sha256"
+            (cd dist && sha256sum -c "$name.sha256")
+          done
+          echo "CORE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Attest where it was built
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
@@ -275,14 +299,17 @@ jobs:
           else
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi
+          notes="$notes herdr-core-macos-*.tar.gz: upstream's herdr-core $CORE_VERSION from releases.herdr.dev (checked against its manifest's sha256; not built or attested here), for hc update --from."
           if draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then echo "$tag is already published"; exit 0; fi
             # An earlier run stopped part-way: start that release again.
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes
           fi
-          # A draft first, published once both files are up, so a reader never
+          # A draft first, published once every file is up, so a reader never
           # sees a release whose files are still uploading.
           gh release create "$tag" dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256 dist/daily-update \
+            dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256 \
+            dist/herdr-core-macos-x86_64.tar.gz dist/herdr-core-macos-x86_64.tar.gz.sha256 \
             -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
             --title "Browser build ${GITHUB_SHA:0:8}" --notes "$notes"
           gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
