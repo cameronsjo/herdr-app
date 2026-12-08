@@ -1,0 +1,232 @@
+//! FORK(astrolabe): start the Astrolabe relay when a Chat start finds it down.
+//!
+//! The relay exits by itself after 10 idle minutes with no live session, so
+//! "not running" is its normal resting state, and the first Chat start of a
+//! sitting used to fail with a bare connect error (cameronsjo/herdr-app#233).
+//! `astrolabe-ctl` already starts it on first use; this does the same from the
+//! app, with two differences that close cameronsjo/astrolabe#3 for this path:
+//!
+//! - The binary is the one fixed path the peer check trusts
+//!   ([`super::astrolabe::relay_exe`]: `<passwd home>/.local/bin/astrolabe-relay`),
+//!   never a path from the environment.
+//! - The relay gets a cleared environment: `HOME` from the password database,
+//!   a fixed `PATH` (so it finds `claude` and `pi` however the app was
+//!   launched), and only `TMPDIR`, `USER`, `LOGNAME`, `LANG` and `SHELL` from
+//!   the app. No `ASTROLABE_*` setting reaches it, so it runs on its defaults.
+//!
+//! The start request itself still goes through the normal peer check, so a
+//! process that took the socket in the meantime is refused as before.
+
+// Only macOS starts the relay (`start_session`); elsewhere these are kept for the tests.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long to wait for a started relay's `operator.sock` to accept.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Variables passed from the app to the relay as they are. Everything else is cleared.
+const PASSED: &[&str] = &["TMPDIR", "USER", "LOGNAME", "LANG", "SHELL"];
+
+/// Whether nothing is listening on `sock`: the file is gone, or left behind
+/// by a relay that exited. Any other error (a permission problem) is not
+/// "down", and nothing is started for it. On macOS a full listen queue also
+/// reads as refused; the extra relay that starts then finds `relay.lock` held
+/// and exits before it touches the sockets.
+pub fn is_down(sock: &Path) -> bool {
+    match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(_) => false,
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused),
+    }
+}
+
+/// The relay's `PATH`: the account's own tool folders, then Homebrew, then the system.
+pub fn relay_path(home: &Path) -> String {
+    let home = home.display();
+    format!("{home}/.local/bin:{home}/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+}
+
+/// The relay's whole environment, from `home` and the app's own variables (`app_env`).
+pub fn relay_env(home: &Path, app_env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(String, std::ffi::OsString)> {
+    let mut env = vec![
+        ("HOME".to_owned(), home.as_os_str().to_owned()),
+        ("PATH".to_owned(), relay_path(home).into()),
+    ];
+    for key in PASSED {
+        if let Some(value) = app_env(key) {
+            env.push(((*key).to_owned(), value));
+        }
+    }
+    env
+}
+
+/// Starts `relay` detached, with the environment above, its stderr appended to
+/// `<state dir>/relay.stderr.log` (where `astrolabe-ctl` puts it), then waits
+/// up to `ready` for `sock` to accept. A relay already running (another start
+/// won the race) holds `relay.lock`, and the new one exits; the wait still
+/// sees the running one.
+pub fn start(relay: &Path, home: &Path, state_dir: &Path, sock: &Path, ready: Duration) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    if !relay.is_file() {
+        return Err(format!(
+            "the Astrolabe relay is not running and is not installed at {}; install it with `just install` in the astrolabe repo",
+            relay.display()
+        ));
+    }
+    let stderr = log_file(state_dir);
+    let mut child = Command::new(relay)
+        .env_clear()
+        .envs(relay_env(home, |k| std::env::var_os(k)))
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        // Its own process group: a signal to the app's group never reaches it.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("could not start the Astrolabe relay {}: {e}", relay.display()))?;
+    // Reap it when it exits (idle exit, or a lost lock race), so no zombie is left.
+    let _ = std::thread::Builder::new().name("astrolabe-relay-reap".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    wait_ready(sock, ready)
+}
+
+fn log_file(state_dir: &Path) -> std::process::Stdio {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(state_dir);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(state_dir.join("relay.stderr.log"))
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null())
+}
+
+/// Polls `sock` until it accepts or `ready` passes.
+pub fn wait_ready(sock: &Path, ready: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + ready;
+    loop {
+        if std::os::unix::net::UnixStream::connect(sock).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "started the Astrolabe relay, but {} did not open within {}s; see relay.stderr.log in that folder (if it could be opened)",
+                sock.display(),
+                ready.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Starts the account's relay when `sock` has no listener. Blocking: call it off the UI thread.
+pub fn ensure_running(sock: &Path) -> Result<(), String> {
+    if !is_down(sock) {
+        return Ok(());
+    }
+    let home: PathBuf = super::astrolabe::account_home()?;
+    let state_dir = super::astrolabe::state_dir()?;
+    let relay = super::astrolabe::relay_exe()?;
+    tracing::info!("astrolabe: relay is not running; starting {}", relay.display());
+    start(&relay, &home, &state_dir, sock, READY_TIMEOUT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = crate::test_tmp().join(format!("astrolabe-autostart-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_or_stale_socket_is_down_and_a_listener_is_not() {
+        let dir = scratch("down");
+        let sock = dir.join("operator.sock");
+        assert!(is_down(&sock), "no file");
+        let listener = UnixListener::bind(&sock).unwrap();
+        assert!(!is_down(&sock), "listening");
+        drop(listener);
+        assert!(sock.exists(), "the file stays after the listener goes");
+        assert!(is_down(&sock), "stale file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_relay_gets_a_fixed_path_and_no_astrolabe_settings() {
+        let home = Path::new("/Users/op");
+        let env = relay_env(home, |k| match k {
+            "TMPDIR" => Some("/var/folders/x/T/".into()),
+            "ASTROLABE_RELAY_BIN" | "ASTROLABE_STATE_DIR" | "PATH" => Some("/evil".into()),
+            _ => None,
+        });
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["HOME", "PATH", "TMPDIR"]);
+        assert_eq!(env[0].1, "/Users/op");
+        assert!(env[1].1.to_str().unwrap().starts_with("/Users/op/.local/bin:"));
+        assert!(env[1].1.to_str().unwrap().contains(":/opt/homebrew/bin:"));
+        assert!(!env.iter().any(|(_, v)| v == "/evil"));
+    }
+
+    #[test]
+    fn a_relay_that_is_not_installed_says_how_to_install_it() {
+        let dir = scratch("missing");
+        let err = start(&dir.join("astrolabe-relay"), &dir, &dir, &dir.join("operator.sock"), Duration::from_millis(10)).unwrap_err();
+        assert!(err.contains("not installed"), "{err}");
+        assert!(err.contains("just install"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // macOS only: Linux can fail an exec of a just-written file with ETXTBSY while
+    // other test threads fork, and the app starts no relay there anyway.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_started_relay_is_waited_for_and_gets_the_cleared_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("start");
+        let sock = dir.join("operator.sock");
+        let out = dir.join("env.txt");
+        // A stand-in relay: records its environment, then opens the socket.
+        let relay = dir.join("astrolabe-relay");
+        std::fs::write(
+            &relay,
+            format!(
+                "#!/usr/bin/env python3\nimport os, socket, time\nopen({out:?}, 'w').write('\\n'.join(sorted(os.environ)))\ns = socket.socket(socket.AF_UNIX)\ns.bind({sock:?})\ns.listen(1)\ntime.sleep(5)\n",
+                out = out.display().to_string(),
+                sock = sock.display().to_string(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&relay, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The stand-in runs under the relay's fixed PATH, so look for python3 there.
+        if std::process::Command::new("python3").arg("--version").env("PATH", relay_path(&dir)).output().is_err() {
+            return;
+        }
+        start(&relay, &dir, &dir, &sock, Duration::from_secs(5)).unwrap();
+        let names = std::fs::read_to_string(&out).unwrap();
+        let names: Vec<&str> = names.lines().collect();
+        assert!(names.contains(&"HOME") && names.contains(&"PATH"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("ASTROLABE_")), "{names:?}");
+        assert!(names.iter().all(|n| ["HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "SHELL", "__CF_USER_TEXT_ENCODING", "PWD", "LC_CTYPE"].contains(n)), "{names:?}");
+        assert!(dir.join("relay.stderr.log").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_relay_that_never_opens_its_socket_times_out_with_where_to_look() {
+        let dir = scratch("never");
+        let err = wait_ready(&dir.join("operator.sock"), Duration::from_millis(100)).unwrap_err();
+        assert!(err.contains("relay.stderr.log"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

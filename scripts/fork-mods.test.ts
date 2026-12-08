@@ -1909,6 +1909,8 @@ async function barHarness() {
     set_value(v: string) { this.v = v; } // no change event, as in the app
     on(name: string, f: (e: unknown, cx: unknown) => void) { this.on_[name] = f; }
     set_selected_range() {}
+    focused = 0;
+    focus() { this.focused++; }
   }
   const page = { browser: "b1", url: "https://example.test", zoom: 100, viewport: null, loading: false };
   const BrowserBar = new Function("run", "InputState", "Input", "h_flex", "div", "svg", "browsers", "nativeView",
@@ -1981,6 +1983,42 @@ test("browser bar: the address slot stays, at zero width, while the field is edi
   h.draw();
   expect(h.bar.editing).toBe(true);
   expect(h.byId["pb-addr-p1"]).toBeDefined();
+});
+
+// #224/#228: the address reads once. While nobody edits, the field folds away and a click on
+// the painted address opens it; while editing, the slot takes no clicks.
+test("browser bar: a click on the painted address opens the field", async () => {
+  const h = await barHarness();
+  h.draw();
+  // One address: the field is not drawn while the slot paints the page's.
+  expect(h.byId["pb-url-p1"]).toBeUndefined();
+  const click = h.byId["pb-addr-p1"].handlers.on_mouse_down;
+  expect(typeof click).toBe("function");
+  click({}, h.cx);
+  // The field is drawn, then focused (the harness runs timers at once).
+  expect(h.bar.opening).toBe(true);
+  expect(h.bar.input.focused).toBe(1);
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  expect(h.byId["pb-addr-p1"].handlers.on_mouse_down).toBeUndefined();
+  h.fire("focus");
+  expect(h.bar.opening).toBe(false);
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  // Leaving the field folds it again.
+  h.fire("blur");
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeUndefined();
+  // A held query keeps the field.
+  h.bar.held = { search: "s", text: "t", at: h.page.url };
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  h.bar.held = null;
+  // With no address to paint, the field stays and the slot takes no clicks.
+  h.page.url = "";
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  expect(h.byId["pb-addr-p1"].handlers.on_mouse_down).toBeUndefined();
 });
 
 test("browser bar: follow() leaves a held field alone until the page moves", async () => {
