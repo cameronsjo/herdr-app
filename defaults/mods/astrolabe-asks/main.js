@@ -507,12 +507,15 @@ export default class Asks extends View {
 
     return placed(frame
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
-      .when(lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
+      // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
+      // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
+      .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
       .when(rows.length === 0 && !(known && (!relay.read || relay.unreadable)), (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
       .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
       .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
         .children(this.relayEls(t, relay))
+        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
         .children(first.map((r) => this.rowEl(t, r)))
         .when(hidden.length > 0, (el) => el.child(
           h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)

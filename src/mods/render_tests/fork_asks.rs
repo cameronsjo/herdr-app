@@ -74,6 +74,14 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &empty, astrolabe_layout);
     assert!(tree.contains("all clear.") && !tree.contains("asks-close"), "{tree}");
+    // A recap scrolls inside the dock's list, after the relay's approvals, never above the list.
+    let recap = format!(
+        "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
+    );
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &recap, astrolabe_layout);
+    let list = tree.find("\"asks-rows\"").unwrap_or_else(|| panic!("no list: {tree}"));
+    let since = tree.find("SINCE YOU LEFT").unwrap_or_else(|| panic!("no recap: {tree}"));
+    assert!(list < since && since < tree.find("PR 212").unwrap(), "{tree}");
 }
 
 /// The sidebar row: the count, the changes while away, all clear, and the rail's count.
