@@ -188,6 +188,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Shipped keys fill an edited key file (`FORK(keys-fill)`)
+
+Upstream uses an edited `keys.json` as it is, so keys shipped after the edit never reach that person (cameronsjo/herdr-app#229): on build `6d1c99f4` an edited file lacked the whole `browser` section (`cmd-shift-c` copy url, page zoom), `cmd-shift-j`, `cmd-shift-k`, and upstream's `cmd-f` / `cmd-a`. `src/fork/keys_fill.rs` fills them in memory at each load; the file on disk is never rewritten. A shipped binding is added when the person's section binds neither its keys nor its action (string actions compared after upstream's `current` renames), so a moved or retaken key stays theirs. A section the file lacks is taken whole. To switch a shipped key off, bind it to `"terminal"`. Text that is not a JSON object of objects is left alone for the normal parse error. Seams: two marked lines in `src/keys.rs` (`load` and `listing`, so the browser key monitor and `keys()` see the same bindings).
+
 ## README
 
 Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what the fork is, how to run it, and a plain-English list of what it changes, ending in a `---` rule. Everything after the rule is upstream's README, untouched, so upstream's edits there merge cleanly.
