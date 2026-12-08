@@ -163,7 +163,8 @@ Signing paragraph under § Agents drive a page has the trade-off).
 Anything else is refused, logged, and notified once; a GitHub API that does
 not answer is logged and tried again at the next check. Like the main Mac,
 it installs only while Herdr Browser is not running; quit it and the next
-check installs.
+check installs, or run `apply` (below) to quit, install and reopen in one
+step.
 
 It does not update its own script on its own. A newer `daily-update` from a
 release is verified, staged and announced; `bash
@@ -247,9 +248,66 @@ no_proxy="${no_proxy:+$no_proxy,}release-assets.githubusercontent.com" \
   bash ~/.local/share/herdr-fork/daily-update install --download-only
 ```
 
+To install a waiting release without waiting for Herdr Browser to be quit,
+run `bash ~/.local/share/herdr-fork/daily-update apply`. It first makes the
+same release choice and checks (tag, downgrade floor, CI) as `check`, without
+downloading; when nothing would install, it says so and leaves Herdr Browser
+alone. Otherwise it asks Herdr Browser to quit (terminals keep running in
+`herdr-core`; the request does not wait for a reply), waits up to 30 seconds
+for it to go (`HERDR_DAILY_QUIT_WAIT=<seconds>` sets another wait), runs
+`check`, and opens Herdr Browser again whether or not `check` installed
+anything. When it does not quit in time (a dialog is open, say), `apply`
+installs nothing and exits 1.
+
 `daily-update verify <file> <sha>` checks any file against the same pins.
 Remove the agent with `daily-update uninstall`; the Keychain item stays until
 `security delete-generic-password -s herdr-fork-gh-token`.
+
+#### The app's own update check behind a proxy
+
+The app checks `releases.herdr.dev` with `/usr/bin/curl`, which ignores the
+system proxy. When no proxy variable is set (`https_proxy`, `HTTPS_PROXY`,
+`all_proxy`, `ALL_PROXY`), it now asks the system which proxy that URL takes:
+the PAC file in System Settings > Network > Proxies (evaluated by CFNetwork,
+as Safari does), else the Secure Web Proxy (HTTPS) for an `https://` URL or
+the Web Proxy (HTTP) for an `http://` one, and the bypass list. `localhost`,
+127.0.0.0/8 and `::1` always go direct. With
+a proxy it calls curl with `-x http://<proxy> --proxy-negotiate -U :`, so a
+proxy that wants Kerberos takes the login's ticket; otherwise the request
+goes direct as before. Proxy auto-discovery (WPAD) is not followed. A PAC
+file that will not load, evaluate, or answer within 10 seconds is logged, and
+the request uses the static HTTPS proxy when one is set, else goes direct.
+
+#### herdr-core from a fork release
+
+Each `browser-<sha>` release also carries upstream's `herdr-core` for macOS
+(`herdr-core-macos-aarch64.tar.gz`, `herdr-core-macos-x86_64.tar.gz`, each with
+a `.sha256`), the version `releases.herdr.dev/core/latest.json` named when it
+was published, checked against that manifest's sha256 (the release notes name
+the version). It is there for a network that resets downloads from
+`releases.herdr.dev` but lets GitHub release assets through. The fork does
+not attest it, since it did not build it, and the `.sha256` beside it only
+shows the file arrived whole; what shows it is upstream's is upstream's own
+Developer ID signature on `herdr-core` (team `2W9652Q7QR`, identifier
+`dev.herdr.core`), which the recipe checks with the same form of requirement
+`fork-mac-build.yml` uses for the fork's own build. When `releases.herdr.dev`
+failed during a publish, that release has no core files; take an older
+`browser-<sha>` release. Install it with `hc update --from` (terminals keep
+running); each step runs only when the one before it succeeded:
+
+```sh
+tag=$(gh release list --repo=cameronsjo/herdr-app --exclude-drafts --limit 30 --json tagName \
+  --jq '[.[] | select(.tagName | startswith("browser-"))][0].tagName') &&
+d=$(mktemp -d) &&
+gh release download "$tag" --repo=cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d" &&
+(cd "$d" && shasum -a 256 -c herdr-core-macos-aarch64.tar.gz.sha256) &&
+tar -xzf "$d/herdr-core-macos-aarch64.tar.gz" -C "$d" &&
+codesign --verify --strict -R '=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2W9652Q7QR" and identifier "dev.herdr.core"' "$d/herdr-core" &&
+hc update --from "$d/herdr-core"
+```
+
+On an Intel Mac use `macos-x86_64`. `hc update --from` refuses an older
+version than the running one unless given `--force`.
 
 ## Try it
 
