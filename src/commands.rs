@@ -74,6 +74,9 @@ pub const COMMANDS: &[Command] = &[
     // FORK(browser): native find-in-page on WebKit.
     cmd("browser.find", &[opt("pane"), opt("browser"), opt("query"), opt("backwards"), opt("case_sensitive"), opt("clear")],
         "Find text in a browser's page on the WebKit engine (unsupported on CEF; default: the focused browser, or the browser in `pane`). Set `backwards` to search upward, `case_sensitive` to match case, or `clear` (or an empty `query`) to clear the selection."),
+    // FORK(browser): WebExtension toolbar action + native popover on WebKit (person profile only).
+    cmd("browser.extension_action", &[opt("pane"), opt("browser"), opt("extension")],
+        "Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
         "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.

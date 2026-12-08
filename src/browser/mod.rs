@@ -51,6 +51,8 @@ pub mod registry;
 pub mod translate;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod webkit_helpers;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod webkit_ext_helpers;
 
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
 mod confirm;
@@ -64,6 +66,8 @@ mod runtime;
 use runtime as engine;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 mod webkit;
+#[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
+mod webkit_extensions;
 #[cfg(all(target_os = "macos", feature = "browser-webkit", not(feature = "browser")))]
 use webkit as engine;
 #[cfg(all(target_os = "macos", feature = "browser-pane"))]
@@ -104,6 +108,8 @@ pub struct Update {
     pub clicked_herdr: bool,
     /// A user-visible toast notification from the browser engine `(title, body, is_error)`.
     pub notice: Option<(String, String, bool)>,
+    /// A WebExtension requested opening a new person-profile tab at this URL.
+    pub open_tab: Option<String>,
 }
 
 /// The theme colors a browser block's placeholder uses.

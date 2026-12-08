@@ -168,6 +168,10 @@ pub fn find(_id: &str, _query: &str, _backwards: bool, _case_sensitive: bool, _c
     Err("browser.find is only supported on the WebKit engine".into())
 }
 
+pub fn extension_action(_id: &str, _extension: Option<&str>) -> Result<serde_json::Value, String> {
+    Err("browser.extension_action is only supported on the WebKit engine".into())
+}
+
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.
 pub const DEVTOOLS_NOTE: Option<&str> = None;
 /// CEF applies all of a viewport: size, mobile and pixel ratio.

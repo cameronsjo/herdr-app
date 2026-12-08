@@ -774,3 +774,27 @@ Smaller ones:
   permission prompts, and HTML element fullscreen are enabled on person-profile
   pages and fail closed with zero UI on agent-profile pages. `browser.find`
   uses `WKWebView`'s native find-in-page API on WebKit (not implemented on CEF).
+- **WebKit WebExtensions and 1Password autofill + passkeys (macOS 15.4+, person
+  profile only).** On `browser-webkit`, Herdr hosts a persistent
+  `WKWebExtensionController` (`src/browser/webkit_extensions.rs`) strictly for
+  person-profile panes; agent-profile `WKWebView`s keep
+  `webExtensionController = nil` and are never exposed as extension tabs or
+  windows. Unpacked WebExtension directories (containing `manifest.json`) are
+  discovered from `~/.config/herdr/extensions/*/` and `settings.json`'s
+  `browser.extensions` (`[{ "path": "...", "native_origin": "..." }]`). Native
+  messaging is restricted to an explicit host allowlist
+  (`com.1password.browser-support` → `1Password-BrowserSupport` over 4-byte LE
+  framed stdio); unknown hosts or missing binaries fail closed.
+  - **1Password setup:** unpack the 1Password Chrome WebExtension into
+    `~/.config/herdr/extensions/1password` (or point `browser.extensions` at it),
+    then authorize your Developer ID–signed `Herdr Browser.app` (in
+    `/Applications` or `~/Applications`, non-symlinked; ad-hoc dev bundles are
+    rejected by 1Password) in **1Password → Settings → Browser → Add Browser**.
+    Invoke the extension's native `NSPopover` toolbar popup with
+    `herdr-app do browser.extension_action`.
+  - **Why Apple's native passkey entitlement is deferred:** macOS WebKit still
+    exposes no public API to disable WebAuthn per-`WKWebView` or per-data-store,
+    so adding `com.apple.developer.web-browser.public-key-credential` would
+    expose native passkey prompts to agent-profile pages. Hosting 1Password as a
+    person-profile-only `WKWebExtension` delivers autofill and passkeys now
+    while keeping agent-profile pages strictly isolated.

@@ -20,6 +20,17 @@ pub enum AgentAccessMode {
     Confirm,
 }
 
+/// One unpacked WebExtension configured under `settings.json` → `browser.extensions`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ExtensionEntry {
+    /// Path to an unpacked WebExtension directory containing `manifest.json`.
+    pub path: String,
+    /// Optional explicit extension origin passed to native messaging hosts
+    /// (for example `"chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/"`).
+    pub native_origin: Option<String>,
+}
+
 /// Fork browser preferences from `settings.json`'s `"browser"` section.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -33,6 +44,8 @@ pub struct BrowserPrefs {
     pub persistent_agent_profile: bool,
     /// On WebKit, attach a native `WKContentRuleList` that blocks third-party trackers.
     pub block_trackers: bool,
+    /// On WebKit (macOS 15.4+), unpacked WebExtensions loaded on the person profile only.
+    pub extensions: Vec<ExtensionEntry>,
 }
 
 impl Default for BrowserPrefs {
@@ -42,6 +55,7 @@ impl Default for BrowserPrefs {
             agent_strip: false,
             persistent_agent_profile: true,
             block_trackers: true,
+            extensions: Vec::new(),
         }
     }
 }
@@ -75,6 +89,34 @@ mod tests {
         assert!(!p.agent_strip);
         assert!(p.persistent_agent_profile);
         assert!(p.block_trackers);
+        assert!(p.extensions.is_empty());
+    }
+
+    #[test]
+    fn parses_extensions_list_with_optional_native_origin() {
+        let p = parse(
+            r#"{
+                "browser": {
+                    "extensions": [
+                        { "path": "/opt/extensions/onepassword", "native_origin": "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/" },
+                        { "path": "/opt/extensions/reader" }
+                    ]
+                }
+            }"#,
+        );
+        assert_eq!(
+            p.extensions,
+            vec![
+                ExtensionEntry {
+                    path: "/opt/extensions/onepassword".to_owned(),
+                    native_origin: Some("chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/".to_owned()),
+                },
+                ExtensionEntry {
+                    path: "/opt/extensions/reader".to_owned(),
+                    native_origin: None,
+                },
+            ]
+        );
     }
 
     #[test]
