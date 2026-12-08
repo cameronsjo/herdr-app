@@ -12,8 +12,12 @@ export const TOGGLES = [
 ];
 export const ICON_WIDTH = 32;
 
+// The person can hide any chip in the layout's options (`chip_<key>`, a switch that defaults on).
+// Only an explicit false hides one: a layout without the option shows every chip.
+export const chipShown = (key, options) => options?.[`chip_${key}`] !== false;
+
 // Every fork macOS build carries the browser; nothing a mod can read says whether this one does.
-export const shownToggles = (platform) => TOGGLES.filter((t) => t.kind !== "browser" || platform === "macos");
+export const shownToggles = (platform, options) => TOGGLES.filter((t) => (t.kind !== "browser" || platform === "macos") && chipShown(t.key, options));
 
 // A browser the person opened: never an agent-profile page or a chromeless relay session page.
 const personBrowser = (browsers, id) => browsers.some((b) => b.browser === id && b.profile === "person" && b.chrome === "full");
