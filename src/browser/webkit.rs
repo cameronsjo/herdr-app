@@ -493,7 +493,8 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
             config.setWebExtensionController(Some(ctrl));
         }
         config.setUpgradeKnownHostsToHTTPS(true);
-        config.setApplicationNameForUserAgent(Some(&ns(webkit_helpers::SAFARI_APPLICATION_NAME)));
+        let macos_major = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+        config.setApplicationNameForUserAgent(Some(&ns(&webkit_helpers::safari_application_name(macos_major))));
         let prefs = config.preferences();
         prefs.setFraudulentWebsiteWarningEnabled(true);
         let has_fullscreen: bool = msg_send![&*prefs, respondsToSelector: sel!(setElementFullscreenEnabled:)];

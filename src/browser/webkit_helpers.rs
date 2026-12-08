@@ -36,12 +36,18 @@ pub const fn fullscreen_enabled(agent_profile: bool) -> bool {
     !agent_profile
 }
 
-/// The application name WebKit appends to its own user agent. WebKit's
-/// default ends at `(KHTML, like Gecko)`, which sites that sniff for Safari
-/// (Google's home page) answer with their basic page. WebKit keeps the
-/// prefix (OS and engine versions) current; this only adds Safari's tail.
-/// A CDP `setUserAgentOverride` still replaces the whole string.
-pub const SAFARI_APPLICATION_NAME: &str = "Version/26.0 Safari/605.1.15";
+/// The application name WebKit appends to its own user agent, for the
+/// running macOS major version. WebKit's default ends at `(KHTML, like
+/// Gecko)`, which sites that sniff for Safari (Google's home page) answer
+/// with their basic page. WebKit keeps the prefix (OS and engine versions)
+/// current; this adds Safari's tail. Safari's major version is the OS's
+/// from macOS 26 on, and the OS's plus 3 before it (macOS 15 shipped
+/// Safari 18). `605.1.15` is frozen in real Safari. A CDP
+/// `setUserAgentOverride` still replaces the whole string.
+pub fn safari_application_name(macos_major: isize) -> String {
+    let safari = if macos_major >= 26 { macos_major } else { (macos_major + 3).max(16) };
+    format!("Version/{safari}.0 Safari/605.1.15")
+}
 
 /// Returns true if a `Content-Disposition` header value requests an attachment
 /// download (e.g. `"attachment"`, `"Attachment; filename=\"report.csv\""`),
@@ -467,11 +473,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn safari_application_name_has_the_tail_sites_sniff_for() {
-        let name = SAFARI_APPLICATION_NAME;
-        assert!(name.starts_with("Version/"), "{name}");
-        assert!(name.ends_with(" Safari/605.1.15"), "{name}");
-        assert!(name.is_ascii() && !name.contains(['(', ')', ';']), "{name}");
+    fn safari_application_name_follows_the_os_version() {
+        assert_eq!(safari_application_name(26), "Version/26.0 Safari/605.1.15");
+        assert_eq!(safari_application_name(27), "Version/27.0 Safari/605.1.15");
+        assert_eq!(safari_application_name(15), "Version/18.0 Safari/605.1.15");
+        assert_eq!(safari_application_name(0), "Version/16.0 Safari/605.1.15");
     }
 
     #[test]
