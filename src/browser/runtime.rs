@@ -172,6 +172,14 @@ pub fn extension_action(_id: &str, _extension: Option<&str>) -> Result<serde_jso
     Err("browser.extension_action is only supported on the WebKit engine".into())
 }
 
+pub fn print(_id: &str) -> Result<(), String> {
+    Err("browser.print is only supported on the WebKit engine".into())
+}
+
+pub fn has_loaded_extensions() -> bool {
+    false
+}
+
 /// CEF's DevTools opens in a window of its own: nothing to tell the person.
 pub const DEVTOOLS_NOTE: Option<&str> = None;
 /// CEF applies all of a viewport: size, mobile and pixel ratio.

@@ -95,6 +95,7 @@ fn defaults() -> Sections {
 /// Every binding as `(section, keys, action)`, for the keybind help.
 pub fn listing() -> Vec<(String, String, String)> {
     let text = std::fs::read_to_string(path()).unwrap_or_default();
+    let text = crate::fork::keys_fill::fill(&text, DEFAULTS); // FORK(keys-fill)
     let sections: Sections = serde_json::from_str(&text).unwrap_or_else(|_| defaults());
     let mut out = Vec::new();
     for (s, keys) in sections {
@@ -224,7 +225,8 @@ pub fn load(cx: &App) -> Result<Vec<KeyBinding>, String> {
     let originals = SHIPPED_KEYS;
     #[cfg(target_os = "macos")]
     let originals = SHIPPED_MACOS_KEYS;
-    parse(&load_text(&path(), DEFAULTS, originals)?, cx)
+    // FORK(keys-fill): shipped keys an edited file lacks still apply.
+    parse(&crate::fork::keys_fill::fill(&load_text(&path(), DEFAULTS, originals)?, DEFAULTS), cx)
 }
 
 fn load_text(path: &std::path::Path, defaults: &str, originals: &[&str]) -> Result<String, String> {

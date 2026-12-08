@@ -77,6 +77,9 @@ pub const COMMANDS: &[Command] = &[
     // FORK(browser): WebExtension toolbar action + native popover on WebKit (person profile only).
     cmd("browser.extension_action", &[opt("pane"), opt("browser"), opt("extension")],
         "Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes."),
+    // FORK(browser): native print dialog on WebKit (person profile only).
+    cmd("browser.print", &[opt("pane"), opt("browser")],
+        "Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
         "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.

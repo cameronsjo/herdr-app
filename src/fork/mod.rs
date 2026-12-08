@@ -14,5 +14,6 @@ pub mod astrolabe_modal;
 pub mod astrolabe_session;
 pub mod hardware;
 pub mod attention;
+pub mod keys_fill;
 pub mod spaces;
 pub mod untrusted;

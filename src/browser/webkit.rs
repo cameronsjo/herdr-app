@@ -25,7 +25,7 @@
 //! borrow is held across one.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -37,13 +37,16 @@ use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSBitmapImageFileType, NSBitmapImageRep, NSControlStateValueOn,
-    NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSTextField, NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSBackingStoreType, NSBitmapImageFileType, NSBitmapImageRep,
+    NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPrintInfo,
+    NSSecureTextField, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDataBase64EncodingOptions, NSDictionary, NSError, NSHTTPURLResponse, NSJSONSerialization, NSJSONWritingOptions,
-    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSURL, NSURLRequest,
-    NSURLResponse, NSUUID,
+    NSKeyValueObservingOptions, NSNotification, NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+    NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
+    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLCredentialPersistence, NSURLRequest, NSURLResponse,
+    NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKDownload, WKDownloadDelegate, WKDownloadRedirectPolicy, WKFindConfiguration,
@@ -130,6 +133,17 @@ struct ActiveDownload {
     dest: Option<PathBuf>,
 }
 
+/// A person-profile OAuth/SSO popup window hosting a child `WKWebView` created
+/// with WebKit's passed-in configuration (preserving `window.opener`,
+/// `postMessage`, cookies, and session state).
+struct PopupWindow {
+    id: u64,
+    parent_id: String,
+    window: Retained<NSWindow>,
+    web: Retained<WKWebView>,
+    _delegate: Retained<PopupDelegate>,
+}
+
 #[derive(Default)]
 struct State {
     started: bool,
@@ -139,6 +153,11 @@ struct State {
     next_generation: u64,
     /// Active person-profile downloads.
     downloads: Vec<ActiveDownload>,
+    /// Open person-profile OAuth/SSO popup windows.
+    popups: Vec<PopupWindow>,
+    next_popup_id: u64,
+    /// Self-signed TLS hosts (`host:port`) explicitly trusted by the person for this session.
+    trusted_hosts: HashSet<String>,
     /// The agent profile's store: dedicated persistent store (macOS 14+) or
     /// non-persistent store depending on `browser.persistent_agent_profile`.
     agent_store: Option<Retained<WKWebsiteDataStore>>,
@@ -224,6 +243,17 @@ pub(super) fn open_tab_from_extension(url: String) {
     send(Event::OpenTab { url });
 }
 
+/// Called by `webkit_extensions` when the loaded extension set changes so open
+/// person-profile browser panes refresh their extension toolbar button.
+pub(super) fn notify_extensions_changed() {
+    send(Event::ExtensionsChanged);
+}
+
+/// Whether at least one person-profile WebExtension is currently loaded.
+pub fn has_loaded_extensions() -> bool {
+    super::webkit_extensions::has_loaded_extensions()
+}
+
 fn web(id: &str) -> Option<Retained<WKWebView>> {
     STATE.with_borrow(|s| s.pages.get(id).map(|p| p.web.clone()))
 }
@@ -301,13 +331,20 @@ fn shutdown() {
     for b in proxy::revoke_all() {
         tracing::info!("{}", super::access_line(false, &b, super::Source::Quit));
     }
-    let (ids, downloads): (Vec<String>, Vec<ActiveDownload>) = STATE.with_borrow_mut(|s| {
+    let (ids, downloads, popups): (Vec<String>, Vec<ActiveDownload>, Vec<PopupWindow>) = STATE.with_borrow_mut(|s| {
         s.down = true;
-        (s.pages.keys().cloned().collect(), std::mem::take(&mut s.downloads))
+        (
+            s.pages.keys().cloned().collect(),
+            std::mem::take(&mut s.downloads),
+            std::mem::take(&mut s.popups),
+        )
     });
     for dl in downloads {
         // SAFETY: main-thread cancellation of an active download during shutdown.
         unsafe { dl.download.cancel(None) };
+    }
+    for popup in popups {
+        detach_and_close_popup(popup, true);
     }
     for id in ids {
         close(&id);
@@ -522,7 +559,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 
 /// Closes browser `id`'s page and detaches everything that points at it.
 pub fn close(id: &str) {
-    let (wk, downloads) = STATE.with_borrow_mut(|s| {
+    let (wk, downloads, popups) = STATE.with_borrow_mut(|s| {
         let wk = s.pages.remove(id);
         let mut cancelled = Vec::new();
         let mut i = 0;
@@ -533,11 +570,23 @@ pub fn close(id: &str) {
                 i += 1;
             }
         }
-        (wk, cancelled)
+        let mut closing_popups = Vec::new();
+        let mut j = 0;
+        while j < s.popups.len() {
+            if s.popups[j].parent_id == id {
+                closing_popups.push(s.popups.remove(j));
+            } else {
+                j += 1;
+            }
+        }
+        (wk, cancelled, closing_popups)
     });
     for dl in downloads {
         // SAFETY: main-thread cancellation of an in-flight download for a closing page.
         unsafe { dl.download.cancel(None) };
+    }
+    for popup in popups {
+        detach_and_close_popup(popup, true);
     }
     let Some(wk) = wk else { return };
     if !wk.agent_profile {
@@ -623,6 +672,30 @@ pub fn extension_action(id: &str, extension: Option<&str>) -> Result<Value, Stri
         return Err("browser extensions are disabled on the agent profile".to_owned());
     }
     super::webkit_extensions::perform_action(id, extension)
+}
+
+/// Opens the native macOS print dialog for a person-profile page.
+/// Agent-profile pages fail closed with zero UI.
+pub fn print(id: &str) -> Result<(), String> {
+    let (web, agent_profile) = STATE
+        .with_borrow(|s| s.pages.get(id).map(|p| (p.web.clone(), p.agent_profile)))
+        .ok_or_else(|| format!("browser {id} is still opening"))?;
+    if !webkit_helpers::allow_person_capability(agent_profile) {
+        return Err("browser.print is disabled on the agent profile".to_owned());
+    }
+    let _mtm = mtm()?;
+    let print_info = NSPrintInfo::sharedPrintInfo();
+    // SAFETY: main-thread WebKit print operation creation on a live WKWebView.
+    let op = unsafe { web.printOperationWithPrintInfo(&print_info) };
+    if let Some(window) = web.window() {
+        // SAFETY: main-thread sheet presentation on the host window; delegate/selector/context are null.
+        unsafe {
+            op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&window, None, None, std::ptr::null_mut());
+        }
+    } else {
+        let _ = op.runOperation();
+    }
+    Ok(())
 }
 
 /// Makes the page inspectable from Safari's Develop menu, or not (None
@@ -1227,6 +1300,354 @@ fn encode(image: &NSImage, jpeg: bool) -> Result<String, String> {
 
 // ---- WebKit's callbacks ----------------------------------------------------------------------
 
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SecTrustEvaluateWithError(trust: *mut c_void, error: *mut *mut c_void) -> bool;
+}
+
+/// Detaches delegates from a popup window and optionally closes the `NSWindow`.
+/// Always called after dropping any `STATE` borrow.
+fn detach_and_close_popup(popup: PopupWindow, close_window: bool) {
+    // SAFETY: main-thread teardown of a live popup NSWindow and WKWebView.
+    unsafe {
+        popup.window.setDelegate(None);
+        popup.web.setNavigationDelegate(None);
+        popup.web.setUIDelegate(None);
+        popup.web.stopLoading();
+    }
+    if close_window {
+        popup.window.close();
+    }
+}
+
+/// Removes popup `popup_id` from `STATE.popups` and tears it down.
+fn remove_popup(popup_id: u64, close_window: bool) {
+    let popup = STATE.with_borrow_mut(|s| {
+        let pos = s.popups.iter().position(|p| p.id == popup_id)?;
+        Some(s.popups.remove(pos))
+    });
+    if let Some(popup) = popup {
+        detach_and_close_popup(popup, close_window);
+    }
+}
+
+/// Presents a non-blocking external application deep-link confirmation sheet on
+/// a person-profile `WKWebView`. On `"Open"`, hands the URL to `NSWorkspace`.
+fn prompt_external_deep_link(web: &WKWebView, scheme: &str, url: &str, log_id: &str) {
+    let Ok(mtm) = mtm() else { return };
+    let (title, body) = webkit_helpers::format_external_link_prompt(scheme, url);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&ns(&title));
+    alert.setInformativeText(&ns(&body));
+    // Cancel is first (default button: Return and Esc) so accidental keypresses never launch an external app.
+    let cancel = alert.addButtonWithTitle(&ns("Cancel"));
+    cancel.setKeyEquivalent(&ns("\r"));
+    let open = alert.addButtonWithTitle(&ns("Open"));
+    open.setKeyEquivalent(&ns(""));
+
+    let url_owned = url.to_owned();
+    let scheme_owned = scheme.to_owned();
+    let log_id_owned = log_id.to_owned();
+    present_alert(web, alert, move |response, _| {
+        if response == NSAlertSecondButtonReturn {
+            if let Some(ns_url) = NSURL::URLWithString(&ns(&url_owned)) {
+                let opened = NSWorkspace::sharedWorkspace().openURL(&ns_url);
+                tracing::info!(
+                    "browser: {} external link ({}:) open={opened}",
+                    super::log_safe(&log_id_owned),
+                    super::log_safe(&scheme_owned)
+                );
+            } else {
+                tracing::warn!(
+                    "browser: {} external link ({}:) could not be parsed as NSURL",
+                    super::log_safe(&log_id_owned),
+                    super::log_safe(&scheme_owned)
+                );
+            }
+        }
+    });
+}
+
+/// Handles `webView:didReceiveAuthenticationChallenge:completionHandler:` for
+/// both main person-profile pages, person-profile popup windows, and
+/// agent-profile pages.
+///
+/// Security invariants:
+/// - Agent-profile / closed pages (`!allow_person_ui`): ZERO UI; cancels
+///   HTTPBasic/HTTPDigest/Default and uses `PerformDefaultHandling` for
+///   ServerTrust and all others.
+/// - Valid HTTPS certificates MUST NEVER prompt: `SecTrustEvaluateWithError` is
+///   ALWAYS evaluated first and returns `PerformDefaultHandling` immediately
+///   when valid.
+/// - Every code path invokes `handler` exactly once.
+fn handle_auth_challenge(
+    web: &WKWebView,
+    challenge: &NSURLAuthenticationChallenge,
+    handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+    allow_person_ui: bool,
+    log_id: &str,
+) {
+    let space = challenge.protectionSpace();
+    let method = space.authenticationMethod();
+    // SAFETY: Apple static NSString authentication method constants.
+    let (is_server_trust, is_http_auth) = unsafe {
+        let is_trust = *method == *NSURLAuthenticationMethodServerTrust;
+        let is_auth = *method == *NSURLAuthenticationMethodHTTPBasic
+            || *method == *NSURLAuthenticationMethodHTTPDigest
+            || *method == *NSURLAuthenticationMethodDefault;
+        (is_trust, is_auth)
+    };
+
+    if !allow_person_ui {
+        if is_http_auth {
+            handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+        } else {
+            handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+        }
+        return;
+    }
+
+    if is_server_trust {
+        // SAFETY: `serverTrust` returns the SecTrustRef (nullable) for a ServerTrust protection space.
+        let trust: *mut c_void = unsafe { msg_send![&*space, serverTrust] };
+        if trust.is_null() {
+            handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+            return;
+        }
+        // CRITICAL: evaluate system trust first; valid HTTPS certs MUST NEVER prompt.
+        // SAFETY: `trust` is a non-null SecTrustRef valid for the duration of this call.
+        let valid = unsafe { SecTrustEvaluateWithError(trust, std::ptr::null_mut()) };
+        if valid {
+            handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+            return;
+        }
+
+        let host = space.host().to_string();
+        let port = space.port();
+        let cache_key = webkit_helpers::trusted_host_cache_key(&host, port);
+        // SAFETY: creates a session credential wrapping `trust` before returning from this callback.
+        let cred: Option<Retained<NSURLCredential>> =
+            unsafe { msg_send![objc2::class!(NSURLCredential), credentialForTrust: trust] };
+
+        if let Some(key) = cache_key.as_deref()
+            && STATE.with_borrow(|s| s.trusted_hosts.contains(key))
+        {
+            if let Some(cred) = cred {
+                handler.call((
+                    NSURLSessionAuthChallengeDisposition::UseCredential,
+                    Retained::as_ptr(&cred) as *mut NSURLCredential,
+                ));
+            } else {
+                handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+            }
+            return;
+        }
+
+        let Ok(mtm) = mtm() else {
+            handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+            return;
+        };
+
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&ns(&webkit_helpers::format_cert_prompt_title(&host, port)));
+        alert.setInformativeText(&ns(
+            "The certificate for this server is not trusted. Your connection may not be private. Do you want to continue for this session?",
+        ));
+        let cancel = alert.addButtonWithTitle(&ns("Cancel"));
+        cancel.setKeyEquivalent(&ns("\r"));
+        let cont = alert.addButtonWithTitle(&ns("Continue"));
+        cont.setKeyEquivalent(&ns(""));
+
+        let completion = handler.copy();
+        let log_id_owned = log_id.to_owned();
+        present_alert(web, alert, move |response, _| {
+            if response == NSAlertSecondButtonReturn
+                && let Some(cred) = cred
+            {
+                if let Some(key) = cache_key {
+                    tracing::info!(
+                        "browser: {} user trusted certificate for {} for this session",
+                        super::log_safe(&log_id_owned),
+                        super::log_safe(&key)
+                    );
+                    STATE.with_borrow_mut(|s| {
+                        s.trusted_hosts.insert(key);
+                    });
+                } else {
+                    tracing::info!(
+                        "browser: {} user trusted certificate for unnamed host (not cached)",
+                        super::log_safe(&log_id_owned),
+                    );
+                }
+                completion.call((
+                    NSURLSessionAuthChallengeDisposition::UseCredential,
+                    Retained::as_ptr(&cred) as *mut NSURLCredential,
+                ));
+            } else {
+                completion.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+            }
+        });
+        return;
+    }
+
+    if is_http_auth {
+        let Ok(mtm) = mtm() else {
+            handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+            return;
+        };
+        let host = space.host().to_string();
+        let port = space.port();
+        let realm = space.realm().map(|r| r.to_string());
+
+        let alert = NSAlert::new(mtm);
+        alert.setAlertStyle(NSAlertStyle::Informational);
+        alert.setMessageText(&ns(&webkit_helpers::format_auth_prompt_title(&host, port, realm.as_deref())));
+        alert.setInformativeText(&ns("Enter your username and password."));
+        alert.addButtonWithTitle(&ns("Sign In"));
+        alert.addButtonWithTitle(&ns("Cancel"));
+
+        let container = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 58.0)),
+        );
+        let user_field = NSTextField::initWithFrame(
+            NSTextField::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 32.0), NSSize::new(300.0, 24.0)),
+        );
+        user_field.setPlaceholderString(Some(&ns("Username")));
+        let pass_field = NSSecureTextField::initWithFrame(
+            NSSecureTextField::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(300.0, 24.0)),
+        );
+        pass_field.setPlaceholderString(Some(&ns("Password")));
+        container.addSubview(&user_field);
+        container.addSubview(&pass_field);
+        alert.setAccessoryView(Some(&container));
+        alert.window().setInitialFirstResponder(Some(&user_field));
+
+        let completion = handler.copy();
+        present_alert(web, alert, move |response, _| {
+            if response == NSAlertFirstButtonReturn {
+                let user = user_field.stringValue();
+                let pass = pass_field.stringValue();
+                let cred = NSURLCredential::credentialWithUser_password_persistence(
+                    &user,
+                    &pass,
+                    NSURLCredentialPersistence::ForSession,
+                );
+                completion.call((
+                    NSURLSessionAuthChallengeDisposition::UseCredential,
+                    Retained::as_ptr(&cred) as *mut NSURLCredential,
+                ));
+            } else {
+                completion.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+            }
+        });
+        return;
+    }
+
+    handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+}
+
+struct PopupIvars {
+    popup_id: u64,
+    parent_id: String,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; PopupDelegate has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HerdrWebKitPopup"]
+    #[ivars = PopupIvars]
+    struct PopupDelegate;
+
+    unsafe impl NSObjectProtocol for PopupDelegate {}
+
+    unsafe impl WKNavigationDelegate for PopupDelegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn popup_decide_action(&self, web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+            // SAFETY: main-thread reads of the action WebKit passed in.
+            let (url, target) = unsafe {
+                let url = action.request().URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+                (url, action.targetFrame().map(|f| f.isMainFrame()))
+            };
+            if translate::may_load(&url, target) {
+                handler.call((WKNavigationActionPolicy::Allow,));
+            } else {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                if let Some(scheme) = webkit_helpers::external_link_scheme(&url) {
+                    prompt_external_deep_link(web, &scheme, &url, &self.ivars().parent_id);
+                } else {
+                    tracing::warn!(
+                        "browser: {} popup not sent to {}: only http, https and about:blank pages open",
+                        super::log_safe(&self.ivars().parent_id),
+                        agent::loggable(&url)
+                    );
+                }
+            }
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn popup_did_finish(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
+            // SAFETY: main-thread reads of a live WKWebView.
+            let (title, url) = unsafe {
+                let title = web.title().map(|t| t.to_string()).unwrap_or_default();
+                let url = web.URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+                (title, url)
+            };
+            let display = if !title.is_empty() {
+                title
+            } else {
+                let host = super::public_url(&url);
+                if host.is_empty() { "Popup".to_owned() } else { host }
+            };
+            if let Some(window) = web.window() {
+                window.setTitle(&ns(&display));
+            }
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn popup_auth_challenge(
+            &self,
+            web: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            handle_auth_challenge(web, challenge, handler, true, &self.ivars().parent_id);
+        }
+    }
+
+    unsafe impl WKUIDelegate for PopupDelegate {
+        #[unsafe(method(webViewDidClose:))]
+        fn popup_did_close(&self, _web: &WKWebView) {
+            let _keep = self.retain();
+            remove_popup(self.ivars().popup_id, true);
+        }
+    }
+
+    unsafe impl NSWindowDelegate for PopupDelegate {
+        #[unsafe(method(windowWillClose:))]
+        fn popup_window_will_close(&self, _notification: &NSNotification) {
+            let _keep = self.retain();
+            remove_popup(self.ivars().popup_id, false);
+        }
+    }
+);
+
+impl PopupDelegate {
+    fn new(mtm: MainThreadMarker, popup_id: u64, parent_id: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PopupIvars {
+            popup_id,
+            parent_id: parent_id.to_owned(),
+        });
+        // SAFETY: NSObject's designated initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
 struct Ivars {
     id: String,
     generation: u64,
@@ -1372,9 +1793,10 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl WKNavigationDelegate for Delegate {
-        /// The URL gate for the main frame (`translate::may_load`), and person-only downloads.
+        /// The URL gate for the main frame (`translate::may_load`), person-only
+        /// external deep-link prompts, and person-only downloads.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn decide_action(&self, _web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
+        fn decide_action(&self, web: &WKWebView, action: &WKNavigationAction, handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>) {
             // SAFETY: main-thread reads of the action WebKit passed in.
             let (url, target, download) = unsafe {
                 let url = action.request().URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
@@ -1382,10 +1804,18 @@ define_class!(
             };
             let Ivars { id: raw_id, generation, agent_profile } = self.ivars();
             let id = super::log_safe(raw_id);
-            let policy = if !translate::may_load(&url, target) {
-                tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(&url));
-                WKNavigationActionPolicy::Cancel
-            } else if download {
+            if !translate::may_load(&url, target) {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                if is_person_page(raw_id, *generation, *agent_profile)
+                    && let Some(scheme) = webkit_helpers::external_link_scheme(&url)
+                {
+                    prompt_external_deep_link(web, &scheme, &url, raw_id);
+                } else {
+                    tracing::warn!("browser: {id} not sent to {}: only http, https and about:blank pages open", agent::loggable(&url));
+                }
+                return;
+            }
+            let policy = if download {
                 if is_person_page(raw_id, *generation, *agent_profile) {
                     tracing::info!("browser: {id} starting download from {}", agent::loggable(&url));
                     WKNavigationActionPolicy::Download
@@ -1397,6 +1827,21 @@ define_class!(
                 WKNavigationActionPolicy::Allow
             };
             handler.call((policy,));
+        }
+
+        /// HTTP Basic/Digest authentication and self-signed TLS certificate
+        /// challenges. Valid HTTPS certs never prompt; agent profile fails
+        /// closed with zero UI.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn did_receive_auth_challenge(
+            &self,
+            web: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            handler: &block2::DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            let Ivars { id, generation, agent_profile } = self.ivars();
+            let allow_person_ui = is_person_page(id, *generation, *agent_profile);
+            handle_auth_challenge(web, challenge, handler, allow_person_ui, id);
         }
 
         /// A response the view can't show (or with `Content-Disposition: attachment`)
@@ -1637,43 +2082,20 @@ define_class!(
     }
 
     unsafe impl WKUIDelegate for Delegate {
-        /// No new windows: a popup or a new-tab link opens in this pane, if
-        /// the popup rule (`agent::popup_allowed`) lets it.
-        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
-        fn popup(&self, web: &WKWebView, _config: &WKWebViewConfiguration, action: &WKNavigationAction, _features: &WKWindowFeatures) -> *mut WKWebView {
-            let Ivars { id, generation, .. } = self.ivars();
-            if current(id, *generation).is_none() {
-                return std::ptr::null_mut();
-            }
-            // SAFETY: main-thread reads of the action WebKit passed in and of a live view.
-            let (url, frame_url, is_main, main_url, gesture) = unsafe {
-                let url = action.request().URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
-                let source = action.sourceFrame();
-                let frame_url = source.as_ref().and_then(|f| f.request().URL()).and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
-                let is_main = source.as_ref().is_some_and(|f| f.isMainFrame());
-                let main_url = web.URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
-                // WebKit reports no gesture flag; a clicked link is one.
-                (url, frame_url, is_main, main_url, action.navigationType() == WKNavigationType::LinkActivated)
-            };
-            if url.is_empty() {
-                return std::ptr::null_mut();
-            }
-            if agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture) {
-                tracing::info!("browser: {} popup {} opens in its pane", super::log_safe(id), agent::loggable(&url));
-                // After this callback returns, not inside it.
-                let (id, generation) = (id.clone(), *generation);
-                after(Duration::ZERO, move || {
-                    if current(&id, generation).is_some() {
-                        let _ = navigate(&id, &url);
-                    }
-                });
-            } else {
-                tracing::warn!(
-                    "browser: {} popup to {} dropped (link click {gesture}, main frame {is_main}): only http, https and about:blank, and a cross-origin frame needs a click",
-                    super::log_safe(id), agent::loggable(&url)
-                );
-            }
-            std::ptr::null_mut()
+        /// Person profile: opens a real native popup `NSWindow` hosting a child
+        /// `WKWebView` created with WebKit's passed-in `configuration` (keeping
+        /// `window.opener`, `postMessage`, cookies, and session state intact
+        /// for OAuth/SSO flows).
+        /// Agent profile: strict single-pane behavior (never spawns popup windows).
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn popup(
+            &self,
+            web: &WKWebView,
+            config: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            self.create_popup(web, config, action, features)
         }
 
         /// The page closed itself (`window.close()`): its pane goes.
@@ -1948,6 +2370,132 @@ impl Delegate {
         let this = Self::alloc(mtm).set_ivars(Ivars { id: id.to_owned(), generation, agent_profile });
         // SAFETY: NSObject's designated initializer.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn create_popup(
+        &self,
+        web: &WKWebView,
+        config: &WKWebViewConfiguration,
+        action: &WKNavigationAction,
+        features: &WKWindowFeatures,
+    ) -> Option<Retained<WKWebView>> {
+        let Ivars { id, generation, agent_profile } = self.ivars();
+        if current(id, *generation).is_none() {
+            return None;
+        }
+        // SAFETY: main-thread reads of the action WebKit passed in and of a live view.
+        let (url, frame_url, is_main, main_url, gesture) = unsafe {
+            let url = action.request().URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+            let source = action.sourceFrame();
+            let frame_url = source.as_ref().and_then(|f| f.request().URL()).and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+            let is_main = source.as_ref().is_some_and(|f| f.isMainFrame());
+            let main_url = web.URL().and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
+            // WebKit reports no gesture flag; a clicked link is one.
+            (url, frame_url, is_main, main_url, action.navigationType() == WKNavigationType::LinkActivated)
+        };
+
+        if !is_person_page(id, *generation, *agent_profile) {
+            if url.is_empty() {
+                return None;
+            }
+            if agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture) {
+                tracing::info!("browser: {} popup {} opens in its pane", super::log_safe(id), agent::loggable(&url));
+                // After this callback returns, not inside it.
+                let (id, generation) = (id.clone(), *generation);
+                after(Duration::ZERO, move || {
+                    if current(&id, generation).is_some() {
+                        let _ = navigate(&id, &url);
+                    }
+                });
+            } else {
+                tracing::warn!(
+                    "browser: {} popup to {} dropped (link click {gesture}, main frame {is_main}): only http, https and about:blank, and a cross-origin frame needs a click",
+                    super::log_safe(id), agent::loggable(&url)
+                );
+            }
+            return None;
+        }
+
+        let allowed = url.is_empty()
+            || url == BLANK
+            || agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture);
+        if !allowed {
+            tracing::warn!(
+                "browser: {} popup window to {} dropped (link click {gesture}, main frame {is_main})",
+                super::log_safe(id),
+                agent::loggable(&url)
+            );
+            return None;
+        }
+
+        let Ok(mtm) = mtm() else { return None };
+        // SAFETY: main-thread reads of WKWindowFeatures.
+        let (feat_w, feat_h) = unsafe {
+            (
+                features.width().map(|n| n.doubleValue()),
+                features.height().map(|n| n.doubleValue()),
+            )
+        };
+        let (w, h) = webkit_helpers::clamp_popup_size(feat_w, feat_h);
+        let origin = web.window().map_or(NSPoint::new(120.0, 120.0), |parent| {
+            let pf = parent.frame();
+            NSPoint::new(pf.origin.x + (pf.size.width - w) * 0.5, pf.origin.y + (pf.size.height - h) * 0.5)
+        });
+        let content_rect = NSRect::new(origin, NSSize::new(w, h));
+        let web_frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h));
+
+        let popup_id = STATE.with_borrow_mut(|s| {
+            s.next_popup_id += 1;
+            s.next_popup_id
+        });
+        let popup_delegate = PopupDelegate::new(mtm, popup_id, id);
+
+        // SAFETY: main-thread construction of child WKWebView with WebKit's passed-in configuration
+        // and hosting native NSWindow. `setReleasedWhenClosed(false)` prevents double-release with Retained.
+        let (popup_window, popup_web) = unsafe {
+            let popup_web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), web_frame, config);
+            popup_web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*popup_delegate)));
+            popup_web.setUIDelegate(Some(ProtocolObject::from_ref(&*popup_delegate)));
+            let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
+            let popup_window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                content_rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            popup_window.setReleasedWhenClosed(false);
+            popup_window.setContentView(Some(&popup_web));
+            popup_window.setDelegate(Some(ProtocolObject::from_ref(&*popup_delegate)));
+            let initial_title = if !url.is_empty() && url != BLANK {
+                let host = super::public_url(&url);
+                if host.is_empty() { "Popup".to_owned() } else { host }
+            } else {
+                "Popup".to_owned()
+            };
+            popup_window.setTitle(&ns(&initial_title));
+            (popup_window, popup_web)
+        };
+
+        STATE.with_borrow_mut(|s| {
+            s.popups.push(PopupWindow {
+                id: popup_id,
+                parent_id: id.clone(),
+                window: popup_window.clone(),
+                web: popup_web.clone(),
+                _delegate: popup_delegate,
+            });
+        });
+
+        popup_window.makeKeyAndOrderFront(None);
+        tracing::info!(
+            "browser: {} opened popup window #{popup_id} ({}x{}) for {}",
+            super::log_safe(id),
+            w as i64,
+            h as i64,
+            if url.is_empty() { "about:blank".to_owned() } else { agent::loggable(&url) }
+        );
+        Some(popup_web)
     }
 
     fn failed(&self, error: &NSError) {
