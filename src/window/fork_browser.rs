@@ -193,15 +193,38 @@ pub(super) fn needs_model_pane(name: &str, args: &Value) -> bool {
 /// even while the focused pane is a browser page. Capture runs before the
 /// control focuses itself; the check waits until after. A page's own native
 /// view taking the focus (the press gave its pane the keyboard) is no control.
+/// A mod may focus its control a moment after the press (the browser bar draws
+/// its field on the click, then focuses it from a timer), so a press that moved
+/// no focus by the deferred check is checked once more after [`LATE_FOCUS`].
 pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<AppWindow>) {
     let before = window.focused(cx);
     cx.defer_in(window, move |this, window, cx| {
-        let after = window.focused(cx);
-        if let Some(f) = after.filter(|f| Some(f) != before.as_ref() && *f != this.focus && !this.fork.browsers.is_page_focus(f, cx)) {
-            this.fork.control_focus = Some(f);
-            this.sync_browser_keys(window, cx);
+        if this.take_control_focus(before.as_ref(), window, cx) {
+            return;
         }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LATE_FOCUS).await;
+            let _ = this.update_in(cx, |this, window, cx| this.take_control_focus(before.as_ref(), window, cx));
+        })
+        .detach();
     });
+}
+
+/// How long after a press a mod's own focus call still counts as that press's.
+const LATE_FOCUS: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl AppWindow {
+    /// Records GPUI's focus as the control that holds the keyboard when it moved
+    /// off `before` onto something that is neither the window nor a page.
+    fn take_control_focus(&mut self, before: Option<&FocusHandle>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let after = window.focused(cx);
+        let Some(f) = after.filter(|f| Some(f) != before && *f != self.focus && !self.fork.browsers.is_page_focus(f, cx)) else {
+            return false;
+        };
+        self.fork.control_focus = Some(f);
+        self.sync_browser_keys(window, cx);
+        true
+    }
 }
 
 /// Paints `url` as the header shows it (`address::painted_text`) in `spot`:
