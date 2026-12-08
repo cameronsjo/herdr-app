@@ -15,9 +15,10 @@ import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 // "100% · $188" at 12.5 px (about 80 px).
 const CHIP_WIDTH = 160;
 
-// The all-tabs button's room when the tabs overflow: a 4 px gap and the chip (a two-digit count,
-// a 2 px gap and a 12 px chevron, in 6 px padding).
-const LIST_WIDTH = 48;
+// Less than the all-tabs button's narrowest width (4 px gap, 6 px padding each side, one digit,
+// 2 px gap, 12 px chevron: about 37 px). Counting this much of it back in when the button shows
+// leaves a band where either state is stable, so the button can't blink at the edge.
+const LIST_MARGIN = 32;
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -56,7 +57,7 @@ export default class Tabs extends View {
   // all-tabs button shows, the area is that much narrower: the tabs fit again only once they fit
   // without it, so the button doesn't flicker on and off at the edge.
   checkOverflow(count, cx) {
-    const room = this.scroll.viewport_size().width + (this.overflow ? LIST_WIDTH : 0);
+    const room = this.scroll.viewport_size().width + (this.overflow ? LIST_MARGIN : 0);
     const overflow = count > 1 && this.scroll.content_size().width > room + 1;
     if (overflow !== this.overflow) {
       this.overflow = overflow;
@@ -173,7 +174,9 @@ export default class Tabs extends View {
     // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Set by
     // checkOverflow after layout.
     const overflow = this.overflow && shown.length > 1;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH - (overflow ? LIST_WIDTH : 0);
+    // The button isn't taken from tabRoom: the active tab's width would then depend on the button,
+    // and the button on the tabs' width. The tab box shrinks around it instead.
+    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH;
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
     const toggles = selected ? shownToggles(w?.platform) : [];
     const lit = litToggles(toggles, allPanes, browsers(), selected);
