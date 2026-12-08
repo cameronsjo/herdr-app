@@ -2435,36 +2435,48 @@ test("astrolabe-tabs: overflow handlers reading one layout agree on the all-tabs
   // handler used to add the allowance after the first flipped the flag, and flip it back).
   for (const h of handlers) { h({ width: 300, height: 35 }, cx); expect(scene.row.overflow).toBe(true); }
   // The next layout draws the button, so the area is narrower; with the allowance the tabs still
-  // overflow, so every handler keeps it on.
+  // overflow, so every handler keeps it on. (Only the first loop above goes red on a revert.)
   scene.row.render(cx);
   scroll.viewport = 263;
   for (const h of handlers) { h({ width: 263, height: 35 }, cx); expect(scene.row.overflow).toBe(true); }
 });
 
 test("astrolabe-tabs: a closed trailing tab rechecks overflow with no size change", async () => {
-  const tabs = [{ id: "t1", name: "Work", active: true }, { id: "t2", name: "A", active: false }, { id: "t3", name: "B", active: false }];
-  const scroll = { viewport: 300, content: 400 };
+  const tabs = [{ id: "t1", name: "Work", active: true }, { id: "t2", name: "A", active: false }, { id: "t3", name: "B", active: false }, { id: "t4", name: "C", active: false }];
+  const scroll = { viewport: 300, content: 450 };
   const scene = await tabRowScene({ panes: [], scroll, tabs });
   for (const h of scene.sizeHandlers()) h({ width: 300, height: 35 }, { notify() {} });
   scene.row.render({ notify() {} });
   expect(scene.row.overflow).toBe(true);
-  // The task waits for render to signal a count change, sleeps a frame, then rechecks.
+  // The task waits for render to signal a count change, sleeps a frame, then rechecks, and goes
+  // on rechecking until the count holds still across a sleep.
   let notified = 0;
   const slept: (() => void)[] = [];
   const cx = { sleep: () => new Promise<void>((r) => slept.push(r)), notify: () => notified++ };
+  const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   void scene.task()!(cx);
-  await Promise.resolve();
-  // A trailing tab closes: the tabs now fit in the drawn area plus the allowance, but nothing
-  // changed size, so no size handler runs.
+  await flush();
+  // A trailing tab closes. Nothing changed size, so no size handler runs; the tabs still overflow.
   tabs.pop();
-  scroll.content = 280;
+  scroll.content = 400;
   scene.row.render({ notify() {} });
-  await Promise.resolve();
+  await flush();
   expect(slept.length).toBe(1);
+  // Another closes during that sleep: the first recheck still sees overflow, and the count moved,
+  // so a second sleep starts.
+  tabs.pop();
+  scene.row.render({ notify() {} });
   slept.shift()!();
-  await Promise.resolve(); await Promise.resolve();
+  await flush();
+  expect(scene.row.overflow).toBe(true);
+  expect(slept.length).toBe(1);
+  // By the second recheck the tabs fit in the drawn area plus the allowance.
+  scroll.content = 280;
+  slept.shift()!();
+  await flush();
   expect(scene.row.overflow).toBe(false);
   expect(notified).toBe(1);
+  expect(slept.length).toBe(0);
 });
 
 test("astrolabe-tabs: every click the row can make sends only allowed commands, and a close names only its own kind of pane", async () => {
