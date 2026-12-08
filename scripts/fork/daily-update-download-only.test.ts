@@ -203,7 +203,8 @@ case "\${STUB_SIGN:-devid}" in
   *) exit 1 ;;
 esac`);
   stub("xattr", `exit 0`);
-  stub("lsof", `[ -n "\${STUB_RUNNING:-}" ] && echo 4242 || exit 1`);
+  // Running while STUB_RUNNING is set, until osascript asks it to quit.
+  stub("lsof", `[ -n "\${STUB_RUNNING:-}" ] && [ ! -e "$HOME/quit" ] && echo 4242 || exit 1`);
   stub("security", `
 echo "security $*" >> "$HOME/security.log"
 case "$1" in
@@ -215,7 +216,10 @@ esac`);
   // mv: real, except moving the new app in when STUB_MV_FAIL is set.
   const realMv = existsSync("/bin/mv") ? "/bin/mv" : "/usr/bin/mv";
   stub("mv", `case "$1" in *".app.next") [ -n "\${STUB_MV_FAIL:-}" ] && { echo "mv: stub failure" >&2; exit 1; } ;; esac\nexec ${realMv} "$@"`);
-  stub("osascript", `echo "$*" >> "$HOME/notified.log"`);
+  // A quit request makes the app stop running, unless STUB_NO_QUIT is set.
+  stub("osascript", `echo "$*" >> "$HOME/notified.log"
+case " $* " in *" to quit "*) [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;; esac`);
+  stub("open", `echo "open $*" >> "$HOME/open.log"`);
 });
 
 afterEach(() => {
@@ -520,6 +524,43 @@ test.skipIf(skip)("while Herdr Browser runs, nothing is downloaded", () => {
   expect(r.out).toContain("Herdr Browser is running");
   expect(read(join(home, "gh.log"))).not.toContain("release download");
   expect(existsSync(join(state, "installed"))).toBe(false);
+});
+
+// apply in download-only mode: quit, check, reopen.
+test.skipIf(skip)("apply quits a running Herdr Browser, installs the release, and opens it again", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1" });
+  expect(r.code).toBe(0);
+  expect(notified()).toContain(`to quit -e end run ${daily}`);
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(r.out).toContain(`installed browser-${SHA.slice(0, 8)}`);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply with Herdr Browser not running installs and opens it, quitting nothing", () => {
+  const r = run(["apply"]);
+  expect(r.code).toBe(0);
+  expect(notified()).not.toContain("to quit");
+  expect(read(join(state, "installed")).trim()).toBe(SHA);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("apply stops when Herdr Browser does not quit: nothing downloaded, nothing opened", () => {
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("did not quit within 1s");
+  expect(read(join(home, "gh.log"))).not.toContain("release download");
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(read(join(home, "open.log"))).toBe("");
+});
+
+test.skipIf(skip)("apply reopens Herdr Browser even when the check installs nothing", () => {
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  writeFileSync(join(state, "installed"), `${OLD}\n`);
+  const r = run(["apply"], { STUB_RUNNING: "1", STUB_RUNS: ".github/workflows/ci.yml failure" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("nothing new installed");
+  expect(read(join(state, "installed")).trim()).toBe(OLD);
+  expect(read(join(home, "open.log")).trim()).toBe(`open ${daily}`);
 });
 
 test.skipIf(skip)("no token: exits 2 and never uses gh's own login", () => {
