@@ -676,11 +676,13 @@ const CLAIM_CHARS: usize = 60;
 
 /// A name or claim as the who line draws it: escaped, calmed, and cut to [`CLAIM_CHARS`].
 fn short(text: &str) -> String {
-    let cut = text.chars().count() > CLAIM_CHARS;
-    let mut out = super::astrolabe_context::calm(&visible(&text.chars().take(CLAIM_CHARS).collect::<String>(), false));
-    if cut {
-        out.push('…');
+    // Cut after escaping, so escapes can't stretch a claim past the limit.
+    let escaped = super::astrolabe_context::calm(&visible(text, false));
+    if escaped.chars().count() <= CLAIM_CHARS {
+        return escaped;
     }
+    let mut out: String = escaped.chars().take(CLAIM_CHARS).collect();
+    out.push('…');
     out
 }
 
@@ -696,7 +698,9 @@ pub fn who(card: &Card, session_word: bool) -> String {
     };
     let mut parts = vec![harness];
     match &card.requester {
-        Some(Requester::Terminal { name, .. }) => parts.push(format!("from inside terminal {}", short(name))),
+        // The address is the core's own; the name may be a title any program in the terminal set.
+        Some(Requester::Terminal { address, name }) if name == address => parts.push(format!("from inside terminal {}", short(address))),
+        Some(Requester::Terminal { address, name }) => parts.push(format!("from inside terminal {} ({})", short(address), short(name))),
         Some(Requester::Unverified { reason }) => {
             parts.push(format!("Unverified requester · {}", visible(reason, false)));
             parts.extend(hook.agent_session_id.as_deref().map(|s| format!("claims session {}", short(s))));
@@ -704,7 +708,7 @@ pub fn who(card: &Card, session_word: bool) -> String {
         }
         None => parts.push("Unverified requester".into()),
     }
-    parts.extend(hook.agent_type.as_deref().map(|t| format!("subagent {}", short(t))));
+    parts.extend(hook.agent_type.as_deref().map(|t| format!("claims subagent {}", short(t))));
     parts.join(" · ")
 }
 
@@ -1333,16 +1337,23 @@ pub(super) mod tests {
         let mut card = found(&state(serde_json::json!([hook_item()])), "hk_1");
         card.requester = Some(Requester::Terminal { address: "t23y".into(), name: "api\u{202e} work".into() });
         let verified = who(&card, true);
-        assert_eq!(verified, "claude-code · from inside terminal api\\u{202e} work · subagent Explore");
+        assert_eq!(verified, "claude-code · from inside terminal t23y (api\\u{202e} work) · claims subagent Explore");
+        card.requester = Some(Requester::Terminal { address: "t23y".into(), name: "t23y".into() });
+        assert_eq!(who(&card, true), "claude-code · from inside terminal t23y · claims subagent Explore");
         assert!(!verified.contains("sess") && !verified.contains("unattributed"), "{verified}");
         card.requester = Some(Requester::Unverified { reason: "the hook's parent is not a Claude binary".into() });
         assert_eq!(
             who(&card, false),
-            "claude-code · Unverified requester · the hook's parent is not a Claude binary · claims session sess-\\u{202e}1 · claims terminal t23y · subagent Explore"
+            "claude-code · Unverified requester · the hook's parent is not a Claude binary · claims session sess-\\u{202e}1 · claims terminal t23y · claims subagent Explore"
         );
         // A long claim is cut.
         card.hook.as_mut().unwrap().agent_session_id = Some("s".repeat(500));
         assert!(who(&card, false).contains(&format!("claims session {}… ·", "s".repeat(CLAIM_CHARS))));
+        // Escapes count toward the cut, so they can't stretch a claim.
+        card.hook.as_mut().unwrap().agent_session_id = Some("\u{202e}".repeat(100));
+        let line = who(&card, false);
+        let claim = line.split(" · ").find(|p| p.starts_with("claims session ")).unwrap();
+        assert_eq!(claim.chars().count(), "claims session ".len() + CLAIM_CHARS + 1, "{claim}");
         // Ordinary items are drawn as before.
         let plain = found(&state(serde_json::json!([item("x")])), "apr_1");
         assert_eq!((who(&plain, true).as_str(), who(&plain, false).as_str()), ("claude-code · session cc-1", "claude-code · cc-1"));

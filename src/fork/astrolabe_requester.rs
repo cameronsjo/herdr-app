@@ -11,8 +11,10 @@
 //! A requester is verified, and named by its terminal, only when the hook is a
 //! direct child of a Claude binary and that binary descends from one of this
 //! machine's terminals. This stops accidents (a hook from another terminal, a
-//! stale item, a hand-edited file); a process that execs a Claude binary on
-//! purpose still passes, as the binary is then a real Claude.
+//! stale item, a hand-edited pid). It is advice, not a boundary: a process
+//! that runs a program named `claude` on purpose, or that rewrites the
+//! `hook` object in `state.json` to name a process that is a Claude child,
+//! still passes. The relay's own Approve checks (`shown` v3) are what decide.
 
 // Off macOS nothing reads the process table, so the checks run only in tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -92,9 +94,10 @@ pub struct TerminalRec {
     pub foreground_pid: Option<u32>,
 }
 
-/// The local terminals in a `terminals` snapshot list. A remote terminal's
-/// address carries its machine (`mac/t7`): its pids are another machine's,
-/// so it is left out.
+/// The local, live terminals in a `terminals` snapshot list. A remote
+/// terminal's address carries its machine (`mac/t7`): its pids are another
+/// machine's, so it is left out. So is a finished one: the core keeps its
+/// old shell pid, which the system may since have given to another process.
 pub fn terminals_from(list: &Value) -> Vec<TerminalRec> {
     let pid = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 1);
     let text = |t: &Value, key: &str| t.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
@@ -102,6 +105,9 @@ pub fn terminals_from(list: &Value) -> Vec<TerminalRec> {
         .into_iter()
         .flatten()
         .filter_map(|t| {
+            if t.get("state").and_then(Value::as_str) == Some("finished") {
+                return None;
+            }
             let address = text(t, "address").filter(|a| !a.contains('/'))?;
             let name = text(t, "name").or_else(|| text(t, "title")).unwrap_or_else(|| address.clone());
             Some(TerminalRec { name, pid: t.get("pid").and_then(pid), foreground_pid: t.pointer("/foreground/pid").and_then(pid), address })
@@ -415,6 +421,7 @@ mod tests {
             {"address": "mac/t7", "pid": 100, "title": "remote"},
             {"address": "t2", "pid": null, "title": "  "},
             {"address": "t3", "name": "Build", "title": "x", "pid": "7"},
+            {"address": "t4", "state": "finished", "pid": 300, "title": "done"},
             {"pid": 5}
         ]);
         let got = terminals_from(&list);
