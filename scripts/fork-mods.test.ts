@@ -1990,17 +1990,34 @@ test("browser bar: the address slot stays, at zero width, while the field is edi
 test("browser bar: a click on the painted address opens the field", async () => {
   const h = await barHarness();
   h.draw();
+  // One address: the field is not drawn while the slot paints the page's.
+  expect(h.byId["pb-url-p1"]).toBeUndefined();
   const click = h.byId["pb-addr-p1"].handlers.on_mouse_down;
   expect(typeof click).toBe("function");
   click({}, h.cx);
+  // The field is drawn, then focused (the harness runs timers at once).
+  expect(h.bar.opening).toBe(true);
   expect(h.bar.input.focused).toBe(1);
-  h.fire("focus");
   h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
   expect(h.byId["pb-addr-p1"].handlers.on_mouse_down).toBeUndefined();
-  // With no address to paint, the field stays open and the slot takes no clicks.
+  h.fire("focus");
+  expect(h.bar.opening).toBe(false);
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  // Leaving the field folds it again.
   h.fire("blur");
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeUndefined();
+  // A held query keeps the field.
+  h.bar.held = { search: "s", text: "t", at: h.page.url };
+  h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
+  h.bar.held = null;
+  // With no address to paint, the field stays and the slot takes no clicks.
   h.page.url = "";
   h.draw();
+  expect(h.byId["pb-url-p1"]).toBeDefined();
   expect(h.byId["pb-addr-p1"].handlers.on_mouse_down).toBeUndefined();
 });
 

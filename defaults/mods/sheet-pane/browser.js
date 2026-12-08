@@ -3,13 +3,12 @@
 // browser, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
 // host, never a page's path or query (CAM-2398). While nobody edits it, the
-// field is folded away and an `address` slot (nativeView) shows instead, where
+// field is not drawn and an `address` slot (nativeView) takes its place, where
 // the window paints the page's whole address: this mod never holds that text
-// (CAM-2531). A click on the slot opens the field for typing, so the address
-// reads once (herdr-app#224, #228). With no page yet, or a held query, the
-// field stays open. The slot is
-// the bar's only child that shrinks to nothing, so the held note, zoom and
-// the rest keep their room; `browser.copy_url` (cmd-shift-c, the palette)
+// (CAM-2531). A click on the slot draws the field and gives it the keyboard,
+// so the address reads once (herdr-app#224, #228). With no page yet, or a
+// held query, the field stays. Whichever shows keeps ADDRESS_MIN, so the held
+// note, zoom and the rest clip first; `browser.copy_url` (cmd-shift-c, the palette)
 // copies the whole address, and this bar never runs it. Enter opens a clear url, searches plain
 // words, and holds anything else with a "Not searched" note and a Search
 // button (decide()); Enter on the unchanged field only hands the keyboard
@@ -113,7 +112,6 @@ export const NARROW = 340;
 /** The least width (px) the address field keeps. */
 const ADDRESS_MIN = 64;
 
-
 /** The viewport button's order: each click moves to the next. */
 const VIEWPORTS = ["fit", "phone", "tablet"];
 
@@ -136,14 +134,16 @@ export default class BrowserBar {
   constructor() {
     this.input = InputState.new({ placeholder: "Search or enter an address" });
     this.editing = false;
+    this.opening = false; // the slot was clicked: the field is drawn and about to take the keyboard
     this.shown = null; // the url the field holds while nobody edits it
     this.narrow = true; // narrower than NARROW when last measured; unmeasured counts as narrow
     this.input.on("focus", (_e, cx) => {
       this.editing = true;
+      this.opening = false;
       this.input.set_selected_range({ start: 0, end: this.input.value().length });
       cx.notify();
     });
-    this.input.on("blur", (_e, cx) => { this.editing = false; this.shown = null; cx.notify(); });
+    this.input.on("blur", (_e, cx) => { this.editing = false; this.opening = false; this.shown = null; cx.notify(); });
     this.input.on("submit", (_e, cx) => { this.go(); cx.notify(); });
     // The person's typing ends a hold; a value set back to the held text doesn't.
     this.input.on("change", (_e, cx) => {
@@ -177,6 +177,13 @@ export default class BrowserBar {
   leave() {
     this.shown = null;
     run("pane.focus", { pane: this.pane });
+  }
+
+  // A click on the painted address: draw the field, then focus it once it is in the tree.
+  open(cx) {
+    this.opening = true;
+    cx.notify();
+    cx.timer.after(0, () => { if (this.opening) this.input.focus(); });
   }
 
   key(e, cx) {
@@ -285,7 +292,7 @@ export default class BrowserBar {
     const zoom = b?.zoom ?? 100;
     const viewport = b?.viewport ?? null;
     // The field shows while it is edited or holds a query, or when there is no address to paint.
-    const field = this.editing || Boolean(this.held) || !b || !this.url;
+    const field = this.editing || this.opening || Boolean(this.held) || !b || !this.url;
     return h_flex()
       .id(`pb-${pane}`)
       .flex_1()
@@ -300,14 +307,11 @@ export default class BrowserBar {
       .child(this.button(t, `pb-back-${pane}`, "back", "browser.back", b?.can_go_back))
       .child(this.button(t, `pb-fwd-${pane}`, "forward", "browser.forward", b?.can_go_forward))
       .child(this.button(t, `pb-reload-${pane}`, "reload", "browser.reload", Boolean(b)))
-      .child(div()
+      .when(field, (el) => el.child(div()
         .id(`pb-url-${pane}`)
         .flex_1()
         // A floor for the address: in a very narrow pane what's right of it clips first.
         .min_w(ADDRESS_MIN)
-        // Folded away while the slot beside it paints the whole address; it keeps its
-        // input (unseen) so a click on the slot can give it the keyboard.
-        .when(!field, (el) => el.w(0).min_w(0).flex_none().mx(0).px(0).border_0().overflow_hidden())
         .h(22)
         .mx(4)
         .px(8)
@@ -321,14 +325,15 @@ export default class BrowserBar {
         // The header's click focuses the pane, which would take the keyboard from the field.
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_key_down((e, cx) => this.key(e, cx))
-        .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground)))
-      // The window paints the page's whole address here (nativeView "address"); min_w(0): it gives up its width first.
-      // While editing the slot stays at zero width: an empty report tells the window to paint nothing
+        .child(Input.new(this.input).w_full().h_full().text_size(12).text_color(t.foreground))))
+      // The window paints the page's whole address here (nativeView "address"). While the field
+      // shows, the slot stays at zero width: an empty report tells the window to paint nothing
       // (a missing one would leave it painting the last spot over the field).
-      .child(div().id(`pb-addr-${pane}`).when(field, (el) => el.w(0).flex_none()).when(!field, (el) => el.flex_1().mx(4).cursor_text())
-        .min_w(0).h(22).relative()
-        // A click opens the field, which then shows the host for typing over (CAM-2398).
-        .when(!field, (el) => el.on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.input.focus(); cx.notify(); }))
+      .child(div().id(`pb-addr-${pane}`).h(22).relative()
+        .when(field, (el) => el.w(0).min_w(0).flex_none())
+        // In the field's place: its floor, and a click that opens the field (the host, CAM-2398).
+        .when(!field, (el) => el.flex_1().min_w(ADDRESS_MIN).mx(4).cursor_text()
+          .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.open(cx); }))
         .child(nativeView("address", p.browser).absolute().inset_0()))
       .when(Boolean(this.held), (el) => el.child(this.heldNote(t, pane)))
       // On the astrolabe layout nothing turns (CAM-2542): loading is a still dot there.
