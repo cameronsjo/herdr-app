@@ -341,6 +341,16 @@ Find text in a browser's page (default: the focused browser, or the browser in `
 | `case_sensitive` | no |
 | `clear` | no |
 
+## `browser.extension_action`
+
+Invoke a WebExtension's toolbar action (and open its native popover, if it has one) on a person-profile WebKit browser pane (default: the focused browser, or the browser in `pane`). Optional `extension` selects a loaded extension by id or display name (default: the first loaded extension). Refused on agent-profile panes.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `browser` | no |
+| `extension` | no |
+
 ## `browser.agent_access`
 
 Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.

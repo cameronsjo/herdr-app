@@ -59,10 +59,10 @@ browser = ["browser-pane", "dep:cef"]
 browser-webkit = [
     "browser-pane", "dep:objc2-web-kit",
     "objc2-app-kit/NSBitmapImageRep", "objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSImage", "objc2-app-kit/NSImageRep",
-    # FORK(browser): file upload picker (NSOpenPanel), JS prompt input (NSTextField), and alert suppression checkbox (NSCell).
-    "objc2-app-kit/NSCell", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSTextField",
+    # FORK(browser): file upload picker (NSOpenPanel), JS prompt input (NSTextField), alert suppression checkbox (NSCell), and WebExtension popovers/menus (NSPopover, NSMenuItem).
+    "objc2-app-kit/NSCell", "objc2-app-kit/NSMenuItem", "objc2-app-kit/NSOpenPanel", "objc2-app-kit/NSPanel", "objc2-app-kit/NSPopover", "objc2-app-kit/NSSavePanel", "objc2-app-kit/NSTextField",
     "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSDictionary", "objc2-foundation/NSError",
-    "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest", "objc2-foundation/NSURLResponse",
+    "objc2-foundation/NSJSONSerialization", "objc2-foundation/NSKeyValueObserving", "objc2-foundation/NSProcessInfo", "objc2-foundation/NSSet", "objc2-foundation/NSURL", "objc2-foundation/NSURLRequest", "objc2-foundation/NSURLResponse",
     "objc2-foundation/NSUUID", "objc2-foundation/NSValue",
 ]
 # Automated tests of agent access only: a debug build with this feature,
@@ -125,7 +125,11 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKDownload", "WKDownloadDelegate", "WKFindConfiguration", "WKFindResult",
     "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters",
     "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate",
-    "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures",
+    "WKUserContentController", "WKUserScript", "WKWebExtension", "WKWebExtensionAction", "WKWebExtensionContext",
+    "WKWebExtensionController", "WKWebExtensionControllerConfiguration", "WKWebExtensionControllerDelegate",
+    "WKWebExtensionMatchPattern", "WKWebExtensionMessagePort", "WKWebExtensionPermission", "WKWebExtensionTab",
+    "WKWebExtensionTabConfiguration", "WKWebExtensionWindow", "WKWebExtensionWindowConfiguration",
+    "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures",
 ], optional = true }
 # The agent proxy's loopback websocket (src/browser/proxy.rs); already locked for gpui-shell.
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }

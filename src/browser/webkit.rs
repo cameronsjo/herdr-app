@@ -50,7 +50,7 @@ use objc2_web_kit::{
     WKFindResult, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
     WKScriptMessageHandler, WKSecurityOrigin, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController, WKUserScript,
-    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKUserScriptInjectionTime, WKWebExtensionTabChangedProperties, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use serde_json::{Value, json};
 
@@ -183,13 +183,44 @@ pub fn clicked_herdr() {
 /// responder as the press goes through, which WebKit doesn't report, so the
 /// press is the person's choice of the page.
 pub fn pressed(id: &str) {
-    if STATE.with_borrow(|s| s.pages.contains_key(id)) {
+    let person = STATE.with_borrow(|s| s.pages.get(id).map(|p| !p.agent_profile));
+    if let Some(is_person) = person {
         send(Event::Focused(id.to_owned()));
+        if is_person {
+            super::webkit_extensions::did_activate_tab(id);
+        }
     }
 }
 
-/// Herdr's view made the page first responder already; WebKit needs nothing more.
-pub fn set_focus(_id: &str) {}
+/// Herdr's view made the page first responder already; WebKit only needs extension tab activation.
+pub fn set_focus(id: &str) {
+    let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
+    if is_person {
+        super::webkit_extensions::did_activate_tab(id);
+    }
+}
+
+/// Called by `webkit_extensions` when a WebExtension activates a person-profile tab.
+pub(super) fn focus_from_extension(id: &str) {
+    let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
+    if is_person {
+        send(Event::Focused(id.to_owned()));
+        super::webkit_extensions::did_activate_tab(id);
+    }
+}
+
+/// Called by `webkit_extensions` when a WebExtension requests closing a person-profile tab.
+pub(super) fn close_from_extension(id: &str) {
+    let is_person = STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| !p.agent_profile));
+    if is_person {
+        send(Event::CloseAsked(id.to_owned()));
+    }
+}
+
+/// Called by `webkit_extensions` when a WebExtension requests opening a new person-profile tab.
+pub(super) fn open_tab_from_extension(url: String) {
+    send(Event::OpenTab { url });
+}
 
 fn web(id: &str) -> Option<Retained<WKWebView>> {
     STATE.with_borrow(|s| s.pages.get(id).map(|p| p.web.clone()))
@@ -255,9 +286,10 @@ pub fn start(cx: &mut gpui::App) -> anyhow::Result<()> {
     .detach();
     STATE.with_borrow_mut(|s| {
         s.started = true;
-        s.fg = Some(fg);
+        s.fg = Some(fg.clone());
         s.bg = Some(bg);
     });
+    super::webkit_extensions::set_executor(fg);
     tracing::info!("browser: WebKit engine ready (the system's WKWebView)");
     Ok(())
 }
@@ -278,6 +310,7 @@ fn shutdown() {
     for id in ids {
         close(&id);
     }
+    super::webkit_extensions::shutdown();
 }
 
 /// Runs the proxy's queued work soon, on the main thread (any thread).
@@ -405,12 +438,21 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
     };
     ensure_tracker_rules(mtm);
     let tracker_rules = STATE.with_borrow(|s| s.tracker_rules.clone());
+    // Person-profile ONLY: agent-profile WKWebViews MUST keep webExtensionController = None.
+    let ext_controller = if agent_profile {
+        None
+    } else {
+        super::webkit_extensions::controller_for_person(mtm)
+    };
     // SAFETY: WebKit's own configuration and view constructors, on the main
     // thread; the delegate outlives the view's weak references to it (both
     // live in STATE until `close` detaches them).
     let web = unsafe {
         let config = WKWebViewConfiguration::new(mtm);
         config.setWebsiteDataStore(&store);
+        if let Some(ctrl) = &ext_controller {
+            config.setWebExtensionController(Some(ctrl));
+        }
         config.setUpgradeKnownHostsToHTTPS(true);
         let prefs = config.preferences();
         prefs.setFraudulentWebsiteWarningEnabled(true);
@@ -466,6 +508,9 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         )
     });
     send(Event::Page { browser: id.to_owned(), page });
+    if !agent_profile {
+        super::webkit_extensions::did_open_tab(mtm, id, &web);
+    }
     tracing::info!("browser: creating {id} at {}{} (WebKit)", agent::loggable(&url), if agent_profile { " (agent profile)" } else { "" }, id = super::log_safe(id));
     if let Some(r) = request(&url) {
         // SAFETY: a main-thread call on a live view.
@@ -476,6 +521,9 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
 /// Closes browser `id`'s page and detaches everything that points at it.
 pub fn close(id: &str) {
     let Some(wk) = STATE.with_borrow_mut(|s| s.pages.remove(id)) else { return };
+    if !wk.agent_profile {
+        super::webkit_extensions::did_close_tab(id);
+    }
     let (web, delegate) = (wk.web, wk.delegate);
     // SAFETY: main-thread calls on a live view; the observers were added in `open`.
     unsafe {
@@ -544,6 +592,18 @@ pub fn find(id: &str, query: &str, backwards: bool, case_sensitive: bool, clear:
         web.findString_withConfiguration_completionHandler(&ns(query), Some(&config), &done);
     }
     Ok(())
+}
+
+/// Invokes a loaded WebExtension's toolbar action on a person-profile page.
+/// Agent-profile pages fail closed.
+pub fn extension_action(id: &str, extension: Option<&str>) -> Result<Value, String> {
+    let agent_profile = STATE
+        .with_borrow(|s| s.pages.get(id).map(|p| p.agent_profile))
+        .ok_or_else(|| format!("browser {id} is still opening"))?;
+    if agent_profile {
+        return Err("browser extensions are disabled on the agent profile".to_owned());
+    }
+    super::webkit_extensions::perform_action(id, extension)
 }
 
 /// Makes the page inspectable from Safari's Develop menu, or not (None
@@ -1355,7 +1415,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let Ivars { id, generation, .. } = self.ivars();
+            let Ivars { id, generation, agent_profile } = self.ivars();
             // SAFETY: a main-thread read of a live view.
             let url = unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|u| u.to_string()).unwrap_or_default();
             let loader = STATE.with_borrow_mut(|s| {
@@ -1367,6 +1427,12 @@ define_class!(
             });
             let Some(loader) = loader else { return };
             proxy::set_url(id, &url);
+            if !*agent_profile {
+                super::webkit_extensions::did_change_tab_properties(
+                    id,
+                    WKWebExtensionTabChangedProperties::URL | WKWebExtensionTabChangedProperties::Loading,
+                );
+            }
             for e in translate::committed(&url, loader) {
                 emit(id, &e);
             }
@@ -1374,9 +1440,15 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let Ivars { id, generation, .. } = self.ivars();
+            let Ivars { id, generation, agent_profile } = self.ivars();
             if current(id, *generation).is_none() {
                 return;
+            }
+            if !*agent_profile {
+                super::webkit_extensions::did_change_tab_properties(
+                    id,
+                    WKWebExtensionTabChangedProperties::Loading | WKWebExtensionTabChangedProperties::Title,
+                );
             }
             for e in translate::finished(now_secs()) {
                 emit(id, &e);

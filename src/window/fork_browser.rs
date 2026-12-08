@@ -435,6 +435,13 @@ impl AppWindow {
             let spec = json!({ "kind": "toast", "notification": { "title": title, "body": body, "level": level } });
             self.open_overlay(mods::new_overlay_id(), spec, window, cx);
         }
+        if let Some(url) = u.open_tab {
+            let r = self.run_as("browser.open", json!({ "url": url, "place": "tab" }), true, window, cx);
+            if let Some(e) = r.get("error") {
+                tracing::warn!("browser: WebExtension openNewTab failed: {e}");
+            }
+            return;
+        }
         if u.close && let Some(pane) = &pane {
             let r = self.run_as("pane.close", json!({ "pane": pane }), false, window, cx);
             if let Some(e) = r.get("error") {
@@ -812,7 +819,7 @@ impl AppWindow {
                 });
                 self.answer(r.map_err(str::to_owned));
             }
-            "browser.find" => {
+            "browser.find" | "browser.extension_action" => {
                 let b = if let Some(pane) = Self::arg(a, "pane") {
                     let found = self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.id == pane).and_then(|n| n.browser()).map(str::to_owned);
                     match found {
