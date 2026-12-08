@@ -53,7 +53,8 @@ fn astrolabe_tabs_show_agent_squares_and_the_name_and_nothing_else(cx: &mut Test
     for gone in ["spinner.svg", "unzoom.svg", "close.svg", "close-tab1", "Close tab"] {
         assert!(!tab.contains(gone), "{gone} is on the tab: {tab}");
     }
-    for gone in ["tab-new", "New tab", "plus.svg", "panel-files", "panel-changes", "panel-needs-you"] {
+    // Every tab fits, so there is no all-tabs button.
+    for gone in ["tab-new", "New tab", "plus.svg", "panel-files", "panel-changes", "panel-needs-you", "all-tabs"] {
         assert!(!tree.contains(gone), "{gone} is on the row: {tree}");
     }
 }

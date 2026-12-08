@@ -15,6 +15,9 @@ import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 // "100% · $188" at 12.5 px (about 80 px).
 const CHIP_WIDTH = 160;
 
+// The all-tabs button's room when the tabs overflow: a 4 px gap and the 36 px chip.
+const LIST_WIDTH = 40;
+
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 const TAB_HEIGHT = 35;
@@ -153,7 +156,10 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH;
+    // More tabs than fit: the row scrolls, and a button lists them all (the tab picker). Read from
+    // the last layout; the scroll area's size change asks for a new frame.
+    const overflow = shown.length > 1 && this.scroll.content_size().width > this.scroll.viewport_size().width + 1;
+    const tabRoom = rowWidth - left - right - restore - captionWidth - CHIP_WIDTH - (overflow ? LIST_WIDTH : 0);
     // Keep room for the active tab before giving any of it to the toggles: labels, then icons only.
     const toggles = selected ? shownToggles(w?.platform) : [];
     const lit = litToggles(toggles, allPanes, browsers(), selected);
@@ -240,6 +246,12 @@ export default class Tabs extends View {
           .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
+      .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
+        .child(h_flex().id("all-tabs").h(28).px(6).gap(2).flex_none().items_center().rounded(7).text_size(12).text_color(t.muted)
+          .hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .tooltip("All tabs").accessibility_label(`All tabs, ${shown.length}`).on_mouse_down("left", stop)
+          .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))
+          .child(div().child(String(shown.length))).child(svg("mods/workspace-chrome/chevron-down.svg").size(12)))))
       .child(div().flex_1())
       .child(h_flex().id("tab-toggles").h(TAB_HEIGHT).self_end().flex_none().items_center()
         .when(toggleIcons, el => el.children(toggles.map(toggleChip))))

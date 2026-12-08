@@ -188,6 +188,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Astrolabe tab row lists every tab when they overflow
+
+With more tabs than fit, the astrolabe tab row scrolls them out of sight behind the pane toggles, and the wheel switches tabs rather than scrolling, so there was no way to see them all. When the tab scroll area's content is wider than its viewport (read from its `ScrollHandle` after the last layout), a button with the tab count and a chevron sits right after the tabs; it opens the tab picker (the `picker` overlay `cmd-p` opens), which lists every tab with type-to-filter. The active tab's room gives up the button's 40 px while it shows. `scripts/fork-mods.test.ts` now allows `picker` beside `menu` as the row's overlays. Not seen on a Mac yet.
+
 ## README
 
 Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what the fork is, how to run it, and a plain-English list of what it changes, ending in a `---` rule. Everything after the rule is upstream's README, untouched, so upstream's edits there merge cleanly.

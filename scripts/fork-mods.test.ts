@@ -2288,8 +2288,9 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, key] of src.matchAll(/\bsetShared\(\s*([^,]+),/g)) expect(`${f}: setShared(${key.trim()})`).toBe(`${f}: setShared(${key.trim() === "sidebarWidthKey()" || (f === "sidebar.js" && key.trim() === "key") ? key.trim() : "<not allowed>"})`);
     // No browser it opens names a profile or chrome: it gets the person's, with full chrome.
     expect(`${f}: ${src.match(/\b(profile|chrome)\s*:/)?.[0] ?? "none"}`).toBe(`${f}: none`);
-    // The only overlay is the tab's right-click menu.
-    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"menu"/);
+    // The only overlays are the tab's right-click menu and, when the tabs overflow, the tab picker
+    // (the one cmd-p opens) to list them all.
+    for (const [, o] of src.matchAll(/\bopenOverlay\(([^)]*)/g)) expect(o).toMatch(/^\{\s*mod:\s*"(menu|picker)"/);
   }
   expect([...files["main.js"].matchAll(/\baction\.command\b/g)].length).toBe(1);
 });
