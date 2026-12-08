@@ -296,10 +296,10 @@ failed during a publish, that release has no core files; take an older
 running); each step runs only when the one before it succeeded:
 
 ```sh
-tag=$(gh release list -R cameronsjo/herdr-app --exclude-drafts --limit 30 --json tagName \
+tag=$(gh release list --repo=cameronsjo/herdr-app --exclude-drafts --limit 30 --json tagName \
   --jq '[.[] | select(.tagName | startswith("browser-"))][0].tagName') &&
 d=$(mktemp -d) &&
-gh release download "$tag" -R cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d" &&
+gh release download "$tag" --repo=cameronsjo/herdr-app -p 'herdr-core-macos-aarch64.tar.gz*' -D "$d" &&
 (cd "$d" && shasum -a 256 -c herdr-core-macos-aarch64.tar.gz.sha256) &&
 tar -xzf "$d/herdr-core-macos-aarch64.tar.gz" -C "$d" &&
 codesign --verify --strict -R '=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2W9652Q7QR" and identifier "dev.herdr.core"' "$d/herdr-core" &&
