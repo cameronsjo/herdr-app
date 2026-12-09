@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { CHIPS, FIRST_ROWS, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
+import { FIRST_ROWS, chipsShown, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -478,7 +478,8 @@ export default class Asks extends View {
     const frame = docked
       ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(8)
         .bg(t.background).border_1().border_color(t.border).rounded(11).text_size(13).text_color(t.foreground)
-      : v_flex().id("asks-panel").w(PANEL_W).h(PANEL_H).p(24).gap(8)
+      // The popup fits its body, so the panel is as tall as its rows, up to PANEL_H.
+      : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).p(24).gap(8)
         .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
         .text_size(13).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
@@ -498,12 +499,15 @@ export default class Asks extends View {
           .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n)))));
     }
 
+    // Only chips that narrow the list: none with nothing in it, and no row of chips at all
+    // when every chip would show the same rows as All.
+    const chips = chipsShown(chipCounts(rows));
+    if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
     // With the recap above them, one row fewer fits before "N more".
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
-    const counts = chipCounts(rows);
 
     return placed(frame
       .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
@@ -512,8 +516,10 @@ export default class Asks extends View {
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
       .when(rows.length === 0 && !(known && (!relay.read || relay.unreadable)), (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
-      .when(rows.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(CHIPS.map((c) => this.chipEl(t, c, counts[c.id])))))
-      .child(v_flex().id("asks-rows").flex_1().min_h(0).gap(8).overflow_y_scrollbar()
+      .when(chips.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(chips.map((c) => this.chipEl(t, c, c.n)))))
+      // In the dock the list fills its block; in the panel it takes its rows' height and
+      // scrolls once the panel reaches PANEL_H.
+      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).gap(8).overflow_y_scrollbar()
         .children(this.relayEls(t, relay))
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
         .children(first.map((r) => this.rowEl(t, r, docked)))
@@ -576,8 +582,11 @@ export default class Asks extends View {
       : null;
     return h_flex().id(`asks-${r.key}`).flex_none().gap(docked ? 8 : 16).items_center().pl(docked ? 12 : 16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
       .when(docked, (el) => el.child(words))
-      .when(!docked, (el) => el.child(div().w(96).flex_none().font_semibold().truncate().child(r.label))
-        .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(r.title)).when(Boolean(r.detail), (el) => el.child(div().flex_none().text_color(t.dim).child(r.detail)))))
+      // The title over the detail, each cut short with an ellipsis: a long detail (a script's
+      // note, say) never runs under the Open button.
+      .when(!docked, (el) => el.child(div().w(80).flex_none().font_semibold().truncate().child(r.label))
+        .child(v_flex().flex_1().min_w(0).gap(2).child(div().min_w(0).truncate().child(r.title))
+          .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(r.detail)))))
       .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, "Open", () => { this.closePanel(); openRow(r); })));
   }
 
@@ -592,7 +601,7 @@ export default class Asks extends View {
           .bg(l.mark.color ? t[l.mark.color] ?? t.raised : t.raised).text_color(l.mark.color ? t.accent_foreground ?? t.background : t.foreground)
           .text_size(10).font_bold().child(l.mark.letter))
         .child(div().w(80).flex_none().font_semibold().truncate().child(l.name))
-        .child(h_flex().flex_1().min_w(0).gap(4).child(div().child(l.text)).when(Boolean(l.wait), (el) => el.child(div().text_color(t.dim).child(l.wait))))
+        .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(l.text)).when(Boolean(l.wait), (el) => el.child(div().flex_none().text_color(t.dim).child(l.wait))))
         .when(Boolean(l.pane), (el) => el.child(div().id(`asks-go-${l.address}`).text_color(t.accent).cursor_pointer()
           .on_click(() => {
             this.closePanel();

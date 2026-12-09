@@ -17,29 +17,31 @@ const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
 // The relay's file read, with nothing waiting (CAM-2541): only then may Asks say all clear.
 const NO_RELAY: &str = "setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
-/// The panel: the count, the four chips with their counts, a row per ask with Open where
+/// The panel: the count, the chips that have rows (no Factory 0), a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
 #[gpui::test]
 fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, ROWS, astrolabe_layout);
-    for want in ["Asks · 3", "All 3", "PRs 1", "Factory 0", "Scripts 1", "PR 212", "Review marked clean · o/r", "from auth-fix", "rotate-token.sh", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read.", "Factory orders are not connected yet."] {
+    for want in ["Asks · 3", "All 3", "PRs 1", "Scripts 1", "PR 212", "Review marked clean · o/r", "from auth-fix", "rotate-token.sh", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    assert!(!tree.contains("Factory 0") && !tree.contains("Factory orders"), "nothing unbuilt is drawn: {tree}");
     assert!(!tree.contains("asks-open-00000000000003f2"), "a held drain has nowhere to open: {tree}");
     assert!(!tree.contains("all clear."), "{tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
 }
 
-/// Nothing waiting after a full read: the mascot and the all-clear words, and still the Factory's note.
+/// Nothing waiting after a full read: the mascot and the all-clear words, and no Factory note.
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
-    for want in ["ASKS · 0", "all clear.", "Nothing is waiting on you.", "Factory orders are not connected yet."] {
+    for want in ["ASKS · 0", "all clear.", "Nothing is waiting on you."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    assert!(!tree.contains("Factory orders"), "{tree}");
     // forgectl not answering is not all clear.
     let failed = "setShared('astrolabe.asks', { at: 1, failure: 'forgectl is not installed or did not answer', sources: null, raw: [] });";
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, failed, astrolabe_layout);

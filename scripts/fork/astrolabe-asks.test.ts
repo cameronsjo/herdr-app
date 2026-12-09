@@ -70,6 +70,13 @@ test("astrolabe-asks: every chip counts the rows it shows, and the button's coun
   const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
   expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
   for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
+  // Drawn chips: All and the ones with rows; Factory 0 is left out.
+  expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "PRs 2", "Scripts 3"]);
+  // No chips when none would narrow the list: one script and nothing else, or nothing at all.
+  expect(R.chipsShown({ all: 1, pr: 0, factory: 0, script: 1 })).toEqual([]);
+  expect(R.chipsShown({ all: 0, pr: 0, factory: 0, script: 0 })).toEqual([]);
+  // One chip still narrows when other rows (an ask, a held drain) list under All only.
+  expect(R.chipsShown({ all: 2, pr: 0, factory: 0, script: 1 }).map((c) => c.id)).toEqual(["all", "script"]);
   expect(R.CHIPS.map((c) => c.label)).toEqual(["All", "PRs", "Factory", "Scripts"]);
   expect(R.moreLine(rows.slice(R.FIRST_ROWS))).toBe("1 more: 1 other");
   expect(R.moreLine(rows.slice(1))).toBe("5 more: 1 PR, 3 scripts, 1 other");
@@ -82,13 +89,12 @@ test("astrolabe-asks: a source that is down gets one quiet note; the others stil
   expect(notes.some((n) => n.startsWith("PRs"))).toBe(false);
   // forgectl itself missing: one note for its rows.
   expect(R.sourceNotes(null, "it exited 1")[0]).toBe("forgectl could not be read (it exited 1); any rows shown are from its last answer.");
-  // The Factory has no source yet (CAM-2364), and says so.
-  expect(R.sourceNotes({ desk: "ok", asks: "ok", sweep: "ok", sweepGeneratedAt: "" }, null)).toEqual(["Factory orders are not connected yet."]);
+  // Everything read: no notes. The Factory has no source yet (CAM-2364) and the panel stays quiet about it.
+  expect(R.sourceNotes({ desk: "ok", asks: "ok", sweep: "ok", sweepGeneratedAt: "" }, null)).toEqual([]);
   const now = Date.parse("2026-12-07T12:00:00Z");
   expect(R.sourceNotes({ desk: "ok", asks: "remote", sweep: "ok", sweepGeneratedAt: "2026-12-06T00:00:00Z" }, null, now)).toEqual([
     "Desk asks live on another machine and are not listed here.",
     "PRs are from a sweep 36 h ago.",
-    "Factory orders are not connected yet.",
   ]);
 });
 

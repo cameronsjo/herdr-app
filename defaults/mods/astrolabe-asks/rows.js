@@ -100,9 +100,8 @@ export function sourceNotes(sources, failure, now = Date.now()) {
       notes.push(`PRs are from a sweep ${Math.floor((now - at) / 3600000)} h ago.`);
     }
   }
-  // The Factory's orders come from its console, which has no sign-in for this app yet
-  // (Linear CAM-2364).
-  notes.push("Factory orders are not connected yet.");
+  // The Factory's orders have no source yet (Linear CAM-2364): like everything unbuilt, the
+  // panel says nothing about them rather than carry a standing "not connected" line.
   return notes;
 }
 
@@ -191,6 +190,15 @@ export function chipCounts(rows) {
   const out = {};
   for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
   return out;
+}
+
+// The chips worth drawing, as [{ id, label, n }]: All, then each chip with rows in it. None at
+// all when no chip would narrow the list (every row is in one chip, or none is).
+export function chipsShown(counts) {
+  const all = Number(counts?.all) || 0;
+  const rest = CHIPS.filter((c) => c.id !== "all").map((c) => ({ ...c, n: Number(counts?.[c.id]) || 0 })).filter((c) => c.n > 0);
+  if (!rest.some((c) => c.n < all)) return [];
+  return [{ ...CHIPS[0], n: all }, ...rest];
 }
 
 // The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
