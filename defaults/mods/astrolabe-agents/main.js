@@ -330,7 +330,7 @@ export default class Agents extends View {
     const sp = spaces();
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
-    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf: (a) => this.since(a) });
+    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf: (a) => Number(a.since) || this.since(a) });
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
@@ -393,7 +393,6 @@ export default class Agents extends View {
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .when(depth > 0, (el) => el.ml(INDENT * depth))
         .h(30)
         .flex_none()
         .rounded(8)
@@ -438,7 +437,9 @@ export default class Agents extends View {
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
-      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))]; // FORK(agents)
+      // The level's margin goes on the row with its task line, so the two stay aligned.
+      const block = fork.withTask(row, a, all, t, false).when(depth > 0, (el) => el.ml(INDENT * depth)); // FORK(agents)
+      return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.

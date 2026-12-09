@@ -72,15 +72,16 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
 }
 
 // A tab's place in its project, as the Agents view sorts its sections: Needs you, Done, Working,
-// Idle (a crashed agent sorts with Needs you), each by its newest status change first; a tab with
-// no agent goes last. Ties keep tab order. Sorts `groups` in place.
+// Idle (a crashed agent sorts with Needs you), each by the newest status change among its agents of
+// that state; a tab with no agent goes last. Ties keep tab order. Sorts `groups` in place.
 const SORT_RANK = { ...RANK, crashed: RANK.blocked };
 export function sortGroups(groups, statusOf, sinceOf) {
-  const key = new Map(groups.map((g, i) => [g, {
-    rank: g.members.reduce((m, a) => Math.max(m, SORT_RANK[statusOf(a)] ?? 0), 0),
-    at: g.members.reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0),
-    i,
-  }]));
+  const rankOf = (a) => SORT_RANK[statusOf(a)] ?? 0;
+  const key = new Map(groups.map((g, i) => {
+    const rank = g.members.reduce((m, a) => Math.max(m, rankOf(a)), 0);
+    const at = g.members.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+    return [g, { rank, at, i }];
+  }));
   return groups.sort((x, y) => {
     const a = key.get(x);
     const b = key.get(y);

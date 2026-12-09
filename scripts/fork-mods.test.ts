@@ -2675,7 +2675,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number> } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2708,12 +2708,13 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   // d1 has two helpers with no pane: one blocked (always its own row), one working (folds into the count).
   // z1 is a live terminal with no pane: parked, as are the two helpers.
   const terminals = [
-    ...list.map((a) => ({ ...a, state: "live", labels: {}, parent: parentOf.get(a.address) || null })),
+    ...list.map((a) => ({ ...a, state: "live", labels: opts.labels?.[a.address] ?? {}, parent: parentOf.get(a.address) || null })),
     { address: "h1", parent: "d1", state: "live", status: "error", name: "helper-a", program: claude },
     { address: "h2", parent: "d1", state: "live", status: "working", name: "helper-b", program: claude },
     { address: "z1", state: "live", status: null, program: null },
     ...(opts.helpers ?? []),
   ];
+  for (const a of list) if (opts.since?.[a.address]) (a as any).since = opts.since[a.address];
   if (opts.reversed) list.reverse();
   const orders: string[][] = [];
   const runs: [string, unknown][] = [];
@@ -2777,6 +2778,16 @@ test("astrolabe-agents: projects fold on their own, a click on a folded one open
   expect(at(scene.nodes, "fold-proj-s1").children[0].svg).toContain("chevron-down");
 });
 
+test("astrolabe-agents: tabs of one state sort by the agent's own status time when agents() gives one", async () => {
+  // o1 (blocked) and a blocked worker in its own tab of Other: the newer status time sorts first,
+  // though the sidebar first saw both at once.
+  const worker = { address: "w9", space: "s2", tab: "tW", parent: "", status: "blocked" };
+  const older = await treeScene({ folded: [], workers: [worker], since: { o1: 1000, w9: 2000 } });
+  expect(older.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-w9", "ag-o1"]);
+  const newer = await treeScene({ folded: [], workers: [worker], since: { o1: 3000, w9: 2000 } });
+  expect(newer.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-o1", "ag-w9"]);
+});
+
 test("astrolabe-agents: every row under a project sits in a level, so a lone agent never reads as a project", async () => {
   const { nodes } = await treeScene({ folded: [] });
   const ml = (id: string) => nodes.find((n) => n.id === id)?.css.ml ?? 0;
@@ -2788,6 +2799,10 @@ test("astrolabe-agents: every row under a project sits in a level, so a lone age
   expect(ml("sub-h1")).toBe(12);
   const deep = await treeScene({ folded: [], helpers: [{ address: "h9", parent: "c1", state: "live", status: "error", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }] });
   expect(deep.nodes.find((n) => n.id === "sub-h9")?.css.ml).toBe(24);
+  // A row with a task line takes its level's margin on the pair, so the task line stays under the name.
+  const tasked = await treeScene({ folded: [], labels: { d1: { task: "fix the login test" } } });
+  expect(tasked.nodes.find((n) => n.id === "with-task-d1")?.css.ml).toBe(12);
+  expect(tasked.nodes.find((n) => n.id === "ag-d1")?.css.ml).toBeUndefined();
   // A folded project's kept rows sit one level in too.
   const folded = await treeScene();
   expect(folded.nodes.find((n) => n.id === "ag-o1").css.ml).toBe(12);
