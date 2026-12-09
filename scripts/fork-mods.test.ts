@@ -2818,6 +2818,12 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   again = scene.redraw();
   expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2", "ag-p1"]);
   expect(JSON.parse(scene.store.get("sections")!)).toEqual({ idle: false, working: true });
+  // A working worker drawn under an idle parent puts the parent's tab in Working, not folded Idle.
+  const busy = await treeScene({ workers: [{ address: "w5", space: "s2", tab: "tW5", parent: "p1", status: "working" }] });
+  busy.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
+  const busyNodes = busy.redraw().nodes;
+  expect(secs(busyNodes)).toEqual(["Needs you 3", "Working 3"]);
+  expect(busy.redraw().ids.slice(-3)).toEqual(["ag-x1", "ag-p1", "sub-w5"]);
   // Two projects of one name each add their folder's last part.
   const twins = await treeScene({ otherName: "Work" });
   twins.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);

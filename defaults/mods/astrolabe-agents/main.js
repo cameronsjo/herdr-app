@@ -346,9 +346,12 @@ export default class Agents extends View {
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
     const sinceOf = (a) => Number(a.since) || this.since(a);
-    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf });
+    // A kept sub-agent drawn under its parent counts for the parent's tab: a working worker under an
+    // idle parent puts the tab in Working, not in folded Idle.
+    const kidsOf = (a) => (kids.get(a.address) ?? []).filter((k) => nested.has(k.t.address)).map((k) => byAddress.get(k.t.address)).filter(Boolean);
+    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf, kidsOf });
     // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
-    const sections = !collapsed && this.view === "state" ? stateSections(tree, urgent, sinceOf) : null;
+    const sections = !collapsed && this.view === "state" ? stateSections(tree, urgent, sinceOf, kidsOf) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
