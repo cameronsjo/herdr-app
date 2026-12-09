@@ -1303,7 +1303,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - `topic` is the first non-blank line, trimmed, of the first user message (the Astrolabe relay's rule);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
   - a second agent never renames, and a tab that has had a name from anyone else gets no task name. `tab.rename` replaces any name;
-  - a tab named this way follows its agent's Claude Code title while it still shows that name: `/rename`, or a new summary after an earlier one, renames it again. Once renamed by anyone else it stays;
+  - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
+  - any harness can publish `hc label <terminal> agent-title=<name>`; Claude Code and Antigravity titles count too;
+  - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
