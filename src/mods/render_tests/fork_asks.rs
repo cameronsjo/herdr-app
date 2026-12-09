@@ -139,14 +139,14 @@ pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
 }
 
 /// The script detail: the list beside the script, the note, the numbered lines, the full
-/// hash, Skip, and no Run.
+/// hash, what finishing means, Open the desk, Skip, and no Run.
 #[gpui::test]
 fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let props = json!({ "overlay": "o2", "part": "script", "name": "17-rotate-token.sh" });
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
     let hash = format!("sha256 {}", "a".repeat(64));
-    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", hash.as_str(), "runs in your home folder", "script-skip", "Run it from the desk dashboard"] {
+    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", hash.as_str(), "runs in your home folder", "script-skip", "To finish: read it, then run it in the desk, or skip it.", "script-desk", "Open the desk"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("\"Run\""), "no Run control: {tree}");

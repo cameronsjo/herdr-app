@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, DESK_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -397,6 +397,8 @@ export default class Asks extends View {
           .child(div().flex_1().min_w(0).font_family(mono).text_size(20).font_bold().truncate().child(v.title))
           .child(this.button(t, "script-close", "Close", () => this.closePanel())))
         .child(div().text_size(12).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
+        // What finishing looks like, in one line: the ask is done once the script is run or skipped.
+        .when(v.pending, (el) => el.child(div().id("script-next").text_color(t.foreground).child("To finish: read it, then run it in the desk, or skip it.")))
         .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(8).border_1()
           .border_color(v.hash === "matches" ? t.border : t.ansi1 ?? t.border)
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
@@ -414,6 +416,9 @@ export default class Asks extends View {
           .when(v.more > 0, (el) => el.child(div().pt(8).text_color(t.dim).child(`${v.more} more lines: read them on the desk dashboard.`))))
         .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
         .child(h_flex().flex_none().gap(8).items_center()
+          // Run happens in the desk dashboard, in a terminal tab the person drives; this only opens it.
+          .child(v.pending ? this.button(t, "script-desk", "Open the desk", () => { this.closePanel(); run("tab.new", { ...DESK_TAB }); })
+            : this.quiet(t, "script-desk", "Open the desk", "Only a waiting script is run from the desk."))
           .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
           .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
               // Again at the click: an agent that turned blocked since the draw takes no focus.
@@ -423,8 +428,8 @@ export default class Asks extends View {
               run("pane.focus", { pane: now.pane });
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
-          .child(div().flex_1())
-          .child(div().text_size(12).text_color(t.dim).child("Run it from the desk dashboard (forgectl desk) for now.")))
+          .child(div().flex_1()))
+        .when(v.pending, (el) => el.child(div().text_size(12).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(12).text_color(t.muted).child(this.said)))
         .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(8).border_1().border_color(t.border)
           .font_family(mono).text_size(12).overflow_y_scrollbar()
@@ -545,7 +550,7 @@ export default class Asks extends View {
       out.push(h_flex().id(`asks-form-${f.id}`).flex_none().gap(16).items_center().pl(16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
         .child(div().w(96).flex_none().font_semibold().child("Form"))
         .child(div().flex_1().min_w(0).truncate().child(f.title))
-        .when(Boolean(f.session), (el) => el.child(this.button(t, `asks-form-open-${f.id}`, "Open", () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); }))));
+        .when(Boolean(f.session), (el) => el.child(this.button(t, `asks-form-open-${f.id}`, "Fill in", () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); }))));
     }
     if (relay.unreadable) out.push(div().id("asks-relay-unreadable").flex_none().text_color(t.blocked).child("The relay's state file could not be read, so an approval may be waiting that is not listed here."));
     return out;
@@ -587,7 +592,7 @@ export default class Asks extends View {
       .when(!docked, (el) => el.child(div().w(80).flex_none().font_semibold().truncate().child(r.label))
         .child(v_flex().flex_1().min_w(0).gap(2).child(div().min_w(0).truncate().child(r.title))
           .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(r.detail)))))
-      .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, "Open", () => { this.closePanel(); openRow(r); })));
+      .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, rowVerb(r), () => { this.closePanel(); openRow(r); })));
   }
 
   recap(t, recap, lines) {

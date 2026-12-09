@@ -201,6 +201,16 @@ export function chipsShown(counts) {
   return [{ ...CHIPS[0], n: all }, ...rest];
 }
 
+// The verb on a row's button: what the click leads to, not just "Open".
+export function rowVerb(row) {
+  const kind = row?.open?.kind;
+  return kind === "pr" || kind === "script" ? "Review" : "Go to";
+}
+
+// The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
+// terminal (forgectl ADR-0016). Fixed argv; nothing from the item reaches it.
+export const DESK_TAB = { name: "Desk", argv: ["forgectl", "desk"] };
+
 // The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
 export function moreLine(hidden) {
   const list = Array.isArray(hidden) ? hidden : [];
@@ -264,16 +274,16 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
     if (a.status === "blocked") {
       text = askedFor(a);
       if (since) wait = `Waiting ${minutes(now - since)} min.`;
-      go = "Review";
+      go = "Answer";
     } else if (a.status === "done") {
       text = "Finished.";
-      go = "Open";
+      go = "See result";
     } else if (a.status === "working") {
       text = prev ? "Still working." : "Started.";
-      go = "Peek";
+      go = "Watch";
     } else {
       text = "Stopped.";
-      go = "Open";
+      go = "Go to";
     }
     lines.push({ address: a.address, pane: a.pane ?? null, name: agentName(a), mark: markOf(a), status: a.status, text, wait, go });
   }
@@ -305,7 +315,7 @@ export function recapLine(l) {
     },
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
-    go: clean(l?.go, 12) || "Open",
+    go: clean(l?.go, 12) || "Go to",
   };
 }
 

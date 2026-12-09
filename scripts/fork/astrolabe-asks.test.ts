@@ -70,6 +70,12 @@ test("astrolabe-asks: every chip counts the rows it shows, and the button's coun
   const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
   expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
   for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
+  // Buttons name where they lead.
+  expect(R.rowVerb({ open: { kind: "script" } })).toBe("Review");
+  expect(R.rowVerb({ open: { kind: "pr" } })).toBe("Review");
+  expect(R.rowVerb({ open: { kind: "pane" } })).toBe("Go to");
+  // The desk tab is a fixed argv, with nothing from an item in it.
+  expect(R.DESK_TAB).toEqual({ name: "Desk", argv: ["forgectl", "desk"] });
   // Drawn chips: All and the ones with rows; Factory 0 is left out.
   expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "PRs 2", "Scripts 3"]);
   // No chips when none would narrow the list: one script and nothing else, or nothing at all.
@@ -130,9 +136,9 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   const now = Date.parse("2026-12-07T12:00:00Z");
   const lines = R.recapLines(before, [ag("t1", "done", 4), ag("t2", "working", 2), ag("t3", "blocked", 5, { since: now - 31 * 60000, pane_name: "auth-fix" }), ag("t4", "working", 1)], now);
   expect(lines.map((l) => [l.name, l.text, l.wait, l.go])).toEqual([
-    ["auth-fix", "Asked for you.", "Waiting 31 min.", "Review"],
-    ["t1", "Finished.", "", "Open"],
-    ["t4", "Started.", "", "Peek"],
+    ["auth-fix", "Asked for you.", "Waiting 31 min.", "Answer"],
+    ["t1", "Finished.", "", "See result"],
+    ["t4", "Started.", "", "Watch"],
   ]);
   expect(R.recapLines(before, [ag("t1", "working", 1), ag("t2", "working", 2), ag("t3", "working", 3)], now)).toEqual([]);
   // An agent gone since the leave that astrolabe-trouble counts as crashed: a line, no link.
@@ -157,7 +163,7 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
-  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, text: "x", wait: "", go: "Open" });
+  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, text: "x", wait: "", go: "Go to" });
   // What a blocked agent asked for, from its reason, and its harness mark.
   expect(R.askedFor({ reason: "permission" })).toBe("Asked to run a command.");
   expect(R.askedFor({ reason: "question" })).toBe("Asked you a question.");
