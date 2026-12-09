@@ -1,5 +1,7 @@
 //! FORK(bold-color): bold text that has no color of its own is drawn in the
-//! theme's `terminal_bold` color, as Ghostty's `bold-color` does. Set it in a
+//! theme's `terminal_bold` color, like Ghostty's `bold-color` set to a color.
+//! Unlike Ghostty's, it leaves bold palette colors (`SGR 1;31`) as they are,
+//! with no shift to the bright half of the palette. Set it in a
 //! theme file's `colors` or in settings.json's `colors`
 //! (`{"terminal_bold": "#dbbb6f"}`). Unset, bold keeps the terminal foreground.
 //!
@@ -34,6 +36,8 @@ pub fn fg(bold: bool, default: Rgb) -> Rgb {
 }
 
 /// `#rrggbb`, or `#rrggbbaa` with the alpha ignored (a terminal cell is opaque).
+/// Not `settings::rgb`: that one turns a bad value into magenta, and a bad
+/// `terminal_bold` must leave bold in the foreground instead.
 fn parse(v: &str) -> Option<Rgb> {
     let h = v.trim().strip_prefix('#')?;
     if !(h.len() == 6 || h.len() == 8) || !h.is_ascii() {
@@ -83,7 +87,25 @@ mod tests {
         let frame = vt.frame();
         assert_eq!(frame.rows[0][0].fg, gold);
         assert_eq!(frame.rows[1][0].fg, Rgb(10, 20, 30));
-        assert_ne!(frame.rows[2][0].fg, gold);
         refresh(&theme_with(None));
+        assert_eq!(frame.rows[2][0].fg, crate::vt::theme().fg);
+    }
+
+    #[test]
+    fn the_settings_color_reaches_a_new_terminal_through_the_theme() {
+        let gold = Rgb(0xdb, 0xbb, 0x6f);
+        let original = crate::settings::get();
+        let mut with_bold = (*original).clone();
+        with_bold.colors.insert(KEY.into(), "#dbbb6f".into());
+        crate::settings::set(with_bold);
+        // Vt::new reads vt::theme(), which is the only thing that fills the bold color in the app.
+        let mut vt = Vt::new(8, 2);
+        vt.write(b"\x1b[1mB\x1b[0m\r\n\x1b[1;7mI\x1b[0m");
+        let frame = vt.frame();
+        crate::settings::set((*original).clone());
+        refresh(&theme_with(None));
+        assert_eq!(frame.rows[0][0].fg, gold);
+        // Reverse video swaps the bold color into the background, as Ghostty does.
+        assert_eq!(frame.rows[1][0].bg, Some(gold));
     }
 }

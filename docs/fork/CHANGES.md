@@ -190,9 +190,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 
 ## Bold text color (`FORK(bold-color)`)
 
-- `src/fork/bold.rs`: the theme color `terminal_bold` (in a theme file's `colors` or settings.json's `colors`) draws bold text with no color of its own in that color, as Ghostty's `bold-color` does. Unset or not `#rrggbb`, bold keeps the terminal foreground. Held in a thread-local, not on `vt::Theme`, so the upstream struct isn't widened (`CLAUDE.md` rule 4).
+- `src/fork/bold.rs`: the theme color `terminal_bold` (in a theme file's `colors` or settings.json's `colors`) draws bold text with no color of its own in that color, like Ghostty's `bold-color` set to a color. Unlike Ghostty's, bold palette colors (`SGR 1;31`) don't shift to the bright half of the palette. Unset or not `#rrggbb`, bold keeps the terminal foreground. Held in a thread-local, not on `vt::Theme`, so the upstream struct isn't widened (`CLAUDE.md` rule 4).
 - Two one-line seams in `src/vt.rs`: `theme()` refreshes the color from the resolved theme, and `read_cell` asks for it in place of `fg_default` (only bold cells read it).
 - Limit: `Vt::set_theme` compares `vt::Theme`, which doesn't carry the bold color, so changing only `terminal_bold` recolors rows as they next change, not at once. A restart or any other theme change redraws everything.
+- Tests in `src/fork/bold.rs` pin the seams: one goes `settings::set` → `Vt::new` (which calls `vt::theme()`) → `read_cell`, so dropping either seam in a sync turns it red.
 - `defaults/AGENTS.md`: one inline sentence on `colors`, marked `<!-- FORK(bold-color) -->`.
 - Linear CAM-2765.
 
