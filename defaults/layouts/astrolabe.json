@@ -342,7 +342,7 @@
                             "color": "accent"
                           },
                           "focus_lone": false,
-                          "veil": 0.15,
+                          "veil": 0.45,
                           "lone": true,
                           "header": {
                             "content": {
