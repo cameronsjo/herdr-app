@@ -175,6 +175,9 @@ function liveTitle(agent, terminal) {
   return agent && TITLE_APPS.has(agent.app) ? titleTask(agent) : null;
 }
 
+// Whether liveTitle came from the agent-title label: a name the agent chose, never an automatic summary.
+const labelled = (terminal) => typeof terminal?.labels?.["agent-title"] === "string" && taskName(terminal.labels["agent-title"]) !== null;
+
 // What the agent in `terminal` offers as its task, best first. `now`: usable at
 // once; a fallback waits a look, so a published task can overtake it.
 function taskOf(agent, terminal, worked) {
@@ -198,6 +201,8 @@ function namedRecord(id, tab, prev, agent, terminal, renames) {
   const current = taskName(raw);
   // Asked to follow: take the agent's name now. With none yet, wait for one.
   if (prev?.follow) {
+    // Renamed by hand while waiting: the person changed their mind, pinned.
+    if (typeof prev.name === "string" && tab.name !== prev.name) return { done: true };
     if (!current) return prev;
     const asked = current !== tab.name ? current : null;
     if (asked) renames.push({ id, name: asked });
@@ -224,8 +229,9 @@ function namedRecord(id, tab, prev, agent, terminal, renames) {
   let seen = prev.title;
   if (title && title !== prev.title) {
     // A first summary after a topic named the tab is only recorded: the topic
-    // stays until the title changes from one summary to another.
-    if (prev.title) want = taskName(title) ?? want;
+    // stays until the title changes from one summary to another. A label is the
+    // agent's own choice, so even its first value renames.
+    if (prev.title || labelled(terminal)) want = taskName(title) ?? want;
     seen = title;
   }
   if (want === shown) want = null;
@@ -348,7 +354,7 @@ function follow(records, tab, tabs) {
     const { [tab]: _, ...rest } = records;
     return rest;
   }
-  return { ...records, [tab]: { done: true, follow: true } };
+  return { ...records, [tab]: { done: true, follow: true, name: tabs.get(tab).name } };
 }
 
 export default class NameSync extends View {
@@ -385,6 +391,8 @@ export default class NameSync extends View {
             continue;
           }
           this.tasks = follow(this.tasks, tab, tabs);
+          // A rename given up on earlier is asked for again: the person asked for it.
+          this.tries = new Map([...this.tries].filter(([k]) => !k.startsWith(`${tab}\n`)));
           this.tick();
         } catch (e) {
           notify({ title: "name-sync", body: `Following the tab's agent failed: ${e?.message ?? e}`, level: "error" });

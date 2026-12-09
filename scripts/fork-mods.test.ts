@@ -506,6 +506,39 @@ test("name-sync: the follow command renames the focused pinned tab at once", asy
   expect(notes).toEqual([expect.objectContaining({ title: "name-sync", level: "error" })]);
 });
 
+test("name-sync: follow with no focused tab warns and keeps listening", async () => {
+  const notes: unknown[] = [];
+  const commands = ["follow", "follow"];
+  let focus: { tab: string } | null = null;
+  const calls: unknown[] = [];
+  let loop: (() => Promise<void>) | undefined;
+  const { NameSync } = await load("name-sync", ["NameSync"], {
+    checking: () => false,
+    terminals: () => [core("t1")],
+    agents: () => [bot("t1", "c1", { title: "Fix login" })],
+    spaces: () => [{ tabs: [{ id: "c1", name: "auth work", named: true }] }],
+    panes: () => [{ pane: "p1", terminal: "t1", tab: "c1" }],
+    machines: () => ready(),
+    focused: () => focus,
+    nextCommand: () => {
+      if (!commands.length) return new Promise(() => {});
+      const c = commands.shift();
+      // The second follow comes once a tab is focused.
+      if (commands.length === 0) focus = { tab: "c1" };
+      return Promise.resolve(c);
+    },
+    run: (name: string, args: unknown) => calls.push([name, args]),
+    notify: (n: unknown) => notes.push(n),
+    localStorage: { getItem: (k: string) => (k === "tasks" ? JSON.stringify({ c1: { done: true } }) : null), setItem: () => {} },
+  });
+  const mod = new NameSync();
+  mod.init({}, { timer: { every: () => {} }, spawn: (f: () => Promise<void>) => { loop = f; } });
+  void loop?.();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(notes).toEqual([expect.objectContaining({ title: "name-sync", level: "warning" })]);
+  expect(calls).toEqual([["tab.rename", { id: "c1", name: "Fix login" }]]);
+});
+
 test("name-sync still follows a rename recorded by the first build (a bare name)", async () => {
   const { plan } = await loadPlan();
   const all = [term("t1", "fix-login-2", "c1")];
@@ -753,7 +786,7 @@ test("name-sync: follow unpins the focused tab and takes the agent's name (CAM-2
   const pinned = { c1: { done: true } };
   expect(looks(world("Fix login"), 2, pinned).asked).toEqual([]);
   const asked = follow(pinned, "c1", tabs);
-  expect(asked).toEqual({ c1: { done: true, follow: true } });
+  expect(asked).toEqual({ c1: { done: true, follow: true, name: "auth work" } });
   const renamed = look(world("Fix login"), asked);
   expect(renamed.renames).toEqual([{ id: "c1", name: "Fix login" }]);
   // Asked again until it shows, then followed like any tab it named.
@@ -761,10 +794,15 @@ test("name-sync: follow unpins the focused tab and takes the agent's name (CAM-2
   const shown = look(world("Fix login", "Fix login"), renamed.state);
   expect(shown).toEqual({ renames: [], state: { c1: { done: true, owner: "t1", name: "Fix login", title: "Fix login" } } });
   expect(look(world("Fix login flake", "Fix login"), shown.state).renames).toEqual([{ id: "c1", name: "Fix login flake" }]);
-  // An agent with no name yet: the ask waits for one.
+  // An agent with no name yet: the ask waits for one, unless the person renames the tab meanwhile.
   expect(look(world("Claude Code"), asked)).toEqual({ renames: [], state: asked });
+  expect(look(world("Fix login", "my name"), asked)).toEqual({ renames: [], state: { c1: { done: true } } });
   // A tab nobody named forgets its record; an unknown tab changes nothing.
   expect(follow({ c1: { done: true }, c2: { owner: "t2" } }, "c1", tabsOf({ id: "c1", name: "1", named: false }))).toEqual({ c2: { owner: "t2" } });
+  // A topic-named tab takes the agent's first agent-title label at once: the agent chose it.
+  const topicNamed = { c1: { done: true, owner: "t1", name: "Fix the login test" } };
+  const labelWorld = { list: [bot("t1", "c1", { title: "Claude Code" })], all: [core("t1", { topic: "Fix the login test", "agent-title": "Login fix" })], tabs: tabsOf({ id: "c1", name: "Fix the login test", named: true }) };
+  expect(look(labelWorld, topicNamed).renames).toEqual([{ id: "c1", name: "Login fix" }]);
   expect(follow(pinned, "c9", tabs)).toBe(pinned);
   expect(follow(pinned, undefined, tabs)).toBe(pinned);
 });
