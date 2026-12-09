@@ -188,6 +188,15 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Bold text color (`FORK(bold-color)`)
+
+- `src/fork/bold.rs`: the theme color `terminal_bold` (in a theme file's `colors` or settings.json's `colors`) draws bold text with no color of its own in that color, like Ghostty's `bold-color` set to a color. Unlike Ghostty's, bold palette colors (`SGR 1;31`) don't shift to the bright half of the palette. Unset or not `#rrggbb`, bold keeps the terminal foreground. Held in a thread-local, not on `vt::Theme`, so the upstream struct isn't widened (`CLAUDE.md` rule 4).
+- Two one-line seams in `src/vt.rs`: `theme()` refreshes the color from the resolved theme, and `read_cell` asks for it in place of `fg_default` (only bold cells read it).
+- Limit: `Vt::set_theme` compares `vt::Theme`, which doesn't carry the bold color, so changing only `terminal_bold` recolors rows as they next change, not at once. A restart or any other theme change redraws everything.
+- Tests in `src/fork/bold.rs` pin the seams: one goes `settings::set` → `Vt::new` (which calls `vt::theme()`) → `read_cell`, so dropping either seam in a sync turns it red.
+- `defaults/AGENTS.md`: one inline sentence on `colors`, marked `<!-- FORK(bold-color) -->`.
+- Linear CAM-2765.
+
 ## Astrolabe tab row lists every tab when they overflow
 
 With more tabs than fit, the astrolabe tab row scrolls them out of sight behind the pane toggles, and the wheel switches tabs rather than scrolling, so there was no way to see them all. When the tab scroll area's content is wider than its viewport (read from its `ScrollHandle` in the size-change handlers of the area and each tab, with 32 px, less than the button's narrowest width, counted back in so it can't blink at the edge; the allowance follows whether the measured layout drew the button, and a task rechecks after the tab count changes, since closing a trailing tab can shrink the tabs with no size change), a button with the tab count and a chevron sits right after the tabs; it opens the tab picker (the `picker` overlay `cmd-p` opens), which lists every tab with type-to-filter. `scripts/fork-mods.test.ts` now allows `picker` beside `menu` as the row's overlays. Not seen on a Mac yet.
@@ -323,6 +332,8 @@ Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pa
 ## Astrolabe layout
 
 `defaults/layouts/astrolabe.json` (cameronsjo/herdr-app#91) is a fork-only layout, registered in `src/window.rs`'s `LAYOUTS` (marked `FORK(astrolabe)`), with the `astrolabe-agents`, `astrolabe-needs-you`, `astrolabe-status` and `astrolabe-channel` mods, and `astrolabe-menu` as its `terminal_menu`. Its sidebar keeps the `astrolabe-agents` list as the main list. `astrolabe-needs-you` (relay approvals, forms and blocked agents) sits under it at half the agents list's weight, with a 180 px floor so an approval card's buttons stay visible even when they wrap to a second row, so an empty queue no longer takes the agents list's place.
+
+Unfocused panes fade with `veil` 0.45, not upstream main's 0.15, so the focused pane stands out (Artificer design system rule 6, inactive panes at about 55%). Kept by Cameron after a live look on 2026-12-09.
 
 Added 2026-12-03 (Linear CAM-2019): needs you in any layout. `astrolabe-needs-you` (named `needs-you` until the rename below) is also a background mod (`BACKGROUND` in `src/window/fork_mods.rs`). That copy owns the Dock badge and shared `astrolabe.state` on every layout (before, only the astrolabe layout's block set them, so other layouts had no badge) and takes `astrolabe-needs-you.open` and `astrolabe-needs-you.refresh` (listed in `mod.json` before, but no copy read commands). `astrolabe-needs-you.open`, from the palette or the New menu's Needs you row, splits the focused pane with a `needs-you` copy whose props are `{"view":"pane"}` (since CAM-2029, below, an `agents` copy with `{"view":"needs-you"}`). The layout block and pane copies only draw: they never badge, publish or read commands, so no two copies set the badge. A pane goes by its own width; only the sidebar block turns into the count rail. The background copy is never drawn, so it recounts every 2 s for agents that turn blocked. Each copy skips the parse and redraw when `state.json`'s text is unchanged (the folder also holds the relay's per-token event log). A missing state folder (no relay yet) retries the watch, backing off from 5 s to 60 s. Each `astrolabe-needs-you.open` adds a pane. The pane draws the same `approvalCard(id)`, so Approve stays in the review modal. Seams: `defaults/mods/new-menu/main.js` (upstream's), the row and its 31 px in the menu's height, two `FORK(astrolabe)` comments; `src/mods/render_tests.rs`, the `mod fork_needs_you` line.
 
