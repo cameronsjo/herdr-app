@@ -807,8 +807,8 @@ test("name-sync: follow unpins the focused tab and takes the agent's name (CAM-2
   expect(follow(pinned, undefined, tabs)).toBe(pinned);
 });
 
-test("name-sync: a tab follows an agent-title label from any harness, and Antigravity's title", async () => {
-  const { look } = await loadTasks();
+test("name-sync: a tab follows an agent-title label from any harness", async () => {
+  const { look, looks } = await loadTasks();
   const world = (agent: Record<string, unknown>, labels: Record<string, string> = {}, tab = "Old name") =>
     ({ list: [bot("t1", "c1", agent)], all: [core("t1", labels)], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
   const ours = { c1: { done: true, owner: "t1", name: "Old name", title: "Old name" } };
@@ -816,10 +816,13 @@ test("name-sync: a tab follows an agent-title label from any harness, and Antigr
   const pi = { app: "pi", title: "π - ~/src", program: { key: "pi", name: "Pi" } };
   expect(look(world(pi, { "agent-title": "Shelf rewrite" }), ours).renames).toEqual([{ id: "c1", name: "Shelf rewrite" }]);
   expect(look(world(pi), ours).renames).toEqual([]);
-  // Antigravity's own title, past its generic names.
+  // Antigravity never retitles its terminal: its label is the route, and a title alone renames nothing.
   const agy = (title: string) => ({ app: "antigravity", title, program: { key: "antigravity", name: "Antigravity" } });
-  expect(look(world(agy("Shelf rewrite")), ours).renames).toEqual([{ id: "c1", name: "Shelf rewrite" }]);
-  for (const generic of ["Antigravity", "Antigravity CLI", "agy"]) expect(look(world(agy(generic)), ours).renames).toEqual([]);
+  expect(look(world(agy("Shelf rewrite")), ours).renames).toEqual([]);
+  expect(look(world(agy("agy"), { "agent-title": "Shelf rewrite" }), ours).renames).toEqual([{ id: "c1", name: "Shelf rewrite" }]);
+  // A tab called by the program's name in another case is still a placeholder.
+  const lower = { list: [bot("t1", "c1", { status: "done", title: "Prompt audit" })], all: [core("t1")], tabs: tabsOf({ id: "c1", name: "claude code", named: true }) };
+  expect(looks(lower, 2, { c1: { done: true } }).asked).toEqual([{ id: "c1", name: "Prompt audit" }]);
   // Codex's title is still no task.
   expect(look(world({ app: "codex", title: "Shelf rewrite", program: { key: "codex", name: "Codex" } }), ours).renames).toEqual([]);
 });

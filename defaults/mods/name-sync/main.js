@@ -151,9 +151,10 @@ function taskName(value) {
 }
 
 // Harnesses whose terminal title is a task summary that a rename changes.
-const TITLE_APPS = new Set(["claude-code", "antigravity"]);
+// Antigravity never retitles its terminal (astrolabe-agents), so it publishes an agent-title label instead.
+const TITLE_APPS = new Set(["claude-code"]);
 // Titles those harnesses show before they have a task.
-const GENERIC_TITLES = new Set(["Claude Code", "Antigravity", "Antigravity CLI", "agy"]);
+const GENERIC_TITLES = new Set(["Claude Code"]);
 
 // The title, when it says what the agent is doing: not a program name, the
 // address, a path or user@host.
@@ -277,7 +278,7 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
     // A tab called by its agent's program name ("Claude Code", as the + agent
     // menu named tabs before upstream's #1447) says nothing: a task names it.
-    const placeholder = tab.named && agent !== undefined && tab.name === agent.program?.name;
+    const placeholder = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
     if (tab.named && !placeholder) {
       state[id] = decidable ? namedRecord(id, tab, prev, agent, agent && terminal.get(agent.address), renames) : prev?.done ? prev : { done: true };
       continue;
@@ -380,7 +381,7 @@ export default class NameSync extends View {
         const command = await nextCommand();
         // One bad command must not end the loop: later ones would go nowhere.
         try {
-          if (command !== "follow") {
+          if (String(command).split(":")[0] !== "follow") {
             notify({ title: "name-sync", body: `Unknown command ${JSON.stringify(command)}: use follow.`, level: "error" });
             continue;
           }
@@ -394,6 +395,8 @@ export default class NameSync extends View {
           // A rename given up on earlier is asked for again: the person asked for it.
           this.tries = new Map([...this.tries].filter(([k]) => !k.startsWith(`${tab}\n`)));
           this.tick();
+          // Still waiting after a look: say why, so alt-F2 never does nothing silently.
+          if (this.tasks[tab]?.follow) notify({ title: "name-sync", body: "This tab will follow its agent's name once the agent publishes one (Claude Code's title, or an agent-title label). A tab holding a named terminal follows that terminal's name instead.", level: "info" });
         } catch (e) {
           notify({ title: "name-sync", body: `Following the tab's agent failed: ${e?.message ?? e}`, level: "error" });
         }

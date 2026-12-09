@@ -1304,7 +1304,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
   - a second agent never renames, and a tab that has had a name from anyone else gets no task name. `tab.rename` replaces any name;
   - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
-  - any harness can publish `hc label <terminal> agent-title=<name>`; Claude Code and Antigravity titles count too;
+  - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
   - a tab called only by its agent's program name ("Claude Code") counts as unnamed.
 - Cost and limits read four more labels a harness's status line sets:
