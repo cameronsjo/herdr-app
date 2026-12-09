@@ -2674,7 +2674,8 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 // `opts.workers`: sub-agents with a pane, each in a tab of its own (CAM-2577); `parent` reaches terminals() only.
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown } = {}) {
+// `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number> } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2707,18 +2708,19 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
   // d1 has two helpers with no pane: one blocked (always its own row), one working (folds into the count).
   // z1 is a live terminal with no pane: parked, as are the two helpers.
   const terminals = [
-    ...list.map((a) => ({ ...a, state: "live", labels: {}, parent: parentOf.get(a.address) || null })),
+    ...list.map((a) => ({ ...a, state: "live", labels: opts.labels?.[a.address] ?? {}, parent: parentOf.get(a.address) || null })),
     { address: "h1", parent: "d1", state: "live", status: "error", name: "helper-a", program: claude },
     { address: "h2", parent: "d1", state: "live", status: "working", name: "helper-b", program: claude },
     { address: "z1", state: "live", status: null, program: null },
     ...(opts.helpers ?? []),
   ];
+  for (const a of list) if (opts.since?.[a.address]) (a as any).since = opts.since[a.address];
   if (opts.reversed) list.reverse();
   const orders: string[][] = [];
   const runs: [string, unknown][] = [];
   const written: Record<string, unknown> = {};
   const overlays: unknown[] = [];
-  const store = new Map<string, string>();
+  const store = new Map<string, string>([["folded", JSON.stringify(opts.folded ?? ["s2"])]]);
   const svgEl = (path: string) => { const e = element(); e.node.svg = path; return e; };
   const globals: Record<string, unknown> = {
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
@@ -2743,8 +2745,68 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     const again = nodesOf(view.render({}).node);
     return { nodes: again, ids: again.map((n) => n.id).filter((id: string) => /^(proj|grp|ag|sub)-/.test(id) && id !== "ag-list") };
   };
-  return { nodes, ids, row, orders, written, runs, redraw, view, overlays };
+  return { nodes, ids, row, orders, written, runs, redraw, view, overlays, store };
 }
+
+// Cameron, 2026-12-08: each project opens and folds on its own; showing one never folds another.
+test("astrolabe-agents: projects fold on their own, a click on a folded one opens and shows it, and folds are kept", async () => {
+  const scene = await treeScene({ folded: [] });
+  // Nothing folded: both projects draw their rows, and only the shown one reads as shown.
+  expect(scene.ids).toEqual(["proj-s1", "ag-d1", "sub-h1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "grp-tO", "ag-o1", "ag-o2", "ag-p1"]);
+  const cx = { stop_propagation() {}, notify() {} };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  // The chevron folds Work only; it runs no command and Other stays open.
+  const runsBefore = scene.runs.length;
+  at(scene.nodes, "fold-proj-s1").handlers.on_click({}, cx);
+  expect(scene.runs.length).toBe(runsBefore);
+  let again = scene.redraw();
+  // Folded Work keeps d1, whose helper is blocked.
+  expect(again.ids).toEqual(["proj-s1", "ag-d1", "sub-h1", "proj-s2", "grp-tO", "ag-o1", "ag-o2", "ag-p1"]);
+  expect(JSON.parse(scene.store.get("folded")!)).toEqual(["s1"]);
+  // A click on folded Work's row opens it and shows its space; Other is untouched.
+  at(again.nodes, "proj-s1").handlers.on_click({}, cx);
+  expect(scene.runs.at(-1)).toEqual(["space.select", { id: "s1" }]);
+  again = scene.redraw();
+  expect(again.ids).toEqual(["proj-s1", "ag-d1", "sub-h1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "grp-tO", "ag-o1", "ag-o2", "ag-p1"]);
+  expect(JSON.parse(scene.store.get("folded")!)).toEqual([]);
+  // A click on an open project's row shows it and folds nothing.
+  at(again.nodes, "proj-s2").handlers.on_click({}, cx);
+  expect(scene.runs.at(-1)).toEqual(["space.select", { id: "s2" }]);
+  expect(JSON.parse(scene.store.get("folded")!)).toEqual([]);
+  // An open project's chevron points down, a folded one's right.
+  expect(at(again.nodes, "fold-proj-s2").children[0].svg).toContain("chevron-down");
+  expect(at(scene.nodes, "fold-proj-s1").children[0].svg).toContain("chevron-down");
+});
+
+test("astrolabe-agents: tabs of one state sort by the agent's own status time when agents() gives one", async () => {
+  // o1 (blocked) and a blocked worker in its own tab of Other: the newer status time sorts first,
+  // though the sidebar first saw both at once.
+  const worker = { address: "w9", space: "s2", tab: "tW", parent: "", status: "blocked" };
+  const older = await treeScene({ folded: [], workers: [worker], since: { o1: 1000, w9: 2000 } });
+  expect(older.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-w9", "ag-o1"]);
+  const newer = await treeScene({ folded: [], workers: [worker], since: { o1: 3000, w9: 2000 } });
+  expect(newer.ids.filter((id: string) => ["ag-o1", "ag-w9"].includes(id))).toEqual(["ag-o1", "ag-w9"]);
+});
+
+test("astrolabe-agents: every row under a project sits in a level, so a lone agent never reads as a project", async () => {
+  const { nodes } = await treeScene({ folded: [] });
+  const ml = (id: string) => nodes.find((n) => n.id === id)?.css.ml ?? 0;
+  // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
+  expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
+    .toEqual(["proj-s1:0", "ag-d1:12", "grp-tA:12", "ag-c1:24", "ag-x1:24", "grp-tE:12", "proj-s2:0", "ag-p1:12"]);
+  // A helper lines up under its parent: d1 is one level in, so its helper's row is too; c1, in a
+  // two-agent tab, is two levels in, and so is its blocked helper.
+  expect(ml("sub-h1")).toBe(12);
+  const deep = await treeScene({ folded: [], helpers: [{ address: "h9", parent: "c1", state: "live", status: "error", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }] });
+  expect(deep.nodes.find((n) => n.id === "sub-h9")?.css.ml).toBe(24);
+  // A row with a task line takes its level's margin on the pair, so the task line stays under the name.
+  const tasked = await treeScene({ folded: [], labels: { d1: { task: "fix the login test" } } });
+  expect(tasked.nodes.find((n) => n.id === "with-task-d1")?.css.ml).toBe(12);
+  expect(tasked.nodes.find((n) => n.id === "ag-d1")?.css.ml).toBeUndefined();
+  // A folded project's kept rows sit one level in too.
+  const folded = await treeScene();
+  expect(folded.nodes.find((n) => n.id === "ag-o1").css.ml).toBe(12);
+});
 
 // FORK(astrolabe): CAM-2573 leftovers. The pin button draws only on a hovered row, so a scene that
 // never hovers never fires it: hover a row, draw again, then click its pin.
@@ -2776,7 +2838,8 @@ test("astrolabe-agents: a worker with its own pane draws under its parent with n
   const scene = await workerScene();
   // w1 and w2 hang under d1 with the blocked pane-less helper h1; their tabs draw nothing. The empty
   // tab tE keeps its row. w3, pinned, keeps its row in its own tab; w4, in another project, stays there.
-  expect(scene.ids).toEqual(["proj-s1", "grp-tA", "ag-c1", "ag-x1", "ag-d1", "sub-w1", "sub-w2", "sub-h1", "grp-tE", "ag-w3", "proj-s2", "ag-o1", "ag-p1", "ag-w4"]);
+  // Tabs sort by state: Docs (done) first, then the working tabs, then the empty one.
+  expect(scene.ids).toEqual(["proj-s1", "ag-d1", "sub-w1", "sub-w2", "sub-h1", "grp-tA", "ag-c1", "ag-x1", "ag-w3", "grp-tE", "proj-s2", "ag-o1", "ag-w4", "ag-p1"]);
   // A worker's row focuses its own pane.
   const cx = { stop_propagation() {}, notify() {} };
   scene.nodes.find((n) => n.id === "sub-w1").handlers.on_click({}, cx);
@@ -2786,7 +2849,7 @@ test("astrolabe-agents: a worker with its own pane draws under its parent with n
   expect(textOf(fold)).toContain("1");
   expect(textOf(fold)).not.toContain("3");
   fold.handlers.on_click({}, cx);
-  expect(scene.redraw().ids).toEqual(["proj-s1", "grp-tA", "ag-c1", "ag-x1", "ag-d1", "sub-w1", "sub-w2", "sub-h1", "sub-h2", "grp-tE", "ag-w3", "proj-s2", "ag-o1", "ag-p1", "ag-w4"]);
+  expect(scene.redraw().ids).toEqual(["proj-s1", "ag-d1", "sub-w1", "sub-w2", "sub-h1", "sub-h2", "grp-tA", "ag-c1", "ag-x1", "ag-w3", "grp-tE", "proj-s2", "ag-o1", "ag-w4", "ag-p1"]);
 });
 
 test("astrolabe-agents: in a folded project a blocked worker with its own pane keeps its parent's row and its own", async () => {
@@ -2835,13 +2898,13 @@ test("astrolabe-agents: a blocked worker keeps a row in every state, and the rai
 
 test("astrolabe-agents: the tree draws project, tab group and agents; folded projects keep blocked and pinned rows", async () => {
   const { nodes, ids, row, orders, written } = await treeScene();
-  // Shown project: a group row for the two-agent tab with both agents under it, the lone agent's
-  // row for the one-agent tab (its blocked helper as its own row), the empty tab's group row alone.
-  // Folded project: its row, then only its blocked and its pinned agent.
-  expect(ids).toEqual(["proj-s1", "grp-tA", "ag-c1", "ag-x1", "ag-d1", "sub-h1", "grp-tE", "proj-s2", "ag-o1", "ag-p1"]);
+  // Open project, tabs by state (done, working, empty): the lone done agent's row (its blocked
+  // helper as its own row), a group row for the two-agent tab with both agents under it, the empty
+  // tab's group row alone. Folded project: its row, then only its blocked and its pinned agent.
+  expect(ids).toEqual(["proj-s1", "ag-d1", "sub-h1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-o1", "ag-p1"]);
   expect(new Set(nodes.map((n) => n.id).filter(Boolean)).size).toBe(nodes.filter((n) => n.id).length);
   // agent.next / agent.prev walk every agent in tree order, folded ones included.
-  expect(orders.at(-1)).toEqual(["c1", "x1", "d1", "o1", "o2", "p1"]);
+  expect(orders.at(-1)).toEqual(["d1", "c1", "x1", "o1", "o2", "p1"]);
   // Tabmates read their session's name, not their harness (CAM-2610); a lone agent in a named tab reads the tab.
   expect(row("ag-c1")).toContain("Task c1");
   expect(row("ag-x1")).toContain("Task x1");
@@ -2875,12 +2938,12 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   // Parked: two helpers with no pane and one terminal no pane shows.
   expect(row("parked-row")).toContain("Parked");
   expect(row("parked-row")).toContain("3");
-  // No pin mark, no + button, no spinner, no section header, no sort button.
+  // No pin mark, no + button, no section header, no sort button.
   expect(nodes.filter((n) => /^pin-/.test(n.id))).toEqual([]);
-  expect(nodes.filter((n) => /plus|spinner/.test(n.svg ?? ""))).toEqual([]);
+  expect(nodes.filter((n) => /plus/.test(n.svg ?? ""))).toEqual([]);
   expect(nodes.filter((n) => /^(sec-|ag-sort$|pair-)/.test(n.id))).toEqual([]);
-  // A working agent shows a still dot.
-  expect(nodes.some((n) => n.id === "working")).toBe(true);
+  // A working agent shows the spinner, as the Agents view does.
+  expect(nodes.filter((n) => n.id === "working").map((n) => [n.svg, n.motion.join()])).toEqual([["mods/workspace-chrome/spinner.svg", "spin"]]);
   // New spaces get colors, kept under space.colors as sheet-side's list kept them.
   expect(written["space.colors"]).toEqual({ s1: "ansi6", s2: "ansi3" });
   // No outside agents: no Elsewhere header.
@@ -2888,9 +2951,9 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
 });
 
 test("astrolabe-agents: the keyboard walk follows the tree, not the order agents() lists them in", async () => {
-  // Reversed, agents() lists p1 first; the tree still puts Work's tabs first, and each tab's agents in list order.
+  // Reversed, agents() lists p1 first; the tree still puts Work's tabs first (by state), and each tab's agents in list order.
   const { orders } = await treeScene({ reversed: true });
-  expect(orders.at(-1)).toEqual(["x1", "c1", "d1", "o2", "o1", "p1"]);
+  expect(orders.at(-1)).toEqual(["d1", "x1", "c1", "o2", "o1", "p1"]);
 });
 
 test("astrolabe-agents: a blocked helper with no pane keeps its parent's row and its own in a folded project", async () => {
@@ -3018,8 +3081,8 @@ test("astrolabe-agents: Elsewhere follows the projects only when an outside agen
   expect(all.indexOf("outside-agents")).toBeGreaterThan(all.indexOf("ag-p1"));
   expect(all).toContain("outside-row-cm1");
   const rail = await treeScene({ width: 60 });
-  expect(rail.ids).toEqual(["ag-c1", "ag-x1", "ag-d1", "ag-o1", "ag-o2", "ag-p1"]);
-  expect(rail.row("ag-c1")).toContain("1");
+  expect(rail.ids).toEqual(["ag-d1", "ag-c1", "ag-x1", "ag-o1", "ag-o2", "ag-p1"]);
+  expect(rail.row("ag-d1")).toContain("1");
   expect(rail.row("ag-p1")).toContain("6");
   expect(rail.nodes.some((n) => n.id === "parked-row")).toBe(false);
   expect(rail.nodes.some((n) => n.id === "collapse")).toBe(true);
@@ -3064,6 +3127,36 @@ test("astrolabe-agents tree.js: buildTree orders pinned first within a tab and k
   const nestedOut = buildTree(three, [ag("1", "a", "t1"), ag("4", "a", "t4")], new Set(), new Set(["t2", "t4"]));
   expect(nestedOut[0].groups.map((g: any) => [g.tab.id, g.away])).toEqual([["t1", false], ["t2", true], ["t3", false], ["t4", true]]);
   expect(projectRows(nestedOut[0]).map((r: any) => (r.kind === "group" ? `g:${r.group.tab.id}` : `a:${r.agent.address}`))).toEqual(["a:1", "g:t3", "a:4"]);
+});
+
+test("astrolabe-agents tree.js: folds are per project, and tabs sort Needs you, Done, Working, Idle, newest first", async () => {
+  const { buildTree, sortGroups } = await treeJs();
+  const spaces = [
+    { id: "a", active: true, tabs: [{ id: "t1" }, { id: "t2" }, { id: "t3" }, { id: "t4" }, { id: "t5" }, { id: "t6" }] },
+    { id: "b", active: false, tabs: [{ id: "t7" }] },
+    { id: "c", active: false, tabs: [] },
+  ];
+  const ag = (address: string, space: string, tab: string, status: string) => ({ address, space, tab, status });
+  const list = [ag("1", "a", "t1", "idle"), ag("2", "a", "t2", "working"), ag("3", "a", "t3", "done"), ag("4", "a", "t4", "blocked"), ag("5", "a", "t5", "working"), ag("6", "b", "t7", "idle")];
+  const since: Record<string, number> = { "2": 100, "5": 200, "3": 50, "4": 10, "1": 999 };
+  // Without opts: the shown space alone is open (the old behavior); tab order kept.
+  const old = buildTree(spaces, list);
+  expect(old.map((p: any) => [p.space.id, p.open, p.shown])).toEqual([["a", true, true], ["b", false, false], ["c", false, false]]);
+  expect(old[0].groups.map((g: any) => g.tab.id)).toEqual(["t1", "t2", "t3", "t4", "t5", "t6"]);
+  // With folds: only the folded one is folded, whichever space is shown.
+  const tree = buildTree(spaces, list, new Set(), new Set(), { folded: new Set(["a"]), sinceOf: (a: any) => since[a.address] ?? 0 });
+  expect(tree.map((p: any) => [p.space.id, p.open, p.shown])).toEqual([["a", false, true], ["b", true, false], ["c", true, false]]);
+  // An agent whose space isn't listed yet (a machine loading) gets a folded project of its own.
+  const loading = buildTree(spaces, [ag("9", "z", "t9", "idle")], new Set(), new Set(), { folded: new Set() });
+  expect(loading.map((p: any) => [p.space.id, p.open])).toEqual([["a", true], ["b", true], ["c", true], ["z", false]]);
+  // Blocked, done, then working newest first, idle, and the empty tab last.
+  expect(tree[0].groups.map((g: any) => g.tab.id)).toEqual(["t4", "t3", "t5", "t2", "t1", "t6"]);
+  // A helper's block ranks its parent's tab as blocked; a crashed row sorts with them; ties keep tab order.
+  const urgent = buildTree(spaces, list, new Set(["1"]), new Set(), { folded: new Set(), sinceOf: () => 0 });
+  expect(urgent[0].groups.map((g: any) => g.tab.id)).toEqual(["t1", "t4", "t3", "t2", "t5", "t6"]);
+  const g = (id: string, ...statuses: string[]) => ({ tab: { id }, members: statuses.map((status, i) => ({ address: `${id}${i}`, status })) });
+  const sorted = sortGroups([g("x", "idle"), g("y", "crashed"), g("z", "idle", "working")], (a: any) => a.status, () => 0);
+  expect(sorted.map((x: any) => x.tab.id)).toEqual(["y", "z", "x"]);
 });
 
 test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {
@@ -3205,11 +3298,9 @@ const busyScene = (width?: number) => treeScene({
   helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
 });
 
-// Any loop wakes the whole agents view about 30 times a second while it is drawn, and a blocked
-// agent can wait for hours, so nothing in this list moves: not the Needs you chip, not a helper's
-// or an Elsewhere row's status, not the working dot.
-// CAM-2392: the Needs you chip (and the rail's "!") breathes; nothing else in the tree moves.
-test("astrolabe-agents: only the Needs you chip moves in the tree", async () => {
+// CAM-2392: the Needs you chip (and the rail's "!") breathes. Cameron asked for the working spinner
+// back (2026-12-08), as the Agents view draws it. Nothing else in the tree moves.
+test("astrolabe-agents: only the Needs you chip and the working spinner move in the tree", async () => {
   const wide = await busyScene();
   // The blocked agent, the blocked helper and the blocked Elsewhere row each drew a Needs you chip.
   const chipUnder = (id: string) => nodesOf(wide.nodes.find((n) => n.id === id)).some((n) => n.id?.startsWith("needs-"));
@@ -3218,11 +3309,18 @@ test("astrolabe-agents: only the Needs you chip moves in the tree", async () => 
     expect(scene.nodes.some((n) => n.id?.startsWith("needs-") || textOf(n) === "!")).toBe(true);
     const moving = scene.nodes.filter((n) => n.motion?.length);
     expect(moving.length).toBeGreaterThan(0);
-    expect(moving.filter((n) => !(n.id?.startsWith("needs-") || textOf(n) === "!") || n.motion.join() !== "loop").map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
+    const breath = (n: any) => (n.id?.startsWith("needs-") || textOf(n) === "!") && n.motion.join() === "loop";
+    const spinner = (n: any) => n.id === "working" && /spinner/.test(n.svg ?? "") && n.motion.join() === "spin";
+    expect(moving.filter((n) => !breath(n) && !spinner(n)).map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
   }
+  // Every working row spins: c1 in the open project, the Elsewhere row, d1's working helper when unfolded.
+  const working = (await busyScene()).nodes.filter((n) => n.id === "working");
+  expect(working.length).toBeGreaterThan(0);
+  expect(working.every((n) => n.motion.join() === "spin")).toBe(true);
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const code = (await Promise.all(["main.js", "tree.js", "fork.js"].map((f) => readFile(new URL(f, dir), "utf8")))).join("\n");
-  expect(code).not.toMatch(/\.(spin|frames)\s*\(/);
+  expect(code).not.toMatch(/\.frames\s*\(/);
+  expect(code.match(/\.spin\(/g)).toEqual([".spin("]);
 });
 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
@@ -5020,8 +5118,9 @@ test("astrolabe-trouble: the mod types nothing into a terminal, starts only a ch
 });
 
 // FORK(astrolabe): CAM-2392's states and motion pass. Motion is opacity, size and position only, and
-// the one thing that loops is the Needs you chip's breath.
-test("astrolabe motion: no spinner or frames; the only loop is the Needs you breath", async () => {
+// the one thing that loops is the Needs you chip's breath. The one spinner is the sidebar's working
+// mark (Cameron, 2026-12-08).
+test("astrolabe motion: one spinner (the sidebar's working mark), no frames; the only loop is the Needs you breath", async () => {
   const { readdir } = await import("node:fs/promises");
   const root = new URL("../defaults/mods/", import.meta.url);
   const mods = (await readdir(root)).filter((m) => m.startsWith("astrolabe-"));
@@ -5029,7 +5128,8 @@ test("astrolabe motion: no spinner or frames; the only loop is the Needs you bre
   for (const mod of mods) {
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
-      expect(src, `${mod}/${file}`).not.toMatch(/\.(spin|frames)\(/);
+      expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(`${mod}/${file}: ${m[1]}`).toBe("astrolabe-agents/main.js: 900");
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }

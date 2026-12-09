@@ -1,8 +1,9 @@
 // Astrolabe's sidebar: one tree of project, tab group and agents (Linear CAM-2380). Fork-owned:
 // it began as a clone of upstream's agents list and still carries upstream's icon, status, tree,
 // subRow, clean, paneLabel, track and migratePins helpers (docs/fork/CHANGES.md § Astrolabe layout).
-// Each space is a project; the shown one is open, every other folds to one row but keeps a row
-// for each blocked or pinned agent in it. Each tab is a group (a one-agent tab is that agent's row).
+// Each space is a project. Each one opens and folds on its own (its chevron); a folded one keeps a
+// row for each blocked or pinned agent in it. Each tab is a group (a one-agent tab is that agent's
+// row), and a project's tabs sort by state, as the Agents view does (tree.js sortGroups).
 // The tree's shape, order and clicks are pure functions in tree.js; this file draws them.
 
 import { View, div, image, svg } from "gpui-kit";
@@ -143,6 +144,8 @@ export default class Agents extends View {
     if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
+    // Spaces folded by hand. Every project starts open; folding one never folds another.
+    try { this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.folded = new Set(); }
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -187,6 +190,25 @@ export default class Agents extends View {
     return this.changed[a.address]?.at ?? 0;
   }
 
+  // Folds or opens one project; `open`: force it open (a click on its row).
+  fold(id, open = false) {
+    if (open && !this.folded.has(id)) return;
+    if (this.folded.has(id)) this.folded.delete(id);
+    else this.folded.add(id);
+    localStorage.setItem("folded", JSON.stringify([...this.folded]));
+  }
+
+  // Forgets folds of spaces that are gone, once every machine's layout has loaded.
+  pruneFolds(sp) {
+    const ms = machines();
+    if (!this.folded.size || !sp.length || !ms.length || !ms.every((m) => m.layout === "ready")) return;
+    const ids = new Set(sp.map((x) => x.id));
+    const gone = [...this.folded].filter((id) => !ids.has(id));
+    if (!gone.length) return;
+    for (const id of gone) this.folded.delete(id);
+    localStorage.setItem("folded", JSON.stringify([...this.folded]));
+  }
+
   peek(addr) {
     run("terminal.peek", { terminal: addr });
   }
@@ -204,13 +226,15 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  // depth: its parent's level under the project (agentRow's), so it lines up under its parent.
+  subRow(t, s, shown, compact, depth = 0) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
+      .when(depth > 0, (el) => el.ml(INDENT * depth))
       .pl(22)
       .pr(8)
       .rounded(8)
@@ -230,16 +254,16 @@ export default class Agents extends View {
       .child(this.status(t, { status: st, pane: this.panes?.get(k.address) }, compact));
   }
 
-  // One status per row. compact: a ! for blocked on the narrow rail. Working is a still dot. The
-  // Needs you chip is the one thing that moves: it breathes (BREATHE, CAM-2392, by the design).
-  // `loop` runs natively, so this render doesn't re-run, but the host redraws the view about 30
-  // times a second while a chip is on screen: the cost CAM-2380 avoided with a still chip.
+  // One status per row. compact: a ! for blocked on the narrow rail. Working spins, as in the Agents
+  // view (Cameron asked for it back over the design's still dot, 2026-12-08); `spin` runs on the
+  // host's spinner layer, as upstream's. The Needs you chip breathes (BREATHE, CAM-2392): `loop` runs
+  // natively too, but the host redraws the view about 30 times a second while a chip is on screen.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(5).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(4).bg(t.dim + "26").text_size(10.5).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(5).bg(t.dim + "26").text_size(10.5).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
-    if (a.status === "working") return div().id("working").size(7).mx(3).flex_none().rounded(4).bg(t.working ?? t.dim);
+    if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
     if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // The Needs you chip; the row says why before it. A click focuses the agent's pane, as the row does.
@@ -305,7 +329,8 @@ export default class Agents extends View {
 
     const sp = spaces();
     const colors = this.keepColors(sp);
-    const tree = buildTree(sp, list, urgent, away);
+    this.pruneFolds(sp);
+    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf: (a) => Number(a.since) || this.since(a) });
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
@@ -349,8 +374,8 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; indent: it sits under its tab's group row.
-    const agentRow = (a, { edge = false, indent = false, folded = false } = {}) => {
+    // and gold edge; depth: 1 under its project, 2 under its tab's group row.
+    const agentRow = (a, { edge = false, depth = 0, folded = false } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
@@ -368,7 +393,6 @@ export default class Agents extends View {
       const row = h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .when(indent, (el) => el.ml(12))
         .h(30)
         .flex_none()
         .rounded(8)
@@ -413,12 +437,15 @@ export default class Agents extends View {
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
-      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
+      // The level's margin goes on the row with its task line, so the two stay aligned.
+      const block = fork.withTask(row, a, all, t, false).when(depth > 0, (el) => el.ml(INDENT * depth)); // FORK(agents)
+      return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
     const groupRow = (g) => h_flex()
       .id(`grp-${g.tab.id}`)
+      .ml(INDENT)
       .px(8)
       .h(26)
       .flex_none()
@@ -439,7 +466,7 @@ export default class Agents extends View {
       const fill = /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : t[m.color] ?? t.dim;
       return m.letter
         ? h_flex().size(18).flex_none().rounded(5).bg(m.strong ?? fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(m.letter)
-        : div().size(12).flex_none().rounded(4).bg(fill).opacity(p.open ? 1 : 0.75);
+        : div().size(12).flex_none().rounded(4).bg(fill).opacity(p.shown ? 1 : 0.75);
     };
     const projectRow = (p) => h_flex()
       .id(`proj-${p.space.id}`)
@@ -452,14 +479,39 @@ export default class Agents extends View {
       .gap(8)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
-      .on_click(() => go({ kind: "project", id: p.space.id }))
+      // Showing a project opens it; it never folds another.
+      .on_click((_e, cx) => {
+        if (!p.open) {
+          this.fold(p.space.id, true);
+          cx.notify();
+        }
+        go({ kind: "project", id: p.space.id });
+      })
       .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }))
       .child(mark(p))
-      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.open ? t.foreground : t.muted).child(p.space.name || ""))
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.shown ? t.foreground : t.muted).child(p.space.name || ""))
       .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(folderTail(p.space.folder))))
       .when(Boolean(p.space.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(p.space.machine)))
       .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(11).text_color(t.blocked).child(String(p.needs))))
-      .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)));
+      .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)))
+      // A space no machine lists yet stays folded until it loads: no chevron to fold or open it.
+      .when(p.space.unlisted !== true, (el) => el.child(div()
+        .id(`fold-proj-${p.space.id}`)
+        .size(18)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(4)
+        .text_color(t.dim)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .tooltip(p.open ? "Fold" : "Open")
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.fold(p.space.id);
+          cx.notify();
+        })
+        .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none())));
 
     let rows;
     let shownAt = -1;
@@ -484,14 +536,14 @@ export default class Agents extends View {
     } else {
       rows = [];
       for (const p of tree) {
-        if (p.open) shownAt = rows.length;
+        if (p.shown) shownAt = rows.length;
         rows.push(projectRow(p));
         for (const r of projectRows(p)) {
-          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).px(8).pl(28).h(24).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No sessions yet."));
+          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group));
           else {
             const lone = r.group?.members.length === 1;
-            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, indent: !lone, folded: !p.open }));
+            rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, depth: lone || !p.open ? 1 : 2, folded: !p.open }));
           }
         }
       }
@@ -521,7 +573,7 @@ export default class Agents extends View {
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so
     // a change made there scrolls once the sidebar is wide again.
-    const shownId = tree.find((p) => p.open)?.space.id ?? null;
+    const shownId = tree.find((p) => p.shown)?.space.id ?? null;
     if (shownAt >= 0 && shownId !== this.shownSpace) {
       this.shownSpace = shownId;
       this.scroll.scroll_to_item(shownAt);
@@ -606,6 +658,9 @@ export default class Agents extends View {
       );
   }
 }
+
+// How far each level under a project sits in (px).
+const INDENT = 12;
 
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
 // Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
