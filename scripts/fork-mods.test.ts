@@ -2783,8 +2783,11 @@ test("astrolabe-agents: every row under a project sits in a level, so a lone age
   // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
   expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
     .toEqual(["proj-s1:0", "ag-d1:12", "grp-tA:12", "ag-c1:24", "ag-x1:24", "grp-tE:12", "proj-s2:0", "ag-p1:12"]);
-  // A helper lines up under its parent: d1 is one level in, so its helper's row is too.
+  // A helper lines up under its parent: d1 is one level in, so its helper's row is too; c1, in a
+  // two-agent tab, is two levels in, and so is its blocked helper.
   expect(ml("sub-h1")).toBe(12);
+  const deep = await treeScene({ folded: [], helpers: [{ address: "h9", parent: "c1", state: "live", status: "error", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }] });
+  expect(deep.nodes.find((n) => n.id === "sub-h9")?.css.ml).toBe(24);
   // A folded project's kept rows sit one level in too.
   const folded = await treeScene();
   expect(folded.nodes.find((n) => n.id === "ag-o1").css.ml).toBe(12);

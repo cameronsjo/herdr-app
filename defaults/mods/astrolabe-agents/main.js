@@ -493,7 +493,8 @@ export default class Agents extends View {
       .when(Boolean(p.space.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(p.space.machine)))
       .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(11).text_color(t.blocked).child(String(p.needs))))
       .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)))
-      .child(div()
+      // A space no machine lists yet stays folded until it loads: no chevron to fold or open it.
+      .when(p.space.unlisted !== true, (el) => el.child(div()
         .id(`fold-proj-${p.space.id}`)
         .size(18)
         .flex_none()
@@ -509,7 +510,7 @@ export default class Agents extends View {
           this.fold(p.space.id);
           cx.notify();
         })
-        .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none()));
+        .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none())));
 
     let rows;
     let shownAt = -1;
