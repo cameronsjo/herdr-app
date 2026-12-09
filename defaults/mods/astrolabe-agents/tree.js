@@ -24,13 +24,16 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 
 // The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
 // order), each space's tabs in tab order, each tab's agents pinned first, then in `agents` order.
+// `opts.folded`: ids of spaces folded by hand; each project folds on its own. Without it, only
+// the shown space is open. `opts.sinceOf(agent)`: when its status last changed (ms); with it, a
+// project's tabs sort by their most urgent agent (sortGroups), not tab order.
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
 // `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
 // `away`: ids of tabs holding an agent that draws under its parent elsewhere (CAM-2577).
-// → [{ space, open, top, needs, kept, groups: [{ tab, shown, members, away }] }]
-//   open: the shown space; kept: a folded project's blocked and pinned agents;
+// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away }] }]
+//   open: unfolded; shown: the shown space; kept: a folded project's blocked and pinned agents;
 //   top: its most urgent status; needs: how many of its agents are blocked.
-export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) {
+export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null } = {}) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   const listed = Array.isArray(spaces) ? spaces : [];
@@ -53,16 +56,35 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) 
       if (group) group.members.push(a);
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
+    if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf);
     const members = groups.flatMap((g) => g.members);
     const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
     return {
       space,
-      open: space.active === true,
+      open: folded instanceof Set ? !folded.has(space.id) : space.active === true,
+      shown: space.active === true,
       top,
       needs: members.filter((a) => needsYou(a, urgent)).length,
       kept: members.filter((a) => keptWhenFolded(a, urgent)),
       groups,
     };
+  });
+}
+
+// A tab's place in its project, as the Agents view sorts its sections: Needs you, Done, Working,
+// Idle (a crashed agent sorts with Needs you), each by its newest status change first; a tab with
+// no agent goes last. Ties keep tab order. Sorts `groups` in place.
+const SORT_RANK = { ...RANK, crashed: RANK.blocked };
+export function sortGroups(groups, statusOf, sinceOf) {
+  const key = new Map(groups.map((g, i) => [g, {
+    rank: g.members.reduce((m, a) => Math.max(m, SORT_RANK[statusOf(a)] ?? 0), 0),
+    at: g.members.reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0),
+    i,
+  }]));
+  return groups.sort((x, y) => {
+    const a = key.get(x);
+    const b = key.get(y);
+    return b.rank - a.rank || b.at - a.at || a.i - b.i;
   });
 }
 

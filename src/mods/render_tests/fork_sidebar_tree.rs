@@ -11,7 +11,7 @@ use super::*;
 /// Work (shown, s1): tab `two` holds two Claude agents (`c1`, `c3`), tab `mix`
 /// a Claude and a Codex agent (`c4`, `x1`), tab `docs` one Claude agent (`d1`,
 /// done, with a task label and a warm prompt cache), tab `empty` none.
-/// Other (folded, s2): tab `queue` holds a blocked agent (`o1`, asking
+/// Other (folded by hand, s2): tab `queue` holds a blocked agent (`o1`, asking
 /// permission) and an idle one (`o2`), tab `kept` a pinned one (`p1`).
 /// `d1` has a blocked helper `h1` and a working helper `h2`, neither with a
 /// pane; `z1` is a live terminal no pane shows. All three are parked.
@@ -26,7 +26,7 @@ fn tree_scene_in(cx: &mut TestAppContext, outside: &str, width: u32, window: Opt
         staged.0.join("main.js"),
         format!(
             "import Real from './mods/astrolabe-agents/main.js'; import {{ setShared }} from 'herdr';\n\
-             export default class Scenario extends Real {{ init(props, cx) {{ setShared('fork.outside-agents', {outside}); super.init(props, cx); }} }}"
+             export default class Scenario extends Real {{ init(props, cx) {{ setShared('fork.outside-agents', {outside}); localStorage.setItem('folded', '[\"s2\"]'); super.init(props, cx); }} }}"
         ),
     )
     .unwrap();
@@ -103,9 +103,10 @@ fn node<'a>(tree: &'a str, needle: &str) -> &'a str {
 fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = tree_scene(cx, "[]", 268);
-    // Order: the shown project, its tab groups and agents; then the folded project.
+    // Order: the open project, its tabs by state (done, working, idle, empty) and agents; then the
+    // folded project.
     let order = [
-        "proj-s1", "grp-two", "ag-c1", "ag-c3", "grp-mix", "ag-c4", "ag-x1", "ag-d1", "sub-h1", "grp-empty", "proj-s2", "ag-o1", "ag-p1",
+        "proj-s1", "ag-d1", "sub-h1", "grp-two", "ag-c1", "ag-c3", "grp-mix", "ag-c4", "ag-x1", "grp-empty", "proj-s2", "ag-o1", "ag-p1",
     ];
     for pair in order.windows(2) {
         assert!(at(&tree, pair[0]) < at(&tree, pair[1]), "{} before {}: {tree}", pair[0], pair[1]);
@@ -133,10 +134,13 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
     // Parked: h1, h2 and z1.
     assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
-    // No pin mark (CAM-2610), no + button, no spinner, no sort button.
-    for gone in ["pin-", "plus.svg", "spinner.svg", "ag-sort", "sec-"] {
+    // No pin mark (CAM-2610), no + button, no sort button.
+    for gone in ["pin-", "plus.svg", "ag-sort", "sec-"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
+    // The working agent spins, as in the Agents view (Cameron, 2026-12-08); each project has a chevron.
+    assert!(node(&tree, "ag-c1").contains("spinner.svg"), "{tree}");
+    assert!(tree.contains("fold-proj-s1") && tree.contains("fold-proj-s2"), "{tree}");
     // No outside agent: no Elsewhere.
     assert!(!tree.contains("outside-agents"), "{tree}");
 }
@@ -158,7 +162,7 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
 fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let rail = tree_scene(cx, "[]", 60);
-    let order = ["ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-d1", "ag-o1", "ag-o2", "ag-p1"];
+    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-o1", "ag-o2", "ag-p1"];
     for pair in order.windows(2) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }
