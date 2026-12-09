@@ -667,7 +667,71 @@ test("name-sync: a rename that hasn't shown is tried again", async () => {
   const asked = look(world);
   expect(asked).toEqual({ renames: [{ id: "c1", name: "Fix login" }], state: { c1: { owner: "t1", worked: true } } });
   expect(look(world, asked.state).renames).toEqual([{ id: "c1", name: "Fix login" }]);
-  expect(look({ ...world, tabs: tabsOf({ id: "c1", name: "Fix login", named: true }) }, asked.state)).toEqual({ renames: [], state: { c1: { done: true } } });
+  expect(look({ ...world, tabs: tabsOf({ id: "c1", name: "Fix login", named: true }) }, asked.state)).toEqual({ renames: [], state: { c1: { done: true, owner: "t1", name: "Fix login" } } });
+});
+
+test("name-sync: a tab it named follows its agent's renamed title (CAM-2729)", async () => {
+  const { look, looks } = await loadTasks();
+  const named = (name: string) => tabsOf({ id: "c1", name, named: true });
+  const world = (title: string, tab?: string, labels: Record<string, string> = {}) =>
+    ({ list: [bot("t1", "c1", { title })], all: [core("t1", labels)], ...(tab && { tabs: named(tab) }) });
+  // Named from the title, then seen showing it: kept as ours, with the title it came from.
+  const first = looks(world("Cadence skill-writing sessions"));
+  expect(first.asked).toEqual([{ id: "c1", name: "Cadence skill-writing sessions" }]);
+  const ours = look(world("Cadence skill-writing sessions", "Cadence skill-writing sessions"), first.state);
+  expect(ours).toEqual({ renames: [], state: { c1: { done: true, owner: "t1", name: "Cadence skill-writing sessions", title: "Cadence skill-writing sessions" } } });
+  // /rename changes the title: the tab follows, and is asked again until it shows the name.
+  const renamed = look(world("shaman-for-ideas", "Cadence skill-writing sessions"), ours.state);
+  expect(renamed.renames).toEqual([{ id: "c1", name: "shaman-for-ideas" }]);
+  expect(look(world("shaman-for-ideas", "Cadence skill-writing sessions"), renamed.state).renames).toEqual([{ id: "c1", name: "shaman-for-ideas" }]);
+  // Shown: nothing more to ask, however many looks; the rename doesn't set itself off again.
+  const shown = looks(world("shaman-for-ideas", "shaman-for-ideas"), 3, renamed.state);
+  expect(shown).toEqual({ asked: [], state: { c1: { done: true, owner: "t1", name: "shaman-for-ideas", title: "shaman-for-ideas" } } });
+  // A long title is cut like a first name.
+  expect(look(world("Fix the login test so it stops timing out on slow runners", "shaman-for-ideas"), shown.state).renames)
+    .toEqual([{ id: "c1", name: "Fix the login test so it stops…" }]);
+  // A title that says nothing (the program's name, a path) renames nothing.
+  for (const title of ["Claude Code", "~/src", ""]) expect(looks(world(title, "shaman-for-ideas"), 2, shown.state).asked).toEqual([]);
+  // Renamed by the person: theirs, and a later title change leaves it.
+  const theirs = look(world("shaman-for-ideas", "auth work"), shown.state);
+  expect(theirs).toEqual({ renames: [], state: { c1: { done: true } } });
+  expect(looks(world("Another name", "auth work"), 3, theirs.state).asked).toEqual([]);
+  // The person renames while a follow is still being asked for: theirs too.
+  expect(look(world("shaman-for-ideas", "auth work"), renamed.state)).toEqual({ renames: [], state: { c1: { done: true } } });
+  // Another agent's title, or another harness's, never renames it.
+  const moved = { list: [bot("t2", "c1", { title: "Second agent" })], all: [core("t2")], tabs: named("shaman-for-ideas") };
+  expect(looks(moved, 2, shown.state).asked).toEqual([]);
+  expect(looks({ ...world("Fix login", "shaman-for-ideas"), list: [bot("t1", "c1", { app: "codex", title: "Fix login" })] }, 2, shown.state).asked).toEqual([]);
+  // A record from a build that kept no name, or a tab named before we looked: left alone.
+  expect(looks(world("shaman-for-ideas", "Cadence skill-writing sessions"), 2, { c1: { done: true } }).asked).toEqual([]);
+  expect(look(world("Fix login", "Fix login"))).toEqual({ renames: [], state: { c1: { done: true } } });
+});
+
+test("name-sync: a topic-named tab keeps the topic until the title changes from one summary to another", async () => {
+  const { look, looks } = await loadTasks();
+  const world = (title: string, tab: string) =>
+    ({ list: [bot("t1", "c1", { title })], all: [core("t1", { topic: "Fix login" })], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  const asked = look({ list: [bot("t1", "c1")], all: [core("t1", { topic: "Fix login" })] });
+  const ours = look(world("Claude Code", "Fix login"), asked.state);
+  expect(ours.state).toEqual({ c1: { done: true, owner: "t1", name: "Fix login" } });
+  // The first summary is only recorded.
+  const summary = look(world("Login test fix", "Fix login"), ours.state);
+  expect(summary).toEqual({ renames: [], state: { c1: { done: true, owner: "t1", name: "Fix login", title: "Login test fix" } } });
+  expect(looks(world("Login test fix", "Fix login"), 2, summary.state).asked).toEqual([]);
+  // A /rename after it is followed.
+  expect(look(world("shaman-for-ideas", "Fix login"), summary.state).renames).toEqual([{ id: "c1", name: "shaman-for-ideas" }]);
+});
+
+test("name-sync: a tab called by its agent's program name gets the task's name", async () => {
+  const { looks } = await loadTasks();
+  const world = (tab: string) =>
+    ({ list: [bot("t1", "c1", { status: "done", title: "Prompt audit across all skills" })], all: [core("t1")], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  // Recorded done by an earlier build, and still called "Claude Code".
+  expect(looks(world("Claude Code"), 2, { c1: { done: true } }).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
+  expect(looks(world("Claude Code"), 2).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
+  // Any other name stays.
+  expect(looks(world("Claude Code work"), 2, { c1: { done: true } }).asked).toEqual([]);
+  expect(looks({ ...world("Claude Code"), list: [bot("t1", "c1", { status: "done", title: "Prompt audit", program: { key: "codex", name: "Codex" } })] }, 2, { c1: { done: true } }).asked).toEqual([]);
 });
 
 test("name-sync: a tab with a named terminal waits for that name", async () => {
@@ -734,7 +798,7 @@ test("name-sync: a tick renames from a task and stores what it saw", async () =>
   tab = { id: "c1", name: "Fix login", named: true };
   mod.tick();
   expect(calls.length).toBe(1);
-  expect(JSON.parse(stored.get("tasks")!).c1).toEqual({ done: true });
+  expect(JSON.parse(stored.get("tasks")!).c1).toEqual({ done: true, owner: "t1", name: "Fix login" });
 });
 
 test("name-sync: both agent notes say how a tab gets its name", async () => {

@@ -7,10 +7,13 @@
 // A tab someone renamed to anything else is left alone.
 //
 // A tab with no named terminal is named once, from the first task of the first
-// agent in it (Linear CAM-2382). The name is stored on the tab alone, and a
-// sidebar row for the only agent there reads it. Runs in the background, with no
-// block of its own (src/window/fork_mods.rs), and looks every two seconds:
-// background copies aren't redrawn when terminals change.
+// agent in it (Linear CAM-2382). While the tab still shows the name this mod gave
+// it, a later change of that agent's Claude Code title (`/rename`, a new summary)
+// renames it again (Linear CAM-2729); a name anyone else gives the tab stays. The
+// name is stored on the tab alone, and a sidebar row for the only agent there
+// reads it. Runs in the background, with no block of its own
+// (src/window/fork_mods.rs), and looks every two seconds: background copies
+// aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
 import { terminals, spaces, panes, agents, machines, run, notify, checking } from "herdr";
@@ -168,11 +171,45 @@ function taskOf(agent, terminal, worked) {
   return name ? { name, now: false } : null;
 }
 
+// A named tab's record. `prev`: its record from the last look; `agent`: its
+// owner, or the first agent in it; `terminal`: that agent's terminals() entry.
+// {done: true}: someone else's name, left alone. {done, owner, name, title?,
+// asked?}: the name this mod gave it, the owner's title when last looked at,
+// and a rename asked for and not shown yet. A rename to ask for goes in `renames`.
+function namedRecord(id, tab, prev, agent, terminal, renames) {
+  if (!prev?.done) {
+    // The look after a rename was asked for: ours when the tab shows what the
+    // owner's task gives now. A tab named before we looked at it isn't.
+    const task = prev?.owner && agent?.address === prev.owner ? taskOf(agent, terminal, true) : null;
+    if (task?.name !== tab.name) return { done: true };
+    const title = agent.app === "claude-code" ? titleTask(agent) : null;
+    return { done: true, owner: agent.address, name: tab.name, ...(title && { title }) };
+  }
+  // A record without a name: someone else's, or from a build that didn't keep it.
+  if (typeof prev.name !== "string") return { done: true };
+  const shown = tab.name === prev.asked ? prev.asked : tab.name === prev.name ? prev.name : null;
+  // Renamed by anyone else: theirs from now on.
+  if (shown === null) return { done: true };
+  const title = agent?.address === prev.owner && agent.app === "claude-code" ? titleTask(agent) : null;
+  let want = typeof prev.asked === "string" && shown !== prev.asked ? prev.asked : null;
+  let seen = prev.title;
+  if (title && title !== prev.title) {
+    // A first summary after a topic named the tab is only recorded: the topic
+    // stays until the title changes from one summary to another.
+    if (prev.title) want = taskName(title) ?? want;
+    seen = title;
+  }
+  if (want === shown) want = null;
+  // Recorded as shown only once the tab shows it: run() doesn't report a failed rename.
+  if (want) renames.push({ id, name: want });
+  return { done: true, owner: prev.owner, name: shown, ...(seen && { title: seen }), ...(want && { asked: want }) };
+}
+
 // Names tabs from the first task of the first agent in each. `all`: terminals();
 // `list`: agents(); `tabs`: id -> TabInfo; `where`: terminal address -> tab id,
 // in pane order; `hosts`: machines(); `settled`: long enough running that a
-// machine missing from `hosts` has been removed; `last`: tab id -> {done: true}
-// or {owner, worked?, held?}.
+// machine missing from `hosts` has been removed; `last`: tab id -> a named
+// tab's record (namedRecord) or {owner, worked?, held?}.
 function taskPlan(all, list, tabs, where, hosts, settled, last) {
   const ready = new Set(hosts.filter((h) => h.layout === "ready").map((h) => h.name ?? ""));
   const known = new Set(hosts.map((h) => h.name ?? ""));
@@ -196,23 +233,27 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     if (tabs.has(id) || !closed) state[id] = record;
   }
   for (const [id, tab] of tabs) {
-    if (tab.named) {
-      state[id] = { done: true };
-      continue;
-    }
     const prev = last[id];
     // agents() keeps old entries for a machine whose terminals aren't listed:
     // decide nothing there. A named terminal's tab is plan()'s to name.
     const machine = machineOf(id);
-    if (prev?.done || !ready.has(machine) || !listed.has(machine) || named.has(id)) continue;
+    const decidable = ready.has(machine) && listed.has(machine) && !named.has(id);
     const here = inTab.get(id) ?? [];
     const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
+    // A tab called by its agent's program name ("Claude Code", as the + agent
+    // menu named tabs before upstream's #1447) says nothing: a task names it.
+    const placeholder = tab.named && agent !== undefined && tab.name === agent.program?.name;
+    if (tab.named && !placeholder) {
+      state[id] = decidable ? namedRecord(id, tab, prev, agent, agent && terminal.get(agent.address), renames) : prev?.done ? prev : { done: true };
+      continue;
+    }
+    if ((prev?.done && !placeholder) || !decidable) continue;
     if (!agent) {
       delete state[id];
       continue;
     }
     // A new owner starts over.
-    const record = agent.address === prev?.owner ? prev : {};
+    const record = !prev?.done && agent.address === prev?.owner ? prev : {};
     // Latched: a finish the person watched goes straight back to idle.
     const worked = record.worked || (agent.app === "claude-code" && agent.status !== "idle");
     const task = taskOf(agent, terminal.get(agent.address), worked);
