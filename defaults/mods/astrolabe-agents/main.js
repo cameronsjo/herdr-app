@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
+import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -146,6 +146,11 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     // Spaces folded by hand. Every project starts open; folding one never folds another.
     try { this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.folded = new Set(); }
+    // By project (the tree) or by state (the Agents view's sections), and which sections are folded:
+    // Idle starts folded, as in the Agents view.
+    this.view = localStorage.getItem("view") === "state" ? "state" : "projects";
+    try { this.sections = JSON.parse(localStorage.getItem("sections") ?? "null"); } catch { this.sections = null; }
+    if (!this.sections || typeof this.sections !== "object" || Array.isArray(this.sections)) this.sections = { idle: true };
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -196,6 +201,16 @@ export default class Agents extends View {
     if (this.folded.has(id)) this.folded.delete(id);
     else this.folded.add(id);
     localStorage.setItem("folded", JSON.stringify([...this.folded]));
+  }
+
+  setView(view) {
+    this.view = view;
+    localStorage.setItem("view", view);
+  }
+
+  foldSection(status) {
+    this.sections[status] = !this.sections[status];
+    localStorage.setItem("sections", JSON.stringify(this.sections));
   }
 
   // Forgets folds of spaces that are gone, once every machine's layout has loaded.
@@ -330,12 +345,20 @@ export default class Agents extends View {
     const sp = spaces();
     const colors = this.keepColors(sp);
     this.pruneFolds(sp);
-    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf: (a) => Number(a.since) || this.since(a) });
+    const sinceOf = (a) => Number(a.since) || this.since(a);
+    // A kept sub-agent drawn under its parent counts for the parent's tab: a working worker under an
+    // idle parent puts the tab in Working, not in folded Idle.
+    const kidsOf = (a) => (kids.get(a.address) ?? []).filter((k) => nested.has(k.t.address)).map((k) => byAddress.get(k.t.address)).filter(Boolean);
+    const tree = buildTree(sp, list, urgent, away, { folded: this.folded, sinceOf, kidsOf });
+    // The rail always numbers the tree; the wide sidebar draws the view picked in its header.
+    const sections = !collapsed && this.view === "state" ? stateSections(tree, urgent, sinceOf, kidsOf) : null;
     // A kept sub-agent (listed, with a pane) walks right after its parent (CAM-2593); a pane-less
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
-    setAgentOrder(treeOrder(tree, listedKids).filter((x) => this.listed.has(x)));
+    // The walk follows what is drawn: in the state view, section by section.
+    const walked = sections ? [{ groups: sections.flatMap((sec) => sec.items.map((x) => x.group)) }] : tree;
+    setAgentOrder(treeOrder(walked, listedKids).filter((x) => this.listed.has(x)));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
@@ -375,7 +398,8 @@ export default class Agents extends View {
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
     // and gold edge; depth: 1 under its project, 2 under its tab's group row.
-    const agentRow = (a, { edge = false, depth = 0, folded = false } = {}) => {
+    // where: the project's name, dim before the row's own (the state view, which has no project rows).
+    const agentRow = (a, { edge = false, depth = 0, folded = false, where = null } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
@@ -406,6 +430,7 @@ export default class Agents extends View {
         // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
         .when(Boolean(pic), (el) => el.child(pic))
+        .when(Boolean(where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${where} ·`)))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
@@ -533,6 +558,68 @@ export default class Agents extends View {
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
         .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, railUrgent) }, true))));
+    } else if (sections) {
+      // A project's name, with its folder's last part when two projects share the name (CAM-2593).
+      const whereOf = (p) => {
+        const name = p.space.name || "";
+        const tail = twins.has(name) ? folderTail(p.space.folder) : "";
+        return tail ? `${name} (${tail})` : name;
+      };
+      // By state: a header per section (a click folds it), then each tab: a lone agent's row with its
+      // project's name, or the tab's "project · tab" line with its agents under it.
+      rows = [];
+      for (const sec of sections) {
+        const folded = this.sections[sec.status] === true;
+        const count = sec.items.reduce((n, x) => n + x.group.members.length, 0);
+        rows.push(h_flex()
+          .id(`sec-${sec.status}`)
+          .px(8)
+          .pt(8)
+          .h(30)
+          .flex_none()
+          .gap(6)
+          .items_center()
+          .rounded(8)
+          .text_size(12)
+          .font_medium()
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+          .on_click((_e, cx) => {
+            this.foldSection(sec.status);
+            cx.notify();
+          })
+          .child(div().text_color(t[sec.status] ?? t.muted).child(sec.label))
+          .child(div().text_color(t.dim).child(String(count)))
+          .child(div().flex_1())
+          .when(folded, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))));
+        // A folded section still shows its pinned agents, as a folded project does.
+        if (folded) {
+          for (const { project, group } of sec.items) for (const a of group.members.filter((x) => x.pinned === true)) rows.push(...agentRow(a, { where: whereOf(project) }));
+          continue;
+        }
+        for (const { project, group } of sec.items) {
+          const where = whereOf(project);
+          if (group.members.length === 1) {
+            rows.push(...agentRow(group.members[0], { edge: group.shown, where }));
+            continue;
+          }
+          rows.push(h_flex()
+            .id(`grp-${group.tab.id}`)
+            .px(8)
+            .h(26)
+            .flex_none()
+            .rounded(8)
+            .items_center()
+            .text_size(12)
+            .cursor_pointer()
+            .when(group.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+            .on_click(() => go({ kind: "group", id: group.tab.id }))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${where} · ${group.tab.name || ""}`)));
+          for (const a of group.members) rows.push(...agentRow(a, { depth: 1 }));
+        }
+      }
+      if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No agents yet."));
     } else {
       rows = [];
       for (const p of tree) {
@@ -616,6 +703,39 @@ export default class Agents extends View {
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
               .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))),
           ),
+      ))
+      // The header: how many agents, and the view picker (By project / By state).
+      .when(!collapsed, (el) => el.child(
+        h_flex()
+          .id("agents-head")
+          .flex_none()
+          .h(28)
+          .px(16)
+          .mt(4)
+          .gap(6)
+          .items_center()
+          .text_size(12)
+          .child(div().text_color(t.muted).child("Agents"))
+          .child(div().text_color(t.dim).child(String(tree.reduce((n, p) => n + p.groups.reduce((m, g) => m + g.members.length, 0), 0))))
+          .child(div().flex_1())
+          .child(h_flex().flex_none().rounded(6).bg(t.hover).p(2).gap(2).children([["projects", "Projects"], ["state", "State"]].map(([view, label]) => div()
+            .id(`view-${view}`)
+            .px(6)
+            .h(18)
+            .flex()
+            .items_center()
+            .rounded(4)
+            .text_size(11)
+            .cursor_pointer()
+            .when(this.view === view, (el) => el.bg(t.selected).text_color(t.foreground))
+            .when(this.view !== view, (el) => el.text_color(t.dim))
+            .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .tooltip(view === "state" ? "Group agents by state" : "Group agents by project")
+            .on_click((_e, cx) => {
+              this.setView(view);
+              cx.notify();
+            })
+            .child(label)))),
       ))
       .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 6).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       .when(parked > 0, (el) => el.child(

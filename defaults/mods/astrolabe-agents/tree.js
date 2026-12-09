@@ -33,7 +33,7 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 // → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away }] }]
 //   open: unfolded; shown: the shown space; kept: a folded project's blocked and pinned agents;
 //   top: its most urgent status; needs: how many of its agents are blocked.
-export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null } = {}) {
+export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null, kidsOf } = {}) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   const listed = Array.isArray(spaces) ? spaces : [];
@@ -56,7 +56,7 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
       if (group) group.members.push(a);
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
-    if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf);
+    if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf, kidsOf);
     const members = groups.flatMap((g) => g.members);
     const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
     return {
@@ -75,18 +75,45 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
 // Idle (a crashed agent sorts with Needs you), each by the newest status change among its agents of
 // that state; a tab with no agent goes last. Ties keep tab order. Sorts `groups` in place.
 const SORT_RANK = { ...RANK, crashed: RANK.blocked };
-export function sortGroups(groups, statusOf, sinceOf) {
+// A tab's rank (its most urgent agent's) and the newest status change among its agents of that rank.
+// `kidsOf(agent)`: the sub-agents drawn under it (they left `agents`), whose states count for its tab.
+function groupKey(g, statusOf, sinceOf, kidsOf = () => []) {
   const rankOf = (a) => SORT_RANK[statusOf(a)] ?? 0;
-  const key = new Map(groups.map((g, i) => {
-    const rank = g.members.reduce((m, a) => Math.max(m, rankOf(a)), 0);
-    const at = g.members.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
-    return [g, { rank, at, i }];
-  }));
+  const all = g.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
+  const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
+  const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+  return { rank, at };
+}
+export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
+  const key = new Map(groups.map((g, i) => [g, { ...groupKey(g, statusOf, sinceOf, kidsOf), i }]));
   return groups.sort((x, y) => {
     const a = key.get(x);
     const b = key.get(y);
     return b.rank - a.rank || b.at - a.at || a.i - b.i;
   });
+}
+
+// The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
+// with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
+// Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
+// counts for the parent's tab), newest status change first, ties in tree order. Empty sections are left out.
+// → [{ status, label, items: [{ project, group }] }]
+export const SECTIONS = [["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
+export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
+  const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  const items = [];
+  for (const project of Array.isArray(tree) ? tree : []) {
+    for (const group of project.groups) {
+      if (!group.members.length) continue;
+      const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
+      items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
+    }
+  }
+  return SECTIONS.map(([status, label]) => ({
+    status,
+    label,
+    items: items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i).map(({ project, group }) => ({ project, group })),
+  })).filter((sec) => sec.items.length > 0);
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
