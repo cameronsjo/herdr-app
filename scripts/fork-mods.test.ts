@@ -2783,6 +2783,8 @@ test("astrolabe-agents: every row under a project sits in a level, so a lone age
   // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
   expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
     .toEqual(["proj-s1:0", "ag-d1:12", "grp-tA:12", "ag-c1:24", "ag-x1:24", "grp-tE:12", "proj-s2:0", "ag-p1:12"]);
+  // A helper lines up under its parent: d1 is one level in, so its helper's row is too.
+  expect(ml("sub-h1")).toBe(12);
   // A folded project's kept rows sit one level in too.
   const folded = await treeScene();
   expect(folded.nodes.find((n) => n.id === "ag-o1").css.ml).toBe(12);
@@ -3126,6 +3128,9 @@ test("astrolabe-agents tree.js: folds are per project, and tabs sort Needs you, 
   // With folds: only the folded one is folded, whichever space is shown.
   const tree = buildTree(spaces, list, new Set(), new Set(), { folded: new Set(["a"]), sinceOf: (a: any) => since[a.address] ?? 0 });
   expect(tree.map((p: any) => [p.space.id, p.open, p.shown])).toEqual([["a", false, true], ["b", true, false], ["c", true, false]]);
+  // An agent whose space isn't listed yet (a machine loading) gets a folded project of its own.
+  const loading = buildTree(spaces, [ag("9", "z", "t9", "idle")], new Set(), new Set(), { folded: new Set() });
+  expect(loading.map((p: any) => [p.space.id, p.open])).toEqual([["a", true], ["b", true], ["c", true], ["z", false]]);
   // Blocked, done, then working newest first, idle, and the empty tab last.
   expect(tree[0].groups.map((g: any) => g.tab.id)).toEqual(["t4", "t3", "t5", "t2", "t1", "t6"]);
   // A helper's block ranks its parent's tab as blocked; a crashed row sorts with them; ties keep tab order.

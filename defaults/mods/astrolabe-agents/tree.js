@@ -40,7 +40,7 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
   // An agent whose space isn't listed yet (a machine still loading) still gets a place: a
   // folded project of its own, after the listed ones.
   const known = new Set(listed.map((s) => s.id));
-  const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [] }));
+  const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [], unlisted: true }));
   return [...listed, ...unknown].map((space) => {
     const mine = list.filter((a) => a.space === space.id);
     const groups = (space.tabs ?? []).map((tab) => {
@@ -61,7 +61,7 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
     const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
     return {
       space,
-      open: folded instanceof Set ? !folded.has(space.id) : space.active === true,
+      open: space.unlisted !== true && (folded instanceof Set ? !folded.has(space.id) : space.active === true),
       shown: space.active === true,
       top,
       needs: members.filter((a) => needsYou(a, urgent)).length,

@@ -201,7 +201,7 @@ export default class Agents extends View {
   // Forgets folds of spaces that are gone, once every machine's layout has loaded.
   pruneFolds(sp) {
     const ms = machines();
-    if (!this.folded.size || !ms.length || !ms.every((m) => m.layout === "ready")) return;
+    if (!this.folded.size || !sp.length || !ms.length || !ms.every((m) => m.layout === "ready")) return;
     const ids = new Set(sp.map((x) => x.id));
     const gone = [...this.folded].filter((id) => !ids.has(id));
     if (!gone.length) return;
@@ -226,13 +226,15 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  // depth: its parent's level under the project (agentRow's), so it lines up under its parent.
+  subRow(t, s, shown, compact, depth = 0) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
+      .when(depth > 0, (el) => el.ml(INDENT * depth))
       .pl(22)
       .pr(8)
       .rounded(8)
@@ -436,7 +438,7 @@ export default class Agents extends View {
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
-      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false))]; // FORK(agents)
+      return [fork.withTask(row, a, all, t, false), ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))]; // FORK(agents)
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
@@ -480,7 +482,7 @@ export default class Agents extends View {
       .on_click((_e, cx) => {
         if (!p.open) {
           this.fold(p.space.id, true);
-          cx?.notify?.();
+          cx.notify();
         }
         go({ kind: "project", id: p.space.id });
       })
@@ -503,9 +505,9 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
         .tooltip(p.open ? "Fold" : "Open")
         .on_click((_e, cx) => {
-          cx?.stop_propagation?.();
+          cx.stop_propagation();
           this.fold(p.space.id);
-          cx?.notify?.();
+          cx.notify();
         })
         .child(svg(`mods/workspace-chrome/chevron-${p.open ? "down" : "right"}.svg`).size(11).flex_none()));
 
