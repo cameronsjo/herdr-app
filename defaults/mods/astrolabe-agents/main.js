@@ -556,6 +556,12 @@ export default class Agents extends View {
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
         .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { ...a, status: markStatus(a, railUrgent) }, true))));
     } else if (sections) {
+      // A project's name, with its folder's last part when two projects share the name (CAM-2593).
+      const whereOf = (p) => {
+        const name = p.space.name || "";
+        const tail = twins.has(name) ? folderTail(p.space.folder) : "";
+        return tail ? `${name} (${tail})` : name;
+      };
       // By state: a header per section (a click folds it), then each tab: a lone agent's row with its
       // project's name, or the tab's "project · tab" line with its agents under it.
       rows = [];
@@ -583,9 +589,13 @@ export default class Agents extends View {
           .child(div().text_color(t.dim).child(String(count)))
           .child(div().flex_1())
           .when(folded, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))));
-        if (folded) continue;
+        // A folded section still shows its pinned agents, as a folded project does.
+        if (folded) {
+          for (const { project, group } of sec.items) for (const a of group.members.filter((x) => x.pinned === true)) rows.push(...agentRow(a, { where: whereOf(project) }));
+          continue;
+        }
         for (const { project, group } of sec.items) {
-          const where = project.space.name || "";
+          const where = whereOf(project);
           if (group.members.length === 1) {
             rows.push(...agentRow(group.members[0], { edge: group.shown, where }));
             continue;
@@ -703,7 +713,7 @@ export default class Agents extends View {
           .items_center()
           .text_size(12)
           .child(div().text_color(t.muted).child("Agents"))
-          .child(div().text_color(t.dim).child(String(this.listed.size)))
+          .child(div().text_color(t.dim).child(String(tree.reduce((n, p) => n + p.groups.reduce((m, g) => m + g.members.length, 0), 0))))
           .child(div().flex_1())
           .child(h_flex().flex_none().rounded(6).bg(t.hover).p(2).gap(2).children([["projects", "Projects"], ["state", "State"]].map(([view, label]) => div()
             .id(`view-${view}`)

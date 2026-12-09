@@ -2802,20 +2802,26 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   expect(scene.store.get("view")).toBe("state");
   let again = scene.redraw();
   const secs = (nodes: any[]) => nodes.filter((n) => n.id?.startsWith("sec-")).map((n) => textOf(n).replace(/\s+/g, " ").trim());
-  // d1 counts as Needs you (its helper is blocked); Work's two-agent tab is Working; Kept (p1) is Idle, folded.
+  // d1 counts as Needs you (its helper is blocked); Work's two-agent tab is Working; Kept (p1) is Idle,
+  // folded, but p1 is pinned, so it still shows, as in a folded project.
   expect(secs(again.nodes)).toEqual(["Needs you 3", "Working 2", "Idle 1"]);
-  expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2", "grp-tA", "ag-c1", "ag-x1"]);
+  expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2", "grp-tA", "ag-c1", "ag-x1", "ag-p1"]);
   expect(again.ids.some((id: string) => id.startsWith("proj-"))).toBe(false);
   // A lone agent names its project; a tab with two agents reads "project · tab".
   expect(textOf(at(again.nodes, "ag-d1"))).toContain("Work ·");
   expect(textOf(at(again.nodes, "grp-tO"))).toContain("Other · Queue");
   // The keys walk the sections in order, the folded one included.
   expect(scene.orders.at(-1)).toEqual(["d1", "o1", "o2", "c1", "x1", "p1"]);
-  // Idle unfolds on a click and stays that way.
+  // Idle unfolds on a click and stays that way; Working folds and hides its unpinned agents.
   at(again.nodes, "sec-idle").handlers.on_click({}, cx);
+  at(again.nodes, "sec-working").handlers.on_click({}, cx);
   again = scene.redraw();
-  expect(again.ids.at(-1)).toBe("ag-p1");
-  expect(JSON.parse(scene.store.get("sections")!)).toEqual({ idle: false });
+  expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2", "ag-p1"]);
+  expect(JSON.parse(scene.store.get("sections")!)).toEqual({ idle: false, working: true });
+  // Two projects of one name each add their folder's last part.
+  const twins = await treeScene({ otherName: "Work" });
+  twins.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
+  expect(textOf(twins.redraw().nodes.find((n) => n.id === "grp-tO"))).toContain("Work (other) · Queue");
   // Back to the tree.
   at(again.nodes, "view-projects").handlers.on_click({}, cx);
   again = scene.redraw();
