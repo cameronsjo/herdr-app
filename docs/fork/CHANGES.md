@@ -188,6 +188,15 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Bold text color (`FORK(bold-color)`)
+
+- `src/fork/bold.rs`: the theme color `terminal_bold` (in a theme file's `colors` or settings.json's `colors`) draws bold text with no color of its own in that color, like Ghostty's `bold-color` set to a color. Unlike Ghostty's, bold palette colors (`SGR 1;31`) don't shift to the bright half of the palette. Unset or not `#rrggbb`, bold keeps the terminal foreground. Held in a thread-local, not on `vt::Theme`, so the upstream struct isn't widened (`CLAUDE.md` rule 4).
+- Two one-line seams in `src/vt.rs`: `theme()` refreshes the color from the resolved theme, and `read_cell` asks for it in place of `fg_default` (only bold cells read it).
+- Limit: `Vt::set_theme` compares `vt::Theme`, which doesn't carry the bold color, so changing only `terminal_bold` recolors rows as they next change, not at once. A restart or any other theme change redraws everything.
+- Tests in `src/fork/bold.rs` pin the seams: one goes `settings::set` → `Vt::new` (which calls `vt::theme()`) → `read_cell`, so dropping either seam in a sync turns it red.
+- `defaults/AGENTS.md`: one inline sentence on `colors`, marked `<!-- FORK(bold-color) -->`.
+- Linear CAM-2765.
+
 ## Astrolabe tab row lists every tab when they overflow
 
 With more tabs than fit, the astrolabe tab row scrolls them out of sight behind the pane toggles, and the wheel switches tabs rather than scrolling, so there was no way to see them all. When the tab scroll area's content is wider than its viewport (read from its `ScrollHandle` in the size-change handlers of the area and each tab, with 32 px, less than the button's narrowest width, counted back in so it can't blink at the edge; the allowance follows whether the measured layout drew the button, and a task rechecks after the tab count changes, since closing a trailing tab can shrink the tabs with no size change), a button with the tab count and a chevron sits right after the tabs; it opens the tab picker (the `picker` overlay `cmd-p` opens), which lists every tab with type-to-filter. `scripts/fork-mods.test.ts` now allows `picker` beside `menu` as the row's overlays. Not seen on a Mac yet.

@@ -489,7 +489,9 @@ layout's look and a block can differ:
   or `artificer-light`, shipped files in `themes/` <!-- FORK(artificer) -->). `colors` overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
-  writing hex when a layout should work light and dark.
+  writing hex when a layout should work light and dark. `terminal_bold`
+  (`#rrggbb`) draws bold text that has no color of its own in that color, like
+  Ghostty's `bold-color` set to a color (bold palette colors stay as they are); unset, bold keeps the terminal foreground <!-- FORK(bold-color) -->.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships

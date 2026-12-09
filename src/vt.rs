@@ -98,6 +98,7 @@ pub fn theme() -> Theme {
     for (i, c) in palette16.iter_mut().enumerate() {
         *c = get(&format!("ansi{i}"));
     }
+    crate::fork::bold::refresh(&t); // FORK(bold-color): the bold color rides the theme
     Theme { fg: get("terminal_foreground"), bg: get("background"), cursor: get("cursor"), selection_bg: get("selection"), palette16, minimum_contrast: crate::settings::get().minimum_contrast }
 }
 
@@ -1938,7 +1939,7 @@ impl Vt {
             {
                 Rgb::from(fg)
             } else {
-                fg_default
+                crate::fork::bold::fg(style.bold, fg_default) // FORK(bold-color): uncolored bold takes the bold color
             };
             let mut bg = GhosttyColorRgb::default();
             let bg = (ghostty_render_state_row_cells_get(c, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &mut bg as *mut _ as *mut c_void)
