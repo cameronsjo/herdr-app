@@ -48,6 +48,49 @@ impl SessionView {
             box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(err.clone())));
         }
 
+        // One status line while the agent runs: what it is doing, and Stop.
+        if self.store.is_busy() {
+            let waiting = self.store.waiting_on_approval();
+            let working = crate::settings::color("working");
+            box_el = box_el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .h(px(24.))
+                    .child(div().flex_none().size(px(10.)).rounded_full().border_2().border_color(working))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(working)
+                            .child(if waiting { "Waiting on you" } else { "Working…" }),
+                    )
+                    .child(
+                        div()
+                            .id("as-stop-btn")
+                            .flex_none()
+                            .px(px(8.))
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(border)
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(dim)
+                            .hover(|h| h.bg(hover).text_color(blocked))
+                            .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
+                            .child("Stop"),
+                    ),
+            );
+        }
+
         // Queued / steering messages: one quiet row each, removed with ✕.
         if !self.store.queued_messages.is_empty() {
             let mut tray = div().w_full().flex().flex_col().gap(px(4.));
@@ -331,17 +374,6 @@ impl SessionView {
                     .on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx))),
             )
             .child(div().flex_1())
-            .when(busy, |d| {
-                d.child(
-                    round_btn("as-stop-btn")
-                        .border_1()
-                        .border_color(border)
-                        .text_color(blocked)
-                        .hover(|h| h.bg(hover))
-                        .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
-                        .child("■"),
-                )
-            })
             .child(
                 // Mid-turn, a send steers the agent, so the button says so in a word.
                 round_btn("as-send-btn")

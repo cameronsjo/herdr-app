@@ -35,30 +35,30 @@ impl SessionView {
         };
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
-        let raised = crate::settings::color("raised");
-        let border = crate::settings::color("border");
+        let hover = crate::settings::color("hover");
 
+        // Your messages are bubbles on the right; the agent's text runs full width on the left.
         div()
             .w_full()
             .flex()
             .flex_col()
+            .items_end()
             .gap(px(2.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
-            .bg(raised)
-            .border_1()
-            .border_color(border)
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(dim).child("You"))
-                    .when(*optimistic, |d| d.child(div().text_size(px(10.)).text_color(dim).child("sending…"))),
+                    .max_w(gpui::relative(0.78))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded_tl(px(12.))
+                    .rounded_tr(px(12.))
+                    .rounded_bl(px(12.))
+                    .rounded_br(px(4.))
+                    .bg(hover)
+                    .text_size(px(13.))
+                    .text_color(fg)
+                    .child(SharedString::from(text.clone())),
             )
-            .child(div().w_full().text_size(px(13.)).text_color(fg).child(SharedString::from(text.clone())))
+            .when(*optimistic, |d| d.child(div().text_size(px(10.5)).text_color(dim).child("Sending…")))
             .into_any_element()
     }
 
