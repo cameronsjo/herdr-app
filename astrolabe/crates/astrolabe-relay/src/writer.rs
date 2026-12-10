@@ -39,6 +39,8 @@ struct Slot {
     /// The last write failed and nothing has been written since.
     failing: bool,
     stop: bool,
+    /// The thread has returned: nothing more reaches disk.
+    exited: bool,
 }
 
 /// Tells the thread to stop when the last handle drops.
@@ -76,7 +78,11 @@ impl FileWriter {
         let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name(format!("astrolabe-write-{what}"))
-            .spawn(move || run(&thread_shared, what))
+            .spawn(move || {
+                run(&thread_shared, what);
+                thread_shared.lock().exited = true;
+                thread_shared.changed.notify_all();
+            })
             .expect("spawn state file writer thread");
         Self {
             _stop: Arc::new(StopOnDrop(Arc::clone(&shared))),
@@ -124,6 +130,32 @@ impl FileWriter {
     }
 }
 
+impl FileWriter {
+    /// Stops the thread and waits up to `timeout` for it to return. Bytes already posted are
+    /// written first (a failing write gets one more try). True once the thread has returned:
+    /// from then on nothing reaches disk, and later posts are dropped. The relay calls this
+    /// before letting go of `relay.lock`, so no write from it lands over a new relay's files.
+    pub fn close(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut slot = self.shared.lock();
+        slot.stop = true;
+        self.shared.changed.notify_all();
+        while !slot.exited {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            slot = self
+                .shared
+                .changed
+                .wait_timeout(slot, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
 fn run(shared: &Shared, what: &str) {
     let mut slot = shared.lock();
     loop {
@@ -155,12 +187,15 @@ fn run(shared: &Shared, what: &str) {
                         shared.path.display()
                     );
                 }
-                if slot.stop && slot.next.is_none() {
+                shared.changed.notify_all();
+                if slot.next.is_some() {
+                    // Newer bytes arrived meanwhile: write those now instead.
+                    continue;
+                }
+                if slot.stop {
                     return;
                 }
-                // Try these bytes again unless newer ones arrived meanwhile.
-                slot.next.get_or_insert((num, bytes));
-                shared.changed.notify_all();
+                slot.next = Some((num, bytes));
                 slot = shared
                     .changed
                     .wait_timeout(slot, RETRY)
@@ -241,6 +276,38 @@ mod tests {
             "a retry lands once the folder can exist"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_writes_what_was_posted_then_drops_later_posts() {
+        let dir = temp_dir("close");
+        let path = dir.join("state.json");
+        let w = FileWriter::start(path.clone(), "test file");
+        w.post(b"before".to_vec());
+        assert!(w.close(Duration::from_secs(5)), "the thread returns");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "before");
+        w.post(b"after".to_vec());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "before",
+            "nothing lands after close"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_gives_up_a_failing_write() {
+        let dir = temp_dir("close-failing");
+        let blocker = dir.join("blocked");
+        fs::write(&blocker, b"").unwrap();
+        let w = FileWriter::start(blocker.join("state.json"), "test file");
+        w.post(b"one".to_vec());
+        assert!(
+            w.close(Duration::from_secs(5)),
+            "a failing write does not hold the thread"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

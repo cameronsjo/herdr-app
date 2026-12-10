@@ -68,6 +68,10 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
 /// [`LOCK_WAIT`], so a new relay waiting for the lock still gets it.
 const TASKS_WAIT: Duration = Duration::from_secs(3);
 
+/// How long exit waits for the state file writer threads to stop before exiting with
+/// `relay.lock` still held.
+const WRITERS_WAIT: Duration = Duration::from_secs(2);
+
 /// How long a new relay waits for a stopping one to let go of `relay.lock`. A stopping relay
 /// waits up to 2.5 s for its children; 10 s leaves room for a busy machine.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -430,11 +434,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conns.finish().await;
     })
     .await;
-    if finished.is_err() {
+    // The state file writers run on their own threads: stop them too, so no write lands
+    // over a new relay's files once the lock is gone (CAM-2820).
+    let closing = Arc::clone(&state);
+    let writers_closed = finished.is_ok()
+        && tokio::task::spawn_blocking(move || relay::close_writers(&closing, WRITERS_WAIT))
+            .await
+            .unwrap_or(false);
+    if finished.is_ok() && !writers_closed {
         eprintln!(
-            "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
-            TASKS_WAIT.as_secs()
+            "[astrolabe-relay] a state file writer did not stop within {} s; exiting anyway",
+            WRITERS_WAIT.as_secs()
         );
+    }
+    if finished.is_err() || !writers_closed {
+        if finished.is_err() {
+            eprintln!(
+                "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
+                TASKS_WAIT.as_secs()
+            );
+        }
         // Exit the process here, with the lock still held: returning would let go of
         // `relay.lock` while the stuck task's thread lives on, and dropping the runtime
         // waits for that thread.
