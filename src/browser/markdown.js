@@ -27,6 +27,14 @@
     if (range && t === range.startContainer) d = d.slice(range.startOffset);
     return d;
   };
+  // An element's text, only the part inside the selection.
+  const textIn = (el) => {
+    if (!range) return el.textContent;
+    let out = "";
+    const walk = document.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) if (inRange(t)) out += textOf(t);
+    return out;
+  };
 
   const hidden = (el) => {
     if (el.hidden) return true;
@@ -89,7 +97,7 @@
       if (tag === "BR") { out += "  \n"; continue; }
       if (tag === "IMG") { out += image(c); continue; }
       if (tag === "CODE" || tag === "KBD" || tag === "SAMP") {
-        const t = c.textContent.replace(/\s+/g, " ");
+        const t = textIn(c).replace(/\s+/g, " ");
         if (t.trim()) { const f = fence(t, 1); out += f + (t.startsWith("`") || t.endsWith("`") ? " " + t + " " : t) + f; }
         continue;
       }
@@ -124,7 +132,8 @@
       const mark = ordered ? `${n++}. ` : "- ";
       // A nested list sits right under its item's text, not a paragraph away.
       const body = blocks(li, depth + 1).trim().replace(/\n\n(?=- |\d+\. )/g, "\n");
-      items.push(indent(body || "", mark, " ".repeat(mark.length)));
+      if (!body) { if (ordered) n--; continue; } // touched by the selection, none of its text in it
+      items.push(indent(body, mark, " ".repeat(mark.length)));
     }
     return items.join("\n");
   };
@@ -141,7 +150,7 @@
   const pre = (el) => {
     const code = el.querySelector("code");
     const cls = (el.className + " " + (code?.className || "")).match(/(?:lang(?:uage)?-)([\w#+.-]+)/i);
-    const text = el.textContent.replace(/\n$/, "");
+    const text = textIn(el).replace(/\n$/, "");
     const f = fence(text, 3);
     return f + (cls ? cls[1] : "") + "\n" + text + "\n" + f;
   };
@@ -163,6 +172,14 @@
       if (c.nodeType === 1 && skipped(c)) continue;
       if (c.nodeType !== 1 || (!BLOCK.has(c.tagName.toUpperCase()) && !holdsBlocks(c))) { run.push(c); continue; }
       flush();
+      const t = blockOf(c, depth);
+      if (t) parts.push(t);
+    }
+    flush();
+    return parts.join("\n\n");
+  };
+  // One block element's markdown.
+  const blockOf = (c, depth) => {
       const tag = c.tagName.toUpperCase();
       let t = "";
       if (/^H[1-6]$/.test(tag)) { const h = clean(inline(c)).replace(/\s*\n\s*/g, " ").trim(); t = h ? "#".repeat(+tag[1]) + " " + h : ""; }
@@ -174,10 +191,7 @@
       else if (tag === "DT") { const d = clean(inline(c)).trim(); t = d ? "**" + d + "**" : ""; }
       else if (tag === "FIGCAPTION") { const d = clean(inline(c)).trim(); t = d ? "_" + d + "_" : ""; }
       else t = blocks(c, depth).trim();
-      if (t) parts.push(t);
-    }
-    flush();
-    return parts.join("\n\n");
+      return t;
   };
 
   let root;
@@ -193,9 +207,12 @@
     }
     range = sel.getRangeAt(0);
     root = at.nodeType === 1 ? at : at.parentElement;
+    // A selection within one list, table or quote keeps that structure: convert the container itself.
+    const box = root?.closest("ul, ol, table, blockquote, dl");
+    if (box && /^(UL|OL|TABLE|TBODY|THEAD|TFOOT|TR|BLOCKQUOTE|DL)$/.test(root.tagName.toUpperCase())) root = box;
   } else root = main ? pickMain() : document.body;
   if (!root) return { error: "the page has no body yet" };
-  let md = blocks(root);
+  let md = scope === "selection" && /^(UL|OL|TABLE|BLOCKQUOTE)$/.test(root.tagName.toUpperCase()) ? blockOf(root, 0) : blocks(root);
   md = md.replace(/\n{3,}/g, "\n\n").trim();
   let title = (document.title || "").replace(/\s+/g, " ").trim();
   if (typeof title.toWellFormed === "function") title = title.toWellFormed();
