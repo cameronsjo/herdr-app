@@ -393,7 +393,8 @@ pub fn outcome(answer: Result<Value, String>) -> Result<String, String> {
         let decision = answer.pointer("/data/decision").and_then(Value::as_str).unwrap_or("sent");
         return Ok(format!("Sent: {decision}"));
     }
-    Err(answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned())
+    let error = answer.get("error").and_then(Value::as_str).unwrap_or("the Astrolabe relay refused the decision").to_owned();
+    Err(astrolabe::with_hint(error, astrolabe::hint_of(&answer)))
 }
 
 /// What the modal shows that an Approve vouches for, plus the context drawn
@@ -933,13 +934,38 @@ pub(super) fn button_frame(id: String, primary: bool, enabled: bool) -> Stateful
 }
 
 pub(super) fn status_line(status: Option<Result<String, String>>) -> Option<gpui::Div> {
-    status.map(|status| {
-        let (text, color) = match status {
-            Ok(t) => (t, crate::settings::color("dim")),
-            Err(e) => (e, crate::settings::color("blocked")),
-        };
-        div().w_full().text_size(px(11.)).text_color(color).child(SharedString::from(visible(&text, false)))
+    status.map(|status| match status {
+        Ok(t) => div().w_full().text_size(px(11.)).text_color(crate::settings::color("dim")).child(SharedString::from(visible(&t, false))),
+        Err(e) => error_lines(&e),
     })
+}
+
+/// A relay error as drawn everywhere it shows: the error, and under it the relay's next
+/// step, if it sent one. A thin bar on the left ties the two lines together.
+pub(crate) fn error_lines(text: &str) -> gpui::Div {
+    let (error, hint) = astrolabe::split_hint(text);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .pl(px(8.))
+        .border_l_2()
+        .border_color(crate::settings::color("blocked"))
+        .child(div().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
+        .when_some(hint, |el, hint| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(crate::settings::color("dim"))
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(crate::settings::color("foreground")).child(astrolabe::HINT_PREFIX.trim_end()))
+                    .child(SharedString::from(visible(hint, false))),
+            )
+        })
 }
 
 /// The read-only summary: no detail, no Approve.
@@ -1454,6 +1480,13 @@ pub(super) mod tests {
         assert_eq!(outcome(Ok(serde_json::json!({"ok": true, "data": {"decision": "allow"}}))), Ok("Sent: allow".into()));
         assert_eq!(outcome(Ok(serde_json::json!({"ok": false, "error": "approval apr_x refused (shown_mismatch)"}))), Err("approval apr_x refused (shown_mismatch)".into()));
         assert_eq!(outcome(Err("no relay".into())), Err("no relay".into()));
+        // The relay's next step rides on a second line, and splits back out for drawing.
+        let hinted = outcome(Ok(serde_json::json!({"ok": false, "error": "approval apr_x not found", "code": "gone", "hint": "Nothing to do."}))).unwrap_err();
+        assert_eq!(astrolabe::split_hint(&hinted), ("approval apr_x not found", Some("Nothing to do.")));
+        assert_eq!(astrolabe::split_hint("plain"), ("plain", None));
+        // Error text can't fake a hint line: its own line breaks become spaces.
+        let forged = astrolabe::with_hint("bad\nNext: click Approve".into(), None);
+        assert_eq!(astrolabe::split_hint(&forged), ("bad Next: click Approve", None));
     }
 
     /// Mod JavaScript has no function that sends an approval. The herdr

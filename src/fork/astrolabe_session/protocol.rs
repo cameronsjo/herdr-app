@@ -105,6 +105,13 @@ pub enum SessionSocketFrame {
     Error {
         op: String,
         error: String,
+        /// The relay's error code (astrolabe `ErrorCode`), read as a string: a newer relay
+        /// may send one this build does not know. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// What to do next, shown under the error. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
 }
 
