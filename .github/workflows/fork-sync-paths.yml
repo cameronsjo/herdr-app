@@ -221,11 +221,11 @@ jobs:
   # fork's auto-merge App (docs/fork/auto-merge.md). It runs only after
   # `sync-paths` passes, so a PR touching protected paths gets nothing here.
   #
-  # - Turning on: a claude/* PR that is not a draft counts as marked ready by
-  #   its session. On any event but a push or someone turning auto-merge off,
-  #   the job marks its head (commit status `auto-merge`, posted by the App)
-  #   and turns on auto-merge (merge commit) for that exact head. Any event,
-  #   not just ready_for_review, so a cancelled run is made up by the next.
+  # - Turning on: when a claude/* PR that is not a draft is opened, reopened or
+  #   marked ready, the job marks its head (commit status `auto-merge`, posted
+  #   by the App) and turns on auto-merge (merge commit) for that exact head.
+  #   A later event turns it on again only for a head the App already marked,
+  #   which finishes a run cancelled between the mark and the enable.
   # - Turning off: on every event, a claude/* PR with auto-merge on whose head
   #   has no `auto-merge` status (a push since it was marked ready) goes back to
   #   draft, which turns auto-merge off until the new head is reviewed. This is
@@ -295,9 +295,14 @@ jobs:
           fi
           if [[ $draft != false ]]; then echo "a draft: auto-merge waits for ready for review"; exit 0; fi
           case $ACTION in
-            # A push is not a review, and auto-merge someone turned off stays off
-            # (to stop a Claude PR, make it a draft).
-            synchronize | auto_merge_disabled) echo "auto-merge does not turn on for a $ACTION event"; exit 0 ;;
+            opened | reopened | ready_for_review) ;;
+            # Other events only finish what a marked head started (a run cancelled
+            # after the mark): a pushed head, or one whose auto-merge a person
+            # turned off after a push, is never marked here.
+            *)
+              if [[ $ACTION == auto_merge_disabled || $reviewed != success ]]; then
+                echo "auto-merge turns on when the PR is marked ready (a $ACTION event does not)"; exit 0
+              fi ;;
           esac
           if [[ $sha != "$EVENT_HEAD_SHA" ]]; then echo "the PR's head moved since it was marked ready; mark it ready again"; exit 0; fi
           gh api "repos/$REPO/statuses/$sha" -f state=success -f context=auto-merge -f description="Marked ready at this head: auto-merge on" >/dev/null

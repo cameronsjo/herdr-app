@@ -367,9 +367,8 @@ function autoMerge(o: Am = {}) {
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 
-test.skipIf(skip)("a claude/* PR that is not a draft gets its head marked and auto-merge for that head, on any event but a push or auto-merge turned off", () => {
-  // Not only ready_for_review: a later event makes up for a run cancel-in-progress dropped.
-  for (const action of ["opened", "reopened", "ready_for_review", "edited", "auto_merge_enabled"]) {
+test.skipIf(skip)("a claude/* PR opened, reopened or marked ready gets its head marked and auto-merge for that head", () => {
+  for (const action of ["opened", "reopened", "ready_for_review"]) {
     const r = autoMerge({ action });
     expect(r.code).toBe(0);
     expect(r.log).toContain(`statuses/${HEAD} -f state=success -f context=auto-merge`);
@@ -381,8 +380,8 @@ test.skipIf(skip)("a claude/* PR that is not a draft gets its head marked and au
   }
 });
 
-test.skipIf(skip)("a push never turns auto-merge on, and auto-merge someone turned off stays off", () => {
-  for (const action of ["synchronize", "auto_merge_disabled"]) {
+test.skipIf(skip)("other events never mark a head, so a pushed head or one whose auto-merge was turned off stays off", () => {
+  for (const action of ["synchronize", "auto_merge_disabled", "edited", "auto_merge_enabled"]) {
     const r = autoMerge({ action });
     expect(r.code).toBe(0);
     expect(r.log).not.toContain("graphql");
@@ -410,6 +409,19 @@ test.skipIf(skip)("auto-merge on a head that was not marked ready goes back to d
   const kept = autoMerge({ action: "synchronize", auto: true, statuses: [{ context: "ci", state: "success" }, ...MARKED] });
   expect(kept.code).toBe(0);
   expect(kept.log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("a later event finishes turning auto-merge on for a head the App already marked, except when it was turned off", () => {
+  // A run cancelled between the mark and the enable.
+  for (const action of ["edited", "synchronize"]) {
+    const r = autoMerge({ action, statuses: MARKED });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("enablePullRequestAutoMerge");
+  }
+  const off = autoMerge({ action: "auto_merge_disabled", statuses: MARKED });
+  expect(off.log).not.toContain("graphql");
+  // Someone else's mark is no mark.
+  expect(autoMerge({ action: "edited", statuses: [{ context: "auto-merge", state: "success", by: "cameronsjo" }] }).log).not.toContain("graphql");
 });
 
 test.skipIf(skip)("only the App's newest auto-merge status counts as marked ready", () => {
@@ -456,6 +468,7 @@ test("auto-merge waits on sync-paths, runs for claude/* PRs on every event, and 
   expect(yml.match(/secrets\.AUTO_MERGE_APP_KEY/g)?.length).toBe(1);
   expect(yml.indexOf("secrets.AUTO_MERGE_APP_KEY")).toBeGreaterThan(yml.indexOf("\n  auto-merge:\n"));
   expect(job).toContain("GH_TOKEN: ${{ steps.app.outputs.token }}");
+  expect(job).toContain("APP_SLUG: ${{ steps.app.outputs.app-slug }}");
   // Not the job token (its merges start no workflows on master), and no personal token (admin bypass).
   expect(job).not.toContain("github.token");
   expect(job).toMatch(/uses: actions\/create-github-app-token@[0-9a-f]{40} /);
