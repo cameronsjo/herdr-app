@@ -287,11 +287,16 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
     // A tab called by its agent's program name ("Claude Code", as the + agent
     // menu named tabs before upstream's #1447) says nothing: a task names it.
+    // A kept name stays while the tab shows it, also while no agent is in the tab.
+    if (tab.named && typeof prev?.kept === "string" && prev.kept === tab.name) {
+      state[id] = prev;
+      continue;
+    }
     const programNamed = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
     // Unless someone named it so on purpose: this mod had named the tab, and now it
     // shows the program's name, which this mod never asks for. Kept from then on, and
     // the sidebar reads it as a name (shared "name-sync.kept", CAM-2593).
-    if (programNamed && (prev?.kept === tab.name || (decidable && renamedBack(prev, tab)))) {
+    if (programNamed && decidable && renamedBack(prev, tab)) {
       state[id] = { done: true, kept: tab.name };
       continue;
     }

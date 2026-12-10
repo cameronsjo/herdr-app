@@ -344,7 +344,7 @@ export default class Agents extends View {
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
     // Helpers whose parent chain loops or breaks hang under no row: they draw under the tree (CAM-2593).
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
-    const strays = collapsed ? [] : strayRoots(all, this.listed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address)] }));
+    const strays = collapsed ? [] : strayRoots(all, this.listed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !this.listed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -666,7 +666,7 @@ export default class Agents extends View {
     // Helpers with no parent to hang under: a header, the blocked ones, and a count the chevron unfolds.
     if (strays.length) {
       const subs = strays.flatMap((x) => x.subs);
-      const open = this.opened.has(STRAYS);
+      const open = this.straysOpen === true;
       const blocked = subs.filter((s) => kidStatus(s.t, this.listed) === "blocked");
       const drawn = open ? subs : blocked;
       const hidden = subs.length - drawn.length;
@@ -685,7 +685,7 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .tooltip(open ? "Fold these helpers" : "Helpers whose parent session is gone")
         .on_click((_e, cx) => {
-          open ? this.opened.delete(STRAYS) : this.opened.add(STRAYS);
+          this.straysOpen = !open;
           cx.notify();
         })
         .child(div().flex_1().min_w(0).truncate().child("Helpers with no parent"))
@@ -818,9 +818,6 @@ export default class Agents extends View {
       );
   }
 }
-
-// this.opened's key for the helpers-with-no-parent list: no terminal address has a space in it.
-const STRAYS = "helpers with no parent";
 
 // How far each level under a project sits in (px).
 const INDENT = 12;

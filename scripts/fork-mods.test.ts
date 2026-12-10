@@ -871,6 +871,14 @@ test("name-sync: a tab renamed to its program's name after this mod named it kee
   expect(kept.state).toEqual({ c1: { done: true, kept: "Claude Code" } });
   // Renamed again to anything else: pinned as any other name is.
   expect(look(world("auth"), kept.state)).toEqual({ renames: [], state: { c1: { done: true } } });
+  // No agent in the tab for a while (it restarts): the kept name stays.
+  const empty = look({ ...world("Claude Code"), list: [], all: [] }, kept.state);
+  expect(empty).toEqual({ renames: [], state: kept.state });
+  expect(looks(world("Claude Code"), 2, empty.state).asked).toEqual([]);
+  // name-sync.follow on a kept tab: its task names it again.
+  const { follow } = await loadTasks();
+  const tabs = tabsOf({ id: "c1", name: "Claude Code", named: true });
+  expect(looks(world("Claude Code"), 2, follow(kept.state, "c1", tabs)).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
   // A name this mod asked for is not the person's.
   expect(looks(world("Claude Code"), 2, { c1: { ...ours.c1, asked: "Claude Code" } }).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
 });
@@ -3170,6 +3178,13 @@ test("astrolabe-agents: a pane-less helper whose chain loops or breaks draws und
   scene.nodes.find((n) => n.id === "strays").handlers.on_click({}, cx);
   expect(scene.runs.length).toBe(runs);
   expect(scene.redraw().ids.filter((id: string) => /^sub-g/.test(id))).toEqual(["sub-g1", "sub-g2", "sub-g3", "sub-g4"]);
+  // A worker with its own pane under a stray keeps its own row in its tab, and draws nowhere else.
+  const paned = await treeScene({ folded: [], workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "g1" }], helpers: [h("g1", "gone", "error")] });
+  paned.nodes.find((n) => n.id === "strays").handlers.on_click({}, cx);
+  const panedOpen = paned.redraw().ids;
+  expect(panedOpen).toContain("ag-w7");
+  expect(panedOpen).toContain("sub-g1");
+  expect(panedOpen).not.toContain("sub-w7");
   // A helper some row reaches draws there, not here; with none left, no header.
   const fine = await treeScene();
   expect(fine.nodes.some((n) => n.id === "strays")).toBe(false);
@@ -3634,7 +3649,11 @@ test("needs-you: the jump has a palette entry and the same key in both key files
 const busyScene = (width?: number) => treeScene({
   width,
   outside: [{ id: "cm1", name: "cmux-agent", status: "blocked" }, { id: "cm2", name: "cmux-two", status: "working" }],
-  helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+  helpers: [
+    { address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } },
+    // A helper whose parent ended draws in the Helpers with no parent list, so its row's click is checked too.
+    { address: "g9", parent: "gone", state: "live", status: "error", name: "helper-g", program: { name: "Claude Code", key: "claude", agent: true } },
+  ],
 });
 
 // CAM-2392: the Needs you chip (and the rail's "!") breathes. Cameron asked for the working spinner
@@ -3716,9 +3735,10 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session"];
+  // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "name-sync.kept"];
   for (const [f, src] of Object.entries({ main, tree })) {
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
+    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
   // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
   // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).
