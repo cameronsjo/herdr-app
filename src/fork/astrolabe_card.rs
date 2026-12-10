@@ -789,7 +789,8 @@ pub(super) fn question(card: &Card) -> Option<&'static str> {
     let command = || {
         serde_json::from_str::<Value>(card.detail.trim())
             .ok()
-            .and_then(|v| v.get("command").map(Value::is_string))
+            // A string, or an argv list (some exec tools send one).
+            .and_then(|v| v.get("command").map(|c| c.is_string() || c.as_array().is_some_and(|a| !a.is_empty())))
             .unwrap_or(false)
     };
     match card.kind.as_str() {
@@ -1017,6 +1018,8 @@ pub(super) mod tests {
         let with = |kind: &str, detail: &str| Card { kind: kind.into(), ..card_with(detail) };
         assert_eq!(question(&with("tool", r#"{"command":"rm -rf dist"}"#)), Some("Allow this command?"));
         assert_eq!(question(&with("tool", r#"{"file_path":"a.rs"}"#)), Some("Allow this tool call?"));
+        assert_eq!(question(&with("tool", r#"{"command":["rm","-rf","dist"]}"#)), Some("Allow this command?"));
+        assert_eq!(question(&with("tool", r#"{"command":[]}"#)), Some("Allow this tool call?"));
         assert_eq!(question(&with("tool", "not json")), Some("Allow this tool call?"));
         assert_eq!(question(&with("egress", "cargo")), Some("Allow this connection?"));
         assert_eq!(question(&with("terminal_approval", "ls")), Some("Allow this command?"));
