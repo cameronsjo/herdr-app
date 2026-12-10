@@ -6,7 +6,8 @@
 //   moveButton(t, pane, terminal) a terminal pane's move button: opens the move-pane dialog
 //   netPill(t, p)              FORK(astrolabe-net): an agent pane's network pill (a list of zero or one), astrolabe layout only
 //   workingMark(t)             FORK(astrolabe-still): a working agent's mark; still on the astrolabe layout
-//   sessionName(p)             FORK(astrolabe-head): an agent pane's session name on the astrolabe layout, else null
+//   sessionName(p)             FORK(astrolabe-head): an agent pane's session name on the astrolabe layout, else null;
+//                              a fork mod pane with no name of its own reads as the mod's title there, not its id
 //   hoverButtons()             FORK(astrolabe-head): false on the astrolabe layout (no hover buttons there)
 //   takeOver(t, p)             FORK(astrolabe-head): a browser pane's Take over (a list of zero or one)
 // Icons stay in mods/pane/, where the bar and the old pane header have always loaded them.
@@ -123,8 +124,13 @@ export function workingMark(t) {
 // someone named the tab (a tab is named from its first task, CAM-2382), else its branch. Null
 // when none is set, and on other layouts: the header then names it as upstream does. Shells,
 // browsers and mod panes keep upstream's name.
+// A mod pane's header otherwise shows the mod's id ("astrolabe-doc"). Same words as each mod.json title.
+const MOD_TITLES = { "astrolabe-doc": "Doc", "astrolabe-diff": "Diff", "astrolabe-queue": "Work queue", files: "Files" };
+
 export function sessionName(p, shown = layout(), all = terminals, list = spaces) {
-  if (!stillMarks(shown) || !p?.terminal || p?.program?.agent !== true) return null;
+  if (!stillMarks(shown)) return null;
+  if (!p?.terminal && typeof p?.mod === "string" && Object.hasOwn(MOD_TITLES, p.mod) && !p.name) return MOD_TITLES[p.mod];
+  if (!p?.terminal || p?.program?.agent !== true) return null;
   const clean = (v) => {
     // Fillers (Hangul, braille blank) draw as nothing but are neither control nor format characters.
     const s = typeof v === "string" ? v.replace(/[\p{Cc}\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]/gu, " ").replace(/\s+/g, " ").trim() : "";

@@ -5075,8 +5075,16 @@ test("sheet-pane: on the astrolabe layout an agent pane reads its session name, 
   // Shells, browsers and mod panes, and other layouts: null, so upstream names them.
   expect(sessionName(agent({ name: "x", program: { agent: false, shell: true, name: "zsh" } }))).toBeNull();
   expect(sessionName(agent({ name: "x", terminal: null }))).toBeNull();
+  // A fork mod pane with no name of its own reads as the mod's title, not its id.
+  const modPane = (mod: string, name: string | null = null) => ({ pane: "p2", terminal: null, mod, title: mod, name });
+  expect(sessionName(modPane("astrolabe-doc"))).toBe("Doc");
+  expect(sessionName(modPane("astrolabe-queue"))).toBe("Work queue");
+  expect(sessionName(modPane("astrolabe-doc", "Renamed"))).toBeNull();
+  expect(sessionName(modPane("some-user-mod"))).toBeNull();
+  expect(sessionName(modPane("toString"))).toBeNull();
   const other = await loadSheetPaneFork({ terminal_menu: "menu" }, { terminals: () => terms, spaces: () => sp });
   expect(other.sessionName(agent({ name: "x" }))).toBeNull();
+  expect(other.sessionName(modPane("astrolabe-doc"))).toBeNull();
   const main = await readFile(new URL("../defaults/mods/sheet-pane/main.js", import.meta.url), "utf8");
   expect(main).toContain("const name = sessionName(p) || p.name ||");
 });
