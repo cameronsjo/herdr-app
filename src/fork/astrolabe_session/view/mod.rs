@@ -9,6 +9,7 @@
 //! - `header.rs`: the view switch, run numbers, and terminal hand-off.
 //! - `timeline.rs`: one function per `TimelineRow` kind. A new row kind adds a
 //!   `TimelineRow` variant in `store.rs` and a match arm in `render_timeline_row`.
+//! - `message_actions.rs`: the actions under a message (Copy).
 //! - `rows.rs`: the step row shared by thinking, activity groups, and tool calls.
 //! - `tools.rs`: tool call rows and their diff and output previews.
 //! - `tabs.rs`: the Plan and Files tabs.
@@ -47,6 +48,7 @@ use super::store::{
 
 mod composer;
 mod header;
+mod message_actions;
 mod rows;
 mod tabs;
 mod timeline;
@@ -83,6 +85,8 @@ pub struct SessionView {
     mention_cache: FileMentionCache,
     /// Staged file/image attachments shown in the attachment strip above the composer.
     attachments: Vec<StagedAttachment>,
+    /// The block whose text was last copied, so its button reads "Copied".
+    copied_block: Option<u64>,
     /// Monotonic id counter for staged attachments.
     next_attachment_id: u64,
     /// Retained foreground event-drain task; cancels deterministically on drop.
@@ -172,6 +176,7 @@ impl SessionView {
             pending_permission_mode: None,
             mention_cache: FileMentionCache::new(),
             attachments: Vec::new(),
+            copied_block: None,
             next_attachment_id: 1,
             _drain_task: drain_task,
         }

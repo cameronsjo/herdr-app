@@ -12,7 +12,7 @@ impl SessionView {
         };
 
         let inner: AnyElement = match row {
-            TimelineRow::User { block_index, .. } => self.render_user_block(block_index),
+            TimelineRow::User { block_index, .. } => self.render_user_block(block_index, cx),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
             TimelineRow::Thinking { row_key, block_index } => self.render_thinking_block(ix, &row_key, block_index, cx),
             TimelineRow::ActivityGroup { row_key, preceding_thinking, tool_indices } => {
@@ -26,7 +26,7 @@ impl SessionView {
         div().w_full().px(px(12.)).py(px(4.)).child(inner).into_any_element()
     }
 
-    pub(super) fn render_user_block(&self, block_index: usize) -> AnyElement {
+    pub(super) fn render_user_block(&self, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(block) = self.store.blocks.get(block_index) else {
             return div().into_any_element();
         };
@@ -34,11 +34,11 @@ impl SessionView {
             return div().into_any_element();
         };
         let fg = crate::settings::color("foreground");
-        let dim = crate::settings::color("dim");
         let hover = crate::settings::color("hover");
 
         // Your messages are bubbles on the right; the agent's text runs full width on the left.
-        div()
+        let block_id = block.id;
+        let bubble = div()
             .w_full()
             .flex()
             .flex_col()
@@ -57,9 +57,10 @@ impl SessionView {
                     .text_size(px(13.))
                     .text_color(fg)
                     .child(SharedString::from(text.clone())),
-            )
-            .when(*optimistic, |d| d.child(div().text_size(px(10.5)).text_color(dim).child("Sending…")))
-            .into_any_element()
+            );
+        let copy = (!*optimistic).then(|| text.clone());
+        let pending = optimistic.then_some("Sending…");
+        self.with_message_actions(block_id, copy, pending, true, bubble, cx)
     }
 
     pub(super) fn render_assistant_text(&mut self, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -67,9 +68,10 @@ impl SessionView {
             return div().into_any_element();
         };
         let block_id = block.id;
-        let BlockKind::AssistantText { chunks, .. } = &block.kind else {
+        let BlockKind::AssistantText { chunks, text, complete, .. } = &block.kind else {
             return div().into_any_element();
         };
+        let finished = complete.then(|| text.clone());
         let completed = chunks.completed.clone();
         let streaming = chunks.streaming.clone();
         let style = TextViewStyle::from_theme(&Theme::global(cx));
@@ -97,7 +99,8 @@ impl SessionView {
                     .on_link_click(open_link),
             );
         }
-        container.into_any_element()
+        let copy = finished.filter(|t| !t.trim().is_empty()).map(|t| strip_invisible(&t));
+        self.with_message_actions(block_id, copy, None, false, container, cx)
     }
 
     pub(super) fn render_thinking_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
