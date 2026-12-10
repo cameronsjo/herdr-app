@@ -2028,7 +2028,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_max", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
@@ -2043,6 +2043,14 @@ test("astrolabe layout sits on the one-row frame", async () => {
   expect(doc.options.toast_max).toMatchObject({ kind: "choice", default: "3" });
   expect(doc.options.toast_max.choices.map((c: { value: string }) => c.value)).toEqual(["1", "3", "5"]);
   expect(doc.options.toast_max.set).toBeUndefined();
+  // The window reads toast_on_finish itself (src/window/fork_agent_toasts.rs): on by default.
+  expect(doc.options.toast_on_finish).toMatchObject({ kind: "switch", default: true });
+  expect(doc.options.toast_on_finish.set).toBeUndefined();
+  // Settings shows them in the design's order: where, how many, desktop, finishes.
+  const keys = Object.keys(doc.options);
+  expect(["toast_position", "toast_max", "desktop_notices", "toast_on_finish"].map((k) => keys.indexOf(k))).toEqual(
+    [0, 1, 2, 3].map((n) => keys.indexOf("toast_position") + n),
+  );
   for (const k of chips) {
     expect(doc.options[k]).toMatchObject({ kind: "switch", default: true });
     expect(doc.options[k].set).toBeUndefined();

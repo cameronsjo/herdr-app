@@ -199,3 +199,51 @@ export default class Fixture extends View {
         assert_eq!(this.crowded_count(cx), 0, "nothing under t1 needs you now");
     });
 }
+
+// FORK(toast-on-finish): with the switch off, a finish opens nothing and
+// clears the agent's "needs you" card once nothing under it waits.
+#[test]
+fn a_finish_can_skip_its_toast() {
+    in_own_process("finish_toast_off");
+}
+
+#[gpui::test]
+fn finish_toast_off(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("finish_toast_off") {
+        return;
+    }
+    let fixture = r#"import { View, div } from "gpui-kit";
+export default class Fixture extends View {
+  render() { return div().size_full(); }
+}
+"#;
+    let mut layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+    layout["options"] = json!({ "toast_on_finish": { "kind": "switch", "label": "Toast when an agent finishes", "default": false } });
+    let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
+    let up = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, home: &str| {
+        view.read_with(cx, |this, _| this.overlays.iter().any(|o| o.id == super::fork_agent_toasts::agent_toast_id(home)))
+    };
+    view.update_in(cx, |this, window, cx| {
+        this.open_agent_toast("t2", crate::model::Alert::Done, json!({ "title": "codex finished" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!up(&view, cx, "t2"), "no card for a finish");
+    view.update_in(cx, |this, window, cx| {
+        // t1 waits; its sub-agent t1a finishes.
+        this.live.insert("t1".into(), json!({ "address": "t1", "report": { "app": "claude" } }));
+        this.live.insert("t1a".into(), json!({ "address": "t1a", "parent": "t1", "report": { "app": "claude" } }));
+        this.model.set_word("t1", Some("blocked".into()), None, false);
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "level": "error" }), window, cx);
+        this.model.set_word("t1a", Some("done".into()), None, false);
+        this.open_agent_toast("t1", crate::model::Alert::Done, json!({ "title": "claude finished" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(up(&view, cx, "t1"), "the top agent still needs you: its card stays");
+    view.update_in(cx, |this, window, cx| {
+        this.model.set_word("t1", Some("done".into()), None, false);
+        this.open_agent_toast("t1", crate::model::Alert::Done, json!({ "title": "claude finished" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!up(&view, cx, "t1"), "the top agent finished: its card goes, none opens");
+}

@@ -9,6 +9,9 @@
 
 use super::*;
 
+/// FORK(toast-on-finish): the layout switch that keeps "finished" cards.
+const FINISH_OPTION: &str = "toast_on_finish";
+
 /// How long an agent's toast stays, by alert.
 pub(super) fn agent_toast_ms(alert: model::Alert) -> u64 {
     match alert {
@@ -63,6 +66,17 @@ impl AppWindow {
     pub(super) fn open_agent_toast(&mut self, home: &str, alert: model::Alert, mut notification: Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = agent_toast_id(home);
         let up = self.agent_toast_up(home);
+        // FORK(toast-on-finish): with the layout's switch off, a finish opens
+        // no card. It clears the agent's card only once nothing under that
+        // agent still needs you (a sub-agent can finish while the top waits).
+        if alert == model::Alert::Done && !self.toast_on_finish() {
+            let waiting = self.model.agents.iter()
+                .any(|(addr, a)| matches!(a.word.as_deref(), Some("blocked" | "error")) && self.root_agent(addr) == home);
+            if up.is_some() && !waiting {
+                self.remove_overlay(&id, window, cx);
+            }
+            return;
+        }
         if up.is_some() {
             self.remove_overlay(&id, window, cx);
         }
@@ -95,6 +109,13 @@ impl AppWindow {
         }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
         self.cap_toasts(window, cx); // FORK(toast-max)
+    }
+
+    /// FORK(toast-on-finish): the layout's `toast_on_finish` switch; on when
+    /// the layout has none.
+    fn toast_on_finish(&self) -> bool {
+        let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
+        options.get(FINISH_OPTION).and_then(Value::as_bool).unwrap_or(true)
     }
 
     /// FORK(harness-alerts): every tick, the programs' own notices (OSC 9,
