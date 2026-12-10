@@ -764,7 +764,8 @@ mod tests {
         let line = request_line(Decision::Approve, "apr_1", Some("once"), Some(&shown("T", "D", "Allow once"))).unwrap();
         let answer = send(&sock, &line, None).unwrap();
         assert_eq!(answer, serde_json::json!({"ok": true, "data": {"resolved": true}}));
-        assert_eq!(server.join().unwrap(), line);
+        // The relay gets the line with this app's protocol added (CAM-2821).
+        assert_eq!(server.join().unwrap(), with_protocol(&line));
     }
 
     #[test]
