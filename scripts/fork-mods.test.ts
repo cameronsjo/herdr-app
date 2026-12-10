@@ -2550,7 +2550,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
   for (const f of ["main.js", "sidebar.js", "toggles.js", "marks.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES: Record<string, string[]> = {
-    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js"],
+    "main.js": ["gpui-kit", "gpui-base", "herdr", "./sidebar.js", "./toggles.js", "./marks.js", "./cost.js", "./tokens.js"],
     "sidebar.js": ["herdr"],
     "toggles.js": [],
     "marks.js": [],
@@ -2660,7 +2660,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), scroll_to_item() {} }
     : el() } };
   const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
-  const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
+  const Tabs = new Function(...Object.keys(env), `${strip(inlineTokens(await read("main.js")))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
   row.init({}, { spawn(body: (cx: any) => Promise<unknown>) { task = body; } });
@@ -3816,7 +3816,7 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
-  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "tree.js", "trouble.js"]);
+  expect((await readdir(dir)).sort()).toEqual(["fork.js", "main.js", "mod.json", "tokens.js", "tree.js", "trouble.js"]);
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const read = async (f: string) => code(await readFile(new URL(f, dir), "utf8"));
   const [main, tree, fork, trouble] = await Promise.all(["main.js", "tree.js", "fork.js", "trouble.js"].map(read));
@@ -3835,7 +3835,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(imports(trouble)).toEqual([]);
   // main.js: these sources, and from herdr only these names.
   const sources = imports(main).map((i) => i.match(/"([^"]+)";$/)?.[1]);
-  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js"]);
+  expect(sources).toEqual(["gpui-kit", "gpui-base", "herdr", "./fork.js", "./tree.js", "./trouble.js", "./tokens.js"]);
   // keys: the search field's hint reads the palette's binding (CAM-2608).
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
