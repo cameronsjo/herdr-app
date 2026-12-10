@@ -11,7 +11,7 @@ use serde_json::{Map, json};
 use std::path::PathBuf;
 
 /// Every variant, named by its wire tag. No wildcard arm: a new variant fails to compile here
-/// until it is named, and `every_variant_has_a_sample` then asks for its sample.
+/// until it is named.
 fn tag(e: &RelayEvent) -> &'static str {
     match e {
         RelayEvent::SessionState { .. } => "session.state",
@@ -37,9 +37,6 @@ fn tag(e: &RelayEvent) -> &'static str {
         RelayEvent::HandoffState { .. } => "handoff.state",
     }
 }
-
-/// The number of arms in `tag`. Raise it with each new arm.
-const VARIANTS: usize = 21;
 
 fn s(v: &str) -> String {
     v.to_string()
@@ -214,14 +211,28 @@ fn render() -> String {
     out
 }
 
+/// Every wire tag serde knows, read from its "unknown variant" error, which lists them all.
+fn all_tags() -> Vec<String> {
+    let err = serde_json::from_str::<RelayEvent>(r#"{"type":"no.such.event"}"#).unwrap_err().to_string();
+    let list = err.split("expected one of").nth(1).expect("serde lists the variants");
+    list.split('`').skip(1).step_by(2).map(str::to_string).collect()
+}
+
 #[test]
 fn every_variant_has_a_sample() {
-    let mut tags: Vec<&str> = samples().iter().map(tag).collect();
+    let mut tags: Vec<String> = Vec::new();
+    for e in samples() {
+        let wire = serde_json::to_value(&e).unwrap()["type"].as_str().unwrap().to_string();
+        assert_eq!(tag(&e), wire, "`tag` names {wire} wrong");
+        tags.push(wire);
+    }
     tags.sort_unstable();
     let n = tags.len();
     tags.dedup();
     assert_eq!(tags.len(), n, "two samples share a variant");
-    assert_eq!(n, VARIANTS, "add a sample for each RelayEvent variant named in `tag`");
+    let mut want = all_tags();
+    want.sort_unstable();
+    assert_eq!(tags, want, "add a sample for each RelayEvent variant");
 }
 
 #[test]

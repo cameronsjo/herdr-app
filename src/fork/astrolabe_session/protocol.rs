@@ -491,7 +491,8 @@ mod tests {
     /// sample of every event the relay sends, every optional field set (the relay's own test
     /// keeps it current). Each sample must parse into a known variant, and each field it carries
     /// must come back out of this copy with the same value, unless `RENAMED` or `IGNORED` names
-    /// it. A field or event the relay adds and this copy drops fails here.
+    /// it. A field or event the relay adds and this copy drops fails here. It covers events
+    /// only, relay to app: a field only this copy reads, and the request shapes, are not checked.
     #[test]
     fn relay_events_fixture_matches_this_copy() {
         const FIXTURE: &str =
@@ -551,6 +552,7 @@ mod tests {
         }
 
         let mut problems = Vec::new();
+        let mut seen: Vec<(String, String)> = Vec::new();
         for line in FIXTURE.lines().filter(|l| !l.trim().is_empty()) {
             let relay: Value = serde_json::from_str(line).expect("fixture line is JSON");
             let ty = relay["type"].as_str().expect("fixture line has a type").to_string();
@@ -567,7 +569,14 @@ mod tests {
             }
             let ours = canon(&serde_json::to_value(&parsed).unwrap());
             for (key, value) in relay.as_object().unwrap() {
-                if key == "type" || IGNORED.contains(&(ty.as_str(), key.as_str())) {
+                seen.push((ty.clone(), key.clone()));
+                if key == "type" {
+                    continue;
+                }
+                if IGNORED.contains(&(ty.as_str(), key.as_str())) {
+                    if ours.get(&norm(key)).is_some() {
+                        problems.push(format!("{ty}: `{key}` is read now; drop its IGNORED row"));
+                    }
                     continue;
                 }
                 let ours_key = RENAMED
@@ -581,6 +590,17 @@ mod tests {
                     }
                     Some(_) => {}
                 }
+            }
+        }
+        let known = |t: &str, k: &str| seen.iter().any(|(st, sk)| st == t && sk == k);
+        for (t, k) in IGNORED {
+            if !known(t, k) {
+                problems.push(format!("IGNORED row ({t}, {k}): the relay no longer sends it"));
+            }
+        }
+        for (t, k, _) in RENAMED {
+            if !known(t, k) {
+                problems.push(format!("RENAMED row ({t}, {k}): the relay no longer sends it"));
             }
         }
         assert!(
