@@ -5786,6 +5786,15 @@ test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones
   expect(layout.toast).toBe("astrolabe-toast");
 });
 
+// FORK(toast-look): an agent's toast colors by what happened (src/window/fork_agent_toasts.rs sets `kind`).
+test("astrolabe toast: needing you is the accent, finishing is done, other toasts keep their level", async () => {
+  const { dotColor } = await load("astrolabe-toast", ["dotColor"]);
+  expect(dotColor({ kind: "needs", level: "error" })).toBe("accent");
+  expect(dotColor({ kind: "finished", level: "info" })).toBe("done");
+  expect(dotColor({ level: "error" })).toBe("blocked");
+  expect(dotColor({})).toBe("accent");
+});
+
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
 // browser it was opened for, with one of the three parts and four destinations; "agent" carries
 // a project row's name, grant and shown fields, which the projects mod checks at the start.
