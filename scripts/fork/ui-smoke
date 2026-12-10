@@ -158,6 +158,7 @@ setup tab.rename '{"name":"login fix"}'                                        #
 step two-agents-one-tab pane.split "{\"direction\":\"right\",\"argv\":[\"pi\",\"@blocked:kind=permission\",\"rate limit\"]}"  # 16
 setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"codex\",\"@done\",\"release notes\"]}"  # unseen finish: done
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
+sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent)
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-by-project - click 181 65
