@@ -1,0 +1,68 @@
+# UI smoke run
+
+Every PR runs the real app and shows what it looks like. Nobody has to open
+the app to see a change.
+
+## What runs
+
+`.github/workflows/fork-ui-smoke.yml` has two jobs:
+
+1. `shots` (read-only token, `ubuntu-24.04`) builds the app, installs
+   upstream's `herdr-core` (sha256-checked against `core/latest.json`), and runs
+   `scripts/fork/ui-smoke`.
+2. `post` (write token, runs no PR code) keeps PNGs that are really PNGs, puts
+   them on the `ui-shots` branch under `pr-<n>/`, and edits one PR comment
+   (marked `<!-- fork-ui-smoke -->`) to show them. Fork and Dependabot PRs
+   get no comment (their token is read-only); their shots are in the run's
+   `ui-smoke` artifact. `ui-shots` keeps every run's commit, so old comments
+   still show their images; it grows by about 3 MB a run.
+
+`scripts/fork/ui-smoke` starts the app in the headless sandbox
+(`scripts/sandbox`: Weston + Xwayland) with fixture state, runs each step
+through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
+its command fails or `herdr-app status` lists an error (a mod, layout,
+settings or keys error). The run's summary has the step table; the artifact
+also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
+
+## Fixtures
+
+| What | Where it comes from |
+|---|---|
+| Relay state (`~/.local/state/astrolabe/state.json`) | `scripts/fixtures/astrolabe-state.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. Edit it in astrolabe, not here. |
+| Asks (`forgectl attention list`) | `scripts/fork/ui-smoke-fixtures/forgectl`, a stand-in on the window's PATH |
+| Projects | `<app home>/astrolabe/projects.json`, written by the script |
+| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. Not real agents, so no working or blocked states. |
+
+## Adding a step
+
+A new screen or flow gets a step in `scripts/fork/ui-smoke`:
+
+```bash
+step my-panel my-mod.open          # runs `herdr-app do my-mod.open`, waits, shoots
+step my-view layout.switch '{"name":"astrolabe"}'
+setup tab.new '{"name":"x"}'       # a command with no shot of its own
+close_overlays                     # dismiss what the step opened
+```
+
+Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps. The post
+job drops other names and posts at most 40 shots. Keep fixture data
+generic: this repo is public.
+
+## Not covered
+
+- The browser pane: it builds on macOS only.
+- Anything that needs a live relay socket (`session.sock`, `hook.sock`), such
+  as sending in the chat pane.
+- Pixel diffs: shots are for a person or agent to look at; nothing compares
+  them to a baseline yet.
+
+## Running it yourself
+
+On Linux with `weston`, `xwayland`, `python3`, `uv` and `hc` on PATH:
+`scripts/fork/ui-smoke` writes to `target/ui-smoke` (or the folder you name;
+it deletes only its own files there). The Rust parts (approval card, chat
+pane) read the relay's files under your real home, not the sandbox's, so a
+local run shows your real relay state there; CI writes the fixture to the
+runner's home instead. Cloud agent sessions can't build the app (the
+proxy blocks ghostty's Zig dependencies), so they push and read the PR
+comment instead.

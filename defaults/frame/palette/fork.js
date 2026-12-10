@@ -173,41 +173,15 @@ export const byTier = (a, b) => tier(a) - tier(b);
 
 // FORK(astrolabe-session): one-motion palette entry to flip the active pane between
 // Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
-// `astrolabe-session` pane, a terminal carrying an `astrolabe.session` label, or
-// listed in relay `state.json` (shared "astrolabe.state").
+// `astrolabe-session` pane or a terminal carrying an `astrolabe.session` label. Relay
+// `state.json` can't name one: its sessions carry no herdr pane or terminal id (astrolabe
+// AGENTS.md, scripts/fixtures/astrolabe-state.json), so the palette doesn't read it.
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function validSessionId(v) {
   if (typeof v !== "string") return null;
   const s = v.trim();
   return SESSION_ID.test(s) ? s : null;
-}
-
-function relaySessionFor(state, termAddr, paneId) {
-  if (!state || typeof state !== "object") return null;
-  const match = (item, allowId) => {
-    if (!item || typeof item !== "object") return null;
-    const hit = (termAddr && item.terminal === termAddr) || (paneId && item.pane === paneId);
-    if (!hit) return null;
-    return validSessionId(allowId ? (item.sessionId ?? item.session ?? item.id) : (item.sessionId ?? item.session));
-  };
-  const scan = (collection, allowId) => {
-    const list = Array.isArray(collection) ? collection : (collection && typeof collection === "object" ? Object.values(collection) : []);
-    for (const item of list) {
-      const id = match(item, allowId);
-      if (id) return id;
-    }
-    return null;
-  };
-  const direct = scan(state.sessions, true);
-  if (direct) return direct;
-  if (state.spaces && typeof state.spaces === "object") {
-    for (const sp of Object.values(state.spaces)) {
-      const id = scan(sp?.sessions, true);
-      if (id) return id;
-    }
-  }
-  return scan(state.needsYou, false) ?? scan(state.forms, false);
 }
 
 export function sessionFlipRow(s) {
@@ -245,18 +219,6 @@ export function sessionFlipRow(s) {
       id: `session.flip:${JSON.stringify(args)}`,
     };
   }
-  const relaySession = relaySessionFor(s?.state, termAddr, paneId);
-  if (relaySession) {
-    const args = { pane: paneId, session: relaySession };
-    return {
-      name: "session.flip",
-      args,
-      group: "Pane",
-      title: "Flip pane between Chat and Terminal",
-      words: "chat terminal session flip astrolabe",
-      id: `session.flip:${JSON.stringify(args)}`,
-    };
-  }
   return null;
 }
 
@@ -266,7 +228,6 @@ function liveSessionFlipRow() {
     focused: focused(),
     panes: typeof panes === "function" ? panes() : [],
     terminals: terminals(),
-    state: shared("astrolabe.state"),
   });
   return row ? [row] : [];
 }
