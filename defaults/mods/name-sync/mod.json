@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Name sync" }
+{ "place": "none", "title": "Name sync", "commands": [{ "command": "name-sync.follow", "title": "Name sync: Follow the agent's name", "words": "tab rename unpin title session" }] }
