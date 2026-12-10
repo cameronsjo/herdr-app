@@ -12,6 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How far a session got (`astrolabe_protocol::SessionPhase`, which `state.json` shows too).
@@ -206,6 +207,9 @@ pub struct SessionManager {
     /// Where the registry is saved. `None` keeps it in memory only: unit tests, and a relay
     /// whose registry file it could not read or set aside.
     path: Option<PathBuf>,
+    /// The last save failed: the file is behind memory until a save succeeds. The relay's
+    /// write-retry tick saves again while this is set ([`Self::save_pending`]).
+    unsaved: AtomicBool,
 }
 
 impl SessionManager {
@@ -294,15 +298,43 @@ impl SessionManager {
         self.path.is_some()
     }
 
-    /// Writes the registry (mode 0600, atomic rename). Failures are logged, never fatal.
+    /// Writes the registry (mode 0600, atomic rename). Failures are logged, never fatal: the
+    /// file stays behind memory, and the relay's write-retry tick saves again until one works.
+    /// Only the first failure in a row and the recovery are logged.
     pub fn save(&self) {
         let Some(path) = &self.path else { return };
-        if let Err(e) = write_registry(path, &self.list()) {
-            eprintln!(
-                "[astrolabe-relay] session registry write failed. Path: {}, Error: {e}",
-                path.display()
-            );
+        match write_registry(path, &self.list()) {
+            Ok(()) => {
+                if self.unsaved.swap(false, Ordering::SeqCst) {
+                    eprintln!(
+                        "[astrolabe-relay] session registry saved after an earlier failure. Path: {}",
+                        path.display()
+                    );
+                }
+            }
+            Err(e) => {
+                if !self.unsaved.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "[astrolabe-relay] session registry write failed; retrying every second. Path: {}, Error: {e}",
+                        path.display()
+                    );
+                }
+            }
         }
+    }
+
+    /// Drops a record without saving: lets a test put memory back to an earlier state.
+    #[cfg(test)]
+    pub fn forget_for_test(&mut self, session_id: &str) {
+        self.sessions.remove(session_id);
+    }
+
+    /// Saves again if the last save failed. True while the file is still behind memory.
+    pub fn save_pending(&self) -> bool {
+        if self.unsaved.load(Ordering::SeqCst) {
+            self.save();
+        }
+        self.unsaved.load(Ordering::SeqCst)
     }
 
     /// Adds or replaces a session, keyed by its id. Saves the registry.
@@ -544,15 +576,42 @@ fn write_registry(path: &Path, sessions: &[TrackedSession]) -> std::io::Result<(
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(&bytes)?;
-    f.sync_all()?;
-    fs::rename(&tmp, path)
+    let written = f
+        .write_all(&bytes)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_failed_save_is_retried_until_it_works() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-sess-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("state");
+        let path = blocker.join("sessions.json");
+        let mut mgr = SessionManager::load(path.clone());
+        // A file where the registry's folder should be: every save fails until it is gone.
+        fs::write(&blocker, b"").unwrap();
+        mgr.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/w".into()));
+        assert!(!path.exists());
+        assert!(mgr.save_pending(), "the failed save is still pending");
+
+        fs::remove_file(&blocker).unwrap();
+        assert!(!mgr.save_pending(), "a retry that works clears it");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("cc-1"), "{saved}");
+        assert!(!mgr.save_pending(), "nothing left to retry");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn enforces_empty_file_guard_and_switches_leases_on_handoff() {

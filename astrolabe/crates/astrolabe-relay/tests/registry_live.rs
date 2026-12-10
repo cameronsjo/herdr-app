@@ -481,6 +481,54 @@ async fn session_new_on_the_operator_socket_is_gated_like_approve() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A child that exits on its own is not live any more: the next prompt starts a new child
+/// and reaches it, and the dead one no longer counts against the idle exit. Before, its
+/// writer stayed open, so the relay called it live, wrote the prompt to nothing, and never
+/// idled out.
+#[tokio::test]
+async fn a_child_that_exits_on_its_own_is_respawned_by_the_next_prompt() {
+    let dir = scratch("self-exit");
+    let harness = fake_harness(&dir, &[]);
+    // First launch exits at once; later launches serve.
+    let first = dir.join("first-launch-done");
+    let wrapper = fs::read_to_string(&harness).unwrap().replace(
+        "FAKE_MODE=serve",
+        &format!(
+            "FAKE_MODE=$( [ -e '{0}' ] && echo serve || {{ touch '{0}'; echo exit; }} )",
+            first.display()
+        ),
+    );
+    fs::write(&harness, wrapper).unwrap();
+    let state = start(&dir, &harness);
+    let session_state =
+        |state: &SharedRelay| state.lock().unwrap().sessions.get("pi-1").map(|s| s.state);
+    let live = |state: &SharedRelay| {
+        let rt = Arc::clone(&state.lock().unwrap().runtime);
+        let rt = rt.lock().unwrap();
+        (rt.is_live("pi-1"), rt.active_count())
+    };
+
+    relay::handle_client_command(&state, prompt("pi-1")).await;
+    wait_until(|| session_state(&state) == Some(SessionState::Exited)).await;
+    assert_eq!(live(&state), (false, 0), "a child that exited is not live");
+
+    relay::handle_client_command(
+        &state,
+        ClientCommand::PromptSend {
+            session_id: "pi-1".into(),
+            text: "second prompt".into(),
+            behavior: None,
+        },
+    )
+    .await;
+    assert_eq!(live(&state), (true, 1), "the prompt started a new child");
+    let log = dir.join("stdin.log");
+    wait_until(|| fs::read_to_string(&log).unwrap().contains("second prompt")).await;
+    assert_ne!(session_state(&state), Some(SessionState::Exited));
+    relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The client's own `handoff.request` to a terminal marks the session the way the operator
 /// path does: its child is killed and later prompts are refused.
 #[tokio::test]

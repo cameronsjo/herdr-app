@@ -64,6 +64,65 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
     Err(err)
 }
 
+/// How long a new relay waits for a stopping one to let go of `relay.lock`. A stopping relay
+/// waits up to 2.5 s for its children; 10 s leaves room for a busy machine.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether a relay answers on `operator.sock`.
+fn serving(op_sock: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(op_sock).is_ok()
+}
+
+/// Takes `relay.lock`, waiting while its holder is stopping. `Ok(None)` means another relay is
+/// serving (or still holds the lock after `wait`), and this one should exit.
+///
+/// A relay that stops removes its sockets first and lets go of the lock last, at exit. A relay
+/// started in that gap (the app starts one when `operator.sock` is gone) would find the lock
+/// held and exit at once, and the start would fail. So while nobody answers on
+/// `operator.sock`, it waits for the lock instead. Two relays starting together also land
+/// here: the loser sees the winner's socket open and exits.
+async fn wait_for_instance_lock(
+    dir: &Path,
+    op_sock: &Path,
+    wait: Duration,
+) -> std::io::Result<Option<File>> {
+    let deadline = Instant::now() + wait;
+    let mut waited = false;
+    loop {
+        if let Some(lock) = acquire_single_instance_lock(dir)? {
+            if waited {
+                eprintln!("[astrolabe-relay] the stopping relay let go of relay.lock; starting");
+            }
+            return Ok(Some(lock));
+        }
+        if serving(op_sock) {
+            eprintln!(
+                "[astrolabe-relay] relay already running (lock held on {}); exiting",
+                dir.join("relay.lock").display()
+            );
+            return Ok(None);
+        }
+        if Instant::now() >= deadline {
+            eprintln!(
+                "[astrolabe-relay] relay.lock is still held after {} s and nothing answers on {}; exiting. Find the holder with `lsof {}`",
+                wait.as_secs(),
+                op_sock.display(),
+                dir.join("relay.lock").display()
+            );
+            return Ok(None);
+        }
+        if !waited {
+            eprintln!(
+                "[astrolabe-relay] relay.lock is held but nothing answers on {}; waiting up to {} s for the stopping relay",
+                op_sock.display(),
+                wait.as_secs()
+            );
+            waited = true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Logs an `accept()` error and reports whether it is fatal. A transient one (aborted
 /// connection, fd or memory pressure) backs off briefly and the relay keeps serving.
 async fn accept_failed(socket: &str, err: &std::io::Error) -> bool {
@@ -109,16 +168,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
 
+    let op_sock = dir.join("operator.sock");
     // Before touching the sockets: a second relay must not unlink the live relay's sockets.
-    let Some(_instance_lock) = acquire_single_instance_lock(&dir)? else {
-        eprintln!(
-            "[astrolabe-relay] relay already running (lock held on {}); exiting",
-            dir.join("relay.lock").display()
-        );
+    let Some(_instance_lock) = wait_for_instance_lock(&dir, &op_sock, LOCK_WAIT).await? else {
         return Ok(());
     };
 
-    let op_sock = dir.join("operator.sock");
     if op_sock.exists() {
         let _ = fs::remove_file(&op_sock);
     }
@@ -326,6 +381,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Stop taking requests before the slow part of shutdown. A request accepted now would get
+    // no answer, and a client that still finds a socket here thinks the relay is up and starts
+    // no other. With the files gone, the app starts a new relay, which waits for `relay.lock`.
+    // `session.sock`'s listener lives in its task until the tasks are aborted below; only
+    // connections already queued there can still arrive, and they get the usual checks.
+    let _ = fs::remove_file(&op_sock);
+    let _ = fs::remove_file(&egress_sock);
+    if hook_listener.is_some() {
+        let _ = fs::remove_file(&hook_sock);
+    }
+    let _ = fs::remove_file(dir.join("session.sock"));
+    drop(op_listener);
+    drop(egress_listener);
+    drop(hook_listener);
+
     let started = Instant::now();
     let killed = relay::shutdown(&state).await;
     if killed > 0 {
@@ -335,22 +405,88 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     http_task.abort();
+    // Wait for the abort so the port is free before `relay.lock` is let go: a relay waiting
+    // for the lock binds the same port next.
+    let _ = http_task.await;
     command_task.abort();
     for task in handles.tasks {
         task.abort();
     }
-    let _ = fs::remove_file(&op_sock);
-    let _ = fs::remove_file(&egress_sock);
-    if hook_listener.is_some() {
-        let _ = fs::remove_file(&hook_sock);
-    }
-    let _ = fs::remove_file(dir.join("session.sock"));
     exit_status(&reason)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A short scratch dir: a Unix socket path must fit in 104 bytes, and macOS `$TMPDIR` is
+    /// already about 50.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("am-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_new_relay_waits_for_a_stopping_relay_to_let_go_of_the_lock() {
+        let dir = scratch("handover");
+        let held = acquire_single_instance_lock(&dir)
+            .unwrap()
+            .expect("first lock");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(held);
+        });
+        let started = Instant::now();
+        let lock = wait_for_instance_lock(&dir, &dir.join("operator.sock"), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(
+            lock.is_some(),
+            "the lock was let go, so the new relay must get it"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(150),
+            "it must have waited"
+        );
+        release.await.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_relay_exits_at_once_when_another_one_serves() {
+        let dir = scratch("serving");
+        let _held = acquire_single_instance_lock(&dir)
+            .unwrap()
+            .expect("first lock");
+        let op_sock = dir.join("operator.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&op_sock).unwrap();
+        let started = Instant::now();
+        let lock = wait_for_instance_lock(&dir, &op_sock, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(lock.is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a serving relay needs no wait"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_relay_gives_up_when_the_lock_is_never_let_go() {
+        let dir = scratch("stuck");
+        let _held = acquire_single_instance_lock(&dir)
+            .unwrap()
+            .expect("first lock");
+        let lock =
+            wait_for_instance_lock(&dir, &dir.join("operator.sock"), Duration::from_millis(200))
+                .await
+                .unwrap();
+        assert!(lock.is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_fatal_accept_error_exits_nonzero() {

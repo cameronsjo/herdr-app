@@ -119,6 +119,9 @@ pub struct RelayState {
     /// only countdowns is skipped: the file's countdown is stale between writes anyway, and
     /// every write fsyncs under the state lock.
     last_state: Option<StateSnapshot>,
+    /// The last `state.json` write failed: the file is behind memory until one succeeds. The
+    /// write-retry tick writes again while this is set.
+    state_unsaved: bool,
     pub blocked_pids: Arc<Mutex<HashSet<u32>>>,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub last_activity: Instant,
@@ -193,17 +196,46 @@ impl RelayState {
         let snap = self.build_snapshot();
         let key = without_countdowns(snap.clone());
         if self.last_state.as_ref() == Some(&key) {
+            // Memory went back to what the file already holds: nothing is behind any more.
+            if std::mem::take(&mut self.state_unsaved) {
+                eprintln!(
+                    "[astrolabe-relay] state.json matches memory again after an earlier failure. Path: {}",
+                    self.state_path.display()
+                );
+            }
             return;
         }
         let written =
             state_bytes(&snap).and_then(|bytes| write_state_bytes(&self.state_path, &bytes));
         match written {
-            Ok(()) => self.last_state = Some(key),
-            Err(e) => eprintln!(
-                "[astrolabe-relay] state.json write failed. Path: {}, Error: {e}",
-                self.state_path.display()
-            ),
+            Ok(()) => {
+                self.last_state = Some(key);
+                if std::mem::take(&mut self.state_unsaved) {
+                    eprintln!(
+                        "[astrolabe-relay] state.json written after an earlier failure. Path: {}",
+                        self.state_path.display()
+                    );
+                }
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.state_unsaved, true) {
+                    eprintln!(
+                        "[astrolabe-relay] state.json write failed; retrying every second. Path: {}, Error: {e}",
+                        self.state_path.display()
+                    );
+                }
+            }
         }
+    }
+
+    /// Writes `state.json` and the session registry again where the last write failed. True
+    /// while either file is still behind memory.
+    fn retry_failed_writes(&mut self) -> bool {
+        let registry_behind = self.sessions.save_pending();
+        if self.state_unsaved {
+            self.write_state_file();
+        }
+        registry_behind || self.state_unsaved
     }
 }
 
@@ -307,6 +339,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
+        state_unsaved: false,
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
         egress_waiters: HashMap::new(),
@@ -337,7 +370,10 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         st.last_state = Some(without_countdowns(snap));
     }
 
-    let mut tasks = vec![tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state)))];
+    let mut tasks = vec![
+        tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
+        tokio::spawn(run_write_retry(Arc::clone(&state))),
+    ];
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
@@ -355,6 +391,20 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         shutdown_rx,
         tasks,
     })
+}
+
+/// How often a failed `state.json` or `sessions.json` write is tried again.
+const WRITE_RETRY: Duration = Duration::from_secs(1);
+
+/// Retries failed state writes. Without it a file whose write failed (disk full, a transient
+/// I/O error) stays stale until the next change happens to write it, and the app shows that.
+async fn run_write_retry(state: SharedRelay) {
+    let mut tick = tokio::time::interval(WRITE_RETRY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        lock(&state).retry_failed_writes();
+    }
 }
 
 async fn run_session_sock_loop(listener: tokio::net::UnixListener, state: SharedRelay) {
@@ -1298,14 +1348,27 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let mut st = lock(state);
-    st.network.clear_all();
-    st.write_state_file();
-    if let Some(path) = &st.session_sock_path {
-        let _ = std::fs::remove_file(path);
+    {
+        let mut st = lock(state);
+        st.network.clear_all();
+        st.write_state_file();
+        if let Some(path) = &st.session_sock_path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    // The retry task is aborted right after this returns: give a failed last write (the one
+    // that says nothing is live) a few more tries here, bounded.
+    for _ in 0..SHUTDOWN_WRITE_TRIES {
+        if !lock(state).retry_failed_writes() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     killed
 }
+
+/// Extra tries for writes still failing at shutdown, 200 ms apart.
+const SHUTDOWN_WRITE_TRIES: usize = 5;
 
 // ---------------------------------------------------------------------------------------
 // Session commands (HTTP/WS -> runtime)
@@ -2947,6 +3010,66 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_failed_state_write_is_retried_until_it_works() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-state-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let handles = start(RelayConfig {
+            state_dir: dir.clone(),
+            port: 0,
+            approver_policy: ApproverPolicy::herdr_gui(),
+            approval_ttl_override: None,
+            harness_bins: HarnessBins::default(),
+            default_cwd: dir.clone(),
+            allowed_roots: Vec::new(),
+            spawn_approval_ticker: false,
+            warm_pi_pool: false,
+            bind_session_sock: false,
+        })
+        .unwrap();
+        // A file where state.json's folder should be: writes fail until it is gone.
+        let blocker = dir.join("blocked");
+        std::fs::write(&blocker, b"").unwrap();
+        let path = blocker.join("state.json");
+        {
+            let mut st = lock(&handles.state);
+            st.state_path = path.clone();
+            st.sessions.register(TrackedSession::new(
+                "cc-1",
+                astrolabe_protocol::HarnessKind::ClaudeCode,
+                dir.clone(),
+            ));
+            st.write_state_file();
+            assert!(st.retry_failed_writes(), "the failed write is still pending");
+        }
+        assert!(!path.exists());
+
+        // Memory going back to what the file holds clears the flag without a write.
+        {
+            let mut st = lock(&handles.state);
+            st.sessions.forget_for_test("cc-1");
+            st.write_state_file();
+            assert!(!st.retry_failed_writes(), "the file already matches memory");
+            st.sessions.register(TrackedSession::new(
+                "cc-1",
+                astrolabe_protocol::HarnessKind::ClaudeCode,
+                dir.clone(),
+            ));
+            st.write_state_file();
+            assert!(st.retry_failed_writes(), "failing again");
+        }
+
+        std::fs::remove_file(&blocker).unwrap();
+        assert!(!lock(&handles.state).retry_failed_writes(), "a retry that works clears it");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("cc-1"), "{written}");
+        for task in handles.tasks {
+            task.abort();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn disabled_event_log_signals_reseed_on_replay_and_lag_catchup() {
         let dir = std::env::temp_dir()
