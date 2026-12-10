@@ -94,18 +94,22 @@ pub fn clips_folder(setting: Option<&str>, home: &Path) -> Result<PathBuf, Strin
 }
 
 /// A file name from a page title: lowercase words joined by `-`, at most 80
-/// characters, never empty, never hidden, never a path.
+/// characters and 120 bytes (APFS allows 255), never empty, never hidden,
+/// never a path.
 pub fn file_stem(title: &str) -> String {
     let mut out = String::new();
     for ch in title.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            out.push(ch);
+        let next = if ch.is_alphanumeric() {
+            ch
         } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-        if out.chars().count() >= 80 {
+            '-'
+        } else {
+            continue;
+        };
+        if out.chars().count() >= 80 || out.len() + next.len_utf8() > 120 {
             break;
         }
+        out.push(next);
     }
     let out = out.trim_end_matches('-');
     if out.is_empty() { "page".to_owned() } else { out.to_owned() }
@@ -115,11 +119,22 @@ pub fn file_stem(title: &str) -> String {
 /// another file: `name.md`, `name-2.md`, … Makes `dir` first.
 pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
     use std::io::Write as _;
-    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make the clips folder {}: {e}", dir.display()))?;
+    // Folders it makes and files it writes are the person's alone, like the app home.
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        folder.mode(0o700);
+        file.mode(0o600);
+    }
+    folder.create(dir).map_err(|e| format!("couldn't make the clips folder {}: {e}", dir.display()))?;
     let stem = file_stem(title);
     for n in 1..1000 {
         let path = dir.join(if n == 1 { format!("{stem}.md") } else { format!("{stem}-{n}.md") });
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match file.open(&path) {
             Ok(mut f) => {
                 f.write_all(text.as_bytes()).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
                 return Ok(path);
@@ -280,6 +295,9 @@ mod tests {
     #[test]
     fn the_clips_folder_is_absolute() {
         let home = Path::new("/Users/me");
+        if cfg!(windows) {
+            return; // "/tmp/c" isn't absolute there; the feature is macOS-only
+        }
         assert_eq!(clips_folder(None, home), Ok(PathBuf::from("/Users/me/Documents/Clips")));
         assert_eq!(clips_folder(Some("  "), home), Ok(PathBuf::from("/Users/me/Documents/Clips")));
         assert_eq!(clips_folder(Some("~/Vault/Clips"), home), Ok(PathBuf::from("/Users/me/Vault/Clips")));
@@ -295,6 +313,7 @@ mod tests {
         assert_eq!(file_stem("  ¿?  "), "page");
         assert_eq!(file_stem("Café — Ünïcode"), "café-ünïcode");
         assert!(file_stem(&"a".repeat(500)).chars().count() <= 80);
+        assert!(file_stem(&"\u{20000}".repeat(80)).len() <= 120);
     }
 
     #[test]

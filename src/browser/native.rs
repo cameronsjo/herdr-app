@@ -32,6 +32,9 @@ pub enum Event {
     Markdown { browser: String, answer: Result<serde_json::Value, String> },
 }
 
+/// How long a `browser.markdown` answer may take before another request may start.
+const MARKDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct Browsers {
     registry: Registry,
     events: Option<async_channel::Receiver<Event>>,
@@ -44,7 +47,8 @@ pub struct Browsers {
     /// The browser a native agent-access dialog is open for.
     asking: Option<String>,
     /// Where each browser's running `browser.markdown` goes (the answer comes later).
-    markdown_to: std::collections::HashMap<String, super::markdown::Target>,
+    /// One at a time per browser; an entry older than `MARKDOWN_WAIT` is a lost answer.
+    markdown_to: std::collections::HashMap<String, (super::markdown::Target, std::time::Instant)>,
 }
 
 impl Browsers {
@@ -89,7 +93,7 @@ impl Browsers {
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
                 use super::markdown::{self, Target};
-                let to = self.markdown_to.remove(&browser).unwrap_or(Target::Copy);
+                let to = self.markdown_to.remove(&browser).map_or(Target::Copy, |(t, _)| t);
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
                 let done = markdown::document(answer, &url).and_then(|c| match to {
                     Target::Copy => Ok((c, None)),
@@ -228,8 +232,12 @@ impl Browsers {
             "browser.markdown" => {
                 let scope = super::markdown::Scope::from_args(args)?;
                 let to = super::markdown::Target::from_args(args)?;
+                // A second request before the first answers would take the first one's page.
+                if self.markdown_to.get(browser).is_some_and(|(_, at)| at.elapsed() < MARKDOWN_WAIT) {
+                    return Err(format!("browser {browser} is still converting its page to markdown"));
+                }
                 engine::markdown(browser, scope)?;
-                self.markdown_to.insert(browser.to_owned(), to);
+                self.markdown_to.insert(browser.to_owned(), (to, std::time::Instant::now()));
                 Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
             }
             other => Err(format!("{other} is not a browser command")),
