@@ -1212,6 +1212,9 @@ pub async fn handoff_to_ui(
                 Err(format!(
                     "session {session_id} was handed back to terminal during resume"
                 ))
+            } else if st.stopping {
+                // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
+                Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
@@ -1676,6 +1679,11 @@ async fn dispatch_client_command(
         // A stopping relay takes no prompt: `spawning` was read before this lock, and a
         // session live then may since have been killed by `kill_all` (CAM-2823).
         if st.stopping && matches!(cmd, ClientCommand::PromptSend { .. }) {
+            // `track_spawn` marked a session it was about to start `Starting`: undo that.
+            if let Some(sid) = &spawning {
+                st.sessions.set_state(sid, SessionState::Exited);
+                st.write_state_file();
+            }
             return Err("the relay is stopping; send the message again".into());
         }
         let mut rt = lock_runtime(&runtime);

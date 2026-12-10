@@ -435,6 +435,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
             TASKS_WAIT.as_secs()
         );
+        // Exit the process here, with the lock still held: returning would let go of
+        // `relay.lock` while the stuck task's thread lives on, and dropping the runtime
+        // waits for that thread.
+        let code = if matches!(reason, ExitReason::FatalAccept(_)) { 1 } else { 0 };
+        std::process::exit(code);
     }
     exit_status(&reason)
 }
