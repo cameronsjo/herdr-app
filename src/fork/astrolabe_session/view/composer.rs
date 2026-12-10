@@ -14,17 +14,19 @@ impl SessionView {
         let accent = crate::settings::color("accent");
         let blocked = crate::settings::color("blocked");
         let bg = crate::settings::color("background");
+        let hover = crate::settings::color("hover");
 
+        // The composer is one rounded box (draft + chips + send) with notices, the queue, and
+        // popups stacked above it, all on the pane's own background.
         let mut box_el = div()
             .w_full()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .p(px(10.))
-            .bg(surface)
-            .border_t_1()
-            .border_color(border);
+            .px(px(12.))
+            .pt(px(4.))
+            .pb(px(12.));
 
         // Connection / error banner when not Live.
         match &self.store.connection {
@@ -46,7 +48,7 @@ impl SessionView {
             box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(err.clone())));
         }
 
-        // Queued / steering tray with Cancel queued.
+        // Queued / steering messages: one quiet row each, removed with ✕.
         if !self.store.queued_messages.is_empty() {
             let mut tray = div().w_full().flex().flex_col().gap(px(4.));
             for q in &self.store.queued_messages {
@@ -56,34 +58,36 @@ impl SessionView {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(5.))
-                        .bg(raised)
-                        .border_1()
-                        .border_color(border)
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(7.))
+                        .bg(hover)
+                        .child(div().flex_none().text_size(px(11.5)).text_color(accent).child("↳"))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(px(11.5))
                                 .text_color(dim)
-                                .child(SharedString::from(format!("[{}] {}", q.behavior, q.text))),
+                                .child(SharedString::from(format!("{} {}", queued_lead(&q.behavior), vis(&q.text)))),
                         )
                         .child(
                             div()
                                 .id(ElementId::Name(format!("as-withdraw-{}", q.client_id).into()))
+                                .flex_none()
+                                .px(px(6.))
+                                .rounded(px(4.))
                                 .cursor_pointer()
-                                .text_size(px(10.5))
-                                .text_color(blocked)
+                                .text_size(px(11.5))
+                                .text_color(dim)
+                                .hover(|h| h.text_color(blocked))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.store.withdraw_queued(&cid);
                                     this.send_interrupt(true, cx);
                                 }))
-                                .child("Cancel queued"),
+                                .child("✕"),
                         ),
                 );
             }
@@ -271,14 +275,94 @@ impl SessionView {
             box_el = box_el.child(chips);
         }
 
-        // Multi-line Textarea with Esc interrupt handler.
-        box_el = box_el.child(
+        // One box: the draft, then a row of plain-word chips and a round send button.
+        let model_label = model_chip_label(self.store.plan.model.as_deref());
+        let effort_label = effort_chip_label(self.store.plan.effort.as_deref());
+        let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
+        let perm_label = match self.pending_permission_mode.as_deref() {
+            Some(p) if p != actual_perm => format!("{} → {}…", mode_chip_label(actual_perm), mode_chip_label(p)),
+            _ => mode_chip_label(actual_perm),
+        };
+        let busy = self.store.is_busy();
+
+        let chip = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .min_w(px(0.))
+                .max_w(px(180.))
+                .px(px(8.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .bg(hover)
+                .cursor_pointer()
+                .text_size(px(11.))
+                .text_color(dim)
+                .hover(|h| h.text_color(fg))
+                .child(div().min_w(px(0.)).truncate().child(SharedString::from(text)))
+        };
+
+        let round_btn = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .font_weight(FontWeight::BOLD)
+        };
+
+        let controls = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .overflow_hidden()
+            .child(chip("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx))))
+            .child(chip("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.cycle_effort(cx))))
+            .child(
+                chip("as-pill-perm", perm_label)
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx))),
+            )
+            .child(div().flex_1())
+            .when(busy, |d| {
+                d.child(
+                    round_btn("as-stop-btn")
+                        .border_1()
+                        .border_color(border)
+                        .text_color(blocked)
+                        .hover(|h| h.bg(hover))
+                        .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
+                        .child("■"),
+                )
+            })
+            .child(
+                // Mid-turn, a send steers the agent, so the button says so in a word.
+                round_btn("as-send-btn")
+                    .when(busy, |d| d.w_auto().px(px(10.)).text_size(px(11.5)))
+                    .bg(accent)
+                    .text_color(bg)
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
+                    .child(if busy { "Steer" } else { "↑" }),
+            );
+
+        box_el.child(
             div()
                 .w_full()
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(7.))
-                .bg(bg)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(8.))
+                .rounded(px(12.))
+                .bg(surface)
                 .border_1()
                 .border_color(border)
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -286,96 +370,78 @@ impl SessionView {
                         this.send_interrupt(false, cx);
                     }
                 }))
-                .child(Textarea::new(&self.composer)),
-        );
-
-        // Controls row: Model / Effort / Safe Permission Mode pills + Send / Stop.
-        let model_label = self.store.plan.model.as_deref().unwrap_or("model").to_owned();
-        let effort_label = format!("effort: {}", self.store.plan.effort.as_deref().unwrap_or("medium"));
-        let actual_perm = self.store.plan.permission_mode.as_deref().unwrap_or("manual");
-        let perm_label = match self.pending_permission_mode.as_deref() {
-            Some(p) if p != actual_perm => format!("mode: {actual_perm} → {p}…"),
-            _ => format!("mode: {actual_perm}"),
-        };
-        let busy = self.store.is_busy();
-
-        let pill = |id: &'static str, text: String| {
-            div()
-                .id(id)
-                .px(px(7.))
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .bg(raised)
-                .border_1()
-                .border_color(border)
-                .cursor_pointer()
-                .text_size(px(11.))
-                .text_color(dim)
-                .child(SharedString::from(text))
-        };
-
-        box_el.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(pill("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx))))
-                        .child(pill("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.cycle_effort(cx))))
-                        .child(pill("as-pill-perm", perm_label).on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx)))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.))
-                        .when(busy, |d| {
-                            d.child(
-                                div()
-                                    .id("as-stop-btn")
-                                    .px(px(10.))
-                                    .h(px(24.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(6.))
-                                    .bg(blocked)
-                                    .text_color(bg)
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .on_click(cx.listener(|this, _, _, cx| this.send_stop(cx)))
-                                    .child("Stop"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("as-send-btn")
-                                .px(px(10.))
-                                .h(px(24.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .bg(accent)
-                                .text_color(bg)
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
-                                .child(if busy { "Steer" } else { "Send" }),
-                        ),
-                ),
+                .child(Textarea::new(&self.composer))
+                .child(controls),
         )
+    }
+}
+
+/// The model as the agent names it, first letter raised ("opus" → "Opus").
+fn model_chip_label(model: Option<&str>) -> String {
+    let model = vis(model.filter(|m| !m.is_empty()).unwrap_or("Model"));
+    let mut chars = model.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => model,
+    }
+}
+
+/// "Medium effort"; `xhigh` reads "Extra high effort".
+fn effort_chip_label(effort: Option<&str>) -> String {
+    let word = match effort.unwrap_or("medium") {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Max",
+        other => return format!("{} effort", vis(other)),
+    };
+    format!("{word} effort")
+}
+
+/// The permission mode in plain words. Only the safe modes can be set from the pane; any
+/// other mode the agent reports keeps its own name behind "Mode:", so it can never read
+/// as one of the plain-word safe modes.
+fn mode_chip_label(mode: &str) -> String {
+    match mode {
+        "manual" => "Ask first".into(),
+        "plan" => "Plan only".into(),
+        other => format!("Mode: {}", vis(other)),
+    }
+}
+
+/// Lead word for a queued message: a steer goes in mid-turn, anything else waits its turn.
+fn queued_lead(behavior: &str) -> &'static str {
+    if behavior == "steer" { "Steering:" } else { "Next:" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chips_use_plain_words() {
+        assert_eq!(model_chip_label(Some("opus")), "Opus");
+        assert_eq!(model_chip_label(None), "Model");
+        assert_eq!(model_chip_label(Some("")), "Model");
+        assert_eq!(effort_chip_label(None), "Medium effort");
+        assert_eq!(effort_chip_label(Some("xhigh")), "Extra high effort");
+        assert_eq!(mode_chip_label("manual"), "Ask first");
+        assert_eq!(mode_chip_label("plan"), "Plan only");
+        assert_eq!(mode_chip_label("acceptEdits"), "Mode: acceptEdits");
+        assert_ne!(mode_chip_label("Ask first"), mode_chip_label("manual"));
+    }
+
+    #[test]
+    fn agent_text_in_chips_shows_hidden_characters() {
+        assert!(!model_chip_label(Some("op\u{202e}us")).contains('\u{202e}'));
+        assert!(!effort_chip_label(Some("hi\u{202e}gh")).contains('\u{202e}'));
+        assert!(!mode_chip_label("au\u{202e}to").contains('\u{202e}'));
+    }
+
+    #[test]
+    fn queued_rows_say_when_they_go_in() {
+        assert_eq!(queued_lead("steer"), "Steering:");
+        assert_eq!(queued_lead("followUp"), "Next:");
     }
 }
