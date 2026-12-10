@@ -2988,12 +2988,23 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   const secs = (nodes: any[]) => nodes.filter((n) => n.id?.startsWith("sec-")).map((n) => textOf(n).replace(/\s+/g, " ").trim());
   // d1 counts as Needs you (its helper is blocked); Work's two-agent tab is Working; Kept (p1) is Idle,
   // folded, but p1 is pinned, so it still shows, as in a folded project.
-  expect(secs(again.nodes)).toEqual(["Needs you 3", "Working 2", "Idle 1"]);
+  expect(secs(again.nodes)).toEqual(["! Needs you 3", "Working 2", "Idle 1"]);
   expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2", "grp-tA", "ag-c1", "ag-x1", "ag-p1"]);
   expect(again.ids.some((id: string) => id.startsWith("proj-"))).toBe(false);
-  // A lone agent names its project; a tab with two agents reads "project · tab".
-  expect(textOf(at(again.nodes, "ag-d1"))).toContain("Work ·");
-  expect(textOf(at(again.nodes, "grp-tO"))).toContain("Other · Queue");
+  // Cameron, 2026-12-09: each section names a project once, as a label over its tabs; rows carry no
+  // project name, and a tab with two agents reads its own name only.
+  const labels = (nodes: any[]) => nodes.filter((n) => n.id?.startsWith("in-")).map((n) => `${n.id}:${textOf(n).trim()}`);
+  expect(labels(again.nodes)).toEqual(["in-blocked-s1:Work", "in-blocked-s2:Other", "in-working-s1:Work", "in-idle-s2:Other"]);
+  expect(textOf(at(again.nodes, "ag-d1"))).not.toContain("Work");
+  expect(textOf(at(again.nodes, "grp-tO")).trim()).toBe("Queue");
+  // Levels: the label one in, a lone agent and a tab's row two, a tab's agents three.
+  const ml = (id: string) => at(again.nodes, id)?.css.ml ?? 0;
+  expect(["sec-blocked", "in-blocked-s1", "ag-d1", "grp-tO", "ag-o1"].map(ml)).toEqual([0, 12, 24, 24, 36]);
+  // A click on a label shows its project; a right-click opens the project's menu, as its row does.
+  at(again.nodes, "in-blocked-s2").handlers.on_click({}, cx);
+  expect(scene.runs.at(-1)?.[0]).toBe("space.select");
+  at(again.nodes, "in-blocked-s2").handlers.on_mouse_down({}, cx);
+  expect(scene.overlays.at(-1)).toMatchObject({ mod: "sheet-side", props: { menu: "space", space: "s2" } });
   // The keys walk the sections in order, the folded one included.
   expect(scene.orders.at(-1)).toEqual(["d1", "o1", "o2", "c1", "x1", "p1"]);
   // Idle unfolds on a click and stays that way; Working folds and hides its unpinned agents.
@@ -3006,12 +3017,12 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   const busy = await treeScene({ workers: [{ address: "w5", space: "s2", tab: "tW5", parent: "p1", status: "working" }] });
   busy.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
   const busyNodes = busy.redraw().nodes;
-  expect(secs(busyNodes)).toEqual(["Needs you 3", "Working 3"]);
+  expect(secs(busyNodes)).toEqual(["! Needs you 3", "Working 3"]);
   expect(busy.redraw().ids.slice(-3)).toEqual(["ag-x1", "ag-p1", "sub-w5"]);
   // Two projects of one name each add their folder's last part.
   const twins = await treeScene({ otherName: "Work" });
   twins.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
-  expect(textOf(twins.redraw().nodes.find((n) => n.id === "grp-tO"))).toContain("Work (other) · Queue");
+  expect(textOf(twins.redraw().nodes.find((n) => n.id === "in-blocked-s2"))).toContain("Work (other)");
   // Back to the tree.
   at(again.nodes, "view-projects").handlers.on_click({}, cx);
   again = scene.redraw();
@@ -3027,6 +3038,8 @@ test("astrolabe-agents: every row under a project sits in a level, so a lone age
   // Projects at the edge; a lone agent and a tab's group row one level in; a tab's agents two.
   expect(["proj-s1", "ag-d1", "grp-tA", "ag-c1", "ag-x1", "grp-tE", "proj-s2", "ag-p1"].map((id) => `${id}:${ml(id)}`))
     .toEqual(["proj-s1:0", "ag-d1:12", "grp-tA:12", "ag-c1:24", "ag-x1:24", "grp-tE:12", "proj-s2:0", "ag-p1:12"]);
+  // An open project counts its agents beside its chevron, as a state section does (2026-12-09).
+  expect(textOf(nodes.find((n) => n.id === "proj-s1")).replace(/\s+/g, " ").trim()).toBe("Work 3");
   // A helper lines up under its parent: d1 is one level in, so its helper's row is too; c1, in a
   // two-agent tab, is two levels in, and so is its blocked helper.
   expect(ml("sub-h1")).toBe(12);
@@ -3410,6 +3423,12 @@ test("astrolabe-agents tree.js: stateSections puts each tab in its most urgent a
   // A blocked helper makes its parent's tab Needs you.
   expect(stateSections(tree, new Set(["3"]))[0].items.map((i: any) => i.group.tab.id)).toEqual(["t2", "t6"]);
   expect(stateSections([], new Set())).toEqual([]);
+  // Cameron, 2026-12-09: a project draws once per section, so its tabs pull together under its newest:
+  // done order by time is a/t2, b/t5, a/t4; a's two tabs go together, then b's.
+  const done = [ag("3", "a", "t2", "done"), ag("4", "a", "t4", "done"), ag("5", "b", "t5", "done")];
+  const at = { "3": 30, "5": 20, "4": 10 } as Record<string, number>;
+  const mixed = stateSections(buildTree(spaces, done, new Set(), new Set(), { folded: new Set(), sinceOf: () => 0 }), new Set(), (a: any) => at[a.address] ?? 0);
+  expect(mixed[0].items.map((i: any) => `${i.project.space.id}/${i.group.tab.id}`)).toEqual(["a/t2", "a/t4", "b/t5"]);
 });
 
 test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {

@@ -96,7 +96,8 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
 // with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
 // Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
-// counts for the parent's tab), newest status change first, ties in tree order. Empty sections are left out.
+// counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
+// pulled together under its first. Empty sections are left out.
 // → [{ status, label, items: [{ project, group }] }]
 export const SECTIONS = [["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
 export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
@@ -112,8 +113,23 @@ export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsO
   return SECTIONS.map(([status, label]) => ({
     status,
     label,
-    items: items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i).map(({ project, group }) => ({ project, group })),
+    items: byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
   })).filter((sec) => sec.items.length > 0);
+}
+
+// A section's tabs, each project's together (it draws once, as a label): projects in the order of
+// their newest tab, and each project's tabs in the order they came.
+function byFirst(items) {
+  const order = [];
+  const of = new Map();
+  for (const x of items) {
+    if (!of.has(x.project)) {
+      of.set(x.project, []);
+      order.push(x.project);
+    }
+    of.get(x.project).push(x);
+  }
+  return order.flatMap((p) => of.get(p));
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
