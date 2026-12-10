@@ -49,27 +49,57 @@ fn over(panes: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 }
 
 impl AppWindow {
-    /// The stack's place for this frame (see [`hang`]).
-    pub(super) fn toast_hang(&self, viewport: Size<Pixels>, inset: Pixels) -> Option<Hang> {
-        let options = self.person.layouts.get(&self.layout_name).map(|saved| self.chrome.resolve_options(saved));
-        let position = options.as_ref().and_then(|o| o.get(OPTION)).and_then(Value::as_str);
+    /// The toast stack, and where it goes: `(Some(stack), None)` keeps it in
+    /// the corner column, `(None, Some(element))` hangs it (see [`hang`]).
+    /// Nothing is read unless a toast is up.
+    pub(super) fn toast_stack(&self, toasts: Vec<OverlaySlot>, viewport: Size<Pixels>, inset: Pixels, shadow: Pixels, gap: Pixels) -> (Option<Stateful<Div>>, Option<AnyElement>) {
+        if toasts.is_empty() {
+            return (None, None);
+        }
+        let at = self.toast_hang(viewport, inset);
+        let stack = div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
+            .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex().flex_col().map(|d| if at.is_some() { d.items_center() } else { d.items_end() }).gap(gap)
+            .children(toasts.into_iter().rev());
+        match at {
+            None => (Some(stack), None),
+            Some(at) => (None, Some(hung(stack, at, viewport, inset))),
+        }
+    }
+
+    fn toast_hang(&self, viewport: Size<Pixels>, inset: Pixels) -> Option<Hang> {
+        let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
+        let position = options.get(OPTION).and_then(Value::as_str);
         let bounds = self.bounds.borrow();
-        let focused = self.model.focused_pane().and_then(|id| bounds.get(&id).copied());
-        let panes: Vec<_> = self.model.active_tab().into_iter()
+        // Only panes drawn now: the bounds of a pane hidden by a zoom stay in the map.
+        let shown: Vec<(String, Bounds<Pixels>)> = self.model.active_tab().into_iter()
             .flat_map(|tab| tab.shown().visible_blocks().into_iter().filter(|n| n.is_pane()).map(|n| n.id.clone()))
-            .filter_map(|id| bounds.get(&id).copied())
+            .filter_map(|id| bounds.get(&id).copied().map(|b| (id, b)))
             .collect();
+        let focused = self.model.focused_pane().and_then(|id| shown.iter().find(|(p, _)| *p == id).map(|(_, b)| *b));
+        let panes: Vec<_> = shown.into_iter().map(|(_, b)| b).collect();
         hang(position, focused, &panes, viewport, inset)
     }
 }
 
-/// The stack, centered in its strip and kept on screen.
-pub(super) fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -> AnyElement {
+/// The stack, centered in its strip and kept on screen. The strip has no
+/// handlers, so clicks and scrolls beside the cards reach what is under it.
+fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -> AnyElement {
     div().absolute().left(at.left).top(at.top).w(at.width)
         .max_h((viewport.height - at.top - inset).max(px(0.0)))
         .flex().flex_col().items_center()
         .child(stack)
         .into_any_element()
+}
+
+/// Root `options` holding only `toast_position`, defaulting to `corner`: for
+/// window tests that click where upstream puts the stack.
+#[cfg(test)]
+pub(super) fn corner_option() -> Value {
+    json!({ (OPTION): { "kind": "choice", "label": "Toasts", "default": CORNER, "choices": [
+        { "value": "top", "label": "Top center" }, { "value": CORNER, "label": "Bottom right" }
+    ] } })
 }
 
 #[cfg(test)]
@@ -80,7 +110,6 @@ mod tests {
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
-
 
     fn view() -> Size<Pixels> {
         size(px(2560.0), px(1080.0))

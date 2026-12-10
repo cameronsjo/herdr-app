@@ -5551,13 +5551,8 @@ impl AppWindow {
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
-        let hang = self.toast_hang(viewport, inset); // FORK(toasts): None keeps the corner
-        let stack = (!toasts.is_empty()).then(|| div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
-            .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .flex().flex_col().map(|d| if hang.is_some() { d.items_center() } else { d.items_end() }).gap(gap) // FORK(toasts)
-            .children(toasts.into_iter().rev()));
-        let (stack, hung) = match hang { None => (stack, None), Some(at) => (None, stack.map(|s| fork_toasts::hung(s, at, viewport, inset))) }; // FORK(toasts)
+        // FORK(toasts): the stack hangs from the top unless the layout keeps it in the corner.
+        let (stack, hung) = self.toast_stack(toasts, viewport, inset, shadow, gap);
         windows.push(
             div().absolute().right(inset).bottom(inset)
                 .max_h((viewport.height - inset * 2.0).max(px(0.0)))
@@ -9168,6 +9163,7 @@ export default class Probe extends View {
     }
 
     include!("window/pane_size_tests.rs");
+    include!("window/fork_toasts_tests.rs"); // FORK(toasts)
 
     /// What a `{"command":"tab.move","args":{"by":-1}}` key runs.
     #[test]
@@ -9532,7 +9528,8 @@ export default class Fixture extends View {
   }
 }
 "#;
-        let layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+        let mut layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+        layout["options"] = super::fork_toasts::corner_option(); // FORK(toasts): this test clicks the corner
         let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
         let position = cx.update(|window, _| {
             let viewport = window.viewport_size();
