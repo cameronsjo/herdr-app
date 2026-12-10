@@ -260,9 +260,10 @@ impl SessionView {
             }
             self.rendered_row_count = new_len;
         } else if new_len > 0 {
-            // Notify list that the trailing live item may have grown in height.
-            let tail = new_len - 1;
-            self.list_state.splice(tail..new_len, 1);
+            // The last two rows may have changed height: the live one, and the one above a
+            // turn-end row (a late tool result lands there after the turn's own end).
+            let start = new_len.saturating_sub(2);
+            self.list_state.splice(start..new_len, new_len - start);
         }
         if self.store.scroll_mode == ScrollMode::PinnedBottom && new_len > 0 {
             self.list_state.scroll_to_end();
