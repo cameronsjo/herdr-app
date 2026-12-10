@@ -150,6 +150,14 @@ test.skipIf(skip)("auto-merge on with only a mod test passes", () => {
   expect(check({ auto: true, files: ["scripts/fork/astrolabe-diff.test.ts"] }).code).toBe(0);
 });
 
+test.skipIf(skip)("a protected script renamed to a mod-test name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/astrolabe-x.test.ts", "scripts/fork/mac-sign"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a nested path under a protected name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/mac-sign/helper"] }).code).toBe(1);
+});
+
 test.skipIf(skip)("a rename of a mod test onto a protected name counts", () => {
   expect(check({ ref: "claude/x", files: ["scripts/fork/fork-x.test.ts", "scripts/fork/astrolabe-x.test.ts"] }).code).toBe(1);
 });

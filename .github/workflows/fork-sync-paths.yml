@@ -152,10 +152,12 @@ jobs:
               # Agent configuration at any depth: a nested CLAUDE.md or .claude/skills loads into sessions too.
               .github/* | .mcp.json | docs/fork/weekly-sync.md | \
               CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/*) hit+=("$f") ;;
-              # In scripts/fork/, only what the sync routine runs, what runs on
-              # Cameron's Macs or holds a key, and the tests of fork workflows
-              # (fork-*.test.ts). Mod tests, ui-smoke and its fixtures run in CI
-              # with a read-only token, so they merge without a person.
+              # In scripts/fork/, only the sync scripts, the Mac update and
+              # signing scripts, the one that reads a key, and the tests of fork
+              # workflows (fork-*). Mod tests, their helpers, ui-smoke and its
+              # fixtures run like the mods themselves (never protected): in CI
+              # with a read-only token, or in `just test`. A new name here is
+              # unprotected until a pattern below covers it.
               scripts/fork/sync-upstream* | scripts/fork/seams | scripts/fork/fork-* | \
               scripts/fork/daily-update* | scripts/fork/bootstrap-download-only | \
               scripts/fork/mac-* | scripts/fork/macos-* | scripts/fork/queue-linear*) hit+=("$f") ;;
