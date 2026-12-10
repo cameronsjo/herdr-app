@@ -1,6 +1,7 @@
 //! FORK(astrolabe-session): Chat timeline rows: user and agent text, thinking, activity groups, approvals, notices.
 
 use super::*;
+use super::rows::{StepState, activity_summary, step_body, step_mark, step_row, tool_title};
 
 impl SessionView {
     // --- Chat timeline row renderer ---
@@ -107,32 +108,23 @@ impl SessionView {
             return div().into_any_element();
         };
         let dim = crate::settings::color("dim");
-        let surface = crate::settings::color("surface");
-        let border = crate::settings::color("border");
 
         let open = self.store.is_row_open(row_key, false, false);
         let label = match (complete, duration_ms) {
-            (true, Some(ms)) => format!("Thought for {:.1}s", *ms as f64 / 1000.0),
+            (true, Some(ms)) if *ms < 1000 => "Thought briefly".into(),
+            (true, Some(ms)) => format!("Thought for {}s", (*ms + 500) / 1000),
             (true, None) => "Thought".into(),
             (false, _) => "Thinking…".into(),
         };
+        let state = if *complete { StepState::Quiet } else { StepState::Working };
         let key_owned = row_key.to_owned();
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(4.))
             .child(
-                div()
-                    .id(ElementId::Name(format!("as-think-{row_key}").into()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(dim)
+                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "✦", label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, false, false);
                         if ix < this.rendered_row_count {
@@ -140,23 +132,10 @@ impl SessionView {
                         }
                         cx.notify();
                     }))
-                    .child(if open { "▾" } else { "▸" })
-                    .child(SharedString::from(label)),
+                    .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .bg(surface)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(11.5))
-                        .text_color(dim)
-                        .child(SharedString::from(text.clone())),
-                )
+                d.child(step_body().text_size(px(11.5)).text_color(dim).child(SharedString::from(text.clone())))
             })
             .into_any_element()
     }
@@ -170,93 +149,58 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dim = crate::settings::color("dim");
-        let fg = crate::settings::color("foreground");
-        let surface = crate::settings::color("surface");
-        let border = crate::settings::color("border");
 
         let open = self.store.is_row_open(row_key, false, false);
-        let count = tool_indices.len();
-        let active = tool_indices.iter().any(|&idx| {
-            self.store
-                .blocks
-                .get(idx)
-                .is_some_and(|b| matches!(&b.kind, BlockKind::ToolCall(t) if !t.complete))
-        });
-        let summary_label = if active {
-            format!("Exploring ({count} {})…", if count == 1 { "step" } else { "steps" })
-        } else {
-            format!("Explored {count} {}", if count == 1 { "step" } else { "steps" })
-        };
+        let nodes: Vec<&ToolCallNode> = tool_indices
+            .iter()
+            .filter_map(|&idx| match self.store.blocks.get(idx).map(|b| &b.kind) {
+                Some(BlockKind::ToolCall(node)) => Some(node),
+                _ => None,
+            })
+            .collect();
+        let active = nodes.iter().any(|n| !n.complete);
+        let state = if active { StepState::Working } else { StepState::Done };
+        let label = activity_summary(nodes.iter().map(|n| n.name.as_str()));
         let key_owned = row_key.to_owned();
 
-        let mut card = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(7.))
-            .bg(surface)
-            .border_1()
-            .border_color(border)
-            .child(
-                div()
-                    .id(ElementId::Name(format!("as-grp-{row_key}").into()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(dim)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.toggle_row(&key_owned, false, false);
-                        if ix < this.rendered_row_count {
-                            this.list_state.splice(ix..ix + 1, 1);
-                        }
-                        cx.notify();
-                    }))
-                    .child(if open { "▾" } else { "▸" })
-                    .child(SharedString::from(summary_label)),
-            );
+        let mut group = div().w_full().flex().flex_col().child(
+            step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, "≡", label.into(), state)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.toggle_row(&key_owned, false, false);
+                    if ix < this.rendered_row_count {
+                        this.list_state.splice(ix..ix + 1, 1);
+                    }
+                    cx.notify();
+                }))
+                .child(step_mark(state)),
+        );
 
         if open {
+            let mut body = step_body();
             if let Some(tidx) = preceding_thinking {
                 if let Some(BlockKind::Thinking { text, .. }) = self.store.blocks.get(tidx).map(|b| &b.kind) {
                     if !text.is_empty() {
-                        card = card.child(
-                            div()
-                                .pl(px(14.))
-                                .text_size(px(11.))
-                                .text_color(dim)
-                                .child(SharedString::from(text.clone())),
-                        );
+                        body = body.child(div().text_size(px(11.)).text_color(dim).child(SharedString::from(text.clone())));
                     }
                 }
             }
-            for &idx in tool_indices {
-                if let Some(BlockKind::ToolCall(node)) = self.store.blocks.get(idx).map(|b| &b.kind) {
-                    let target = node.target_summary().unwrap_or_default();
-                    let status = if node.complete { "✓" } else { "…" };
-                    card = card.child(
-                        div()
-                            .pl(px(14.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.5))
-                            .child(div().text_color(dim).child(status))
-                            .child(div().font_weight(FontWeight::MEDIUM).text_color(fg).child(SharedString::from(vis(&node.name))))
-                            .child(div().flex_1().min_w(px(0.)).truncate().text_color(dim).child(SharedString::from(vis(&target)))),
-                    );
-                }
+            for node in nodes {
+                let (_, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(22.))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(title)))
+                        .child(step_mark(StepState::of(node.complete, node.is_error))),
+                );
             }
+            group = group.child(body);
         }
 
-        card.into_any_element()
+        group.into_any_element()
     }
 
 

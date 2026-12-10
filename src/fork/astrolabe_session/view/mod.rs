@@ -9,6 +9,7 @@
 //! - `header.rs`: the view switch, run numbers, and terminal hand-off.
 //! - `timeline.rs`: one function per `TimelineRow` kind. A new row kind adds a
 //!   `TimelineRow` variant in `store.rs` and a match arm in `render_timeline_row`.
+//! - `rows.rs`: the step row shared by thinking, activity groups, and tool calls.
 //! - `tools.rs`: tool call rows and their diff and output previews.
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
@@ -46,6 +47,7 @@ use super::store::{
 
 mod composer;
 mod header;
+mod rows;
 mod tabs;
 mod timeline;
 mod tools;
