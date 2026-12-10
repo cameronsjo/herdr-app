@@ -87,13 +87,13 @@ impl Target {
 }
 
 /// For `to: "agent"`: the `astrolabe-projects` command that starts the new agent,
-/// `clip:<project>:<grant>:<shown>`, from the `project`, `grant` and `shown` args (what
+/// `clip:<project>:<grant>:<shown>` (the window adds `:<check>`, `path_check` of the saved file), from the `project`, `grant` and `shown` args (what
 /// the menu's row showed; the projects mod checks them against its own parse of
 /// projects.json, as a palette start). Only the shape is checked here.
 pub fn agent_command(args: &Value) -> Result<String, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).ok_or_else(|| format!("browser.markdown: to \"agent\" needs {k}"));
     let (project, grant, shown) = (field("project")?, field("grant")?, field("shown")?);
-    let name_ok = (1..=64).contains(&project.len()) && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
+    let name_ok = (1..=40).contains(&project.len()) && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
     if !name_ok {
         return Err("browser.markdown: project must be a projects.json name (letters, digits, . _ - and spaces)".to_owned());
     }
@@ -105,6 +105,18 @@ pub fn agent_command(args: &Value) -> Result<String, String> {
         return Err("browser.markdown: shown must be what the projects list showed (=<encoded fields>)".to_owned());
     }
     Ok(format!("clip:{project}:{grant}:{shown}"))
+}
+
+/// FNV-1a over a path's UTF-16 units, as `astrolabe-projects/projects.js` `fnv` (a JS
+/// string's `charCodeAt`): ties the `clip` command to the file it hands over, so a page
+/// saved by another browser at the same moment is never the one an agent gets.
+pub fn path_check(path: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for unit in path.encode_utf16() {
+        h ^= u32::from(unit);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
 }
 
 /// The clips folder: the setting (`~/` is `home`), else `~/Documents/Clips`.
@@ -330,13 +342,21 @@ mod tests {
         };
         assert!(with("project", json!("a:b")).is_err());
         assert!(with("project", json!("")).is_err());
-        assert!(with("project", json!("x".repeat(65))).is_err());
+        assert!(with("project", json!("x".repeat(41))).is_err());
         assert!(with("grant", json!("0123ABCD")).is_err());
         assert!(with("grant", json!("0123abc")).is_err());
         assert!(with("shown", json!("[\"claude\"]")).is_err());
         assert!(with("shown", json!("=a:b")).is_err());
         assert!(with("shown", json!("=")).is_err());
         assert!(agent_command(&json!({ "project": "a", "grant": "0123abcd" })).is_err());
+    }
+
+    #[test]
+    fn the_path_check_is_fnv_1a_over_utf16_units() {
+        // Values from projects.js fnv (node): ASCII, and a path outside the BMP.
+        assert_eq!(path_check(""), "811c9dc5");
+        assert_eq!(path_check("/h/Clips/page.md"), "752dd7d3");
+        assert_eq!(path_check("/h/Clips/caf\u{e9}-\u{1f600}.md"), "658ac91b");
     }
 
     #[test]

@@ -532,6 +532,7 @@ impl AppWindow {
         if let Some((start, path)) = u.agent {
             mods::set_shared(crate::browser::CLIP_KEY.to_owned(), json!({ "path": path, "at": crate::model::now_ms() }));
             if !mods::send_command("astrolabe-projects", &start) {
+                mods::set_shared(crate::browser::CLIP_KEY.to_owned(), serde_json::Value::Null);
                 tracing::warn!("browser {}: no projects mod to start an agent", crate::browser::log_safe(&u.browser));
                 let body = format!("The page is saved as {path}, but the projects mod isn't running, so no agent started.");
                 let spec = json!({ "kind": "toast", "notification": { "title": "Couldn't send to an agent", "body": body, "level": "error" } });
@@ -1129,15 +1130,15 @@ impl AppWindow {
                 } else {
                     Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
                 };
-                // The socket converts only test-profile pages (CAM-2836): a
-                // guard against an agent copying a signed-in page by accident,
-                // not against a mod (a mod's run() counts as the person's,
-                // like copy_url's R3 gap).
                 // Starting an agent is the person's alone, on any page.
                 if name == "browser.markdown" && !person && a.get("to").and_then(serde_json::Value::as_str) == Some("agent") {
                     self.answer(Err(MARKDOWN_AGENT_SOCKET.to_owned()));
                     return true;
                 }
+                // The socket converts only test-profile pages (CAM-2836): a
+                // guard against an agent copying a signed-in page by accident,
+                // not against a mod (a mod's run() counts as the person's,
+                // like copy_url's R3 gap).
                 if name == "browser.markdown" && !person && !b.is_empty() && !self.fork.browsers.agent_profile(&b) {
                     self.answer(Err(MARKDOWN_REFUSED_SOCKET.to_owned()));
                     return true;

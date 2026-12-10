@@ -114,8 +114,9 @@ impl Browsers {
                     // The projects mod says what it started, or why it couldn't.
                     Ok((c, Some(path))) if start.is_some() => {
                         tracing::info!("browser: {} saved as markdown for a new agent ({} words)", super::log_safe(&browser), c.words);
-                        let start = start.unwrap_or_default();
-                        Update { browser, agent: Some((start, path.to_string_lossy().into_owned())), ..Update::default() }
+                        let path = path.to_string_lossy().into_owned();
+                        let start = format!("{}:{}", start.unwrap_or_default(), markdown::path_check(&path));
+                        Update { browser, agent: Some((start, path)), ..Update::default() }
                     }
                     Ok((c, Some(path))) => {
                         tracing::info!("browser: {} saved as markdown ({} words)", super::log_safe(&browser), c.words);

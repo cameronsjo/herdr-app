@@ -1368,8 +1368,11 @@ test("projects: the longest folder still fits a start and a hand-off, and a malf
 // FORK(browser): a web page saved as markdown, handed to a new agent (CAM-2836).
 test("projects: the clip command and saved path are checked", () => {
   const shown = P.shownField({ harness: "claude", mode: "plan", model: "opus", folder: "~/app" });
-  expect(P.clipCommand(`app:89abcdef:${shown}`)).toEqual({ name: "app", grant: "89abcdef", shown });
-  for (const bad of [`app:89abcdef`, `app:89ABCDEF:${shown}`, `a:b:89abcdef:${shown}`, `app:89abcdef:[1]`, ` app:89abcdef:${shown}`, `:89abcdef:${shown}`]) expect(P.clipCommand(bad)).toBeNull();
+  expect(P.clipCommand(`app:89abcdef:${shown}:0123abcd`)).toEqual({ name: "app", grant: "89abcdef", shown, check: "0123abcd" });
+  for (const bad of [`app:89abcdef:${shown}`, `app:89ABCDEF:${shown}:0123abcd`, `a:b:89abcdef:${shown}:0123abcd`, `app:89abcdef:[1]:0123abcd`, ` app:89abcdef:${shown}:0123abcd`, `:89abcdef:${shown}:0123abcd`, `app:89abcdef:${shown}:xyz`]) expect(P.clipCommand(bad)).toBeNull();
+  // The window computes the same digest (src/browser/markdown.rs path_check pins these values).
+  expect(P.clipCheck("/h/Clips/page.md")).toBe("752dd7d3");
+  expect(P.clipCheck("/h/Clips/caf\u00e9-\u{1f600}.md")).toBe("658ac91b");
   expect(P.clipPath("/h/Documents/Clips/page.md")).toBe("/h/Documents/Clips/page.md");
   for (const bad of ["page.md", "/h/page.txt", "/h/a\nb.md", "/h/‮page.md", 7, null]) expect(P.clipPath(bad)).toBeNull();
   const m = P.clipMessage("/h/Clips/page.md");
@@ -1383,7 +1386,8 @@ test("projects: clip starts the project's agent with the saved page, once, from 
   const v = h.background();
   v.parsed = P.parse(SAMPLE);
   const app = v.parsed.projects[0];
-  const cmd = `clip:app:${P.grant(app)}:${P.shownField(app)}`;
+  const page = "/h/Documents/Clips/page.md";
+  const cmd = `clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck(page)}`;
   // No page held: nothing starts.
   await v.command(cmd);
   expect(argvCalls(h.calls)).toEqual([]);
@@ -1395,13 +1399,17 @@ test("projects: clip starts the project's agent with the saved page, once, from 
   expect(h.store["astrolabe.clip.handoff"]).toBeNull();
   // Shown settings that differ from the file: refused, and the note says where the page is.
   h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
-  await v.command(`clip:app:${P.grant(app)}:${P.shownField({ ...app, mode: "acceptEdits" })}`);
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField({ ...app, mode: "acceptEdits" })}:${P.clipCheck(page)}`);
   expect(argvCalls(h.calls)).toEqual([]);
   expect(notes(h.calls).at(-1)).toContain("/h/Documents/Clips/page.md");
   // A machine project never starts from here.
   const far = v.parsed.projects[2];
   h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
-  await v.command(`clip:far:${P.grant(far)}:${P.shownField(far)}`);
+  await v.command(`clip:far:${P.grant(far)}:${P.shownField(far)}:${P.clipCheck(page)}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  // A page other than the one the command names (another browser's, sent at once): refused.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/other.md", at: Date.now() };
+  await v.command(cmd);
   expect(argvCalls(h.calls)).toEqual([]);
   // The real thing: a new space with the allowlisted argv and the fixed message.
   h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
@@ -1413,7 +1421,7 @@ test("projects: clip starts the project's agent with the saved page, once, from 
   // Its space exists: a new tab there.
   sp = [sp_("S", "/h/app", ["t"])];
   h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/two.md", at: Date.now() };
-  await v.command(cmd);
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck("/h/Documents/Clips/two.md")}`);
   expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/app", name: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/two.md") }]);
   // Nothing ever goes to a terminal's keyboard.
   expect(h.calls.filter(([c]) => String(c).startsWith("terminal."))).toEqual([]);

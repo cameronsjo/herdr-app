@@ -24,7 +24,7 @@ import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const KEY = "astrolabe.projects";
@@ -88,7 +88,7 @@ function astrolabeStack(lay) {
 const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
-// {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown}, or null.
+// {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown, check}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
   if (s.startsWith("clip:")) {
@@ -245,6 +245,7 @@ export default class Projects extends View {
     });
     // A thought left in the saved shared store by an earlier run is never handed over.
     setShared(CAPTURED, null);
+    setShared(CLIPPED, null);
     this.seen = null; // {address: session} at the last look
     this.last = null; // the newest finished session known, as in LAST_FILE
     this.lastFileText = undefined;
@@ -444,7 +445,7 @@ export default class Projects extends View {
   }
 
   // astrolabe-projects.<command>: start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
-  // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>.
+  // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
@@ -524,10 +525,10 @@ export default class Projects extends View {
   }
 
   // Hands a web page the browser saved as markdown to a new agent (Linear CAM-2836): the
-  // browser's markdown menu showed the project's harness, mode, model and folder, the
-  // window saved the page and put its path in shared CLIPPED, then sent this command. Only
-  // a local project from this process's own parse, with the grant and shown fields
-  // unchanged; its allowlisted argv, in its own folder; the path rides as the first-message
+  // browser's markdown menu showed the project's name, harness, mode and model, the window
+  // saved the page, put its path in shared CLIPPED and sent this command with the path's
+  // digest. Only a local project from this process's own parse, with the grant and shown
+  // fields (harness, mode, model, folder) unchanged; its allowlisted argv, in its own folder; the path rides as the first-message
   // argument after fixed words, never typed into a terminal. No running agent is touched.
   async clip(c) {
     const fail = (why) => notify({ title: "Send to agent", body: `Can't start an agent with the page: ${why}`, level: "error" });
@@ -536,7 +537,7 @@ export default class Projects extends View {
     setShared(CLIPPED, null);
     const path = clipPath(held?.path);
     const age = Date.now() - Number(held?.at);
-    if (!path || !(age >= 0 && age <= CAPTURED_MS)) return fail("the command doesn't match a page the browser just saved. Nothing started.");
+    if (!path || clipCheck(path) !== c.check || !(age >= 0 && age <= CAPTURED_MS)) return fail("the command doesn't match a page the browser just saved. Nothing started.");
     const saved = `The page is saved as ${clip(path, 300)}.`;
     if (!this.parsed) return fail(`projects.json has not been read since Herdr started. ${saved}`);
     const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);

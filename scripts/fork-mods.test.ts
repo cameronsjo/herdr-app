@@ -5790,5 +5790,5 @@ test("browser-markdown: the menu runs only browser.markdown on its own browser",
   // shownField equals the projects mod's, so a row that showed the file's settings passes the start.
   for (const r of [rec({}), rec({ harness: "pi", mode: null, model: null, folder: "/x y" }), {}]) expect(mod.shownField(r)).toBe(PJ.shownField(r));
   expect(mod.sendTo("b3", "main", rows[0])).toEqual(["browser.markdown", { browser: "b3", scope: "main", to: "agent", project: "app", grant: rows[0].grant, shown: PJ.shownField(rec({})) }]);
-  expect(PJ.clipCommand(`${rows[0].name}:${rows[0].grant}:${rows[0].shown}`)).toEqual({ name: "app", grant: rows[0].grant, shown: rows[0].shown });
+  expect(PJ.clipCommand(`${rows[0].name}:${rows[0].grant}:${rows[0].shown}:0123abcd`)).toEqual({ name: "app", grant: rows[0].grant, shown: rows[0].shown, check: "0123abcd" });
 });

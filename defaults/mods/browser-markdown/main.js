@@ -8,7 +8,7 @@
 // ↑/↓ move, ←/→ change the part, Enter runs, Esc closes (in the project list, ← or Esc goes back).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { run, props, closeOverlay, shared, theme } from "herdr";
 
 export const SCOPES = [["main", "Main content"], ["page", "Whole page"], ["selection", "Selection"]];
@@ -58,6 +58,7 @@ export default class MarkdownMenu extends View {
     // The project list ("Send to agent…") is open, and its highlighted row.
     this.listing = false;
     this.pick = 0;
+    this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
@@ -106,7 +107,7 @@ export default class MarkdownMenu extends View {
   renderList(t, cx) {
     const rows = projectRows(shared("astrolabe.projects"));
     if (this.pick >= rows.length) this.pick = Math.max(0, rows.length - 1);
-    const back = () => { this.listing = false; cx.notify(); };
+    const back = () => { this.listing = false; this.pick = 0; cx.notify(); };
     return v_flex()
       .id("bm")
       .track_focus(this.handle)
@@ -119,14 +120,16 @@ export default class MarkdownMenu extends View {
       .on_key_down((e, cx) => {
         if (e.key === "down" && rows.length) this.pick = (this.pick + 1) % rows.length;
         else if (e.key === "up" && rows.length) this.pick = (this.pick + rows.length - 1) % rows.length;
-        else if (e.key === "enter") this.send(rows[this.pick]);
-        else if (e.key === "left" || e.key === "escape") this.listing = false;
+        else if (e.key === "enter") return this.send(rows[this.pick]);
+        else if (e.key === "left" || e.key === "escape") { this.listing = false; this.pick = 0; return cx.notify(); }
         else return;
+        // The highlighted row stays in view: Enter never sends one the person can't see.
+        this.scroll.scroll_to_item(this.pick);
         cx.notify();
       })
       .child(this.row(t, "bm-back", false, svg("mods/pane/back.svg").size(14).flex_none().text_color(t.muted), div().text_color(t.dim).child("Send to a new agent"), "", back))
       .child(div().flex_none().mx(7).my(4).h(1).bg(t.border))
-      .child(v_flex().id("bm-projects").flex_1().min_h(0).gap(2).overflow_y_scrollbar()
+      .child(v_flex().id("bm-projects").flex_1().min_h(0).gap(2).overflow_y_scrollbar().track_scroll(this.scroll)
         .children(rows.map((r, i) => this.row(t, `bm-p-${i}`, i === this.pick, div().flex_none().mx(4).size(6).rounded(3).bg(t.muted), r.name, r.hint, () => this.send(r)))))
       .child(div()
         .flex_none()
