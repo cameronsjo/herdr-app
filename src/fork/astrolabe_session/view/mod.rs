@@ -87,6 +87,8 @@ pub struct SessionView {
     attachments: Vec<StagedAttachment>,
     /// The block whose text was last copied, so its button reads "Copied".
     copied_block: Option<u64>,
+    /// The composer chip whose menu is open.
+    open_menu: Option<composer::ChipMenu>,
     /// Monotonic id counter for staged attachments.
     next_attachment_id: u64,
     /// Retained foreground event-drain task; cancels deterministically on drop.
@@ -177,6 +179,7 @@ impl SessionView {
             mention_cache: FileMentionCache::new(),
             attachments: Vec::new(),
             copied_block: None,
+            open_menu: None,
             next_attachment_id: 1,
             _drain_task: drain_task,
         }
@@ -376,62 +379,48 @@ impl SessionView {
         cx.notify();
     }
 
-    fn cycle_effort(&mut self, cx: &mut Context<Self>) {
-        let current = self.store.plan.effort.as_deref().unwrap_or("medium");
-        let idx = EFFORT_LEVELS.iter().position(|&e| e == current).unwrap_or(1);
-        let next = EFFORT_LEVELS[(idx + 1) % EFFORT_LEVELS.len()];
+    fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        if !EFFORT_LEVELS.contains(&effort) {
+            return;
+        }
         if self.client.send(SessionSocketRequest::SetEffort {
             session_id: self.store.session_id.clone(),
-            effort: next.to_owned(),
+            effort: effort.to_owned(),
         }) {
-            self.store.plan.effort = Some(next.to_owned());
+            self.store.plan.effort = Some(effort.to_owned());
         }
         cx.notify();
     }
 
-    fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
-        // The relay takes permission modes for Claude Code sessions only.
-        if self.store.plan.harness.as_deref() != Some("claude-code") {
-            return;
-        }
-        let current = self
-            .pending_permission_mode
-            .as_deref()
-            .or(self.store.plan.permission_mode.as_deref())
-            .unwrap_or("manual");
-        let idx = SAFE_PERMISSION_MODES.iter().position(|&m| m == current).unwrap_or(SAFE_PERMISSION_MODES.len() - 1);
-        let next = SAFE_PERMISSION_MODES[(idx + 1) % SAFE_PERMISSION_MODES.len()];
-        if is_safe_permission_mode(next) {
-            if self.client.send(SessionSocketRequest::SetPermissionMode {
-                session_id: self.store.session_id.clone(),
-                mode: next.to_owned(),
-            }) {
-                self.pending_permission_mode = Some(next.to_owned());
-            }
-            cx.notify();
-        }
+    /// The relay takes permission modes for Claude Code sessions only.
+    fn can_set_permission_mode(&self) -> bool {
+        self.store.plan.harness.as_deref() == Some("claude-code")
     }
 
-    fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        if self.store.capabilities.models.is_empty() {
+    fn set_permission_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if !self.can_set_permission_mode() || !is_safe_permission_mode(mode) {
             return;
         }
-        let current = self.store.plan.model.as_deref().unwrap_or("");
-        let idx = self
-            .store
-            .capabilities
-            .models
-            .iter()
-            .position(|m| m == current)
-            .map(|i| (i + 1) % self.store.capabilities.models.len())
-            .unwrap_or(0);
-        let next = self.store.capabilities.models[idx].clone();
+        if self.client.send(SessionSocketRequest::SetPermissionMode {
+            session_id: self.store.session_id.clone(),
+            mode: mode.to_owned(),
+        }) {
+            self.pending_permission_mode = Some(mode.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Only a model the session listed in its capabilities can be picked.
+    fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        if !self.store.capabilities.models.iter().any(|m| m == model) {
+            return;
+        }
         if self.client.send(SessionSocketRequest::SetModel {
             session_id: self.store.session_id.clone(),
             provider: None,
-            model: next.clone(),
+            model: model.to_owned(),
         }) {
-            self.store.plan.model = Some(next);
+            self.store.plan.model = Some(model.to_owned());
         }
         cx.notify();
     }
