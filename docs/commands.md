@@ -360,6 +360,16 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 | `pane` | no |
 | `browser` | no |
 
+## `browser.markdown`
+
+Copy a browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". A toast says how many words. The control socket converts only agent-profile (test) pages.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
+| `browser` | no |
+| `scope` | no |
+
 ## `browser.agent_access`
 
 Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: "Allow agent…" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true.

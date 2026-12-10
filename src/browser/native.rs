@@ -28,6 +28,8 @@ pub enum Event {
     OpenTab { url: String },
     /// Loaded person-profile WebExtensions changed; refresh browser pane toolbars.
     ExtensionsChanged,
+    /// `browser.markdown`'s converter answered (`markdown.rs`).
+    Markdown { browser: String, answer: Result<serde_json::Value, String> },
 }
 
 pub struct Browsers {
@@ -82,6 +84,21 @@ impl Browsers {
             Event::Notice { browser, title, body, error } => Update { browser, notice: Some((title, body, error)), ..Update::default() },
             Event::OpenTab { url } => Update { open_tab: Some(url), ..Update::default() },
             Event::ExtensionsChanged => Update::default(),
+            // The address in the front matter is Herdr's record of the page.
+            Event::Markdown { browser, answer } => {
+                let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
+                match super::markdown::document(answer, &url) {
+                    Ok(c) => {
+                        tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
+                        let note = super::markdown::copied_note(&c);
+                        Update { browser, notice: Some(("Copied as markdown".to_owned(), note, false)), copy: Some(c.text), ..Update::default() }
+                    }
+                    Err(e) => {
+                        tracing::warn!("browser: {} markdown failed: {}", super::log_safe(&browser), super::log_escaped(&e));
+                        Update { browser, notice: Some(("Couldn't copy as markdown".to_owned(), e, true)), ..Update::default() }
+                    }
+                }
+            }
         }
     }
 
@@ -186,8 +203,19 @@ impl Browsers {
                 engine::extension_action(browser, req.extension.as_deref())
             }
             "browser.print" => engine::print(browser).map(|()| json!({ "browser": browser })),
+            // The answer comes later as `Event::Markdown`: the clipboard and a toast.
+            "browser.markdown" => {
+                let scope = super::markdown::Scope::from_args(args)?;
+                engine::markdown(browser, scope)?;
+                Ok(json!({ "browser": browser, "scope": scope.name(), "started": true }))
+            }
             other => Err(format!("{other} is not a browser command")),
         }
+    }
+
+    /// Whether a browser shows the agent profile (the test profile).
+    pub fn agent_profile(&self, browser: &str) -> bool {
+        self.registry.get(browser).is_some_and(|e| e.agent_profile)
     }
 
     pub fn info(&self, browser: &str, focused: bool) -> Option<Value> {

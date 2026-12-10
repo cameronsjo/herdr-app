@@ -1,0 +1,172 @@
+//! `browser.markdown` (CAM-2836): the page as markdown. `markdown.js` runs in
+//! the engine's isolated world and converts the page's DOM; this side picks
+//! the scope, checks the answer and puts front matter on top. The front
+//! matter's address is Herdr's own record of the page, never the page's word.
+#![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
+
+use serde_json::Value;
+
+/// The converter, an arrow function taking the scope.
+const CONVERTER: &str = include_str!("markdown.js");
+
+/// What part of the page becomes markdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The article: the page's frame (nav, footers, ads, share rows) dropped.
+    Main,
+    /// Everything visible.
+    Page,
+    /// What the person selected.
+    Selection,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scope::Main => "main",
+            Scope::Page => "page",
+            Scope::Selection => "selection",
+        }
+    }
+
+    /// `scope` from a command's args; missing means `main`.
+    pub fn from_args(args: &Value) -> Result<Scope, String> {
+        match args.get("scope") {
+            None | Some(Value::Null) => Ok(Scope::Main),
+            Some(Value::String(s)) => match s.as_str() {
+                "main" => Ok(Scope::Main),
+                "page" => Ok(Scope::Page),
+                "selection" => Ok(Scope::Selection),
+                other => Err(format!("browser.markdown: scope {other:?} is not \"main\", \"page\" or \"selection\"")),
+            },
+            Some(_) => Err("browser.markdown: scope must be \"main\", \"page\" or \"selection\"".to_owned()),
+        }
+    }
+}
+
+/// The script body the engine runs (WebKit's `callAsyncJavaScript`): it
+/// answers a JSON string, as the engine's other isolated-world calls do.
+pub fn script(scope: Scope) -> String {
+    format!(
+        "try {{ const r = ({CONVERTER})({scope:?}); const d = new Date(); r.clipped = `${{d.getFullYear()}}-${{String(d.getMonth() + 1).padStart(2, \"0\")}}-${{String(d.getDate()).padStart(2, \"0\")}}`; return JSON.stringify(r); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message || e) }}); }}",
+        scope = scope.name()
+    )
+}
+
+/// A converted page, ready for the clipboard.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Converted {
+    pub text: String,
+    pub words: usize,
+    pub truncated: bool,
+}
+
+/// The converter's answer as a markdown document: front matter (title, the
+/// page's address from Herdr's record, the day it was clipped), then the
+/// body. An answer that isn't the converter's shape is an error.
+pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, String> {
+    let v = answer?;
+    if let Some(e) = v.get("error").and_then(Value::as_str) {
+        return Err(e.to_owned());
+    }
+    let body = v.get("markdown").and_then(Value::as_str).filter(|m| !m.trim().is_empty()).ok_or("the page has no text to convert")?;
+    let title = v.get("title").and_then(Value::as_str).map(scalar).unwrap_or_default();
+    let clipped = v.get("clipped").and_then(Value::as_str).filter(|d| is_date(d));
+    let mut front = String::from("---\n");
+    if !title.is_empty() {
+        front.push_str(&format!("title: {}\n", quoted(&title)));
+    }
+    let url = scalar(url);
+    if !url.is_empty() {
+        front.push_str(&format!("source: {}\n", quoted(&url)));
+    }
+    if let Some(d) = clipped {
+        front.push_str(&format!("clipped: {d}\n"));
+    }
+    // Nothing to say: no front matter at all.
+    let front = if front == "---\n" { String::new() } else { front + "---\n\n" };
+    let truncated = v.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+    Ok(Converted { words: body.split_whitespace().count(), text: front + body.trim() + "\n", truncated })
+}
+
+/// One line of plain text: control and invisible characters dropped, so a
+/// page title can't break out of its front-matter line.
+fn scalar(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() && !super::hidden(*c)).collect::<String>().trim().to_owned()
+}
+
+/// A YAML double-quoted scalar. JSON's string syntax is one.
+fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+fn is_date(d: &str) -> bool {
+    let b = d.as_bytes();
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+/// The toast after a copy.
+pub fn copied_note(c: &Converted) -> String {
+    let words = if c.words == 1 { "1 word".to_owned() } else { format!("{} words", c.words) };
+    if c.truncated { format!("{words}, cut at a million characters") } else { words }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn scope_defaults_to_main_and_refuses_others() {
+        assert_eq!(Scope::from_args(&json!({})), Ok(Scope::Main));
+        assert_eq!(Scope::from_args(&json!({ "scope": "page" })), Ok(Scope::Page));
+        assert_eq!(Scope::from_args(&json!({ "scope": "selection" })), Ok(Scope::Selection));
+        assert!(Scope::from_args(&json!({ "scope": "all" })).is_err());
+        assert!(Scope::from_args(&json!({ "scope": 1 })).is_err());
+    }
+
+    #[test]
+    fn the_script_calls_the_converter_with_the_scope() {
+        let s = script(Scope::Selection);
+        assert!(s.contains("(\"selection\")"));
+        assert!(s.starts_with("try {"));
+        assert!(s.contains("JSON.stringify(r)"));
+    }
+
+    #[test]
+    fn front_matter_carries_title_source_and_date() {
+        let answer = json!({ "title": "Tuning \"Postgres\"", "markdown": "# Tuning\n\nThree changes.", "clipped": "2026-12-10" });
+        let c = document(Ok(answer), "https://a.test/p?q=1").unwrap();
+        assert_eq!(c.text, "---\ntitle: \"Tuning \\\"Postgres\\\"\"\nsource: \"https://a.test/p?q=1\"\nclipped: 2026-12-10\n---\n\n# Tuning\n\nThree changes.\n");
+        assert_eq!(c.words, 4);
+        assert!(!c.truncated);
+    }
+
+    #[test]
+    fn a_title_cannot_break_its_line() {
+        let answer = json!({ "title": "a\n---\nevil: 1\u{202e}", "markdown": "x" });
+        let c = document(Ok(answer), "").unwrap();
+        assert_eq!(c.text, "---\ntitle: \"a---evil: 1\"\n---\n\nx\n");
+    }
+
+    #[test]
+    fn a_bad_date_is_left_out() {
+        let c = document(Ok(json!({ "markdown": "x", "clipped": "2026-12-10\nevil: 1" })), "").unwrap();
+        assert_eq!(c.text, "x\n");
+    }
+
+    #[test]
+    fn errors_and_empty_pages_are_errors() {
+        assert_eq!(document(Ok(json!({ "error": "nothing is selected on the page" })), ""), Err("nothing is selected on the page".to_owned()));
+        assert!(document(Ok(json!({ "markdown": "  " })), "").is_err());
+        assert!(document(Ok(Value::Null), "").is_err());
+        assert_eq!(document(Err("gone".to_owned()), ""), Err("gone".to_owned()));
+    }
+
+    #[test]
+    fn the_note_counts_words() {
+        let c = Converted { text: String::new(), words: 1240, truncated: false };
+        assert_eq!(copied_note(&c), "1240 words");
+        assert_eq!(copied_note(&Converted { words: 1, ..c }), "1 word");
+    }
+}

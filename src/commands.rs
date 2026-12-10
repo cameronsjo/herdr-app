@@ -80,6 +80,9 @@ pub const COMMANDS: &[Command] = &[
     // FORK(browser): native print dialog on WebKit (person profile only).
     cmd("browser.print", &[opt("pane"), opt("browser")],
         "Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
+    // FORK(browser): the page as markdown on the clipboard (CAM-2836).
+    cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope")],
+        "Copy a browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". A toast says how many words. The control socket converts only agent-profile (test) pages."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
         "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.

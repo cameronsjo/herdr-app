@@ -211,6 +211,10 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
 }
 
 /// How long after a press a mod's own focus call still counts as that press's.
+/// What the control socket hears for `browser.markdown` on a person-profile page.
+const MARKDOWN_REFUSED_SOCKET: &str =
+    "browser.markdown is refused on the control socket for a person-profile page: the person converts it from the browser bar, its key or the palette; agents convert test-profile (agent) pages";
+
 const LATE_FOCUS: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl AppWindow {
@@ -507,6 +511,9 @@ impl AppWindow {
         let pane = self.browser_pane(&u.browser);
         if let Some(url) = &u.url {
             self.save_browser_url(&u.browser, url);
+        }
+        if let Some(text) = u.copy {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
         if let Some((title, body, error)) = u.notice {
             let level = if error { "error" } else { "info" };
@@ -1086,7 +1093,7 @@ impl AppWindow {
                 });
                 self.answer(r.map_err(str::to_owned));
             }
-            "browser.find" | "browser.extension_action" | "browser.print" => {
+            "browser.find" | "browser.extension_action" | "browser.print" | "browser.markdown" => {
                 let b = if let Some(pane) = Self::arg(a, "pane") {
                     let found = self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.id == pane).and_then(|n| n.browser()).map(str::to_owned);
                     match found {
@@ -1099,6 +1106,12 @@ impl AppWindow {
                 } else {
                     Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
                 };
+                // A signed-in page's text stays the person's: the socket
+                // converts only test-profile pages (CAM-2836).
+                if name == "browser.markdown" && !person && !self.fork.browsers.agent_profile(&b) {
+                    self.answer(Err(MARKDOWN_REFUSED_SOCKET.to_owned()));
+                    return true;
+                }
                 let r = if name == "browser.find" && should_open_find_bar(a) {
                     self.open_browser_find(&b, window, cx)
                 } else {

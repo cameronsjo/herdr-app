@@ -23,7 +23,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 
 Upstream files the fork changes that can't carry a `FORK(` comment. A sync resolver re-applies these from the fork's diff.
 
-- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`).
+- `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`, `cmd-shift-m`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
 - `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
@@ -188,6 +188,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `defaults/herdr.d.ts` | `terminal.scroll` | browser commands | both |
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
+
+## Copy a page as markdown (`FORK(browser)`, CAM-2836)
+
+`browser.markdown {pane?, browser?, scope?}` puts the page on the clipboard as markdown, with front matter: the title, the address from Herdr's own record of the page, and the day. `scope` is `main` (the default: the article, found as the element whose paragraphs hold the most text unless an `<article>` or `<main>` holds more, with nav, footers, asides, forms and ad, share and cookie blocks dropped), `page` (everything visible) or `selection`. The converter is `src/browser/markdown.js`, no dependencies, run in WebKit's isolated world, so the page can't see it or its answer; `src/browser/markdown.rs` checks the answer and writes the front matter. The answer arrives as `Event::Markdown`; the window copies it and shows a toast with the word count. Bound to `Cmd+Shift+M` while a page has the keyboard, and the browser bar has a markdown button beside DevTools (`defaults/mods/pane/markdown.svg`). The control socket may convert only agent-profile pages, so a signed-in page's text stays the person's. CEF answers that it is WebKit only, like `browser.find`. Seams: one `commands.rs` line under its own `FORK(browser)` comment, the `cmd-shift-m` key (§ Unmarked seams), `herdr.d.ts`. Opening the result in the Doc pane, a clips folder and sending it to an agent follow in later PRs.
 
 ## Bold text color (`FORK(bold-color)`)
 
