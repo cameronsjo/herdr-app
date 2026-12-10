@@ -547,6 +547,8 @@ impl ThreadStore {
                 SessionSocketFrame::Ack { .. } => {
                     self.last_error = None;
                 }
+                // The client reads the hello itself (CAM-2821); none reaches the store.
+                SessionSocketFrame::Hello { .. } => {}
                 SessionSocketFrame::Error { op, error, hint, .. } => {
                     let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
                     let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());

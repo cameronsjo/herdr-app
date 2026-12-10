@@ -68,6 +68,10 @@ pub enum SessionSocketRequest {
         session_id: String,
         target: String,
     },
+    /// The first line on each connection (CAM-2821): the protocol this app speaks.
+    Hello {
+        protocol: u32,
+    },
 }
 
 /// Relay → Client NDJSON frame on `session.sock`.
@@ -101,6 +105,16 @@ pub enum SessionSocketFrame {
         op: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<Value>,
+    },
+    /// The relay's answer to `hello` (CAM-2821).
+    Hello {
+        protocol: u32,
+        #[serde(default)]
+        min_client: u32,
+        #[serde(default)]
+        relay_version: String,
+        #[serde(default)]
+        features: Vec<String>,
     },
     Error {
         op: String,

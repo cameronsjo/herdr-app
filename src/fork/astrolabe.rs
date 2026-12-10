@@ -45,6 +45,53 @@ pub fn split_hint(text: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// The relay socket protocol this app speaks (astrolabe `PROTOCOL_VERSION`, CAM-2821): the
+/// hello on `session.sock`, and `protocol` on every `operator.sock` line.
+pub const RELAY_PROTOCOL: u32 = 1;
+
+/// The oldest relay protocol a Chat works with. A relay from before the hello has none.
+pub const MIN_RELAY_PROTOCOL: u32 = 1;
+
+/// What to do when the app and the relay don't match (astrolabe `version_mismatch` hint).
+const MISMATCH_HINT: &str = "Update Herdr and the relay to the same release.";
+
+/// The error for a relay older than [`MIN_RELAY_PROTOCOL`]; `found` is `None` for a relay
+/// from before the hello.
+pub fn relay_too_old(found: Option<u32>) -> String {
+    let what = match found {
+        Some(p) => format!("it speaks protocol {p}"),
+        None => "it predates the version hello".to_owned(),
+    };
+    with_hint(
+        format!("The Astrolabe relay is older than this app: {what}, and this app needs protocol {MIN_RELAY_PROTOCOL}"),
+        Some(MISMATCH_HINT),
+    )
+}
+
+/// `line` with this app's [`RELAY_PROTOCOL`] added as a top-level `protocol` (CAM-2821).
+/// `operator.sock` takes one request per connection, so the version rides on the request.
+/// A relay from before the hello ignores the field.
+#[cfg(unix)]
+fn with_protocol(line: &str) -> String {
+    let body = line.trim_end_matches('\n');
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(mut map)) => {
+            map.insert("protocol".into(), RELAY_PROTOCOL.into());
+            format!("{}{}", Value::Object(map), &line[body.len()..])
+        }
+        _ => line.to_owned(),
+    }
+}
+
+/// Whether `reply` is a relay from before the hello refusing a line it can't read: it
+/// carries no `protocol`, and such a relay words every unreadable line "invalid request".
+#[cfg(unix)]
+fn older_relay_refused(reply: &Value) -> bool {
+    reply.get("protocol").is_none()
+        && reply.get("ok").and_then(Value::as_bool) == Some(false)
+        && reply.get("error").and_then(Value::as_str).is_some_and(|e| e.starts_with("invalid request"))
+}
+
 /// Longest approval or option id the relay is sent.
 const ID_MAX: usize = 128;
 
@@ -351,7 +398,7 @@ fn exchange(sock: &Path, line: &str, relay: Option<&Path>, read_timeout: Duratio
     }
     stream.set_read_timeout(Some(read_timeout)).map_err(|e| other(e.to_string()))?;
     stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| other(e.to_string()))?;
-    (&stream).write_all(line.as_bytes()).map_err(|e| {
+    (&stream).write_all(with_protocol(line).as_bytes()).map_err(|e| {
         let message = format!("writing to the Astrolabe relay failed: {e}");
         if closed(&e) { cut(message, Cut::Unsent) } else { other(message) }
     })?;
@@ -363,7 +410,12 @@ fn exchange(sock: &Path, line: &str, relay: Option<&Path>, read_timeout: Duratio
     if reply.trim().is_empty() {
         return Err(cut("the Astrolabe relay closed the connection without answering".into(), Cut::Unanswered));
     }
-    serde_json::from_str(reply.trim()).map_err(|e| other(format!("the Astrolabe relay's answer is not JSON: {e}")))
+    let reply: Value =
+        serde_json::from_str(reply.trim()).map_err(|e| other(format!("the Astrolabe relay's answer is not JSON: {e}")))?;
+    if older_relay_refused(&reply) {
+        return Err(other(relay_too_old(None)));
+    }
+    Ok(reply)
 }
 
 #[cfg(not(unix))]
@@ -878,6 +930,36 @@ mod tests {
 
     fn pi_request() -> StartSessionRequest {
         StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None }
+    }
+
+    /// CAM-2821: every `operator.sock` line names this app's protocol, and a relay from
+    /// before the hello refusing a line it can't read reads as "relay too old".
+    #[test]
+    fn operator_lines_carry_the_protocol_and_an_older_relays_refusal_is_a_mismatch() {
+        assert_eq!(with_protocol("{\"op\":\"status\"}\n"), format!("{{\"op\":\"status\",\"protocol\":{RELAY_PROTOCOL}}}\n"));
+        assert_eq!(with_protocol("not json"), "not json");
+        let answer = |reply: &'static str| {
+            let dir = scratch("proto");
+            let sock = dir.join("operator.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = std::thread::spawn(move || {
+                let (s, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&s).read_line(&mut line).unwrap();
+                (&s).write_all(reply.as_bytes()).unwrap();
+                line
+            });
+            let got = send(&sock, "{\"op\":\"brand_new\"}\n", None);
+            (server.join().unwrap(), got)
+        };
+        let (line, got) = answer("{\"ok\":false,\"error\":\"invalid request: unknown variant `brand_new`\"}\n");
+        assert!(line.contains("\"protocol\":1"), "{line}");
+        let err = got.unwrap_err();
+        assert_eq!(split_hint(&err).1, Some(MISMATCH_HINT), "{err}");
+        assert!(err.contains("older than this app"), "{err}");
+        // A current relay's refusal stands as it is.
+        let (_, got) = answer("{\"ok\":false,\"error\":\"invalid request: x\",\"protocol\":1}\n");
+        assert_eq!(got.unwrap()["error"], "invalid request: x");
     }
 
     /// Reads one request on `listener` and closes without answering.

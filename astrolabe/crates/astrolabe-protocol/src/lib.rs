@@ -604,6 +604,12 @@ pub enum SessionSocketRequest {
         session_id: String,
         target: String,
     },
+    /// The app's first line on a connection (CAM-2821): its [`PROTOCOL_VERSION`]. The relay
+    /// answers with a `hello` frame, or a `version_mismatch` error and closes. A client that
+    /// sends no hello is taken as protocol 0.
+    Hello {
+        protocol: u32,
+    },
 }
 
 /// Relay -> Client NDJSON frames streamed over `session.sock`.
@@ -635,6 +641,17 @@ pub enum SessionSocketFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<Value>,
     },
+    /// The answer to a `hello` request: what this relay speaks (CAM-2821).
+    Hello {
+        /// The relay's [`PROTOCOL_VERSION`].
+        protocol: u32,
+        /// The oldest app protocol the relay serves ([`MIN_CLIENT_PROTOCOL`]).
+        min_client: u32,
+        /// The relay's crate version, for error text.
+        relay_version: String,
+        /// What this relay supports ([`FEATURES`]), for an app to check before it relies on one.
+        features: Vec<String>,
+    },
     Error {
         op: String,
         error: String,
@@ -647,7 +664,37 @@ pub enum SessionSocketFrame {
     },
 }
 
+/// The relay's socket protocol version (CAM-2821). Bump it when a change to
+/// `session.sock` or `operator.sock` would break an app built for the previous one, and
+/// raise the app's floor or [`MIN_CLIENT_PROTOCOL`] to match.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The oldest app protocol the relay serves. 0 is an app from before the hello, which
+/// sends none.
+pub const MIN_CLIENT_PROTOCOL: u32 = 0;
+
+/// What this relay supports, listed in its hello. Add a name when the app needs to tell a
+/// relay with a feature from one without it.
+pub const FEATURES: &[&str] = &["error_hints", "shown_v3", "deny_reason", "session_new"];
+
+/// Whether an app speaking `protocol` is too old for this relay.
+// Always false while the floor is 0; it starts to bite when the floor is raised.
+#[allow(clippy::absurd_extreme_comparisons)]
+pub fn client_too_old(protocol: u32) -> bool {
+    protocol < MIN_CLIENT_PROTOCOL
+}
+
 impl SessionSocketFrame {
+    /// This relay's `hello` frame.
+    pub fn hello() -> Self {
+        SessionSocketFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            min_client: MIN_CLIENT_PROTOCOL,
+            relay_version: env!("CARGO_PKG_VERSION").to_owned(),
+            features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        }
+    }
+
     /// An `error` frame for `op` with its code and the code's hint.
     pub fn error(op: impl Into<String>, code: ErrorCode, error: impl Into<String>) -> Self {
         SessionSocketFrame::Error {
@@ -893,6 +940,11 @@ pub struct OperatorResponse {
     /// [`ErrorCode::hint`] for `code`. Absent from an older relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// The relay's [`PROTOCOL_VERSION`], on every answer (CAM-2821). `operator.sock` takes
+    /// one request per connection, so the version rides on the request and the answer
+    /// instead of a separate hello line. Absent from a relay older than the hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
 }
 
 impl OperatorResponse {
@@ -904,6 +956,7 @@ impl OperatorResponse {
             error: Some(error.into()),
             code: Some(code.as_str().to_owned()),
             hint: Some(code.hint().to_owned()),
+            protocol: None,
         }
     }
 
@@ -1322,6 +1375,28 @@ pub struct StateSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CAM-2821: the hello is a request any relay can parse, and an older relay, which reads
+    /// requests with this same serde shape, ignores the `protocol` an app adds to a line.
+    #[test]
+    fn the_hello_round_trips_and_an_added_protocol_field_is_ignored() {
+        let req: SessionSocketRequest = serde_json::from_str(r#"{"op":"hello","protocol":1}"#).unwrap();
+        assert_eq!(req, SessionSocketRequest::Hello { protocol: 1 });
+        let frame = serde_json::to_value(SessionSocketFrame::hello()).unwrap();
+        assert_eq!(frame["frame"], "hello");
+        assert_eq!(frame["protocol"], PROTOCOL_VERSION);
+        assert_eq!(frame["min_client"], MIN_CLIENT_PROTOCOL);
+        assert!(frame["features"].as_array().is_some_and(|f| !f.is_empty()));
+        for line in [
+            r#"{"op":"status","protocol":1}"#,
+            r#"{"op":"kill","session_id":"pi-1","protocol":1}"#,
+        ] {
+            serde_json::from_str::<OperatorRequest>(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        }
+        assert!(!client_too_old(0), "an app from before the hello is still served");
+        let answer: OperatorResponse = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+        assert_eq!(answer.protocol, None, "an older relay's answer has no protocol");
+    }
 
     #[test]
     fn every_error_code_has_a_hint_and_its_wire_name() {
