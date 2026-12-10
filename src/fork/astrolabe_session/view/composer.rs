@@ -68,7 +68,10 @@ impl SessionView {
                             .truncate()
                             .text_size(px(11.5))
                             .text_color(working)
-                            .child(if waiting { "Waiting on you" } else { "Working…" }),
+                            .child(SharedString::from(status_text(
+                                if waiting { "Waiting on you".into() } else { self.current_step() },
+                                self.busy_since.map(|t| t.elapsed().as_secs()),
+                            ))),
                     )
                     .child(
                         div()
@@ -468,6 +471,22 @@ impl SessionView {
         true
     }
 
+    /// What the agent is doing now, from the newest unfinished block: "Running cargo test",
+    /// "Thinking", "Writing". Only the last few blocks are looked at.
+    fn current_step(&self) -> String {
+        for block in self.store.blocks.iter().rev().take(8) {
+            match &block.kind {
+                BlockKind::ToolCall(node) if !node.complete => {
+                    return tool_doing(&node.name, &node.target_summary().unwrap_or_default());
+                }
+                BlockKind::Thinking { complete: false, .. } => return "Thinking".into(),
+                BlockKind::AssistantText { complete: false, .. } => return "Writing".into(),
+                _ => {}
+            }
+        }
+        "Working".into()
+    }
+
     fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
         self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
         cx.notify();
@@ -567,6 +586,39 @@ fn next_recall(len: usize, current: Option<usize>, older: bool) -> Option<Option
     }
 }
 
+/// "Running cargo test · 0:42". No timer until the first second has passed.
+fn status_text(step: String, secs: Option<u64>) -> String {
+    match secs {
+        Some(s) if s > 0 => format!("{step} · {}", elapsed(s)),
+        _ => step,
+    }
+}
+
+/// "0:42", "12:05", "1:02:03".
+fn elapsed(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Present-tense step for a running tool. Unknown tools keep their own name (through `vis`).
+fn tool_doing(name: &str, target: &str) -> String {
+    let target = vis(target);
+    let verb = match name {
+        "Read" => "Reading",
+        "Grep" | "Glob" => "Searching",
+        "LS" => "Listing",
+        "Edit" | "MultiEdit" | "NotebookEdit" => "Editing",
+        "Write" => "Writing",
+        "Bash" => "Running",
+        "WebFetch" => "Fetching",
+        "WebSearch" => "Searching the web for",
+        "Task" | "Agent" => "Running an agent:",
+        "TodoWrite" => return "Updating the plan".into(),
+        _ => return format!("Running {}", vis(name)),
+    };
+    if target.is_empty() { verb.trim_end_matches(':').to_owned() } else { format!("{verb} {target}") }
+}
+
 /// A composer chip whose choices open as a menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChipMenu {
@@ -647,6 +699,19 @@ mod tests {
         assert_eq!(next_recall(3, Some(2), false), Some(Some(1)));
         assert_eq!(next_recall(3, Some(0), false), Some(None));
         assert_eq!(next_recall(3, None, false), None);
+    }
+
+    #[test]
+    fn status_line_reads_step_and_time() {
+        assert_eq!(status_text("Working".into(), None), "Working");
+        assert_eq!(status_text("Working".into(), Some(0)), "Working");
+        assert_eq!(status_text("Thinking".into(), Some(42)), "Thinking · 0:42");
+        assert_eq!(elapsed(725), "12:05");
+        assert_eq!(elapsed(3723), "1:02:03");
+        assert_eq!(tool_doing("Bash", "cargo test"), "Running cargo test");
+        assert_eq!(tool_doing("Task", ""), "Running an agent");
+        assert_eq!(tool_doing("mcp__x", "q"), "Running mcp__x");
+        assert!(!tool_doing("ev\u{202e}il", "").contains('\u{202e}'));
     }
 
     #[test]

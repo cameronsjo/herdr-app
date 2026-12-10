@@ -93,6 +93,10 @@ pub struct SessionView {
     recall_ix: Option<usize>,
     /// Monotonic id counter for staged attachments.
     next_attachment_id: u64,
+    /// When the agent became busy, for the status line's timer.
+    busy_since: Option<std::time::Instant>,
+    /// Repaints once a second while busy so the timer moves; dropped (cancelled) when idle.
+    tick_task: Option<gpui::Task<()>>,
     /// Retained foreground event-drain task; cancels deterministically on drop.
     _drain_task: gpui::Task<()>,
 }
@@ -183,6 +187,8 @@ impl SessionView {
             copied_block: None,
             open_menu: None,
             recall_ix: None,
+            busy_since: None,
+            tick_task: None,
             next_attachment_id: 1,
             _drain_task: drain_task,
         }
@@ -211,7 +217,34 @@ impl SessionView {
         } else {
             self.sync_list_state();
         }
+        self.track_busy(cx);
         cx.notify();
+    }
+
+    /// Starts the status line's timer when the agent turns busy and stops it when idle.
+    fn track_busy(&mut self, cx: &mut Context<Self>) {
+        match (self.store.is_busy(), self.busy_since.is_some()) {
+            (true, false) => {
+                self.busy_since = Some(std::time::Instant::now());
+                self.tick_task = Some(cx.spawn(async move |weak, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        let busy = weak.update(cx, |this, cx| {
+                            cx.notify();
+                            this.store.is_busy()
+                        });
+                        if !matches!(busy, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+            (false, true) => {
+                self.busy_since = None;
+                self.tick_task = None;
+            }
+            _ => {}
+        }
     }
 
     fn sync_list_state(&mut self) {
