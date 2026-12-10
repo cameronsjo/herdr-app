@@ -24,13 +24,15 @@ import { Background, PathBuilder, View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
 const CAPTURED = "astrolabe.capture.handoff";
 const CAPTURED_MS = 30000;
+// A web page the browser saved for a new agent ({path, at}), used once within CAPTURED_MS.
+const CLIPPED = "astrolabe.clip.handoff";
 // The last finished session on this computer, for the first-open view (Linear CAM-2612).
 const LAST = "astrolabe.lastSession";
 const LAST_FILE = "last-session.json";
@@ -86,9 +88,13 @@ function astrolabeStack(lay) {
 const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
-// {action: "capture", terminal, grant, check, name}, or null.
+// {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown, check}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
+  if (s.startsWith("clip:")) {
+    const c = clipCommand(s.slice("clip:".length));
+    return c && { action: "clip", ...c };
+  }
   if (s.startsWith("capture:")) {
     const c = captureCommand(s.slice("capture:".length));
     return c && { action: "capture", ...c };
@@ -239,6 +245,7 @@ export default class Projects extends View {
     });
     // A thought left in the saved shared store by an earlier run is never handed over.
     setShared(CAPTURED, null);
+    setShared(CLIPPED, null);
     this.seen = null; // {address: session} at the last look
     this.last = null; // the newest finished session known, as in LAST_FILE
     this.lastFileText = undefined;
@@ -438,14 +445,18 @@ export default class Projects extends View {
   }
 
   // astrolabe-projects.<command>: start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
-  // and capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>.
+  // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
+    else if (c?.action === "clip") await this.clip(c);
     else if (c?.action === "open") this.openNamed(c.name);
-    else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+    else if (String(text ?? "").startsWith("clip:")) {
+      setShared(CLIPPED, null);
+      notify({ title: "Send to agent", body: "Can't start an agent with the page: the command is not one the browser sends. Nothing started; the page is in the clips folder.", level: "error" });
+    } else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
 
@@ -514,6 +525,41 @@ export default class Projects extends View {
     if (!projects.length) return fail(`the agent you were in is working in ${clip(cwd ?? "an unknown folder", 200)}, which is not ${p.name}'s folder or another checkout of its repo. Nothing started.`);
     run("tab.new", { space: a.space, folder: start, name: "Captured thought", argv, task: captureMessage(thought, a.app) });
     notify({ title: "Capture", body: `Started ${HARNESSES[p.harness].label} (${p.name}) in a new tab in ${clip(a.space_name, 40)}, with your thought as its first message.` });
+  }
+
+  // Hands a web page the browser saved as markdown to a new agent (Linear CAM-2836): the
+  // browser's markdown menu showed the project's name, harness, mode and model, the window
+  // saved the page, put its path in shared CLIPPED and sent this command with the path's
+  // digest. Only a local project from this process's own parse, with the grant and shown
+  // fields (harness, mode, model, folder) unchanged; its allowlisted argv, in its own
+  // folder. The path rides as the first-message argument after fixed words, never typed
+  // into a terminal. No running agent is touched. One send at a time: a second page sent
+  // within the same moment replaces the first, whose command then fails its digest.
+  async clip(c) {
+    const fail = (why) => notify({ title: "Send to agent", body: `Can't start an agent with the page: ${why}`, level: "error" });
+    const held = shared(CLIPPED);
+    // Used once, whatever happens next.
+    setShared(CLIPPED, null);
+    const path = clipPath(held?.path);
+    const age = Date.now() - Number(held?.at);
+    if (!path || clipCheck(path) !== c.check || !(age >= 0 && age <= CAPTURED_MS)) return fail("the command doesn't match a page the browser just saved. Nothing started.");
+    const saved = `The page is saved as ${clip(path, 300)}.`;
+    if (!this.parsed) return fail(`projects.json has not been read since Herdr started. ${saved}`);
+    const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
+    if (!p || p.machine != null) return fail(`no project of that name on this computer in projects.json. ${saved}`);
+    if (!p.startable) return fail(`${clip(p.reason, 160)}. ${saved}`);
+    if (grant(p) !== c.grant || shownField(p) !== c.shown) return fail(`${p.name} in projects.json is not what the menu showed. ${saved}`);
+    let argv;
+    try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. ${saved}`); }
+    const folder = expandHome(p.folder, this.homeDir);
+    if (window()?.platform !== "windows" && (await exec("test", ["-d", folder])).code !== 0) return fail(`${p.name}'s folder is not found. ${saved}`);
+    const task = clipMessage(path);
+    const there = (spaces() ?? []).find((s) => belongs(s, p, panes() ?? [], this.homeDir));
+    if (there) run("tab.new", { space: there.id, folder, name: "Clipped page", argv, task });
+    else run("space.new", { name: p.name, folder, tab: "Clipped page", argv, task });
+    selectMain();
+    const file = path.split("/").pop();
+    notify({ title: "Send to agent", body: `Started ${HARNESSES[p.harness].label} in ${p.name} with ${clip(file, 120)}.` });
   }
 
   // Starts a project's harness: only from this process's own parse of the file,
