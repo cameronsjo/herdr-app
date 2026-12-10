@@ -865,7 +865,9 @@ mod tests {
         let dir = scratch("cut");
         let sock = dir.join("operator.sock");
         let listener = UnixListener::bind(&sock).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        // restart: the client asks for the relay (after its gone-check); bound: it is up.
+        let (restart_tx, restart_rx) = std::sync::mpsc::channel::<()>();
+        let (bound_tx, bound_rx) = std::sync::mpsc::channel::<()>();
         let server = {
             let sock = sock.clone();
             std::thread::spawn(move || {
@@ -873,8 +875,11 @@ mod tests {
                 // The relay exits: its socket goes, and a new one comes up on restart.
                 drop(listener);
                 std::fs::remove_file(&sock).unwrap();
-                rx.recv().unwrap();
+                // Bound only once asked (the gone-check must not see it), and before
+                // the restart returns, so the resend finds it.
+                restart_rx.recv().unwrap();
                 let listener = UnixListener::bind(&sock).unwrap();
+                bound_tx.send(()).unwrap();
                 let (second, _) = listener.accept().unwrap();
                 let mut again = String::new();
                 BufReader::new(&second).read_line(&mut again).unwrap();
@@ -885,8 +890,8 @@ mod tests {
         let restarts = AtomicUsize::new(0);
         let started = start_session_retrying(&sock, &pi_request(), None, || {
             restarts.fetch_add(1, Ordering::Relaxed);
-            tx.send(()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            restart_tx.send(()).unwrap();
+            bound_rx.recv().unwrap();
             Ok(())
         })
         .unwrap();
