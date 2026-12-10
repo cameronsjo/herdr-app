@@ -116,7 +116,14 @@ pub struct Update {
     pub copy: Option<String>,
     /// A markdown file `browser.markdown` saved, to open in the Doc pane beside the page.
     pub open_doc: Option<String>,
+    /// A markdown file saved for a new agent: the `astrolabe-projects` command that
+    /// starts it, and the file.
+    pub agent: Option<(String, String)>,
 }
+
+/// The shared value that carries a page `browser.markdown` saved for a new agent to
+/// `astrolabe-projects` (`{path, at}`, at in ms); its `clip` command reads it once.
+pub const CLIP_KEY: &str = "astrolabe.clip.handoff";
 
 /// The theme colors a browser block's placeholder uses.
 #[derive(Clone, Copy)]

@@ -206,7 +206,7 @@ them in `src/browser/emulate.rs`.
 
 `browser.markdown` turns the page into markdown (CAM-2836), on WebKit: the
 bar's markdown button opens a menu (copy, open in the Doc pane, save to the
-clips folder), `cmd-shift-m` copies, and the palette runs any of them. A small converter
+clips folder, send to a new agent in a project), `cmd-shift-m` copies, and the palette runs any of them. A small converter
 (`src/browser/markdown.js`) runs in the isolated world: scope `main` (the
 default) keeps the article and drops the page's frame, `page` keeps
 everything visible, `selection` the selection. Front matter carries the

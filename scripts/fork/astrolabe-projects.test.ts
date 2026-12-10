@@ -54,8 +54,36 @@ test("astrolabe-projects: parse keeps file order and fills defaults", () => {
   // A default mode the harness does not take falls back to that harness's own.
   expect(r.projects[1]).toMatchObject({ harness: "claude", mode: "manual", startable: true });
   expect(r.projects[2]).toMatchObject({ harness: "pi", mode: null, startable: true });
+  // A default model stays with the defaults' harness: the claude project gets none.
+  expect(r.projects[1].model).toBeNull();
+  expect(r.projects[2].model).toBeNull();
   // No defaults at all: claude, asks first, no model.
   expect(good({ projects: [{ name: "x", folder: "~/x" }] }).projects[0]).toMatchObject({ harness: "claude", model: null, mode: "manual" });
+});
+
+test("astrolabe-projects: a default model goes only to projects on the defaults' harness (CAM-2814)", () => {
+  // No default harness means claude: a codex or pi project never gets a Claude model.
+  const r = good({ defaults: { model: "opus" }, projects: [
+    { name: "a", folder: "~/a" },
+    { name: "b", folder: "~/b", harness: "codex" },
+    { name: "c", folder: "~/c", harness: "pi" },
+    { name: "d", folder: "~/d", harness: "codex", model: "gpt-5" },
+    { name: "e", folder: "~/e", harness: "claude" },
+  ] });
+  expect(r.projects.map((p: any) => p.model)).toEqual(["opus", null, null, "gpt-5", "opus"]);
+  expect(P.startArgv(r.projects[1])).toEqual(["command", "codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "on-request"]);
+  // A bad default model only stops the projects that would have used it.
+  const bad = P.parse(file({ defaults: { harness: "claude", model: "-x" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", harness: "codex" }] }));
+  expect(bad.projects[0].startable).toBe(false);
+  expect(bad.projects[1].startable).toBe(true);
+  // A project's own model never needs the default one.
+  expect(P.parse(file({ defaults: { model: "-x" }, projects: [{ name: "a", folder: "~/a", model: "sonnet" }] })).projects[0]).toMatchObject({ model: "sonnet", startable: true });
+  // A refused default harness takes its model with it, even for a claude project.
+  const typo = P.parse(file({ defaults: { harness: "codx", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }] }));
+  expect(typo.projects[0]).toMatchObject({ harness: "claude", model: null, startable: true });
+  // Under codex defaults, claude and pi projects get no model.
+  const cx = good({ defaults: { harness: "codex", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }, { name: "b", folder: "~/b", harness: "pi" }] });
+  expect(cx.projects.map((p: any) => p.model)).toEqual([null, null]);
 });
 
 test("astrolabe-projects: parse refuses an unknown key, a worktree field, a bad name, folder or machine by position, and keeps the rest", () => {
@@ -444,7 +472,7 @@ test("astrolabe-projects: start resolves from its own parse, not shared state", 
   sp = [sp_("S", "/h/lib", ["t"])];
   const lib = v.parsed.projects[1];
   await v.command(`start:lib:${P.grant(lib)}`);
-  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
 });
 
 test("astrolabe-projects: open:<name> opens a space from its own parse only, and starts nothing (CAM-2610)", async () => {
@@ -1499,4 +1527,71 @@ test("home: launch holds only on the astrolabe layout, waits for a focus, and Ho
   // Opening a project lets go.
   await w.command("open:app");
   expect(w.held).toBeNull();
+});
+
+// FORK(browser): a web page saved as markdown, handed to a new agent (CAM-2836).
+test("projects: the clip command and saved path are checked", () => {
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "opus", folder: "~/app" });
+  expect(P.clipCommand(`app:89abcdef:${shown}:0123abcd`)).toEqual({ name: "app", grant: "89abcdef", shown, check: "0123abcd" });
+  for (const bad of [`app:89abcdef:${shown}`, `app:89ABCDEF:${shown}:0123abcd`, `a:b:89abcdef:${shown}:0123abcd`, `app:89abcdef:[1]:0123abcd`, ` app:89abcdef:${shown}:0123abcd`, `:89abcdef:${shown}:0123abcd`, `app:89abcdef:${shown}:xyz`]) expect(P.clipCommand(bad)).toBeNull();
+  // The window computes the same digest (src/browser/markdown.rs path_check pins these values).
+  expect(P.clipCheck("/h/Clips/page.md")).toBe("752dd7d3");
+  expect(P.clipCheck("/h/Clips/caf\u00e9-\u{1f600}.md")).toBe("658ac91b");
+  expect(P.clipPath("/h/Documents/Clips/page.md")).toBe("/h/Documents/Clips/page.md");
+  for (const bad of ["page.md", "/h/page.txt", "/h/a\nb.md", "/h/‮page.md", 7, null]) expect(P.clipPath(bad)).toBeNull();
+  const m = P.clipMessage("/h/Clips/page.md");
+  expect(m.startsWith("The person saved a web page as markdown")).toBe(true);
+  expect(m).toContain("\n\n/h/Clips/page.md\n\n");
+});
+
+test("projects: clip starts the project's agent with the saved page, once, from its own parse", async () => {
+  let sp: any[] = [];
+  const h = await harness({ spaces: () => sp });
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const page = "/h/Documents/Clips/page.md";
+  const cmd = `clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck(page)}`;
+  // No page held: nothing starts.
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).at(-1)).toContain("doesn't match a page the browser just saved");
+  // A stale page: nothing starts, and the value is used up.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() - 60000 };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(h.store["astrolabe.clip.handoff"]).toBeNull();
+  // Shown settings that differ from the file: refused, and the note says where the page is.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField({ ...app, mode: "acceptEdits" })}:${P.clipCheck(page)}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).at(-1)).toContain("/h/Documents/Clips/page.md");
+  // A machine project never starts from here.
+  const far = v.parsed.projects[2];
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(`clip:far:${P.grant(far)}:${P.shownField(far)}:${P.clipCheck(page)}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  // A page other than the one the command names (another browser's, sent at once): refused.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/other.md", at: Date.now() };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  // The real thing: a new space with the allowlisted argv and the fixed message.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([["space.new", { name: "app", folder: "/h/app", tab: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/page.md") }]]);
+  // Used once: the same command again starts nothing.
+  await v.command(cmd);
+  expect(argvCalls(h.calls).length).toBe(1);
+  // Its space exists: a new tab there.
+  sp = [sp_("S", "/h/app", ["t"])];
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/two.md", at: Date.now() };
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck("/h/Documents/Clips/two.md")}`);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/app", name: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/two.md") }]);
+  // A malformed command says so and drops any held page.
+  h.store["astrolabe.clip.handoff"] = { path: page, at: Date.now() };
+  await v.command("clip:app:nothex");
+  expect(notes(h.calls).at(-1)).toContain("not one the browser sends");
+  expect(h.store["astrolabe.clip.handoff"]).toBeNull();
+  // Nothing ever goes to a terminal's keyboard.
+  expect(h.calls.filter(([c]) => String(c).startsWith("terminal."))).toEqual([]);
 });

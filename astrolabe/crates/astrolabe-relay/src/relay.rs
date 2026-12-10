@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// How long an operator answer waits for the harness child to take its frame.
 pub const OPERATOR_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -161,6 +161,45 @@ pub struct RelayHandles {
     pub state: SharedRelay,
     pub shutdown_rx: oneshot::Receiver<()>,
     pub tasks: Vec<JoinHandle<()>>,
+    /// Every socket connection's task, so shutdown can wait for them (`ConnTasks::finish`).
+    pub conns: ConnTasks,
+}
+
+/// The tasks serving socket connections (operator, egress, hook and session). Shutdown
+/// aborts them and waits for each to stop before the relay exits and lets go of
+/// `relay.lock`, so no in-flight write lands after a new relay has started (Linear CAM-2823).
+#[derive(Clone, Default)]
+pub struct ConnTasks(Arc<Mutex<JoinSet<()>>>);
+
+impl ConnTasks {
+    /// Runs `task` as a connection task. Finished ones are reaped here, so the set holds
+    /// only live connections.
+    pub fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut set = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        while set.try_join_next().is_some() {}
+        set.spawn(task);
+    }
+
+    /// Aborts every connection task and returns once each has stopped. A task stops at its
+    /// next await, so a write it is in the middle of completes first; none runs after this.
+    /// Call it after the listeners are gone, so no new connection task starts.
+    pub async fn finish(&self) {
+        let mut set = std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()));
+        set.abort_all();
+        while set.join_next().await.is_some() {}
+    }
+
+    /// Whether no connection task is running.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many connection tasks are running.
+    pub fn len(&self) -> usize {
+        let mut set = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        while set.try_join_next().is_some() {}
+        set.len()
+    }
 }
 
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
@@ -370,6 +409,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         st.last_state = Some(without_countdowns(snap));
     }
 
+    let conns = ConnTasks::default();
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
         tokio::spawn(run_write_retry(Arc::clone(&state))),
@@ -378,6 +418,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
             Arc::clone(&state),
+            conns.clone(),
         )));
     }
     if config.spawn_approval_ticker {
@@ -390,6 +431,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         state,
         shutdown_rx,
         tasks,
+        conns,
     })
 }
 
@@ -407,12 +449,16 @@ async fn run_write_retry(state: SharedRelay) {
     }
 }
 
-async fn run_session_sock_loop(listener: tokio::net::UnixListener, state: SharedRelay) {
+async fn run_session_sock_loop(
+    listener: tokio::net::UnixListener,
+    state: SharedRelay,
+    conns: ConnTasks,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = session_sock::handle_session_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] session.sock conn error: {e}");
                     }
@@ -1166,6 +1212,9 @@ pub async fn handoff_to_ui(
                 Err(format!(
                     "session {session_id} was handed back to terminal during resume"
                 ))
+            } else if st.stopping {
+                // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
+                Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
@@ -1626,6 +1675,16 @@ async fn dispatch_client_command(
             return Err(format!(
                 "session {sid} is handed off to a terminal; hand it back to the UI first"
             ));
+        }
+        // A stopping relay takes no prompt: `spawning` was read before this lock, and a
+        // session live then may since have been killed by `kill_all` (CAM-2823).
+        if st.stopping && matches!(cmd, ClientCommand::PromptSend { .. }) {
+            // `track_spawn` marked a session it was about to start `Starting`: undo that.
+            if let Some(sid) = &spawning {
+                st.sessions.set_state(sid, SessionState::Exited);
+                st.write_state_file();
+            }
+            return Err("the relay is stopping; send the message again".into());
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -2793,6 +2852,10 @@ fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// `session_new`'s answer while the relay is stopping: the app starts a new relay and tries
+/// once more, and the new relay waits for this one's `relay.lock`.
+const STOPPING_START: &str = "session_new: the relay is stopping; start the session again";
+
 /// Starts a new session: checks the request (start policy and folder grant), picks the id,
 /// registers the session, and spawns its harness. Returns the reply `data` (`sessionId`,
 /// `harness`, `cwd`, `space`). The relay makes no git worktree: a caller that wants one
@@ -2803,6 +2866,11 @@ pub async fn session_new(
 ) -> Result<serde_json::Value, String> {
     if req.worktree {
         return Err("session_new: worktree is not supported; the relay makes no git worktree. Create it and pass its folder".into());
+    }
+    // Checked first so a start during shutdown is told so, then again at registration and
+    // across the spawn, where it decides.
+    if lock(state).stopping {
+        return Err(STOPPING_START.into());
     }
     // Model and mode go to the policy exactly as sent: an empty or padded value is refused
     // by name, never read as "none". Omit a field to get the default.
@@ -2827,6 +2895,9 @@ pub async fn session_new(
 
     let (session_id, tracked) = {
         let mut st = lock(state);
+        if st.stopping {
+            return Err(STOPPING_START.into());
+        }
         st.last_activity = Instant::now();
         let session_id = st.sessions.mint_session_id(req.harness);
         let tracked = st.sessions.register(TrackedSession {
@@ -2855,15 +2926,28 @@ pub async fn session_new(
         )
     };
     let plan = spawn_plan_for(state, &runtime, &session_id).await;
-    let spawned = lock_runtime(&runtime).ensure_session(
-        &session_id,
-        cwd.clone(),
-        plan,
-        events_tx,
-        log,
-        fallback_seq,
-        blocked,
-    );
+    // The state lock is held from the stopping check through the spawn (state, then runtime,
+    // as every nested take), so shutdown either sets `stopping` first and the start is
+    // refused, or after, and its `kill_all` ends the child spawned here.
+    let spawned = {
+        let mut st = lock(state);
+        if st.stopping {
+            st.sessions.set_state(&session_id, SessionState::Exited);
+            st.write_state_file();
+            return Err(STOPPING_START.into());
+        }
+        let spawned = lock_runtime(&runtime).ensure_session(
+            &session_id,
+            cwd.clone(),
+            plan,
+            events_tx,
+            log,
+            fallback_seq,
+            blocked,
+        );
+        drop(st);
+        spawned
+    };
     if let Err(e) = spawned {
         let mut st = lock(state);
         st.sessions.set_state(&session_id, SessionState::Exited);
@@ -3349,6 +3433,47 @@ mod tests {
         for t in handles.tasks {
             t.abort();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CAM-2823: `finish` returns only once every connection task has stopped. Work a task
+    /// is in the middle of completes first; work after its next await never runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conn_tasks_finish_waits_for_in_flight_work_and_cancels_the_rest() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-conns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conns = ConnTasks::default();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let in_flight = dir.join("in-flight");
+        // Mid-write when shutdown comes: a blocking stretch with no await, then the write.
+        conns.spawn({
+            let path = in_flight.clone();
+            async move {
+                started_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(&path, "done").unwrap();
+            }
+        });
+        let late = dir.join("late");
+        // Waiting at an await when shutdown comes: its write must never happen.
+        conns.spawn({
+            let path = late.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::fs::write(&path, "late").unwrap();
+            }
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(conns.len(), 2);
+        conns.finish().await;
+        assert!(
+            in_flight.exists(),
+            "the write in progress finished before finish returned"
+        );
+        assert!(conns.is_empty());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!late.exists(), "no write landed after finish returned");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

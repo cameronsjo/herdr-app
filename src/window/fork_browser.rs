@@ -214,6 +214,10 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
 const MARKDOWN_REFUSED_SOCKET: &str =
     "browser.markdown is refused on the control socket for a person-profile page: the person converts it from the browser bar, its key or the palette; agents convert test-profile (agent) pages";
 
+/// What the control socket hears for `browser.markdown` with `to: "agent"`.
+const MARKDOWN_AGENT_SOCKET: &str =
+    "browser.markdown to \"agent\" is refused on the control socket: it starts a new agent, which only the person does (the browser bar's markdown menu)";
+
 /// How long after a press a mod's own focus call still counts as that press's.
 const LATE_FOCUS: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -522,6 +526,17 @@ impl AppWindow {
             let r = self.run_as("pane.split", args, true, window, cx);
             if let Some(e) = r.get("error") {
                 tracing::warn!("browser {}: couldn't open the saved page in the Doc pane: {e}", crate::browser::log_safe(&u.browser));
+            }
+        }
+        // A page saved for a new agent goes to astrolabe-projects, which starts it and says so.
+        if let Some((start, path)) = u.agent {
+            mods::set_shared(crate::browser::CLIP_KEY.to_owned(), json!({ "path": path, "at": crate::model::now_ms() }));
+            if !mods::send_command("astrolabe-projects", &start) {
+                mods::set_shared(crate::browser::CLIP_KEY.to_owned(), serde_json::Value::Null);
+                tracing::warn!("browser {}: no projects mod to start an agent", crate::browser::log_safe(&u.browser));
+                let body = format!("The page is saved as {path}, but the projects mod isn't running, so no agent started.");
+                let spec = json!({ "kind": "toast", "notification": { "title": "Couldn't send to an agent", "body": body, "level": "error" } });
+                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
             }
         }
         if let Some((title, body, error)) = u.notice {
@@ -1115,6 +1130,11 @@ impl AppWindow {
                 } else {
                     Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
                 };
+                // Starting an agent is the person's alone, on any page.
+                if name == "browser.markdown" && !person && a.get("to").and_then(serde_json::Value::as_str) == Some("agent") {
+                    self.answer(Err(MARKDOWN_AGENT_SOCKET.to_owned()));
+                    return true;
+                }
                 // The socket converts only test-profile pages (CAM-2836): a
                 // guard against an agent copying a signed-in page by accident,
                 // not against a mod (a mod's run() counts as the person's,
@@ -1634,6 +1654,9 @@ mod window_tests {
         // A browser id nobody has is no agent-profile page: refused before any lookup.
         let socket = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", json!({ "browser": "b9" }), false, window, cx)));
         assert_eq!(socket["error"].as_str(), Some(super::MARKDOWN_REFUSED_SOCKET), "{socket}");
+        // Starting an agent is refused on the socket whatever the page.
+        let agent = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", json!({ "to": "agent" }), false, window, cx)));
+        assert_eq!(agent["error"].as_str(), Some(super::MARKDOWN_AGENT_SOCKET), "{agent}");
         // No browser at all: the command says what's missing, from the socket and the person alike.
         for person in [false, true] {
             let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", serde_json::Value::Null, person, window, cx)));

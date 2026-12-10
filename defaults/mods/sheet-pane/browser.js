@@ -226,7 +226,7 @@ export default class BrowserBar {
       .tooltip("Markdown (⌘⇧M copies)")
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "browser-markdown", kind: "popup", width: 280, height: 224, props: { browser: this.browser } });
+        openOverlay({ mod: "browser-markdown", kind: "popup", width: 280, height: 258, props: { browser: this.browser } });
       })
       .child(svg("mods/pane/markdown.svg").size(14));
   }

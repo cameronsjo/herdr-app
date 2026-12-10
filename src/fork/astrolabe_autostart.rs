@@ -23,8 +23,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long to wait for a started relay's `operator.sock` to accept.
-pub const READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for a started relay's `operator.sock` to accept. A busy Mac
+/// can take more than 5 s; herdr core's client waits 15 s for the same reason.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Variables passed from the app to the relay as they are. Everything else is cleared.
 const PASSED: &[&str] = &["TMPDIR", "USER", "LOGNAME", "LANG", "SHELL"];

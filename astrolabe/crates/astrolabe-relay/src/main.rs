@@ -64,6 +64,10 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
     Err(err)
 }
 
+/// How long a stopping relay waits for its tasks to stop before it exits anyway. Well under
+/// [`LOCK_WAIT`], so a new relay waiting for the lock still gets it.
+const TASKS_WAIT: Duration = Duration::from_secs(3);
+
 /// How long a new relay waits for a stopping one to let go of `relay.lock`. A stopping relay
 /// waits up to 2.5 s for its children; 10 s leaves room for a busy machine.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -233,6 +237,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ))?;
     let state = handles.state;
     let mut shutdown_rx = handles.shutdown_rx;
+    let conns = handles.conns;
     {
         let st = state.lock().unwrap();
         eprintln!(
@@ -333,7 +338,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_operator_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] operator conn error: {e}");
                     }
@@ -355,7 +360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_hook_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] hook conn error: {e}");
                     }
@@ -372,7 +377,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_egress_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] egress conn error: {e}");
                     }
@@ -409,8 +414,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // for the lock binds the same port next.
     let _ = http_task.await;
     command_task.abort();
-    for task in handles.tasks {
+    // Background tasks first (the session.sock listener among them, so it starts no more
+    // connection tasks), then every connection task. Each is awaited, so nothing the relay
+    // runs writes after this point, and `relay.lock` goes only after (CAM-2823).
+    for task in &handles.tasks {
         task.abort();
+    }
+    // A task stops at its next await; one stuck in blocking code would hold `relay.lock`
+    // forever, so the wait is bounded (a new relay waits only `LOCK_WAIT` for the lock).
+    let finished = tokio::time::timeout(TASKS_WAIT, async {
+        for task in handles.tasks {
+            let _ = task.await;
+        }
+        let _ = command_task.await;
+        conns.finish().await;
+    })
+    .await;
+    if finished.is_err() {
+        eprintln!(
+            "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
+            TASKS_WAIT.as_secs()
+        );
+        // Exit the process here, with the lock still held: returning would let go of
+        // `relay.lock` while the stuck task's thread lives on, and dropping the runtime
+        // waits for that thread.
+        if let Err(e) = exit_status(&reason) {
+            eprintln!("[astrolabe-relay] {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
     }
     exit_status(&reason)
 }
