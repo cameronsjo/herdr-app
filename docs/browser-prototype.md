@@ -204,6 +204,15 @@ section (`cmd-=`, `cmd--`, `cmd-0` zoom the page that has the keyboard) they
 are about 350 lines of Rust outside tests (about 165 more in tests), 169 of
 them in `src/browser/emulate.rs`.
 
+`browser.markdown` copies the page as markdown (CAM-2836): the bar's
+markdown button, `cmd-shift-m`, or the palette, on WebKit. A small converter
+(`src/browser/markdown.js`) runs in the isolated world: scope `main` (the
+default) keeps the article and drops the page's frame, `page` keeps
+everything visible, `selection` the selection. Front matter carries the
+title, the address from Herdr's record of the page, and the date. The
+control socket converts only agent-profile pages, a guard against
+accidents: a mod's `run()` counts as the person's, as for `copy_url`'s R3.
+
 Later, and mod-shaped where possible: browser tabs, docked
 DevTools (today `browser.devtools` opens CEF's own window, or makes a WebKit
 page inspectable from Safari), design mode (pick an element and send it to

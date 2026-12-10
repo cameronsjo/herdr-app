@@ -46,6 +46,8 @@ pub mod emulate;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod keys;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
+pub mod markdown;
+#[cfg(any(test, all(target_os = "macos", feature = "browser-pane")))]
 pub mod registry;
 #[cfg(any(test, all(target_os = "macos", feature = "browser-webkit")))]
 pub mod translate;
@@ -110,6 +112,8 @@ pub struct Update {
     pub notice: Option<(String, String, bool)>,
     /// A WebExtension requested opening a new person-profile tab at this URL.
     pub open_tab: Option<String>,
+    /// Text for the clipboard: a page converted by `browser.markdown`.
+    pub copy: Option<String>,
 }
 
 /// The theme colors a browser block's placeholder uses.

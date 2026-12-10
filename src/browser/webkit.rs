@@ -700,6 +700,17 @@ pub fn print(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Converts the page to markdown in the isolated world (`markdown.js`); the
+/// answer comes back as `Event::Markdown`. The page can't see the converter
+/// or its answer.
+pub fn markdown(id: &str, scope: super::markdown::Scope) -> Result<(), String> {
+    let web = need(id)?;
+    let world = isolated_world(mtm()?);
+    let browser = id.to_owned();
+    call_js(&web, &super::markdown::script(scope), &world, move |answer| send(Event::Markdown { browser, answer }));
+    Ok(())
+}
+
 /// Makes the page inspectable from Safari's Develop menu, or not (None
 /// toggles). WebKit's inspector opens in Safari, not in Herdr: the window
 /// shows `DEVTOOLS_NOTE`. No port: Safari reaches the view through the OS.

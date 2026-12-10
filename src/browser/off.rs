@@ -40,6 +40,10 @@ impl Browsers {
         Err(UNAVAILABLE.into())
     }
 
+    pub fn agent_profile(&self, _browser: &str) -> bool {
+        false
+    }
+
     pub fn info(&self, _browser: &str, _focused: bool) -> Option<Value> {
         None
     }

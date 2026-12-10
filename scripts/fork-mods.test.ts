@@ -2302,6 +2302,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
     "browser.zoom", "browser.viewport", "browser.open_external", "browser.devtools",
+    "browser.markdown", // CAM-2836: the page as markdown on the clipboard
   ];
   // FORK(astrolabe-trouble): only trouble.js may scroll (Read the log) and send a key (Stop it).
   const TROUBLE_COMMANDS = ["terminal.scroll", "terminal.send_key"];

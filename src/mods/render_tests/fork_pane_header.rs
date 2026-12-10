@@ -90,6 +90,7 @@ fn a_browser_pane_gets_the_browser_bar(cx: &mut TestAppContext) {
     assert!(tree.contains("mods/pane/back.svg"), "{tree}");
     assert!(!tree.contains("~/project"), "the bar takes the folder's place: {tree}");
     assert!(!tree.contains("mods/pane/viewport.svg"), "the viewport button shows only on hover: {tree}");
+    assert!(tree.contains("mods/pane/markdown.svg"), "copy as markdown always shows (CAM-2836): {tree}");
     assert!(!tree.contains("ph-r-p1"), "{tree}");
 }
 

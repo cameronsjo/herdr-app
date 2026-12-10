@@ -1,6 +1,6 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
 // back, forward, reload, the address, zoom, the viewport, open in the default
-// browser, DevTools. Only commands any mod may run. The address is what
+// browser, copy as markdown, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
 // host, never a page's path or query (CAM-2398). While nobody edits it, the
 // field is not drawn and an `address` slot (nativeView) takes its place, where
@@ -346,6 +346,8 @@ export default class BrowserBar {
       .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
+      // The page's article as markdown on the clipboard (CAM-2836); a toast says how many words.
+      .child(this.button(t, `pb-md-${pane}`, "markdown", "browser.markdown", Boolean(b)).tooltip("Copy as markdown (⌘⇧M)"))
       .child(this.button(t, `pb-dev-${pane}`, "devtools", "browser.devtools", Boolean(b)));
   }
 }
