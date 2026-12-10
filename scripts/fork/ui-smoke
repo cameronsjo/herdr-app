@@ -5,7 +5,8 @@
 #
 #   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
 #
-# Linux only: needs weston, Xwayland, python3, and herdr-core (`hc`) on PATH.
+# Linux only: needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
+# (`hc`) on PATH.
 # CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
 # Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
 set -euo pipefail
@@ -35,6 +36,18 @@ cp "$fixtures/forgectl" "$fixtures/fake-agent" "$root/bin/"
 # The relay state both repos test against (scripts/fixtures/astrolabe-state.json), when present.
 shared_state=$repo/scripts/fixtures/astrolabe-state.json
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" $([[ -f $shared_state ]] && printf '%s' "$shared_state")
+# Rust parts (the approval card, the chat pane) read the relay's files under the account's
+# passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
+# run never writes there (the card then says "approval not found").
+if [[ ${CI:-} == true ]]; then
+  account=$(getent passwd "$(id -un)" | cut -d: -f6)
+  if [[ -n $account && ! -e $account/.local/state/astrolabe/state.json ]]; then
+    mkdir -p "$account/.local/state/astrolabe"
+    cp "$user/.local/state/astrolabe/state.json" "$account/.local/state/astrolabe/state.json"
+  fi
+fi
+# The first-run welcome is upstream's screen and would cover every shot.
+printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
@@ -63,15 +76,17 @@ shot() {
 }
 
 # step <name> [herdr-app do args...]: runs the command (if any), waits, shoots, checks errors.
+# step <name> - <sandbox input...>: the same with pointer or key input (`- click 230 65`).
 step() {
   local name=$1; shift
   n=$((n + 1))
   local file result=ok
   file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
-  if (($#)); then
-    if ! app do "$@" >"$out/.do.out" 2>&1; then
-      result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
-    fi
+  if [[ ${1:-} == - ]]; then
+    shift
+    "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+  elif (($#)); then
+    app do "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
   sleep "$settle"
   shot "$file" || result="shot failed"
@@ -89,16 +104,19 @@ setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup
 close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
 
 step launch
-close_overlays
 step astrolabe layout.switch '{"name":"astrolabe"}'
-close_overlays
-step agent-tabs tab.new "{\"name\":\"login fix\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"login fix\"]}"
+step agent-tab space.new "{\"name\":\"alpha\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"login fix\"]}"
 setup tab.new "{\"name\":\"release notes\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"release notes\"]}"
-setup tab.new "{\"name\":\"api docs\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"api docs\"]}"
-step three-tabs
-for i in $(seq 4 14); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"focus\":false}"; done
+setup space.new "{\"name\":\"beta\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"api docs\"]}"
+step two-spaces
+for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"extra $i\"]}"; done
 step tab-overflow
+# Pointer and keys go through the sandbox's XTest helper (window px, as in the shots).
+step sidebar-by-state - click 230 65
+step sidebar-by-project - click 181 65
 step asks-panel astrolabe-asks.open
+close_overlays
+step palette-hotkey - key p Control_L Shift_L
 close_overlays
 step palette app.palette
 close_overlays

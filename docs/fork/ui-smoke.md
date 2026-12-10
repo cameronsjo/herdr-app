@@ -1,0 +1,61 @@
+# UI smoke run
+
+Every PR runs the real app and shows what it looks like. Nobody has to open
+the app to see a change.
+
+## What runs
+
+`.github/workflows/fork-ui-smoke.yml` has two jobs:
+
+1. `shots` (read-only token, `ubuntu-24.04`) builds the app, installs
+   upstream's `herdr-core` (sha256-checked against `core/latest.json`), and runs
+   `scripts/fork/ui-smoke`.
+2. `post` (write token, runs no PR code) keeps PNGs that are really PNGs, puts
+   them on the `ui-shots` branch under `pr-<n>/`, and edits one PR comment
+   (marked `<!-- fork-ui-smoke -->`) to show them. Fork PRs get no comment;
+   their shots are in the run's `ui-smoke` artifact.
+
+`scripts/fork/ui-smoke` starts the app in the headless sandbox
+(`scripts/sandbox`: Weston + Xwayland) with fixture state, runs each step
+through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
+its command fails or `herdr-app status` lists an error (a mod, layout,
+settings or keys error). The run's summary has the step table; the artifact
+also holds `app.log`, `ls.json` and `status.json`.
+
+## Fixtures
+
+| What | Where it comes from |
+|---|---|
+| Relay state (`~/.local/state/astrolabe/state.json`) | `scripts/fixtures/astrolabe-state.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. Edit it in astrolabe, not here. |
+| Asks (`forgectl attention list`) | `scripts/fork/ui-smoke-fixtures/forgectl`, a stand-in on the window's PATH |
+| Projects | `<app home>/astrolabe/projects.json`, written by the script |
+| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, a script that prints and sleeps |
+
+## Adding a step
+
+A new screen or flow gets a step in `scripts/fork/ui-smoke`:
+
+```bash
+step my-panel my-mod.open          # runs `herdr-app do my-mod.open`, waits, shoots
+step my-view layout.switch '{"name":"astrolabe"}'
+setup tab.new '{"name":"x"}'       # a command with no shot of its own
+close_overlays                     # dismiss what the step opened
+```
+
+Step names are `[a-z0-9-]`; the post job drops other names. Keep fixture data
+generic: this repo is public.
+
+## Not covered
+
+- The browser pane: it builds on macOS only.
+- Anything that needs a live relay socket (`session.sock`, `hook.sock`), such
+  as sending in the chat pane.
+- Pixel diffs: shots are for a person or agent to look at; nothing compares
+  them to a baseline yet.
+
+## Running it yourself
+
+On Linux with `weston`, `xwayland` and `hc` on PATH: `scripts/fork/ui-smoke`
+writes to `target/ui-smoke`. Cloud agent sessions can't build the app (the
+proxy blocks ghostty's Zig dependencies), so they push and read the PR
+comment instead.
