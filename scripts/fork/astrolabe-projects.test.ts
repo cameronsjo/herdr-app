@@ -52,8 +52,28 @@ test("astrolabe-projects: parse keeps file order and fills defaults", () => {
   // A default mode the harness does not take falls back to that harness's own.
   expect(r.projects[1]).toMatchObject({ harness: "claude", mode: "manual", startable: true });
   expect(r.projects[2]).toMatchObject({ harness: "pi", mode: null, startable: true });
+  // A default model stays with the defaults' harness: the claude project gets none.
+  expect(r.projects[1].model).toBeNull();
+  expect(r.projects[2].model).toBeNull();
   // No defaults at all: claude, asks first, no model.
   expect(good({ projects: [{ name: "x", folder: "~/x" }] }).projects[0]).toMatchObject({ harness: "claude", model: null, mode: "manual" });
+});
+
+test("astrolabe-projects: a default model goes only to projects on the defaults' harness (CAM-2814)", () => {
+  // No default harness means claude: a codex or pi project never gets a Claude model.
+  const r = good({ defaults: { model: "opus" }, projects: [
+    { name: "a", folder: "~/a" },
+    { name: "b", folder: "~/b", harness: "codex" },
+    { name: "c", folder: "~/c", harness: "pi" },
+    { name: "d", folder: "~/d", harness: "codex", model: "gpt-5" },
+    { name: "e", folder: "~/e", harness: "claude" },
+  ] });
+  expect(r.projects.map((p: any) => p.model)).toEqual(["opus", null, null, "gpt-5", "opus"]);
+  expect(P.startArgv(r.projects[1])).toEqual(["command", "codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "on-request"]);
+  // A bad default model only stops the projects that would have used it.
+  const bad = P.parse(file({ defaults: { harness: "claude", model: "-x" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", harness: "codex" }] }));
+  expect(bad.projects[0].startable).toBe(false);
+  expect(bad.projects[1].startable).toBe(true);
 });
 
 test("astrolabe-projects: parse refuses an unknown key, a worktree field, a bad name, folder or machine by position, and keeps the rest", () => {
@@ -424,7 +444,7 @@ test("astrolabe-projects: start resolves from its own parse, not shared state", 
   sp = [sp_("S", "/h/lib", ["t"])];
   const lib = v.parsed.projects[1];
   await v.command(`start:lib:${P.grant(lib)}`);
-  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
 });
 
 test("astrolabe-projects: open:<name> opens a space from its own parse only, and starts nothing (CAM-2610)", async () => {
