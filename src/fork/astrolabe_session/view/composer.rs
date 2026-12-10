@@ -401,6 +401,21 @@ impl SessionView {
                 .bg(surface)
                 .border_1()
                 .border_color(border)
+                // Up and Down in an empty draft walk back through what you sent. Captured
+                // before the textarea sees them; any other draft keeps normal cursor keys.
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    let older = match ev.keystroke.key.as_str() {
+                        "up" => true,
+                        "down" => false,
+                        _ => return,
+                    };
+                    if ev.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    if this.recall(older, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                     if ev.keystroke.key == "escape" && this.open_menu.is_some() {
                         // Esc closes an open chip menu before it interrupts the agent.
@@ -413,6 +428,44 @@ impl SessionView {
                 .child(Textarea::new(&self.composer))
                 .child(controls),
         )
+    }
+
+    /// Puts an older (or newer) sent message in the composer. Returns false, changing
+    /// nothing, unless the draft is empty or is still the message last recalled. An empty
+    /// draft starts again from the newest message.
+    fn recall(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let history: Vec<String> = self
+            .store
+            .blocks
+            .iter()
+            .rev()
+            .filter_map(|b| match &b.kind {
+                BlockKind::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let draft = self.store.composer_draft.as_str();
+        if draft.is_empty() {
+            self.recall_ix = None;
+        } else if !self
+            .recall_ix
+            .and_then(|i| history.get(i))
+            .is_some_and(|h| h == draft && !h.contains('\n'))
+        {
+            // A recalled multi-line message keeps Up and Down for moving between its lines.
+            // The draft is your own writing: leave it and the cursor keys alone.
+            self.recall_ix = None;
+            return false;
+        }
+        let Some(next) = next_recall(history.len(), self.recall_ix, older) else {
+            return false;
+        };
+        let text = next.and_then(|i| history.get(i)).cloned().unwrap_or_default();
+        self.recall_ix = next;
+        self.composer.update(cx, |input, cx| input.set_value(&text, window, cx));
+        self.store.composer_draft = text;
+        cx.notify();
+        true
     }
 
     fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
@@ -501,6 +554,19 @@ impl SessionView {
     }
 }
 
+/// The next history position for Up (`older`) or Down: `Some(Some(i))` shows message `i`
+/// (0 = newest), `Some(None)` goes back to an empty draft, `None` means the key does nothing.
+fn next_recall(len: usize, current: Option<usize>, older: bool) -> Option<Option<usize>> {
+    match (current, older) {
+        (_, true) if len == 0 => None,
+        (None, true) => Some(Some(0)),
+        (Some(i), true) => Some(Some((i + 1).min(len - 1))),
+        (None, false) => None,
+        (Some(0), false) => Some(None),
+        (Some(i), false) => Some(Some(i - 1)),
+    }
+}
+
 /// A composer chip whose choices open as a menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChipMenu {
@@ -570,6 +636,17 @@ mod tests {
         assert!(!model_chip_label(Some("op\u{202e}us")).contains('\u{202e}'));
         assert!(!effort_chip_label(Some("hi\u{202e}gh")).contains('\u{202e}'));
         assert!(!mode_chip_label("au\u{202e}to").contains('\u{202e}'));
+    }
+
+    #[test]
+    fn history_walks_back_and_forth() {
+        assert_eq!(next_recall(0, None, true), None);
+        assert_eq!(next_recall(3, None, true), Some(Some(0)));
+        assert_eq!(next_recall(3, Some(0), true), Some(Some(1)));
+        assert_eq!(next_recall(3, Some(2), true), Some(Some(2)));
+        assert_eq!(next_recall(3, Some(2), false), Some(Some(1)));
+        assert_eq!(next_recall(3, Some(0), false), Some(None));
+        assert_eq!(next_recall(3, None, false), None);
     }
 
     #[test]

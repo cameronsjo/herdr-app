@@ -89,6 +89,8 @@ pub struct SessionView {
     copied_block: Option<u64>,
     /// The composer chip whose menu is open.
     open_menu: Option<composer::ChipMenu>,
+    /// Which sent message the composer is showing from history (0 = newest), if any.
+    recall_ix: Option<usize>,
     /// Monotonic id counter for staged attachments.
     next_attachment_id: u64,
     /// Retained foreground event-drain task; cancels deterministically on drop.
@@ -180,6 +182,7 @@ impl SessionView {
             attachments: Vec::new(),
             copied_block: None,
             open_menu: None,
+            recall_ix: None,
             next_attachment_id: 1,
             _drain_task: drain_task,
         }
