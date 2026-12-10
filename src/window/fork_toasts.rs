@@ -139,7 +139,7 @@ impl AppWindow {
         let Some(homes) = all.get_mut(&cx.entity_id()) else { return 0 };
         homes.retain(|home| {
             let blocked = self.model.agents.iter()
-                .any(|(addr, a)| a.word.as_deref() == Some("blocked") && self.root_agent(addr) == *home);
+                .any(|(addr, a)| matches!(a.word.as_deref(), Some("blocked" | "error")) && self.root_agent(addr) == *home);
             let shown = self.overlays.iter().any(|o| o.id.strip_prefix("agent-toast:") == Some(home.as_str()));
             blocked && !shown
         });

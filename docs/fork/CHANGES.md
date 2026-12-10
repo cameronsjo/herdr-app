@@ -207,7 +207,7 @@ Upstream leaves the VT's desktop-notification callback unset, so a program's OSC
 
 ### Toast when an agent finishes (`FORK(toast-on-finish)`)
 
-The layout switch `toast_on_finish` (on by default, and when a layout has none) decides whether a finished agent gets a card. Off, a finish opens no card. It removes the agent's "needs you" card once nothing under that agent is still blocked; a sub-agent that finishes while its top agent waits leaves the card up. Sounds keep upstream's `sounds.enabled` setting. In the astrolabe layout the four toast options sit together in the design's order: position, at most on screen, desktop notices, finishes. `toast_on_finish` in `src/window/fork_agent_toasts.rs`, read in `open_agent_toast`. Tests: `finish_toast_off` in `fork_toasts_tests.rs`, the option in `scripts/fork-mods.test.ts`.
+The layout switch `toast_on_finish` (on by default, and when a layout has none) decides whether a finished agent gets a card. Off, a finish opens no card. It removes the agent's "needs you" card unless something under that agent still needs you ("blocked" or "error", as upstream's alert rule counts it). Sub-agents don't raise finish alerts today; the check keeps the card right if they ever do. Sounds keep upstream's `sounds.enabled` setting. In the astrolabe layout the four toast options sit together in the design's order: position, at most on screen, desktop notices, finishes. `toast_on_finish` in `src/window/fork_agent_toasts.rs`, read in `open_agent_toast`. Tests: `finish_toast_off` in `fork_toasts_tests.rs`, the option in `scripts/fork-mods.test.ts`.
 
 ### At most on screen (`FORK(toast-max)`)
 

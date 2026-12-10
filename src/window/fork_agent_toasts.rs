@@ -71,7 +71,7 @@ impl AppWindow {
         // agent still needs you (a sub-agent can finish while the top waits).
         if alert == model::Alert::Done && !self.toast_on_finish() {
             let waiting = self.model.agents.iter()
-                .any(|(addr, a)| a.word.as_deref() == Some("blocked") && self.root_agent(addr) == home);
+                .any(|(addr, a)| matches!(a.word.as_deref(), Some("blocked" | "error")) && self.root_agent(addr) == home);
             if up.is_some() && !waiting {
                 self.remove_overlay(&id, window, cx);
             }
