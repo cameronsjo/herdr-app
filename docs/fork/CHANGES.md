@@ -195,7 +195,8 @@ The relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`, `astrolabe-prot
 
 - Left out of the snapshot: the old repo's planning notes and its CI. Changed on the way in: the relay's default web page folder is now `web/dist` beside the source it was built from (`ASTROLABE_WEB_DIR` still overrides it), and test fixtures use neutral home paths and space names.
 - CI: `.github/workflows/fork-astrolabe.yml` runs the relay's tests, clippy and the release feature check on hosted `macos-15`, and checks that `scripts/fixtures/astrolabe-state.json` is a byte copy of `astrolabe/tests/fixtures/state-sessions.json`. On a PR its `astrolabe` job always reports, so it can be a required check; a push to master runs it only when relay files change. `fork-browser.yml` treats `astrolabe/` as skip-safe: the app does not build it.
-- Next (not in this change): the app uses `astrolabe-protocol` in place of its mirror in `src/fork/astrolabe_session/protocol.rs`, one fixture file instead of two, and the signed release carries the relay binary.
+- The app keeps its own lenient copy of the session wire types (`src/fork/astrolabe_session/protocol.rs`: string fields, defaults everywhere, no approval ops). A drift test there reads `astrolabe/tests/fixtures/relay-events.jsonl`, one sample of every relay event with every optional field set, which the relay's `relay_events_fixture` test keeps current. It fails when the copy has no variant for an event, or drops or changes a field not listed as renamed or ignored.
+- Next: one `state.json` fixture instead of two, and the signed release carries the relay binary.
 
 ## Bold text color (`FORK(bold-color)`)
 
