@@ -8,7 +8,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "defaults": {
-      "description": "Used by every project that leaves the field out. A mode the project's harness does not take falls back to that harness's own default.",
+      "description": "Used by every project that leaves the field out. A mode the project's harness does not take falls back to that harness's own default. The model goes only to projects on the defaults' harness (claude when unset); a project on another harness runs that harness's own default model.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

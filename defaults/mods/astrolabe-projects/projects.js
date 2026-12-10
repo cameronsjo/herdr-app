@@ -172,8 +172,13 @@ function project(p, position, defaults, defaultFaults, seen) {
   const harness = p.harness ?? defaults.harness ?? "claude";
   if (!own(HARNESSES, harness)) return noStart(`harness ${quoted(harness)} is not one of ${Object.keys(HARNESSES).join(", ")}`);
   out.harness = harness;
-  if (p.model === undefined && defaultFaults.model) return noStart(defaultFaults.model);
-  const model = p.model ?? defaults.model ?? null;
+  // A default model names a model of the defaults' harness (claude when unset):
+  // a project on another harness runs that harness's own default model instead
+  // (Linear CAM-2814: "opus" handed to Codex). A refused default harness leaves
+  // the default model with no harness to go with, so nothing inherits it.
+  const inherits = p.model === undefined && !defaultFaults.harness && harness === (defaults.harness ?? "claude");
+  if (inherits && defaultFaults.model) return noStart(defaultFaults.model);
+  const model = p.model ?? (inherits ? defaults.model : undefined) ?? null;
   if (model !== null && (typeof model !== "string" || !MODEL.test(model))) return noStart(`model ${quoted(model)} is not a model name`);
   out.model = model;
   const h = HARNESSES[harness];
