@@ -89,7 +89,7 @@ fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -
     div().absolute().left(at.left).top(at.top).w(at.width)
         .max_h((viewport.height - at.top - inset).max(px(0.0)))
         .flex().flex_col().items_center()
-        .child(stack)
+        .child(stack.max_w(at.width)) // a narrow pane narrows the cards, never spills them
         .into_any_element()
 }
 
