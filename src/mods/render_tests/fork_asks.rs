@@ -177,7 +177,7 @@ fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext
     cx.update(herdr_shell::init);
     let setup = format!("{ROWS} {RELAY}");
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["Asks · 6", "APPROVALS · 2", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-form-open-frm_1", "PR 212"] {
+    for want in ["Asks · 6", "All 6", "APPROVALS · 2", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-form-open-frm_1", "PR 212"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(tree.find("asks-apr-apr_1") < tree.find("PR 212"), "approvals come first: {tree}");

@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, DESK_TAB, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -417,8 +417,14 @@ export default class Asks extends View {
         .when(!v.pending, (el) => el.child(div().text_color(t.muted).child(`It is ${v.state || "not waiting"} now.`)))
         .child(h_flex().flex_none().gap(8).items_center()
           // Run happens in the desk dashboard, in a terminal tab the person drives; this only opens it.
-          .child(v.pending ? this.button(t, "script-desk", "Open the desk", () => { this.closePanel(); run("tab.new", { ...DESK_TAB }); })
-            : this.quiet(t, "script-desk", "Open the desk", "Only a waiting script is run from the desk."))
+          .child(v.pending && deskTab(spaces()) ? this.button(t, "script-desk", "Open the desk", () => {
+              // Again at the click: the active space may have changed since the draw.
+              const args = deskTab(spaces());
+              if (!args) return;
+              this.closePanel();
+              run("tab.new", args);
+            })
+            : this.quiet(t, "script-desk", "Open the desk", v.pending ? "Open a space on this computer first: the desk runs here." : "Only a waiting script is run from the desk."))
           .child(canSkip ? this.button(t, "script-skip", "Skip", (_e, cx) => this.skip(cx)) : this.quiet(t, "script-skip", "Skip", "Only a waiting script can be skipped."))
           .child(ask ? this.button(t, "script-ask", `Ask ${ask.name || "its agent"} about it`, () => {
               // Again at the click: an agent that turned blocked since the draw takes no focus.
@@ -506,7 +512,7 @@ export default class Asks extends View {
 
     // Only chips that narrow the list: none with nothing in it, and no row of chips at all
     // when every chip would show the same rows as All.
-    const chips = chipsShown(chipCounts(rows));
+    const chips = chipsShown(chipCounts(rows, waiting));
     if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
     // With the recap above them, one row fewer fits before "N more".

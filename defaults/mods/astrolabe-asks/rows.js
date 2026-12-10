@@ -185,10 +185,12 @@ export function filterRows(rows, chip) {
   return chip === "all" || !chip ? list : list.filter((r) => r.group === chip);
 }
 
-// Each chip's count, as { all, pr, factory, script }.
-export function chipCounts(rows) {
+// Each chip's count, as { all, pr, factory, script }. `extra`: the relay's approvals and forms,
+// which every chip view lists above the rows, so All counts them and matches the heading.
+export function chipCounts(rows, extra = 0) {
   const out = {};
   for (const c of CHIPS) out[c.id] = filterRows(rows, c.id).length;
+  out.all += Math.max(0, Number(extra) || 0);
   return out;
 }
 
@@ -210,6 +212,16 @@ export function rowVerb(row) {
 // The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
 // terminal (forgectl ADR-0016). Fixed argv; nothing from the item reaches it.
 export const DESK_TAB = { name: "Desk", argv: ["forgectl", "desk"] };
+
+// tab.new's args for the desk tab, in a space on this computer (the desk lives where forgectl
+// was read): the active space when it is local, else the first local one; null with none.
+// A tab.new with no space would follow the active space, which can be another machine's.
+export function deskTab(spaces) {
+  const list = Array.isArray(spaces) ? spaces : [];
+  const local = (s) => s && typeof s.id === "string" && s.machine == null;
+  const space = list.find((s) => local(s) && s.active) ?? list.find(local);
+  return space ? { ...DESK_TAB, space: space.id } : null;
+}
 
 // The "N more" row's words for the rows past the first few: "6 more: 2 PRs, 2 scripts".
 export function moreLine(hidden) {

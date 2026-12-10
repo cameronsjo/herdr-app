@@ -76,6 +76,13 @@ test("astrolabe-asks: every chip counts the rows it shows, and the button's coun
   expect(R.rowVerb({ open: { kind: "pane" } })).toBe("Go to");
   // The desk tab is a fixed argv, with nothing from an item in it.
   expect(R.DESK_TAB).toEqual({ name: "Desk", argv: ["forgectl", "desk"] });
+  // The desk tab opens on this computer: the active space if local, else the first local one.
+  expect(R.deskTab([{ id: "r", machine: "box", active: true }, { id: "l", machine: null }])).toEqual({ name: "Desk", argv: ["forgectl", "desk"], space: "l" });
+  expect(R.deskTab([{ id: "l1", machine: null }, { id: "l2", machine: null, active: true }])?.space).toBe("l2");
+  expect(R.deskTab([{ id: "r", machine: "box", active: true }])).toBeNull();
+  expect(R.deskTab(null)).toBeNull();
+  // All counts the relay's approvals and forms too, so it matches the heading.
+  expect(R.chipCounts([{ group: "script" }], 1)).toEqual({ all: 2, pr: 0, factory: 0, script: 1 });
   // Drawn chips: All and the ones with rows; Factory 0 is left out.
   expect(R.chipsShown(R.chipCounts(rows)).map((c) => `${c.label} ${c.n}`)).toEqual(["All 6", "PRs 2", "Scripts 3"]);
   // No chips when none would narrow the list: one script and nothing else, or nothing at all.
