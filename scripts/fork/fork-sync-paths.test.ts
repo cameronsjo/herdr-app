@@ -59,10 +59,10 @@ function check(pr: Pr) {
 }
 
 test.skipIf(skip)("the rules step leaves its whole output in the file the App step posts", () => {
-  const r = check({ ref: "claude/x", files: ["scripts/fork/x"] });
+  const r = check({ ref: "claude/x", files: ["scripts/fork/daily-update"] });
   expect(r.code).toBe(1);
   expect(r.log).toContain("would merge without a person");
-  expect(r.log).toContain("  scripts/fork/x");
+  expect(r.log).toContain("  scripts/fork/daily-update");
   expect(r.log).toBe(r.out);
 });
 
@@ -80,7 +80,7 @@ test("it runs again when auto-merge is turned on or off, and on every push", () 
 
 test.skipIf(skip)("the rules read the PR's live state from the API", () => {
   rmSync(join(dir, "gh.log"), { force: true });
-  expect(check({ auto: true, files: ["scripts/fork/x"] }).code).toBe(1);
+  expect(check({ auto: true, files: ["scripts/fork/daily-update"] }).code).toBe(1);
   expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain("api repos/cameronsjo/herdr-app/pulls/7\n");
 });
 
@@ -114,11 +114,53 @@ test.skipIf(skip)("a person's branch without auto-merge passes, protected paths 
   expect(check({ files: ["scripts/fork/daily-update", ".github/workflows/ci.yml"] }).code).toBe(0);
 });
 
-for (const path of ["scripts/fork/x", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "CLAUDE.md"]) {
+for (const path of ["scripts/fork/daily-update", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "CLAUDE.md"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     expect(check({ ref: "claude/project-thread-x", files: ["src/a.rs", path] }).code).toBe(1);
   });
 }
+
+// scripts/fork/: the sync routine, what runs on Cameron's Macs or holds a key,
+// and the fork workflow tests stay protected; mod tests and ui-smoke do not.
+for (const path of [
+  "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
+  "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
+  "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
+  "scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/macos-entitlements.plist", "scripts/fork/queue-linear",
+]) {
+  test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
+    const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain(`  ${path}`);
+  });
+}
+
+for (const path of [
+  "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",
+  "scripts/fork/ui-smoke", "scripts/fork/ui-smoke-fixtures/state.json", "scripts/fork/inline-fork-imports.ts",
+]) {
+  test.skipIf(skip)(`a claude/* branch touching only ${path} passes`, () => {
+    const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("no protected path touched");
+  });
+}
+
+test.skipIf(skip)("auto-merge on with only a mod test passes", () => {
+  expect(check({ auto: true, files: ["scripts/fork/astrolabe-diff.test.ts"] }).code).toBe(0);
+});
+
+test.skipIf(skip)("a protected script renamed to a mod-test name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/astrolabe-x.test.ts", "scripts/fork/mac-sign"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a nested path under a protected name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/mac-sign/helper"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a rename of a mod test onto a protected name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/fork-x.test.ts", "scripts/fork/astrolabe-x.test.ts"] }).code).toBe(1);
+});
 
 test.skipIf(skip)("names still count: sync/*, a sync upstream title, a foreign head", () => {
   expect(check({ ref: "sync/upstream-20261123", files: ["CLAUDE.md"] }).code).toBe(1);
@@ -148,7 +190,7 @@ test.skipIf(skip)("3000 or more changed files fails, whoever merges", () => {
 });
 
 test.skipIf(skip)("the title is data, never run", () => {
-  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/x"] });
+  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/daily-update"] });
   expect(r.code).toBe(1);
   expect(r.out).not.toContain("PWNED");
 });
