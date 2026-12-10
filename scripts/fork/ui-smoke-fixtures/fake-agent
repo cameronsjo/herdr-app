@@ -3,8 +3,8 @@
 # `claude`, `codex` and `pi`; it runs under python3, which defaults/programs.json lists as an
 # interpreter, so herdr-core names the terminal by this script's name. A first word that starts
 # with "@" is the status it reports over OSC 7501 (`@working`, `@blocked:kind=permission`,
-# `@done`, `@idle`), so the sidebar shows it as an agent in that state (`@done` after a second of work). It prints a few lines
-# and waits.
+# `@done`, `@idle`), so the sidebar shows it as an agent in that state (`@done` after half a
+# second of work). It prints a few lines and waits.
 import os, sys, time
 APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
 args = sys.argv[1:]
@@ -17,11 +17,12 @@ if state:
     app = APPS.get(os.path.basename(sys.argv[0]), "claude-code")
     first, _, rest = state.partition(":")
     # The app shows "done" only for a finish nobody watched (src/model.rs `status`): a
-    # straight `done` reads as idle. So `@done` works for a second, then finishes; start
+    # straight `done` reads as idle. So `@done` works for half a second (several app ticks,
+    # well inside the next step's settle), then finishes; start
     # it in a tab nobody looks at (tab.new "focus": false).
     if first == "done":
         report("working")
-        time.sleep(1)
+        time.sleep(0.5)
     report(first, rest)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
