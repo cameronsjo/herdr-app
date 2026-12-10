@@ -1,58 +1,35 @@
-//! FORK(astrolabe-session): Session pane header: view switch, run numbers, terminal hand-off.
+//! FORK(astrolabe-session): Session pane header: view switch, run numbers, terminal hand-off. The pane
+//! header above it already names the session, so this row does not.
 
 use super::*;
 
 impl SessionView {
-    // --- Header bar ---
-
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+        // The pane header already names the session, so this row holds only the view switch,
+        // the run's numbers, and the way out to a terminal. The switch is the sidebar's pill
+        // (`astrolabe-agents` Projects / State) so the two read as one app.
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
-        let surface = crate::settings::color("surface");
-        let raised = crate::settings::color("raised");
+        let hover = crate::settings::color("hover");
+        let selected = crate::settings::color("selected");
         let border = crate::settings::color("border");
-        let accent = crate::settings::color("accent");
-        let bg = crate::settings::color("background");
 
-        let title = self
-            .store
-            .plan
-            .label
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.store.session_id);
+        let metrics_text = header_metrics(self.store.plan.context_pct, self.store.plan.cost_usd);
+        let files_count = self.store.files.entries.len();
 
-        let harness = self.store.plan.harness.as_deref().unwrap_or("session");
-        let model = self.store.plan.model.as_deref().unwrap_or("");
-        let badge_text = if model.is_empty() {
-            harness.to_owned()
-        } else {
-            format!("{harness} · {model}")
-        };
-
-        let mut metrics = Vec::new();
-        if let Some(pct) = self.store.plan.context_pct {
-            metrics.push(format!("{pct:.0}% ctx"));
-        }
-        if let Some(cost) = self.store.plan.cost_usd {
-            metrics.push(format!("${cost:.3}"));
-        }
-        let metrics_text = metrics.join(" · ");
-
-        let tab_btn = |tab: SessionTab, label: &'static str, cx: &mut Context<Self>| {
+        let tab_btn = |tab: SessionTab, label: SharedString, cx: &mut Context<Self>| {
             let active = self.store.active_tab == tab;
             div()
-                .id(ElementId::Name(format!("as-tab-{label}").into()))
+                .id(ElementId::Name(format!("as-tab-{tab:?}").into()))
                 .px(px(8.))
-                .h(px(22.))
+                .h(px(20.))
                 .flex()
                 .items_center()
-                .rounded(px(5.))
+                .rounded(px(4.))
                 .cursor_pointer()
-                .text_size(px(11.5))
-                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                .when(active, |d| d.bg(accent).text_color(bg))
-                .when(!active, |d| d.text_color(dim).hover(|h| h.bg(raised).text_color(fg)))
+                .text_size(px(11.))
+                .when(active, |d| d.bg(selected).text_color(fg))
+                .when(!active, |d| d.text_color(dim).hover(|h| h.text_color(fg)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.active_tab = tab;
                     cx.notify();
@@ -60,83 +37,91 @@ impl SessionView {
                 .child(label)
         };
 
-        let files_count = self.store.files.entries.len();
-        let files_label: &'static str = if files_count > 0 { "Files*" } else { "Files" };
-
         div()
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
             .w_full()
-            .h(px(34.))
-            .px(px(10.))
-            .gap(px(8.))
-            .bg(surface)
-            .border_b_1()
-            .border_color(border)
+            .h(px(40.))
+            .px(px(12.))
+            .gap(px(10.))
+            .flex_none()
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w(px(0.))
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .truncate()
-                            .child(SharedString::from(vis(title))),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(raised)
-                            .text_size(px(10.5))
-                            .text_color(dim)
-                            .child(SharedString::from(badge_text)),
-                    )
-                    .when(!metrics_text.is_empty(), |d| {
-                        d.child(div().flex_none().text_size(px(10.5)).text_color(dim).child(SharedString::from(metrics_text)))
-                    }),
+                    .flex_none()
+                    .rounded(px(6.))
+                    .bg(hover)
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .child(tab_btn(SessionTab::Chat, "Chat".into(), cx))
+                    .child(tab_btn(SessionTab::Plan, "Plan".into(), cx))
+                    .child(tab_btn(SessionTab::Files, files_tab_label(files_count), cx)),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(dim)
+                    .child(SharedString::from(metrics_text)),
+            )
+            .child(
+                div()
+                    .id("as-flip-terminal")
                     .flex_none()
-                    .child(tab_btn(SessionTab::Chat, "Chat", cx))
-                    .child(tab_btn(SessionTab::Plan, "Plan", cx))
-                    .child(tab_btn(SessionTab::Files, files_label, cx))
-                    .child(
-                        div()
-                            .id("as-flip-terminal")
-                            .ml(px(4.))
-                            .px(px(7.))
-                            .h(px(22.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.))
-                            .bg(raised)
-                            .border_1()
-                            .border_color(border)
-                            .cursor_pointer()
-                            .text_size(px(11.))
-                            .text_color(fg)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.request_terminal_handoff(cx);
-                            }))
-                            .child("Handoff to terminal"),
-                    ),
+                    .px(px(8.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(dim)
+                    .hover(|h| h.bg(hover).text_color(fg))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.request_terminal_handoff(cx);
+                    }))
+                    .child("Open in terminal"),
             )
     }
+}
 
+/// Header numbers in words: "41% context · $1.24".
+fn header_metrics(context_pct: Option<f32>, cost_usd: Option<f64>) -> String {
+    let mut parts = Vec::new();
+    if let Some(pct) = context_pct {
+        parts.push(format!("{pct:.0}% context"));
+    }
+    if let Some(cost) = cost_usd {
+        parts.push(format!("${cost:.2}"));
+    }
+    parts.join(" · ")
+}
+
+/// "Files", or "Files 3" once the session has touched files.
+fn files_tab_label(count: usize) -> SharedString {
+    if count == 0 { "Files".into() } else { format!("Files {count}").into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metrics_read_in_words() {
+        assert_eq!(header_metrics(Some(41.4), Some(1.2399)), "41% context · $1.24");
+        assert_eq!(header_metrics(None, Some(0.5)), "$0.50");
+        assert_eq!(header_metrics(None, None), "");
+    }
+
+    #[test]
+    fn files_tab_counts_only_when_files_exist() {
+        assert_eq!(files_tab_label(0).as_ref(), "Files");
+        assert_eq!(files_tab_label(3).as_ref(), "Files 3");
+    }
 }
