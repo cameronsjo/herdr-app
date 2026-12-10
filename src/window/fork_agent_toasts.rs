@@ -89,6 +89,8 @@ impl AppWindow {
         notification["title"] = json!(title);
         notification["verb"] = json!(verb);
         notification["source"] = json!(agent_toast_source(self.agent_toast_app(home).as_deref()));
+        // The card's width as drawn (the overlay is 340 at the window's zoom), for the time bar.
+        notification["barWidth"] = json!(f32::from(settings::z(340.0)));
         // FORK(desktop-notices): needing the person (or a program's notice) also goes to the system.
         if alert == model::Alert::Blocked {
             self.post_desktop_notice(home, &notification, window, cx);

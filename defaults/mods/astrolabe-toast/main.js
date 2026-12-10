@@ -16,6 +16,7 @@ const DOT = { error: "blocked", warning: "working", success: "done", info: "acce
 // An agent's toast colors by what happened: needing you is the accent (as the
 // Needs you row), finishing is done.
 const KIND_DOT = { needs: "accent", finished: "done" };
+// The card's width when the window doesn't say (`barWidth`: 340 at the window's zoom).
 const TOAST_W = 340;
 
 // The dot's theme color for a toast's props.
@@ -90,6 +91,6 @@ export default class Toast extends View {
         .child(p.verb)))
       // The time left: full when it opens, empty when it goes.
       .when(Boolean(p.kind) && p.timeout > 0, (el) => el.child(div().absolute().left_0().bottom_0().h(2).bg(t.accent).opacity(0.4)
-        .w(this.running ? 0 : TOAST_W).transition("width", { duration: p.timeout, easing: "linear" })));
+        .w(this.running ? 0 : p.barWidth ?? TOAST_W).transition("width", { duration: p.timeout, easing: "linear" })));
   }
 }
