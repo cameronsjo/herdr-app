@@ -139,8 +139,11 @@ import json, os, sys
 path, mode = sys.argv[1], sys.argv[2]
 data = json.load(open(path)) if os.path.exists(path) else {}
 data["appearance"] = mode
-json.dump(data, open(path, "w"))
+with open(path + ".tmp", "w") as f:
+    json.dump(data, f)
+os.replace(path + ".tmp", path)  # whole or not at all: the app may read it mid-write
 PY
+  sleep "$settle"  # the app picks the change up on its next look at the file
 }
 
 # Numbers in the comments are the Astrolabe screen each step shows (CHANGES.md uses the same).
