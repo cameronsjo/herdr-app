@@ -18,7 +18,7 @@
 // two seconds: background copies aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
-import { terminals, spaces, panes, agents, machines, run, notify, checking, focused, nextCommand } from "herdr";
+import { terminals, spaces, panes, agents, machines, run, notify, checking, focused, nextCommand, shared, setShared } from "herdr";
 
 const EVERY = 2000;
 // Looks before a remote machine missing from machines() is taken to be removed.
@@ -241,6 +241,15 @@ function namedRecord(id, tab, prev, agent, terminal, renames) {
   return { done: true, owner: prev.owner, name: shown, ...(seen && { title: seen }), ...(want && { asked: want }) };
 }
 
+// Whether a tab this mod named (its record holds the name it showed) now shows
+// another name that this mod didn't ask for: the person's own.
+const renamedBack = (prev, tab) => prev?.done === true && typeof prev.name === "string" && tab.name !== prev.name && tab.name !== prev.asked;
+
+// The tabs kept named like their program (renamedBack), still showing that name.
+function keptTabs(records, tabs) {
+  return Object.entries(records).filter(([id, r]) => typeof r?.kept === "string" && tabs.get(id)?.name === r.kept).map(([id]) => id).sort();
+}
+
 // Names tabs from the first task of the first agent in each. `all`: terminals();
 // `list`: agents(); `tabs`: id -> TabInfo; `where`: terminal address -> tab id,
 // in pane order; `hosts`: machines(); `settled`: long enough running that a
@@ -278,7 +287,20 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
     // A tab called by its agent's program name ("Claude Code", as the + agent
     // menu named tabs before upstream's #1447) says nothing: a task names it.
-    const placeholder = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
+    // A kept name stays while the tab shows it, also while no agent is in the tab.
+    if (tab.named && typeof prev?.kept === "string" && prev.kept === tab.name) {
+      state[id] = prev;
+      continue;
+    }
+    const programNamed = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
+    // Unless someone named it so on purpose: this mod had named the tab, and now it
+    // shows the program's name, which this mod never asks for. Kept from then on, and
+    // the sidebar reads it as a name (shared "name-sync.kept", CAM-2593).
+    if (programNamed && decidable && renamedBack(prev, tab)) {
+      state[id] = { done: true, kept: tab.name };
+      continue;
+    }
+    const placeholder = programNamed;
     if (tab.named && !placeholder) {
       state[id] = decidable ? namedRecord(id, tab, prev, agent, agent && terminal.get(agent.address), renames) : prev?.done ? prev : { done: true };
       continue;
@@ -419,6 +441,9 @@ export default class NameSync extends View {
       this.last = seen;
       localStorage.setItem("names", JSON.stringify(seen));
     }
+    // Display only: any mod can write a shared key, and a wrong list changes a sidebar label.
+    const kept = keptTabs(tasks.state, tabs);
+    if (JSON.stringify(kept) !== JSON.stringify(shared("name-sync.kept") ?? [])) setShared("name-sync.kept", kept);
     if (JSON.stringify(tasks.state) === JSON.stringify(this.tasks)) return;
     this.tasks = tasks.state;
     localStorage.setItem("tasks", JSON.stringify(tasks.state));
