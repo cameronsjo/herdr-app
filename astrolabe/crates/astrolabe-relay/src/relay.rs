@@ -699,6 +699,50 @@ fn record_resolution(
     record_resolution_with(state, pending, decision, resolved_by, peer_pid, None);
 }
 
+/// An approval taken off the queue whose resolution is not recorded yet. If the task
+/// holding it is cancelled first (shutdown aborts connection and background tasks while an
+/// ack is awaited), dropping it records the item `child_exit` with its unchosen answer
+/// (deny, or `none` for a hook item), as shutdown records every other item: the answer may already have reached the child, which shutdown kills.
+/// So every item that leaves the queue gets exactly one `approval.resolved` (Linear
+/// CAM-2844). `settle` hands the item back for the normal record.
+struct ClaimedApproval {
+    state: SharedRelay,
+    pending: Option<PendingApproval>,
+}
+
+impl ClaimedApproval {
+    fn new(state: &SharedRelay, pending: PendingApproval) -> Self {
+        Self {
+            state: Arc::clone(state),
+            pending: Some(pending),
+        }
+    }
+
+    fn settle(mut self) -> PendingApproval {
+        self.pending.take().expect("a claim is settled once")
+    }
+}
+
+impl std::ops::Deref for ClaimedApproval {
+    type Target = PendingApproval;
+    fn deref(&self) -> &PendingApproval {
+        self.pending.as_ref().expect("a claim is settled once")
+    }
+}
+
+impl Drop for ClaimedApproval {
+    fn drop(&mut self) {
+        if let Some(p) = self.pending.take() {
+            eprintln!(
+                "[astrolabe-relay] approval task stopped before its resolution was recorded; recording child_exit. ApprovalId: {}, SessionId: {}",
+                log_text(&p.item.id),
+                p.item.session_id
+            );
+            record_resolution(&self.state, &p, p.unchosen(), ResolvedBy::ChildExit, None);
+        }
+    }
+}
+
 /// `record_resolution` for an operator answer: `option_id` is the option the Approve named.
 /// The event then carries it, and on an allow the scope that option gives (its own scope,
 /// `once` when it lists none, as `egress_operator_response` and harness frames use).
@@ -971,7 +1015,7 @@ fn enqueue_harness_approval(
 /// One expiry pass: removes every expired item, writes its deny (harness frame or egress
 /// waiter), and records `timeout`. This is the only place approvals expire.
 pub async fn approval_tick(state: &SharedRelay) {
-    let expired: Vec<(PendingApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
+    let swept: Vec<(PendingApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
         let mut st = lock(state);
         let swept = st.approvals.sweep_expired(Instant::now());
         swept
@@ -987,6 +1031,12 @@ pub async fn approval_tick(state: &SharedRelay) {
             })
             .collect()
     };
+    // Wrapped once the state lock is released: a guard dropped while it is held would
+    // deadlock recording itself.
+    let expired: Vec<(ClaimedApproval, Option<SessionWriter>, Option<EgressWaiter>)> = swept
+        .into_iter()
+        .map(|(p, w, waiter)| (ClaimedApproval::new(state, p), w, waiter))
+        .collect();
     if expired.is_empty() {
         return;
     }
@@ -997,7 +1047,8 @@ pub async fn approval_tick(state: &SharedRelay) {
     let mut results = write_frames(frames, OPERATOR_WRITE_ACK_TIMEOUT)
         .await
         .into_iter();
-    for (p, _, waiter) in expired {
+    for (claimed, _, waiter) in expired {
+        let p = claimed.settle();
         if p.binding.is_some() {
             if let Some(Err(e)) = results.next() {
                 eprintln!(
@@ -2605,6 +2656,8 @@ async fn resolve_by_operator(
     let Some((pending, writer, waiter)) = claimed else {
         return refusal(format!("approval {id} not found or already resolved"));
     };
+    // Recorded `child_exit` if this task is cancelled before step 7.
+    let pending = ClaimedApproval::new(state, pending);
     // Refused above when it was an Err.
     let reason = reason.ok().flatten();
 
@@ -2703,6 +2756,7 @@ async fn resolve_by_operator(
     };
 
     // 7. Record.
+    let pending = pending.settle();
     record_resolution_with(
         state,
         &pending,
