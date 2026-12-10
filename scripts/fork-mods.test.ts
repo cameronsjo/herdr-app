@@ -3071,6 +3071,15 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   again = scene.redraw();
   expect(again.ids).toEqual(["ag-d1", "sub-h1", "grp-tO", "ag-o1", "ag-o2"]);
   expect(JSON.parse(scene.store.get("sections")!)).toEqual({ idle: true, pinned: true, working: true });
+  // Folded Pinned still shows a pinned agent that needs you: it left Needs you, so it shows nowhere else.
+  const stuck = await treeScene({ workers: [{ address: "w8", space: "s2", tab: "tW8", parent: "", status: "blocked", pinned: true }] });
+  stuck.nodes.find((n) => n.id === "view-state").handlers.on_click({}, cx);
+  const open = stuck.redraw().nodes;
+  expect(secs(open)).toEqual(["Pinned 2", "! Needs you 3", "Working 2"]);
+  open.find((n) => n.id === "sec-pinned").handlers.on_click({}, cx);
+  const stuckIds = stuck.redraw().ids;
+  expect(stuckIds.slice(0, 1)).toEqual(["ag-w8"]);
+  expect(stuckIds).not.toContain("ag-p1");
   // A worker drawn under a pinned parent stays under it in Pinned (the tab-rank rule for workers is
   // pinned in the stateSections unit test).
   const busy = await treeScene({ workers: [{ address: "w5", space: "s2", tab: "tW5", parent: "p1", status: "working" }] });

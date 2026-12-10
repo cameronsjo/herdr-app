@@ -668,13 +668,22 @@ export default class Agents extends View {
           .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
         for (const { project, groups } of byProject(sec.items)) {
-          // Pinned agents have their own section (2026-12-09), so a folded section hides all it holds.
-          if (folded) continue;
+          // Pinned agents have their own section (2026-12-09), so a folded section hides what it holds.
+          // Folded Pinned still shows a pinned agent that needs you (blocked, or with a blocked helper):
+          // it left the Needs you section, so it would show nowhere else.
+          if (folded) {
+            const waiting = sec.status === "pinned" ? groups.flatMap((g) => g.members).filter((a) => a.status === "blocked" || urgent.has(a.address)) : [];
+            if (!waiting.length) continue;
+            rows.push(projectLabel(sec.status, project));
+            for (const a of waiting) rows.push(...agentRow(a, { depth: 2 }));
+            continue;
+          }
           rows.push(projectLabel(sec.status, project));
           for (const group of groups) {
-            // Pinned agents draw one by one: the rest of their tab draws its own row in its state's section.
+            // Pinned agents draw one by one, with no tab edge (their tab's other agents draw in their own
+            // state's section, which keeps it).
             if (group.members.length === 1 || sec.status === "pinned") {
-              for (const a of group.members) rows.push(...agentRow(a, { edge: group.shown && group.members.length === 1, depth: 2 }));
+              for (const a of group.members) rows.push(...agentRow(a, { edge: sec.status !== "pinned" && group.shown, depth: 2 }));
               continue;
             }
             rows.push(h_flex()
