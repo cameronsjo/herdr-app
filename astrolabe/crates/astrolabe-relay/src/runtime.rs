@@ -1,0 +1,1531 @@
+use crate::adapters::{
+    claude_stream_args, claude_tool_input, normalize_claude_frame, normalize_pi_frame,
+    pi_dialog_timeout_ms, pi_rpc_args,
+};
+use crate::approvals::ApprovalBinding;
+use crate::event_log::{EventLog, LoggedEvent, emit_event};
+use crate::pool::{WarmPool, WarmProcess};
+use crate::sessions::{HarnessIdentity, SessionState};
+use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+/// Encode a `ClientCommand` into the harness-specific stdin NDJSON line.
+pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Option<String> {
+    match (harness, cmd) {
+        (HarnessKind::Pi, ClientCommand::PromptSend { text, behavior, .. }) => {
+            let msg_type = match behavior.as_deref() {
+                Some("steer") => "steer",
+                Some("followUp" | "follow_up") => "follow_up",
+                _ => "prompt",
+            };
+            Some(
+                json!({
+                    "type": msg_type,
+                    "message": text,
+                })
+                .to_string(),
+            )
+        }
+        (HarnessKind::Pi, ClientCommand::TurnAbort { .. }) => {
+            Some(json!({ "type": "abort" }).to_string())
+        }
+        (
+            HarnessKind::Pi,
+            ClientCommand::SetModel {
+                provider, model, ..
+            },
+        ) => {
+            let payload = match provider {
+                Some(p) => json!({ "type": "set_model", "provider": p, "modelId": model }),
+                None => json!({ "type": "set_model", "modelId": model }),
+            };
+            Some(payload.to_string())
+        }
+        (HarnessKind::Pi, ClientCommand::SetThinking { level, .. }) => {
+            Some(json!({ "type": "set_thinking_level", "level": level }).to_string())
+        }
+        (HarnessKind::Pi, ClientCommand::SetEffort { effort, .. }) => {
+            Some(json!({ "type": "set_thinking_level", "level": effort }).to_string())
+        }
+        (HarnessKind::Pi, ClientCommand::CancelQueued { message_id, .. }) => {
+            Some(json!({ "type": "abort_queued", "messageId": message_id }).to_string())
+        }
+        (HarnessKind::ClaudeCode, ClientCommand::PromptSend { text, .. }) => Some(
+            json!({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": text,
+                }
+            })
+            .to_string(),
+        ),
+        (HarnessKind::ClaudeCode, ClientCommand::TurnAbort { .. }) => Some(
+            json!({
+                "type": "control_request",
+                "request_id": "astrolabe_abort",
+                "request": { "subtype": "interrupt" }
+            })
+            .to_string(),
+        ),
+        (HarnessKind::ClaudeCode, ClientCommand::SetModel { model, .. }) => Some(
+            json!({
+                "type": "control_request",
+                "request_id": "astrolabe_set_model",
+                "request": { "subtype": "set_model", "model": model }
+            })
+            .to_string(),
+        ),
+        (HarnessKind::ClaudeCode, ClientCommand::SetThinking { level, .. }) => Some(
+            json!({
+                "type": "control_request",
+                "request_id": "astrolabe_set_effort",
+                "request": { "subtype": "set_effort", "effort": level }
+            })
+            .to_string(),
+        ),
+        (HarnessKind::ClaudeCode, ClientCommand::SetEffort { effort, .. }) => Some(
+            json!({
+                "type": "control_request",
+                "request_id": "astrolabe_set_effort",
+                "request": { "subtype": "set_effort", "effort": effort }
+            })
+            .to_string(),
+        ),
+        (HarnessKind::ClaudeCode, ClientCommand::SetPermissionMode { mode, .. }) => Some(
+            json!({
+                "type": "control_request",
+                "request_id": "astrolabe_set_permission_mode",
+                "request": { "subtype": "set_permission_mode", "mode": mode }
+            })
+            .to_string(),
+        ),
+        _ => None,
+    }
+}
+
+/// Acknowledges one stdin line: `Ok` once it is written and flushed, `Err` on a write error.
+pub type StdinAck = oneshot::Sender<std::io::Result<()>>;
+/// Decides, exactly once, whether a queued frame is written or dropped. The writer task
+/// claims it immediately before writing; a caller that stopped waiting cancels it. Whichever
+/// side moves it off `PENDING` first wins, so a frame recorded as undelivered never reaches
+/// the child afterwards.
+#[derive(Debug, Clone, Default)]
+pub struct FrameGate(Arc<AtomicU8>);
+
+const FRAME_PENDING: u8 = 0;
+const FRAME_WRITING: u8 = 1;
+const FRAME_CANCELLED: u8 = 2;
+
+impl FrameGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Writer side: true when the frame may be written (it was not cancelled first).
+    pub fn begin_write(&self) -> bool {
+        self.0
+            .compare_exchange(
+                FRAME_PENDING,
+                FRAME_WRITING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Caller side: true when the frame is now cancelled and will never be written; false
+    /// when the writer already started writing it.
+    pub fn cancel(&self) -> bool {
+        self.0
+            .compare_exchange(
+                FRAME_PENDING,
+                FRAME_CANCELLED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
+/// One NDJSON line (no trailing newline) for a child's stdin.
+#[derive(Debug)]
+pub struct QueuedLine {
+    pub line: String,
+    pub ack: Option<StdinAck>,
+    /// Present when the sender may cancel the frame if its ack does not arrive in time.
+    pub gate: Option<FrameGate>,
+}
+
+impl QueuedLine {
+    pub fn fire_and_forget(line: String) -> Self {
+        Self {
+            line,
+            ack: None,
+            gate: None,
+        }
+    }
+}
+
+/// Sends lines to a child's stdin, in order.
+pub type SessionWriter = mpsc::UnboundedSender<QueuedLine>;
+
+/// What a session's reader tells the relay core.
+#[derive(Debug)]
+pub enum RuntimeNotice {
+    /// The child asked for an approval. The relay mints the id, queues it, and only then
+    /// logs and broadcasts `event` (with the minted id).
+    Approval {
+        binding: Box<ApprovalBinding>,
+        event: Box<RelayEvent>,
+        /// Pi's own dialog timeout, which caps the approval TTL.
+        harness_timeout_ms: Option<u64>,
+        /// The folder the child runs in, as resolved at spawn ("Runs in" on the card).
+        cwd: String,
+        /// The last lines of the child's latest assistant text ([`astrolabe_protocol::last_lines`]).
+        last_lines: Vec<String>,
+    },
+    /// The child's stdout closed or failed, or it was killed: its pending approvals are dead.
+    Ended { session_id: String, generation: u64 },
+    /// The child reported a state change (working, idle, …) for the session registry.
+    State {
+        session_id: String,
+        generation: u64,
+        state: SessionState,
+    },
+    /// The child said who it is: Claude's own session id, Pi's session file, the model.
+    Identity {
+        session_id: String,
+        generation: u64,
+        identity: HarnessIdentity,
+    },
+}
+
+/// True when `frame` carries a non-empty `parent_tool_use_id` (subagent stream).
+/// Treats absent, `null`, and `""` as `None` consistently with `adapters.rs`.
+fn has_parent_tool_use_id(frame: &Value) -> bool {
+    frame
+        .get("parent_tool_use_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+}
+
+/// True for a Claude `stream_event` whose event is an assistant `message_start` (the top-level
+/// Pi shape is matched where `turn_seq` is counted). A subagent's stream is not counted.
+fn starts_assistant_message(frame: &Value) -> bool {
+    frame.get("type").and_then(Value::as_str) == Some("stream_event")
+        && frame.pointer("/event/type").and_then(Value::as_str) == Some("message_start")
+        && frame
+            .pointer("/event/message/role")
+            .is_none_or(|r| r.as_str() == Some("assistant"))
+        && !has_parent_tool_use_id(frame)
+}
+
+/// How much of a child's latest assistant text the reader keeps for the card's last lines.
+const LAST_TEXT_KEEP: usize = 8 * 1024;
+
+/// Appends `delta` to `text`, then keeps only its last [`LAST_TEXT_KEEP`] bytes (cut at a
+/// character boundary).
+fn keep_tail(text: &mut String, delta: &str) {
+    text.push_str(delta);
+    if text.len() > LAST_TEXT_KEEP {
+        let mut start = text.len() - LAST_TEXT_KEEP;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text.drain(..start);
+    }
+}
+
+/// Request id of the `get_state` the relay sends every Pi child at spawn, to learn its
+/// session file.
+pub const PI_STATE_REQ_ID: &str = "astrolabe_get_state";
+
+/// How long a session's reader task waits for its killed child to be reaped.
+pub const CHILD_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a raw harness frame says about the harness itself, if anything: Claude's
+/// `system/init` carries its session id and model; the answer to the relay's Pi `get_state`
+/// carries the session file and model.
+pub fn harness_identity(harness: HarnessKind, frame: &Value) -> Option<HarnessIdentity> {
+    let s = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .filter(|x| !x.is_empty())
+            .map(String::from)
+    };
+    match harness {
+        HarnessKind::ClaudeCode => {
+            if frame.get("type").and_then(Value::as_str) != Some("system")
+                || frame.get("subtype").and_then(Value::as_str) != Some("init")
+            {
+                return None;
+            }
+            let id = HarnessIdentity {
+                harness_session_id: s(frame.get("session_id")),
+                session_file: None,
+                model: s(frame.get("model")),
+            };
+            (id != HarnessIdentity::default()).then_some(id)
+        }
+        HarnessKind::Pi => {
+            if frame.get("type").and_then(Value::as_str) != Some("response")
+                || frame.get("id").and_then(Value::as_str) != Some(PI_STATE_REQ_ID)
+                || frame.get("success").and_then(Value::as_bool) != Some(true)
+            {
+                return None;
+            }
+            let id = HarnessIdentity {
+                harness_session_id: None,
+                session_file: s(frame.pointer("/data/sessionFile")).map(PathBuf::from),
+                model: s(frame.pointer("/data/model/id")),
+            };
+            (id != HarnessIdentity::default()).then_some(id)
+        }
+    }
+}
+
+/// Harness executables. Injectable so tests can run a fake child.
+#[derive(Debug, Clone)]
+pub struct HarnessBins {
+    pub pi: PathBuf,
+    pub claude: PathBuf,
+    /// `CLAUDE_CONFIG_DIR` for Claude children, from relay config only (the relay binary
+    /// reads `<state dir>/claude-config-dir.json`). `None`: the variable
+    /// is removed from the child's environment, so Claude uses its default config dir and
+    /// never one inherited from whoever started the relay.
+    pub claude_config_dir: Option<PathBuf>,
+}
+
+impl HarnessBins {
+    /// The relay binary's harness settings: the default executables, and Claude's
+    /// `CLAUDE_CONFIG_DIR` from `<state_dir>/claude-config-dir.json` (see
+    /// [`crate::start_policy::load_claude_config_dir`]). The second value is why that file
+    /// was refused, for the log.
+    pub fn from_state_dir(state_dir: &std::path::Path, euid: u32) -> (Self, Option<String>) {
+        let (claude_config_dir, problem) = crate::start_policy::load_claude_config_dir(
+            &state_dir.join("claude-config-dir.json"),
+            euid,
+        );
+        (
+            Self {
+                claude_config_dir,
+                ..Self::default()
+            },
+            problem,
+        )
+    }
+}
+
+impl Default for HarnessBins {
+    fn default() -> Self {
+        Self {
+            pi: PathBuf::from("pi"),
+            claude: PathBuf::from("claude"),
+            claude_config_dir: None,
+        }
+    }
+}
+
+/// How a session's child came to exist. Logged at spawn and readable by tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnPath {
+    /// A warm `pi --mode rpc` process that had already taken over the session file.
+    Warm,
+    /// A fresh spawn; `reason` says why the warm pool was not used (when it was tried).
+    Cold { reason: Option<String> },
+}
+
+/// What the relay learned before spawning a session: the Pi session file to resume, Claude's
+/// UUID session id to `--resume`, a warm process that already switched to it, or why there is none.
+#[derive(Default)]
+pub struct SpawnPlan {
+    pub session_file: Option<PathBuf>,
+    /// Claude Code's UUID session id for `--resume` (validated with `sessions::is_uuid`).
+    pub harness_session_id: Option<String>,
+    pub warm: Option<WarmProcess>,
+    pub cold_reason: Option<String>,
+    /// `--model` for a cold spawn (both harnesses).
+    pub model: Option<String>,
+    /// Claude Code `--permission-mode` for a cold spawn.
+    pub permission_mode: Option<String>,
+}
+
+/// The environment changes for a cold spawn of `harness`: for Claude, `CLAUDE_CONFIG_DIR`
+/// is set from relay config or removed (`None`). The rest of the relay's environment is
+/// inherited.
+pub fn harness_env(
+    harness: HarnessKind,
+    bins: &HarnessBins,
+) -> Vec<(&'static str, Option<PathBuf>)> {
+    match harness {
+        HarnessKind::ClaudeCode => vec![("CLAUDE_CONFIG_DIR", bins.claude_config_dir.clone())],
+        HarnessKind::Pi => Vec::new(),
+    }
+}
+
+/// The argv for a cold spawn of `harness` under `plan`. The model and permission mode are
+/// checked again here (`start_policy`), so a respawn from a registry row gets the same
+/// refusals as a new start; each value goes as its own argument after its flag.
+pub fn cold_spawn_args(harness: HarnessKind, plan: &SpawnPlan) -> Result<Vec<String>, String> {
+    crate::start_policy::check_start(
+        harness,
+        plan.model.as_deref(),
+        plan.permission_mode.as_deref(),
+    )?;
+    let mut args = match harness {
+        HarnessKind::Pi => pi_rpc_args(plan.session_file.as_deref()),
+        HarnessKind::ClaudeCode => {
+            let resume = plan
+                .harness_session_id
+                .as_deref()
+                .filter(|id| crate::sessions::is_uuid(id));
+            claude_stream_args(resume)
+        }
+    };
+    if let Some(model) = &plan.model {
+        args.push("--model".into());
+        args.push(model.clone());
+    }
+    if harness == HarnessKind::ClaudeCode {
+        // Always a mode, so none is inherited from a settings file, and bypass disabled
+        // outright whatever any settings file says.
+        let mode = plan
+            .permission_mode
+            .as_deref()
+            .unwrap_or(crate::start_policy::CLAUDE_DEFAULT_MODE);
+        args.push("--permission-mode".into());
+        args.push(mode.into());
+        args.push("--settings".into());
+        args.push(crate::start_policy::CLAUDE_START_SETTINGS.into());
+    }
+    Ok(args)
+}
+
+pub struct LiveSessionHandle {
+    pub harness: HarnessKind,
+    pub spawn_path: SpawnPath,
+    pub pid: Option<u32>,
+    pub generation: u64,
+    pub stdin_tx: SessionWriter,
+    pub kill_tx: Option<oneshot::Sender<()>>,
+    /// Set by the reader task when the child ends (kill, stdout EOF, read error), before it
+    /// kills and reaps it. A killed handle is removed from `live` before its kill is sent.
+    /// Until the reap the pid cannot be reused (an exited child stays a zombie), so egress
+    /// attribution by pid is sound only while this is false.
+    pub exited: Arc<AtomicBool>,
+    /// Set by the reader task once the killed child was reaped (or its reap timed out).
+    pub reaped: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSessionInfo {
+    pub session_id: String,
+    pub harness: HarnessKind,
+    pub pid: Option<u32>,
+}
+
+pub struct SessionRuntime {
+    live: HashMap<String, LiveSessionHandle>,
+    /// Every session this runtime has started a child for, in this relay's life.
+    spawned: HashSet<String>,
+    bins: HarnessBins,
+    notice_tx: mpsc::UnboundedSender<RuntimeNotice>,
+    next_generation: u64,
+    pool: WarmPool,
+}
+
+impl SessionRuntime {
+    pub fn new(bins: HarnessBins, notice_tx: mpsc::UnboundedSender<RuntimeNotice>) -> Self {
+        Self {
+            live: HashMap::new(),
+            spawned: HashSet::new(),
+            bins,
+            notice_tx,
+            next_generation: 1,
+            pool: WarmPool::new(false),
+        }
+    }
+
+    /// Turns on the single warm `pi --mode rpc` process the relay keeps for handoffs.
+    pub fn enable_warm_pool(&mut self) {
+        self.pool = WarmPool::new(true);
+    }
+
+    pub fn pool(&self) -> &WarmPool {
+        &self.pool
+    }
+
+    pub fn pool_mut(&mut self) -> &mut WarmPool {
+        &mut self.pool
+    }
+
+    /// `CLAUDE_CONFIG_DIR` configured for Claude children, if any.
+    pub fn claude_config_dir(&self) -> Option<PathBuf> {
+        self.bins.claude_config_dir.clone()
+    }
+
+    /// The Pi executable, for refilling the pool.
+    pub fn pi_bin(&self) -> PathBuf {
+        self.bins.pi.clone()
+    }
+
+    /// Test seam: the channel children report on, so a test can queue a notice as a child
+    /// that is already gone would have. Absent from release builds.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn notice_sender(&self) -> mpsc::UnboundedSender<RuntimeNotice> {
+        self.notice_tx.clone()
+    }
+
+    /// The generation of `session_id`'s current child, if it has one.
+    pub fn generation_of(&self, session_id: &str) -> Option<u64> {
+        self.live.get(session_id).map(|h| h.generation)
+    }
+
+    /// True when `session_id` already has a live child.
+    pub fn is_live(&self, session_id: &str) -> bool {
+        self.live
+            .get(session_id)
+            .is_some_and(|h| !h.stdin_tx.is_closed())
+    }
+
+    /// How `session_id`'s current child was spawned.
+    pub fn spawn_path(&self, session_id: &str) -> Option<SpawnPath> {
+        self.live.get(session_id).map(|h| h.spawn_path.clone())
+    }
+
+    /// The stdin writer of `session_id`'s child, only if it is still the child of
+    /// `generation` (a respawned child never receives an answer meant for its predecessor).
+    pub fn writer_for(&self, session_id: &str, generation: u64) -> Option<SessionWriter> {
+        self.live
+            .get(session_id)
+            .filter(|h| h.generation == generation && !h.stdin_tx.is_closed())
+            .map(|h| h.stdin_tx.clone())
+    }
+
+    pub fn list_sessions(&self) -> Vec<LiveSessionInfo> {
+        let mut out: Vec<LiveSessionInfo> = self
+            .live
+            .iter()
+            .filter(|(_, h)| !h.stdin_tx.is_closed())
+            .map(|(sid, h)| LiveSessionInfo {
+                session_id: sid.clone(),
+                harness: h.harness,
+                pid: h.pid,
+            })
+            .collect();
+        out.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        out
+    }
+
+    /// The children that may be an egress requester: in the live map, not yet seen to exit,
+    /// with a known non-zero pid. Also what `state.json` reports as `live`.
+    pub fn live_children(&self) -> Vec<crate::network::LiveChild> {
+        self.live
+            .iter()
+            .filter(|(_, h)| !h.exited.load(Ordering::SeqCst))
+            .filter_map(|(sid, h)| {
+                let pid = h.pid.filter(|p| *p != 0)?;
+                Some(crate::network::LiveChild {
+                    session_id: sid.clone(),
+                    generation: h.generation,
+                    harness: h.harness,
+                    pid,
+                })
+            })
+            .collect()
+    }
+
+    /// The reaped flags of every child in the live map, taken before `kill_all` so a caller
+    /// can wait until each killed child is really gone.
+    pub fn reaped_flags(&self) -> Vec<Arc<AtomicBool>> {
+        self.live.values().map(|h| Arc::clone(&h.reaped)).collect()
+    }
+
+    /// Every session this runtime has started a child for, in this relay's life.
+    pub fn spawned_sessions(&self) -> &HashSet<String> {
+        &self.spawned
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.live
+            .values()
+            .filter(|h| !h.stdin_tx.is_closed())
+            .count()
+    }
+
+    pub fn kill_session(&mut self, session_id: &str) -> bool {
+        if let Some(mut handle) = self.live.remove(session_id) {
+            if let Some(kill) = handle.kill_tx.take() {
+                let _ = kill.send(());
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn kill_all(&mut self) -> usize {
+        self.pool.close();
+        let keys: Vec<String> = self.live.keys().cloned().collect();
+        let mut count = 0;
+        for k in keys {
+            if self.kill_session(&k) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    pub fn infer_harness(session_id: &str) -> HarnessKind {
+        if session_id.starts_with("claude") || session_id.starts_with("cc-") {
+            HarnessKind::ClaudeCode
+        } else {
+            HarnessKind::Pi
+        }
+    }
+
+    /// Make `session_id` live if it is not already: adopt `plan.warm` (a warm Pi process
+    /// that already switched to the session file), else spawn cold. Either way the session's
+    /// stdin writer, kill switch, and exit notice belong to the process actually serving it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_session(
+        &mut self,
+        session_id: &str,
+        cwd: PathBuf,
+        plan: SpawnPlan,
+        events_tx: broadcast::Sender<LoggedEvent>,
+        event_log: Option<Arc<Mutex<EventLog>>>,
+        fallback_seq: Arc<AtomicU64>,
+        blocked_pids: Arc<Mutex<HashSet<u32>>>,
+    ) -> std::io::Result<SessionWriter> {
+        if let Some(existing) = self.live.get(session_id)
+            && !existing.stdin_tx.is_closed()
+        {
+            if plan.warm.is_some() {
+                eprintln!(
+                    "[astrolabe-relay] session already live; unused warm pi process discarded. SessionId: {session_id}"
+                );
+            }
+            return Ok(existing.stdin_tx.clone());
+        }
+
+        let harness = Self::infer_harness(session_id);
+        // Checked before the warm/cold split, so a warm Pi respawn is refused alike.
+        crate::start_policy::check_start(
+            harness,
+            plan.model.as_deref(),
+            plan.permission_mode.as_deref(),
+        )
+        .map_err(|e| {
+            eprintln!("[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}");
+            std::io::Error::other(e)
+        })?;
+        // A Pi child resumed from a known session file is not asked for it again.
+        let ask_pi_state = harness == HarnessKind::Pi && plan.session_file.is_none();
+        let generation = self.next_generation;
+        self.next_generation += 1;
+
+        let (mut child, mut child_stdin, child_stdout, spawn_path) = match plan.warm {
+            Some(mut warm) if harness == HarnessKind::Pi => {
+                if let Some(guard) = warm.pid_guard.as_mut() {
+                    guard.disarm();
+                }
+                let WarmProcess {
+                    child,
+                    stdin,
+                    stdout,
+                    ..
+                } = warm;
+                (child, stdin, stdout, SpawnPath::Warm)
+            }
+            _ => {
+                let bin = match harness {
+                    HarnessKind::Pi => self.bins.pi.clone(),
+                    HarnessKind::ClaudeCode => self.bins.claude.clone(),
+                };
+                let args = cold_spawn_args(harness, &plan).map_err(|e| {
+                    eprintln!(
+                        "[astrolabe-relay] spawn refused. SessionId: {session_id}, Reason: {e}"
+                    );
+                    std::io::Error::other(e)
+                })?;
+                let mut cmd = Command::new(&bin);
+                for (key, mut value) in harness_env(harness, &self.bins) {
+                    // The config dir was checked at relay start; it is checked again at each
+                    // spawn, since its owner or modes can change while the relay runs.
+                    if key == "CLAUDE_CONFIG_DIR"
+                        && let Some(dir) = &value
+                    {
+                        // SAFETY: geteuid has no preconditions and cannot fail.
+                        let euid = unsafe { libc::geteuid() };
+                        value = match crate::start_policy::check_private_dir(dir, euid) {
+                            Ok(resolved) => Some(resolved),
+                            Err(e) => {
+                                eprintln!(
+                                    "[astrolabe-relay] CLAUDE_CONFIG_DIR refused at spawn; removed. SessionId: {session_id}, Reason: {e}"
+                                );
+                                None
+                            }
+                        };
+                    }
+                    match value {
+                        Some(v) => cmd.env(key, v),
+                        None => cmd.env_remove(key),
+                    };
+                }
+                let mut child = cmd
+                    .args(&args)
+                    .current_dir(&cwd)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()?;
+                let stdin = child
+                    .stdin
+                    .take()
+                    .ok_or_else(|| std::io::Error::other("missing child stdin"))?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| std::io::Error::other("missing child stdout"))?;
+                (
+                    child,
+                    stdin,
+                    BufReader::new(stdout),
+                    SpawnPath::Cold {
+                        reason: plan.cold_reason,
+                    },
+                )
+            }
+        };
+
+        let pid = child.id();
+        if let Some(p) = pid {
+            blocked_pids.lock().unwrap().insert(p);
+        }
+        match &spawn_path {
+            SpawnPath::Warm => eprintln!(
+                "[astrolabe-relay] session spawn path=warm. SessionId: {session_id}, Pid: {}",
+                pid.unwrap_or(0)
+            ),
+            SpawnPath::Cold { reason } => eprintln!(
+                "[astrolabe-relay] session spawn path=cold. SessionId: {session_id}, Pid: {}, FallbackReason: {}",
+                pid.unwrap_or(0),
+                reason.as_deref().unwrap_or("none")
+            ),
+        }
+        let child_stderr = child.stderr.take();
+
+        if let Some(stderr) = child_stderr {
+            let stderr_sid = session_id.to_string();
+            tokio::spawn(async move {
+                let mut err_reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = err_reader.next_line().await {
+                    let trimmed = line.trim_end();
+                    if !trimmed.is_empty() {
+                        eprintln!("[astrolabe-relay] [{stderr_sid} stderr] {trimmed}");
+                    }
+                }
+            });
+        }
+
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<QueuedLine>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+
+        // Stdin writer task: one whole line per write, acked after flush. A cancelled frame
+        // (its sender stopped waiting and recorded it as undelivered) is skipped. On the first
+        // write error it acks that error and stops; dropping the receiver then fails every
+        // queued ack, so no caller mistakes an unwritten frame for a delivered one.
+        let writer_sid = session_id.to_string();
+        tokio::spawn(async move {
+            while let Some(QueuedLine {
+                mut line,
+                ack,
+                gate,
+            }) = stdin_rx.recv().await
+            {
+                if let Some(gate) = &gate
+                    && !gate.begin_write()
+                {
+                    eprintln!(
+                        "[astrolabe-relay] skipping cancelled stdin frame; its sender already recorded it as undelivered. SessionId: {writer_sid}"
+                    );
+                    if let Some(ack) = ack {
+                        let _ =
+                            ack.send(Err(std::io::Error::other("frame cancelled before write")));
+                    }
+                    continue;
+                }
+                line.push('\n');
+                let res = match child_stdin.write_all(line.as_bytes()).await {
+                    Ok(()) => child_stdin.flush().await,
+                    Err(e) => Err(e),
+                };
+                let failed = res.is_err();
+                if let Err(e) = &res {
+                    eprintln!(
+                        "[astrolabe-relay] stdin write to session child failed; closing writer. SessionId: {writer_sid}, Error: {e}"
+                    );
+                }
+                if let Some(ack) = ack {
+                    // The ack receiver may have given up (2 s timeout); nothing else to do.
+                    let _ = ack.send(res);
+                }
+                if failed {
+                    break;
+                }
+            }
+        });
+
+        // Stdout reader + lifecycle task
+        let sid = session_id.to_string();
+        let cwd_str = cwd.display().to_string();
+        let ev_tx = events_tx.clone();
+        let log_clone = event_log.clone();
+        let pids_clone = Arc::clone(&blocked_pids);
+        let notice_tx = self.notice_tx.clone();
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
+        let reaped = Arc::new(AtomicBool::new(false));
+        let reaped_flag = Arc::clone(&reaped);
+
+        // Emit initial session.state so UI sees the live harness immediately.
+        let init_ev = RelayEvent::SessionState {
+            session_id: sid.clone(),
+            harness,
+            mode: SessionMode::Ui,
+            status: SessionStatus::Idle,
+            model: None,
+            cwd: cwd_str.clone(),
+            worktree: None,
+            thread_child: false,
+        };
+        emit_event(&log_clone, &fallback_seq, &ev_tx, &sid, init_ev);
+
+        let fallback_seq_clone = Arc::clone(&fallback_seq);
+        tokio::spawn(async move {
+            let mut reader = child_stdout.lines();
+            let mut turn_seq: u64 = 1;
+            // The child's latest assistant text, for the approval card's last lines. A new
+            // assistant message replaces it once that message has text of its own.
+            let mut last_text = String::new();
+            let mut fresh_message = false;
+            loop {
+                tokio::select! {
+                    _ = &mut kill_rx => break,
+                    line_res = reader.next_line() => {
+                        match line_res {
+                            Ok(Some(line)) => {
+                                if let Ok(frame) = serde_json::from_str::<Value>(line.trim()) {
+                                    if let Some(identity) = harness_identity(harness, &frame) {
+                                        let _ = notice_tx.send(RuntimeNotice::Identity {
+                                            session_id: sid.clone(),
+                                            generation,
+                                            identity,
+                                        });
+                                    }
+                                    if harness == HarnessKind::ClaudeCode
+                                        && frame.get("type").and_then(Value::as_str) == Some("result")
+                                        && !has_parent_tool_use_id(&frame)
+                                    {
+                                        let _ = notice_tx.send(RuntimeNotice::State {
+                                            session_id: sid.clone(),
+                                            generation,
+                                            state: SessionState::Idle,
+                                        });
+                                    }
+                                    if frame.get("type").and_then(Value::as_str) == Some("message_start")
+                                        && frame.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+                                    {
+                                        turn_seq += 1;
+                                        fresh_message = true;
+                                    } else if frame.get("type").and_then(Value::as_str) == Some("extension_error") {
+                                        eprintln!("[astrolabe-relay] [{sid} extension_error] {frame}");
+                                    }
+                                    // Claude streams its message_start inside a stream_event.
+                                    if starts_assistant_message(&frame) {
+                                        turn_seq += 1;
+                                        fresh_message = true;
+                                    }
+                                    // A subagent's stream (Claude's parent_tool_use_id) is not
+                                    // what the session's own agent last said.
+                                    let own_text = !has_parent_tool_use_id(&frame);
+                                    let normalized = match harness {
+                                        HarnessKind::Pi => normalize_pi_frame(&sid, "default", false, &frame),
+                                        HarnessKind::ClaudeCode => normalize_claude_frame(&sid, "default", false, &frame),
+                                    };
+                                    for mut ev in normalized {
+                                        if let RelayEvent::ApprovalRequest { id, kind, options, .. } = &ev {
+                                            let tool_input = match harness {
+                                                HarnessKind::ClaudeCode => claude_tool_input(&frame),
+                                                HarnessKind::Pi => None,
+                                            };
+                                            let harness_timeout_ms = match harness {
+                                                HarnessKind::Pi => pi_dialog_timeout_ms(&frame),
+                                                HarnessKind::ClaudeCode => None,
+                                            };
+                                            let binding = ApprovalBinding::new(
+                                                &sid, harness, generation, id, *kind, options, tool_input,
+                                            );
+                                            let id = id.clone();
+                                            if notice_tx
+                                                .send(RuntimeNotice::Approval {
+                                                    binding: Box::new(binding),
+                                                    event: Box::new(ev),
+                                                    harness_timeout_ms,
+                                                    cwd: cwd_str.clone(),
+                                                    last_lines: astrolabe_protocol::last_lines(&last_text),
+                                                })
+                                                .is_err()
+                                            {
+                                                eprintln!(
+                                                    "[astrolabe-relay] relay core gone; approval request dropped (harness waits, fail closed). SessionId: {sid}, HarnessRequestId: {}",
+                                                    crate::relay::log_text(&id)
+                                                );
+                                            }
+                                            continue;
+                                        }
+                                        if let RelayEvent::SessionState { status, .. } = &ev {
+                                            let _ = notice_tx.send(RuntimeNotice::State {
+                                                session_id: sid.clone(),
+                                                generation,
+                                                state: (*status).into(),
+                                            });
+                                        }
+                                        if let RelayEvent::TurnDelta { kind, delta, .. } = &ev
+                                            && kind == "text"
+                                            && own_text
+                                        {
+                                            if fresh_message {
+                                                last_text.clear();
+                                                fresh_message = false;
+                                            }
+                                            keep_tail(&mut last_text, delta);
+                                        }
+                                        match &mut ev {
+                                            RelayEvent::TurnDelta { message_id, .. }
+                                            | RelayEvent::BlockStart { message_id, .. }
+                                            | RelayEvent::BlockStop { message_id, .. }
+                                                if message_id == "pi-stream" || message_id == "claude-stream" =>
+                                            {
+                                                *message_id = format!("{message_id}-{turn_seq}");
+                                            }
+                                            RelayEvent::SessionState { cwd, .. } if cwd.is_empty() => {
+                                                *cwd = cwd_str.clone();
+                                            }
+                                            _ => {}
+                                        }
+                                        emit_event(&log_clone, &fallback_seq_clone, &ev_tx, &sid, ev);
+                                    }
+                                }
+                            }
+                            Ok(None) => {
+                                eprintln!("[astrolabe-relay] session {sid} child stdout closed");
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!("[astrolabe-relay] session {sid} stdout read error: {e}");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // Every way out (kill, stdout EOF, a read error): mark the child exited before it is
+            // reaped, since from the reap on its pid may be reused; then make sure it is gone,
+            // so a child whose stdout closed cannot run on with grants the relay shows as none.
+            exited_flag.store(true, Ordering::SeqCst);
+            let _ = child.start_kill();
+            if tokio::time::timeout(CHILD_REAP_TIMEOUT, child.wait())
+                .await
+                .is_err()
+            {
+                eprintln!(
+                    "[astrolabe-relay] session child not reaped within {} ms of its kill. SessionId: {sid}",
+                    CHILD_REAP_TIMEOUT.as_millis()
+                );
+            }
+            reaped_flag.store(true, Ordering::SeqCst);
+            if let Some(p) = pid {
+                pids_clone.lock().unwrap().remove(&p);
+            }
+            if notice_tx
+                .send(RuntimeNotice::Ended {
+                    session_id: sid.clone(),
+                    generation,
+                })
+                .is_err()
+            {
+                eprintln!(
+                    "[astrolabe-relay] relay core gone; session end not reported. SessionId: {sid}"
+                );
+            }
+        });
+
+        // If Claude Code, send initial `initialize` handshake frame right away.
+        if harness == HarnessKind::ClaudeCode {
+            let init_frame = json!({
+                "type": "control_request",
+                "request_id": "init_1",
+                "request": { "subtype": "initialize" }
+            })
+            .to_string();
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(init_frame));
+        }
+        // A new Pi session: ask for its state; the answer names the session file it writes.
+        if ask_pi_state {
+            let state_req = json!({ "id": PI_STATE_REQ_ID, "type": "get_state" }).to_string();
+            let _ = stdin_tx.send(QueuedLine::fire_and_forget(state_req));
+        }
+
+        self.live.insert(
+            session_id.to_string(),
+            LiveSessionHandle {
+                harness,
+                spawn_path,
+                pid,
+                generation,
+                stdin_tx: stdin_tx.clone(),
+                kill_tx: Some(kill_tx),
+                exited,
+                reaped,
+            },
+        );
+        self.spawned.insert(session_id.to_string());
+        Ok(stdin_tx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_command(
+        &mut self,
+        cmd: &ClientCommand,
+        default_cwd: PathBuf,
+        events_tx: broadcast::Sender<LoggedEvent>,
+        event_log: Option<Arc<Mutex<EventLog>>>,
+        fallback_seq: Arc<AtomicU64>,
+        blocked_pids: Arc<Mutex<HashSet<u32>>>,
+        plan: SpawnPlan,
+        pre_write_event: Option<RelayEvent>,
+    ) -> Result<(), String> {
+        match cmd {
+            ClientCommand::HandoffRequest { session_id, target } if target == "terminal" => {
+                if let Some(mut handle) = self.live.remove(session_id)
+                    && let Some(kill) = handle.kill_tx.take()
+                {
+                    let _ = kill.send(());
+                }
+                let ev = RelayEvent::SessionState {
+                    session_id: session_id.clone(),
+                    harness: Self::infer_harness(session_id),
+                    mode: SessionMode::Terminal,
+                    status: SessionStatus::Idle,
+                    model: None,
+                    cwd: default_cwd.display().to_string(),
+                    worktree: None,
+                    thread_child: false,
+                };
+                emit_event(&event_log, &fallback_seq, &events_tx, session_id, ev);
+                Ok(())
+            }
+            ClientCommand::PromptSend { session_id, .. } => {
+                let harness = Self::infer_harness(session_id);
+                let Some(encoded) = encode_client_command(harness, cmd) else {
+                    return Err(format!("could not encode prompt for session {session_id}"));
+                };
+                match self.ensure_session(
+                    session_id,
+                    default_cwd,
+                    plan,
+                    events_tx.clone(),
+                    event_log.clone(),
+                    Arc::clone(&fallback_seq),
+                    blocked_pids,
+                ) {
+                    Ok(tx) => {
+                        if tx.is_closed() {
+                            let msg = format!(
+                                "session writer closed; prompt dropped for {session_id}"
+                            );
+                            eprintln!(
+                                "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
+                            );
+                            return Err(msg);
+                        }
+                        if let Some(ev) = pre_write_event {
+                            emit_event(&event_log, &fallback_seq, &events_tx, session_id, ev);
+                        }
+                        if tx.send(QueuedLine::fire_and_forget(encoded)).is_err() {
+                            let msg = format!(
+                                "session writer closed; prompt dropped for {session_id}"
+                            );
+                            eprintln!(
+                                "[astrolabe-relay] session writer closed; command dropped. SessionId: {session_id}"
+                            );
+                            return Err(msg);
+                        }
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let msg = format!("failed to spawn session {session_id}: {e}");
+                        eprintln!("[astrolabe-relay] {msg}");
+                        let err_ev = RelayEvent::TurnDelta {
+                            session_id: session_id.clone(),
+                            message_id: "relay-spawn-error".into(),
+                            kind: "error".into(),
+                            delta: format!("[error] {msg}"),
+                            block_index: None,
+                            parent_tool_use_id: None,
+                        };
+                        emit_event(&event_log, &fallback_seq, &events_tx, session_id, err_ev);
+                        Err(msg)
+                    }
+                }
+            }
+            ClientCommand::TurnAbort { session_id, .. } => {
+                // Never cold-spawn a harness child just to service an abort/interrupt:
+                // only forward to an already-live child.
+                let harness = Self::infer_harness(session_id);
+                if let Some(encoded) = encode_client_command(harness, cmd)
+                    && let Some(existing) = self.live.get(session_id)
+                    && existing
+                        .stdin_tx
+                        .send(QueuedLine::fire_and_forget(encoded))
+                        .is_err()
+                {
+                    eprintln!(
+                        "[astrolabe-relay] session writer closed; abort dropped. SessionId: {session_id}"
+                    );
+                }
+                Ok(())
+            }
+            ClientCommand::SetModel {
+                session_id, model, ..
+            } => {
+                if let Err(e) = crate::start_policy::check_model(Some(model)) {
+                    eprintln!("[astrolabe-relay] set_model refused. SessionId: {session_id}, Reason: {e}");
+                    return Err(e);
+                }
+                let harness = Self::infer_harness(session_id);
+                if let Some(encoded) = encode_client_command(harness, cmd)
+                    && let Some(existing) = self.live.get(session_id)
+                {
+                    let _ = existing.stdin_tx.send(QueuedLine::fire_and_forget(encoded));
+                }
+                Ok(())
+            }
+            ClientCommand::SetPermissionMode { session_id, mode } => {
+                let harness = Self::infer_harness(session_id);
+                if let Err(e) = crate::start_policy::check_permission_mode(harness, Some(mode)) {
+                    eprintln!(
+                        "[astrolabe-relay] set_permission_mode refused. SessionId: {session_id}, Reason: {e}"
+                    );
+                    return Err(e);
+                }
+                if let Some(encoded) = encode_client_command(harness, cmd)
+                    && let Some(existing) = self.live.get(session_id)
+                {
+                    let _ = existing.stdin_tx.send(QueuedLine::fire_and_forget(encoded));
+                }
+                Ok(())
+            }
+            ClientCommand::SetThinking { session_id, .. }
+            | ClientCommand::SetEffort { session_id, .. }
+            | ClientCommand::CancelQueued { session_id, .. } => {
+                let harness = Self::infer_harness(session_id);
+                if let Some(encoded) = encode_client_command(harness, cmd)
+                    && let Some(existing) = self.live.get(session_id)
+                {
+                    let _ = existing.stdin_tx.send(QueuedLine::fire_and_forget(encoded));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claude_stream_event_message_start_starts_a_message() {
+        let nested = |extra: Value| {
+            let mut f = serde_json::json!({"type":"stream_event","event":{"type":"message_start","message":{"role":"assistant"}}});
+            if let (Some(o), Some(e)) = (f.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            f
+        };
+        assert!(starts_assistant_message(&nested(serde_json::json!({}))));
+        assert!(starts_assistant_message(&nested(
+            serde_json::json!({"parent_tool_use_id": null})
+        )));
+        assert!(starts_assistant_message(&nested(
+            serde_json::json!({"parent_tool_use_id": ""})
+        )));
+        assert!(!starts_assistant_message(&nested(
+            serde_json::json!({"parent_tool_use_id": "toolu_1"})
+        )));
+        assert!(!starts_assistant_message(
+            &serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta"}})
+        ));
+    }
+
+    #[test]
+    fn keep_tail_keeps_the_last_bytes_on_a_char_boundary() {
+        let mut t = String::new();
+        keep_tail(&mut t, &"é".repeat(LAST_TEXT_KEEP));
+        keep_tail(&mut t, "end");
+        assert!(t.len() <= LAST_TEXT_KEEP && t.ends_with("end"));
+        assert!(t.starts_with('é'));
+    }
+
+    #[test]
+    fn frame_gate_lets_exactly_one_side_win() {
+        let written = FrameGate::new();
+        assert!(written.begin_write());
+        assert!(
+            !written.cancel(),
+            "a frame being written cannot be cancelled"
+        );
+        assert!(!written.begin_write(), "a frame is written once");
+
+        let cancelled = FrameGate::new();
+        assert!(cancelled.cancel());
+        assert!(
+            !cancelled.begin_write(),
+            "a cancelled frame is never written"
+        );
+        assert!(!cancelled.cancel());
+
+        let shared = FrameGate::new();
+        let writer_side = shared.clone();
+        assert!(shared.cancel());
+        assert!(!writer_side.begin_write(), "clones share one state");
+    }
+
+    #[test]
+    fn encodes_pi_and_claude_prompt_and_abort_commands() {
+        let prompt = ClientCommand::PromptSend {
+            session_id: "pi-1".into(),
+            text: "hello world".into(),
+            behavior: None,
+        };
+        let pi_line = encode_client_command(HarnessKind::Pi, &prompt).unwrap();
+        let pi_val: Value = serde_json::from_str(&pi_line).unwrap();
+        assert_eq!(pi_val["type"], "prompt");
+        assert_eq!(pi_val["message"], "hello world");
+
+        let cc_line = encode_client_command(HarnessKind::ClaudeCode, &prompt).unwrap();
+        let cc_val: Value = serde_json::from_str(&cc_line).unwrap();
+        assert_eq!(cc_val["type"], "user");
+        assert_eq!(cc_val["message"]["content"], "hello world");
+
+        let abort = ClientCommand::TurnAbort {
+            session_id: "pi-1".into(),
+            cancel_queued: false,
+        };
+        assert!(
+            encode_client_command(HarnessKind::Pi, &abort)
+                .unwrap()
+                .contains("abort")
+        );
+        assert!(
+            encode_client_command(HarnessKind::ClaudeCode, &abort)
+                .unwrap()
+                .contains("interrupt")
+        );
+
+        let steer = ClientCommand::PromptSend {
+            session_id: "pi-1".into(),
+            text: "pivot".into(),
+            behavior: Some("steer".into()),
+        };
+        let steer_val: Value =
+            serde_json::from_str(&encode_client_command(HarnessKind::Pi, &steer).unwrap()).unwrap();
+        assert_eq!(steer_val["type"], "steer");
+
+        let follow = ClientCommand::PromptSend {
+            session_id: "pi-1".into(),
+            text: "next".into(),
+            behavior: Some("followUp".into()),
+        };
+        let follow_val: Value =
+            serde_json::from_str(&encode_client_command(HarnessKind::Pi, &follow).unwrap())
+                .unwrap();
+        assert_eq!(follow_val["type"], "follow_up");
+
+        let perm = ClientCommand::SetPermissionMode {
+            session_id: "cc-1".into(),
+            mode: "plan".into(),
+        };
+        let perm_val: Value =
+            serde_json::from_str(&encode_client_command(HarnessKind::ClaudeCode, &perm).unwrap())
+                .unwrap();
+        assert_eq!(perm_val["request"]["subtype"], "set_permission_mode");
+        assert_eq!(perm_val["request"]["mode"], "plan");
+        assert!(encode_client_command(HarnessKind::Pi, &perm).is_none());
+    }
+
+    #[test]
+    fn cold_spawn_args_passes_resume_for_valid_claude_uuid_only() {
+        let valid = "11111111-2222-3333-4444-555555555555";
+        let plan = SpawnPlan {
+            harness_session_id: Some(valid.into()),
+            ..SpawnPlan::default()
+        };
+        let args = cold_spawn_args(HarnessKind::ClaudeCode, &plan).unwrap();
+        assert!(
+            args.windows(2).any(|w| w == ["--resume", valid]),
+            "{args:?}"
+        );
+
+        let bad_plan = SpawnPlan {
+            harness_session_id: Some("--dangerously-skip-permissions".into()),
+            ..SpawnPlan::default()
+        };
+        let bad_args = cold_spawn_args(HarnessKind::ClaudeCode, &bad_plan).unwrap();
+        assert!(!bad_args.iter().any(|a| a == "--resume"), "{bad_args:?}");
+    }
+
+    #[test]
+    fn reads_harness_identity_from_claude_init_and_pi_get_state() {
+        let init = json!({"type":"system","subtype":"init","session_id":"uuid-1","model":"claude-opus","cwd":"/w"});
+        let id = harness_identity(HarnessKind::ClaudeCode, &init).unwrap();
+        assert_eq!(id.harness_session_id.as_deref(), Some("uuid-1"));
+        assert_eq!(id.model.as_deref(), Some("claude-opus"));
+        let other = json!({"type":"system","subtype":"post_turn_summary","session_id":"uuid-1"});
+        assert_eq!(harness_identity(HarnessKind::ClaudeCode, &other), None);
+
+        let state = json!({"type":"response","id":PI_STATE_REQ_ID,"command":"get_state","success":true,
+            "data":{"sessionFile":"/s/pi.jsonl","sessionId":"abc","model":{"id":"sonnet","provider":"anthropic"}}});
+        let id = harness_identity(HarnessKind::Pi, &state).unwrap();
+        assert_eq!(id.session_file, Some(PathBuf::from("/s/pi.jsonl")));
+        assert_eq!(id.model.as_deref(), Some("sonnet"));
+        // Someone else's response, or a failed one, says nothing.
+        let foreign = json!({"type":"response","id":"x","command":"get_state","success":true,"data":{"sessionFile":"/s"}});
+        assert_eq!(harness_identity(HarnessKind::Pi, &foreign), None);
+        let failed = json!({"type":"response","id":PI_STATE_REQ_ID,"success":false});
+        assert_eq!(harness_identity(HarnessKind::Pi, &failed), None);
+    }
+
+    #[test]
+    fn cold_spawn_args_carry_model_and_claude_permission_mode() {
+        let plan = SpawnPlan {
+            model: Some("opus".into()),
+            permission_mode: Some("acceptEdits".into()),
+            ..SpawnPlan::default()
+        };
+        let cc = cold_spawn_args(HarnessKind::ClaudeCode, &plan).unwrap();
+        assert!(cc.windows(2).any(|w| w == ["--model", "opus"]), "{cc:?}");
+        assert!(
+            cc.windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"]),
+            "{cc:?}"
+        );
+        let pi_plan = SpawnPlan {
+            permission_mode: None,
+            ..plan
+        };
+        let pi = cold_spawn_args(HarnessKind::Pi, &pi_plan).unwrap();
+        assert!(pi.windows(2).any(|w| w == ["--model", "opus"]), "{pi:?}");
+        assert!(!pi.iter().any(|a| a == "--permission-mode"), "{pi:?}");
+        assert_eq!(
+            cold_spawn_args(HarnessKind::Pi, &SpawnPlan::default()).unwrap(),
+            ["--mode", "rpc"]
+        );
+    }
+
+    /// A respawn from a registry row gets the same refusals as a new start.
+    #[test]
+    fn cold_spawn_args_refuse_a_skipping_mode_or_a_flag_shaped_model() {
+        let bad = [
+            (HarnessKind::ClaudeCode, None, Some("bypassPermissions")),
+            (HarnessKind::ClaudeCode, None, Some("dontAsk")),
+            (
+                HarnessKind::ClaudeCode,
+                Some("--dangerously-skip-permissions"),
+                None,
+            ),
+            (HarnessKind::Pi, Some("-x"), None),
+            (HarnessKind::Pi, None, Some("plan")),
+        ];
+        for (harness, model, mode) in bad {
+            let plan = SpawnPlan {
+                model: model.map(Into::into),
+                permission_mode: mode.map(Into::into),
+                ..SpawnPlan::default()
+            };
+            assert!(
+                cold_spawn_args(harness, &plan).is_err(),
+                "{harness:?} {model:?} {mode:?} built an argv"
+            );
+        }
+    }
+
+    /// For every accepted start, the argv has no permission-skipping flag, and each
+    /// caller-supplied value is its own argument directly after its flag.
+    #[test]
+    fn no_accepted_start_argv_skips_permissions() {
+        use crate::start_policy::{
+            CLAUDE_DEFAULT_MODE, CLAUDE_PERMISSION_MODES, CLAUDE_START_SETTINGS,
+            PERMISSION_SKIPPING_FLAGS,
+        };
+        let models = [
+            None,
+            Some("opus"),
+            Some("claude-opus-5-5[1m]"),
+            Some("a/b:c_d.e"),
+        ];
+        let mut checked = 0;
+        for harness in [HarnessKind::ClaudeCode, HarnessKind::Pi] {
+            let modes: Vec<Option<&str>> = match harness {
+                HarnessKind::ClaudeCode => std::iter::once(None)
+                    .chain(CLAUDE_PERMISSION_MODES.iter().copied().map(Some))
+                    .collect(),
+                HarnessKind::Pi => vec![None],
+            };
+            for model in models {
+                for mode in &modes {
+                    let plan = SpawnPlan {
+                        model: model.map(Into::into),
+                        permission_mode: mode.map(Into::into),
+                        ..SpawnPlan::default()
+                    };
+                    let argv = cold_spawn_args(harness, &plan).unwrap();
+                    for flag in PERMISSION_SKIPPING_FLAGS {
+                        assert!(!argv.iter().any(|a| a.contains(flag)), "{flag} in {argv:?}");
+                    }
+                    if let Some(m) = model {
+                        assert!(argv.windows(2).any(|w| w == ["--model", m]), "{argv:?}");
+                    }
+                    if harness == HarnessKind::ClaudeCode {
+                        // A mode is always passed (never inherited), and bypass is disabled.
+                        let want = mode.unwrap_or(CLAUDE_DEFAULT_MODE);
+                        let modes: Vec<_> =
+                            argv.iter().filter(|a| *a == "--permission-mode").collect();
+                        assert_eq!(modes.len(), 1, "{argv:?}");
+                        assert!(
+                            argv.windows(2).any(|w| w == ["--permission-mode", want]),
+                            "{argv:?}"
+                        );
+                        assert!(
+                            argv.windows(2)
+                                .any(|w| w == ["--settings", CLAUDE_START_SETTINGS]),
+                            "{argv:?}"
+                        );
+                    } else {
+                        assert!(
+                            !argv
+                                .iter()
+                                .any(|a| a == "--permission-mode" || a == "--settings")
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, models.len() * (CLAUDE_PERMISSION_MODES.len() + 2));
+    }
+
+    #[test]
+    fn the_start_settings_disable_bypass() {
+        let v: serde_json::Value =
+            serde_json::from_str(crate::start_policy::CLAUDE_START_SETTINGS).unwrap();
+        assert_eq!(v["permissions"]["disableBypassPermissionsMode"], "disable");
+    }
+
+    #[test]
+    fn claude_config_dir_comes_only_from_relay_config() {
+        let bins = HarnessBins::default();
+        assert_eq!(
+            harness_env(HarnessKind::ClaudeCode, &bins),
+            [("CLAUDE_CONFIG_DIR", None)],
+            "no relay config: the inherited value is removed"
+        );
+        let bins = HarnessBins {
+            claude_config_dir: Some("/cfg".into()),
+            ..HarnessBins::default()
+        };
+        assert_eq!(
+            harness_env(HarnessKind::ClaudeCode, &bins),
+            [("CLAUDE_CONFIG_DIR", Some(PathBuf::from("/cfg")))]
+        );
+        assert!(harness_env(HarnessKind::Pi, &bins).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod from_state_dir_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_relay_binarys_harness_bins_carry_the_state_dir_config_dir() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        let dir =
+            crate::start_policy::test_base().join(format!("astro-bins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (bins, problem) = HarnessBins::from_state_dir(&dir, euid);
+        assert_eq!(
+            (bins.claude_config_dir, problem),
+            (None, None),
+            "no file: none"
+        );
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cfg = dir.join("claude-cfg");
+        std::fs::create_dir(&cfg).unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("claude-config-dir.json");
+        std::fs::write(&file, serde_json::to_string(&cfg).unwrap()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (bins, problem) = HarnessBins::from_state_dir(&dir, euid);
+        assert_eq!(problem, None);
+        assert_eq!(bins.claude_config_dir, Some(cfg.canonicalize().unwrap()));
+        assert_eq!(bins.claude, PathBuf::from("claude"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_abort_does_not_cold_spawn_when_no_child_is_live() {
+        let (notice_tx, _notice_rx) = mpsc::unbounded_channel();
+        let mut rt = SessionRuntime::new(
+            HarnessBins {
+                claude: PathBuf::from("/nonexistent/claude-must-not-spawn"),
+                pi: PathBuf::from("/nonexistent/pi-must-not-spawn"),
+                claude_config_dir: None,
+            },
+            notice_tx,
+        );
+        let (events_tx, _rx) = broadcast::channel(16);
+        let res = rt.handle_command(
+            &ClientCommand::TurnAbort {
+                session_id: "cc-idle".into(),
+                cancel_queued: false,
+            },
+            std::env::temp_dir(),
+            events_tx,
+            None,
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(Mutex::new(HashSet::new())),
+            SpawnPlan::default(),
+            None,
+        );
+        assert!(res.is_ok());
+        assert!(!rt.is_live("cc-idle"));
+        assert!(rt.spawned_sessions().is_empty());
+    }
+}

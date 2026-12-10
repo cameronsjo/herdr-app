@@ -1,0 +1,11 @@
+{
+  "type": "control_response",
+  "response": {
+    "subtype": "success",
+    "request_id": "bc6d508d-2960-4adb-bd08-48ea4acf85c3",
+    "response": {
+      "behavior": "deny",
+      "message": "Denied by the operator via Astrolabe"
+    }
+  }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "astrolabe-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Compiles `ApproverPolicy::exact_for_tests`. Enabled only through the self dev-dependency
+# below, so release builds of the relay binary never contain it.
+test-approver-policy = []
+# Compiles the `PreSpawnBarrier` test seam in `relay.rs` and `SessionRuntime::notice_sender`;
+# enabled the same way, never in release.
+test-seams = []
+
+[dependencies]
+astrolabe-protocol.workspace = true
+axum.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+astrolabe-relay = { path = ".", features = ["test-approver-policy", "test-seams"] }
+tower = { version = "0.5", features = ["util"] }
