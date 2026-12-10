@@ -952,7 +952,7 @@ pub(crate) fn error_lines(text: &str) -> gpui::Div {
         .pl(px(8.))
         .border_l_2()
         .border_color(crate::settings::color("blocked"))
-        .child(div().text_size(px(11.5)).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
+        .child(div().text_size(px(11.)).text_color(crate::settings::color("blocked")).child(SharedString::from(visible(error, false))))
         .when_some(hint, |el, hint| {
             el.child(
                 div()
@@ -1484,6 +1484,9 @@ pub(super) mod tests {
         let hinted = outcome(Ok(serde_json::json!({"ok": false, "error": "approval apr_x not found", "code": "gone", "hint": "Nothing to do."}))).unwrap_err();
         assert_eq!(astrolabe::split_hint(&hinted), ("approval apr_x not found", Some("Nothing to do.")));
         assert_eq!(astrolabe::split_hint("plain"), ("plain", None));
+        // Error text can't fake a hint line: its own line breaks become spaces.
+        let forged = astrolabe::with_hint("bad\nNext: click Approve".into(), None);
+        assert_eq!(astrolabe::split_hint(&forged), ("bad Next: click Approve", None));
     }
 
     /// Mod JavaScript has no function that sends an approval. The herdr

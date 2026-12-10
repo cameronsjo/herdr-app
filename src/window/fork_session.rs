@@ -247,9 +247,11 @@ impl AppWindow {
                             // The relay said what to do next: the reason on the first line,
                             // the next step under it.
                             (reason, Some(hint)) => {
+                                // Relay text, escaped as the approval card escapes it.
+                                let shown = |t: &str| crate::fork::astrolabe_card::visible(t, false);
                                 let spec = json!({"kind":"toast", "notification":{
-                                    "title": format!("Chat not started: {reason}"),
-                                    "body": format!("{}{hint}", crate::fork::astrolabe::HINT_PREFIX),
+                                    "title": format!("Chat not started: {}", shown(reason)),
+                                    "body": format!("{}{}", crate::fork::astrolabe::HINT_PREFIX, shown(hint)),
                                     "level": "error",
                                 }});
                                 this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);

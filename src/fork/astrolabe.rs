@@ -27,8 +27,10 @@ pub fn hint_of(reply: &Value) -> Option<&str> {
 }
 
 /// `error` with the relay's next step on a second line, when there is one. Text that
-/// carries a hint this way is split again for drawing by [`split_hint`].
+/// carries a hint this way is split again for drawing by [`split_hint`]. Line breaks in
+/// `error` become spaces, so only a hint the relay sent can start the second line.
 pub fn with_hint(error: String, hint: Option<&str>) -> String {
+    let error = if error.contains('\n') { error.replace('\n', " ") } else { error };
     match hint {
         Some(hint) => format!("{error}\n{HINT_PREFIX}{hint}"),
         None => error,
