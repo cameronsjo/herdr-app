@@ -96,7 +96,8 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
 // with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
 // Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
-// counts for the parent's tab), newest status change first, ties in tree order. Empty sections are left out.
+// counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
+// pulled together under its first. Empty sections are left out.
 // → [{ status, label, items: [{ project, group }] }]
 export const SECTIONS = [["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
 export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
@@ -112,8 +113,23 @@ export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsO
   return SECTIONS.map(([status, label]) => ({
     status,
     label,
-    items: items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i).map(({ project, group }) => ({ project, group })),
+    items: byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
   })).filter((sec) => sec.items.length > 0);
+}
+
+// A section's tabs, each project's together (it draws once, as a label): projects in the order of
+// their newest tab, and each project's tabs in the order they came.
+function byFirst(items) {
+  const order = [];
+  const of = new Map();
+  for (const x of items) {
+    if (!of.has(x.project)) {
+      of.set(x.project, []);
+      order.push(x.project);
+    }
+    of.get(x.project).push(x);
+  }
+  return order.flatMap((p) => of.get(p));
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
@@ -317,4 +333,62 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
     .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
     .filter((p) => !has(p))
     .map((p) => ({ name: p.name }));
+}
+
+// FORK(astrolabe-sessions): the Chats section: the relay's live sessions, from shared
+// "astrolabe.sessions" (the needs-you background copy publishes state.json `sessions` there).
+// Any mod can write that key, so every field is checked again here and text is display only.
+// A session whose terminal carries its `astrolabe.session` label already has an agent row and is
+// left out. A click focuses the session's open Chat pane (`panes()` names its `session`, a
+// FORK(astrolabe-sessions) field the window adds), else opens one in a new tab
+// (chatActionFor's Open in Chat); a session in a terminal the app doesn't hold opens nothing.
+// Order: Needs you, Done, Working, Idle, newest first; at most CHATS_MAX rows.
+// → [{ id, title, status, harness, where, inTerminal, click }]
+export const CHATS_MAX = 12;
+const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
+const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi" };
+// One line with no control, format (bidi, zero-width, tag) or filler characters, cut to `max`.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+export function chatText(v, max = 80) {
+  if (typeof v !== "string") return "";
+  const s = v.slice(0, max * 4).replace(UNSEEN, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(s);
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : s;
+}
+export function relayChats(sessions, panes, terminals, spaces) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const labeled = new Set((Array.isArray(terminals) ? terminals : [])
+    .map((t) => t?.labels?.["astrolabe.session"])
+    .filter((v) => typeof v === "string")
+    .map((v) => v.trim()));
+  const ps = Array.isArray(panes) ? panes : [];
+  const names = new Map((Array.isArray(spaces) ? spaces : []).map((s) => [s?.id, s?.name]));
+  const seen = new Set();
+  const rows = [];
+  for (const s of list) {
+    const id = s?.id;
+    if (typeof id !== "string" || !SESSION_ID.test(id) || id === "unattributed" || seen.has(id)) continue;
+    seen.add(id);
+    if (s.live !== true || labeled.has(id)) continue;
+    const open = ps.find((p) => p?.mod === "astrolabe-session" && p?.session === id && typeof p.pane === "string" && p.pane);
+    const inTerminal = s.mode === "terminal";
+    const click = open
+      ? { command: "pane.focus", args: { pane: open.pane } }
+      : inTerminal ? null : { command: "tab.new", args: { mod: "astrolabe-session", props: { session: id } } };
+    const space = typeof s.space === "string" ? s.space : null;
+    rows.push({
+      id,
+      title: chatText(s.topic) || "New chat",
+      status: CHAT_STATUS[s.state] ?? "idle",
+      harness: HARNESS_NAMES[s.harness] ?? "",
+      where: chatText(space !== null && names.has(space) ? names.get(space) : "", 24),
+      inTerminal,
+      click,
+      at: Number.isFinite(s.createdAtMs) ? s.createdAtMs : 0,
+    });
+  }
+  return rows
+    .sort((a, b) => (RANK[b.status] ?? 0) - (RANK[a.status] ?? 0) || b.at - a.at)
+    .slice(0, CHATS_MAX)
+    .map(({ at, ...row }) => row);
 }
