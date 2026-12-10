@@ -123,6 +123,16 @@ minutes (`HERDR_DAILY_INTERVAL=<seconds>` at install sets another interval,
 is built and installed, and the agent script's sha256 with where it came
 from (`fork/master <sha>` or `install from <checkout> at <sha>`).
 
+When Herdr Browser is running, a check installs the new build into it once
+the Mac has had no keyboard or mouse input for 5 minutes
+(`HERDR_DAILY_IDLE=<seconds>` sets another wait; an idle time it cannot read
+never counts). It quits the app, installs, and opens it again; terminals and
+agents keep running in `herdr-core`. An app that does not quit within 30
+seconds is left alone until the next check. It restarts the app at most once
+per build, so a build it holds back doesn't restart it again. To go back to waiting for you to
+quit it, `touch ~/.local/share/herdr-fork/no-auto-apply`; `status` says which
+is in effect. Download-only mode (below) never restarts it.
+
 The agent updates its own copy only from a commit that passed the CI check,
 right after checking it out and before any download or build. So when the
 check itself is broken, the agent cannot fix itself: every run logs `check
