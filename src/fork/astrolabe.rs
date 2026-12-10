@@ -915,8 +915,10 @@ mod tests {
             let mut requests = 0;
             while std::time::Instant::now() < until {
                 if let Ok((s, _)) = listener.accept() {
-                    s.set_nonblocking(false).unwrap();
-                    s.set_read_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+                    // macOS refuses socket options (EINVAL) on a probe that already hung up.
+                    if s.set_nonblocking(false).is_err() || s.set_read_timeout(Some(std::time::Duration::from_millis(50))).is_err() {
+                        continue;
+                    }
                     let mut line = String::new();
                     if BufReader::new(&s).read_line(&mut line).is_ok() && !line.is_empty() {
                         requests += 1;
