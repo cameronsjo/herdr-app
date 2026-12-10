@@ -250,15 +250,17 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
 // Elsewhere the needs-you pane is the list, and it has no forgectl rows.
 const ASKS_MAX = 999;
 function asksCount(asks, tree) {
-  if (find(tree, "asks")?.content?.mod !== "astrolabe-asks") return 0;
+  const onLayout = (id) => find(tree, id)?.content?.mod === "astrolabe-asks";
+  if (!onLayout("asks") && !onLayout("asks-dock")) return 0;
   const n = asks?.count;
   return Number.isInteger(n) && n > 0 ? Math.min(n, ASKS_MAX) : 0;
 }
 
 // FORK(astrolabe-inbox): the waiting agents as published in "astrolabe.state" `waitingAgents`,
-// so the Asks panel lists the same agents this copy counted.
+// so the Asks panel lists the same agents this copy counted: every one, by pane or, with no
+// pane, by terminal address.
 function waitingAgents(items) {
-  return (items ?? []).filter((i) => i.source === "herdr-agent" && i.pane)
+  return (items ?? []).filter((i) => i.source === "herdr-agent")
     .map((i) => ({ pane: i.pane, address: i.address, name: i.name, reason: i.reason, attention: i.attention, since: i.since, space: i.spaceId }));
 }
 
@@ -400,6 +402,7 @@ export default class NeedsYou extends View {
     // FORK(astrolabe-inbox): one count (CAM-2797): the relay's items, the waiting agents and,
     // on the astrolabe layout, the Asks panel's forgectl rows. Asks draws the same sum.
     const waiting = waitingAgents(items);
+    // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
     const count = items.length + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
     const waitKey = JSON.stringify(waiting);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;

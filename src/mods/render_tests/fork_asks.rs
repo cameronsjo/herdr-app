@@ -196,10 +196,10 @@ fn the_panel_lists_waiting_agents_with_a_verb(cx: &mut TestAppContext) {
     let setup = format!("{ROWS} setShared('astrolabe.state', {{ pendingCount: 4, unreadable: false, needsYou: [], forms: [], \
         waitingAgents: [{{ pane: 'p7', name: 'Release notes', reason: 'attention', attention: 'Which branch should the release cut from?', since: Date.now() - 600000 }}] }});");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["4 things · oldest", "asks-agent-p7", "Question", "Which branch should the release cut from?", "Release notes · 10 min", "asks-open-agent-p7", "Answer"] {
+    for want in ["4 things · oldest", "asks-agent-0-p7", "Question", "Which branch should the release cut from?", "Release notes · 10 min", "asks-open-agent-0-p7", "Answer"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(tree.find("asks-agent-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
+    assert!(tree.find("asks-agent-0-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &setup, astrolabe_layout);
     assert!(row.contains("\"4\""), "the row shows the same count: {row}");
 }

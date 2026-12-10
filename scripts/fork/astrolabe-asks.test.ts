@@ -176,7 +176,7 @@ test("astrolabe-asks: Since you left lists each agent that changed, blocked firs
   expect(R.clean("a\ud800b")).toBe("a b");
   expect(R.AWAY_MS).toBe(15 * 60000);
   // A recap line from shared state is cleaned again and its pane checked.
-  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, text: "x", wait: "", go: "Go to" });
+  expect(R.recapLine({ address: "t1", pane: "bad pane", name: "a\u202eb", text: "x", go: "" })).toEqual({ address: "t1", pane: null, name: "a b", mark: { letter: "?", color: null }, status: "", text: "x", wait: "", go: "Go to" });
   // What a blocked agent asked for, from its reason, and its harness mark.
   expect(R.askedFor({ reason: "permission" })).toBe("Asked to run a command.");
   expect(R.askedFor({ reason: "question" })).toBe("Asked you a question.");
@@ -406,8 +406,6 @@ test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from wha
     waitingAgents: [
       { pane: "p1", name: "Release notes", reason: "attention", attention: "Which branch should the release cut from?", since: now - 12 * 60000, space: "s2" },
       { pane: "p2", name: "Bump‮ the lockfile", reason: "permission", since: now - 3 * 3600000, space: "gone" },
-      { pane: "p1", name: "a duplicate pane" },
-      { pane: "bad pane", name: "x" }, null, "x",
     ],
   };
   const rows = R.waitingRows(state, [{ id: "s2", name: "beta" }], now);
@@ -417,11 +415,19 @@ test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from wha
   ]);
   expect(rows[0].open).toEqual({ kind: "pane", pane: "p1" });
   expect(R.waitingRows(undefined)).toEqual([]);
+  // A bad entry is still a row (it was counted), with nothing to open: its verb is drawn quiet.
+  const bad = R.waitingRows({ waitingAgents: [{ pane: "bad pane", address: "-x y", name: "a\u202eb" }, null] }, [], now);
+  expect(bad.map((r) => [r.detail, r.open])).toEqual([["a b", null], ["agent", null]]);
+  expect(R.rowVerb(bad[0])).toBe("Answer");
   // The heading: the one count and the oldest timed ask.
   expect(R.inboxLine(4, rows, now)).toBe("4 things · oldest 3 h");
   expect(R.inboxLine(1, [], now)).toBe("1 thing");
   expect(R.ageLabel(30 * 1000)).toBe("just now");
-  expect(R.ageLabel(13 * 3600000)).toBe("today");
+  expect(R.ageLabel(13 * 3600000)).toBe("13 h");
+  expect(R.ageLabel(4 * 24 * 3600000)).toBe("4 d");
+  // A recap line keeps its status, which picks its dot; anything else is none.
+  expect(R.recapLine({ status: "done" }).status).toBe("done");
+  expect(R.recapLine({ status: "evil" }).status).toBe("");
 });
 
 test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over the same state", async () => {
@@ -434,6 +440,8 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
     { address: "t2", pane: "p2", status: "working" },
     // Blocked behind a relay approval it already has: counted once, as the approval.
     { address: "t3", pane: "p3", status: "blocked", sessionId: "ses_1" },
+    // No pane: still counted, and still listed (by its terminal address).
+    { address: "t4", status: "blocked" },
   ];
   const tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
   const raw = JSON.parse(answer([pr(1), desk(2), { key: key(3), kind: "ask", text: "x" }])).rows;
@@ -450,12 +458,12 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   const state = published["astrolabe.state"];
   const n = R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), R.asksFrom(raw));
   expect(state.pendingCount).toBe(n);
-  // Two approvals, one form, one waiting agent, three forgectl rows.
-  expect(n).toBe(7);
-  expect(state.waitingAgents.map((a: any) => a.pane)).toEqual(["p1"]);
+  // Two approvals, one form, two waiting agents, three forgectl rows.
+  expect(n).toBe(8);
+  expect(R.waitingRows(state, []).map((r) => r.open)).toEqual([{ kind: "pane", pane: "p1" }, { kind: "pane", terminal: "t4" }]);
   // Off the astrolabe layout the needs-you pane is the list, with no forgectl rows in it.
   tree.children = [];
   c.published = null;
   c.publish();
-  expect(published["astrolabe.state"].pendingCount).toBe(4);
+  expect(published["astrolabe.state"].pendingCount).toBe(5);
 });

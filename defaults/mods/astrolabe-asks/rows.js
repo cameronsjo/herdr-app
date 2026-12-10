@@ -215,7 +215,7 @@ export function rowVerb(row) {
   if (o?.kind === "pr") return "Review diff";
   if (o?.kind === "script") return "Read and run";
   if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
-  if (o?.kind === "pane") return PANE_VERBS[row?.reason] ?? "Answer";
+  if (o?.kind === "pane" || row?.kind === "agent") return PANE_VERBS[row?.reason] ?? "Answer";
   return "Go to";
 }
 
@@ -324,6 +324,8 @@ export function recapLines(before, agents, now = Date.now(), crashed = null) {
   return lines;
 }
 
+const RECAP_STATUS = new Set(["blocked", "done", "working", "idle", "gone"]);
+
 // A recap line as drawn: every field cleaned again, since shared state is writable by any mod.
 export function recapLine(l) {
   return {
@@ -335,6 +337,8 @@ export function recapLine(l) {
       letter: /^[\p{Lu}\p{N}?]$/u.test(String(l?.mark?.letter ?? "")) ? l.mark.letter : "?",
       color: MARK_COLORS.has(l?.mark?.color) ? l.mark.color : null,
     },
+    // The status picks the line's dot (CAM-2797); one of recapLines' own, else none.
+    status: RECAP_STATUS.has(l?.status) ? l.status : "",
     text: clean(l?.text, 80),
     wait: clean(l?.wait, 40),
     go: clean(l?.go, 12) || "Go to",
@@ -485,33 +489,35 @@ export function relayCount(relay) {
 // counted, not from agents() again, so the list and the count are one set. Any mod can write
 // shared state: every field is checked and cleaned here.
 // → [{ key, kind: "agent", group: "agent", reason, label, title, detail, at, open: { kind: "pane", pane } }]
-const WAITING_MAX = 64;
+// A terminal address as agents() gives one ("t1", "vps/t4"), for an agent with no pane.
+const ADDRESS = /^[A-Za-z0-9_][A-Za-z0-9_./:-]{0,127}$/;
 const REASON_LABELS = { permission: "Permission", question: "Question", auth: "Sign in", error: "Error" };
 export function waitingRows(state, spaceList = [], now = Date.now()) {
   const list = Array.isArray(state?.waitingAgents) ? state.waitingAgents : [];
   const names = new Map((Array.isArray(spaceList) ? spaceList : []).filter((s) => typeof s?.id === "string").map((s) => [s.id, clean(s.name, 40)]));
   const rows = [];
-  const seen = new Set();
   for (const a of list) {
-    if (rows.length >= WAITING_MAX) break;
-    if (!a || typeof a !== "object" || !PANE.test(String(a.pane ?? "")) || seen.has(a.pane)) continue;
-    seen.add(a.pane);
-    const reason = typeof a.reason === "string" && Object.hasOwn(REASON_LABELS, a.reason) ? a.reason : a.reason === "attention" ? "attention" : "";
-    const at = Number.isFinite(a.since) && a.since > 0 && a.since <= now ? a.since : null;
-    const where = [clean(a.name, 40) || "agent", names.get(a.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
-    rows.push({ key: `agent-${a.pane}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: a.attention }), detail: where, at, open: { kind: "pane", pane: a.pane } });
+    // Every entry is a row, since every one was counted: one with no usable pane or address
+    // still lists, with a verb drawn quiet.
+    const o = a && typeof a === "object" ? a : {};
+    const pane = PANE.test(String(o.pane ?? "")) ? o.pane : null;
+    const address = !pane && ADDRESS.test(String(o.address ?? "")) ? o.address : null;
+    const reason = typeof o.reason === "string" && Object.hasOwn(REASON_LABELS, o.reason) ? o.reason : o.reason === "attention" ? "attention" : "";
+    const at = Number.isFinite(o.since) && o.since > 0 && o.since <= now ? o.since : null;
+    const where = [clean(o.name, 40) || "agent", names.get(o.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    const open = pane ? { kind: "pane", pane } : address ? { kind: "pane", terminal: address } : null;
+    rows.push({ key: `agent-${rows.length}-${pane ?? address ?? "x"}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: o.attention }), detail: where, at, open });
   }
   return rows;
 }
 
-// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "today" past
-// half a day.
+// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "3 d".
 export function ageLabel(ms) {
   const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
   if (m < 1) return "just now";
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
-  return h < 12 ? `${h} h` : "today";
+  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} d`;
 }
 
 // The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox

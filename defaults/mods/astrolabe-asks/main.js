@@ -618,9 +618,15 @@ export default class Asks extends View {
   rowAction(r) {
     const label = rowVerb(r);
     if (r?.open?.kind === "desk" && !deskTab(spaces())) return { label, why: "Open a space on this computer first: the desk runs here." };
+    if (r?.kind === "agent" && !r.open) return { label, why: "This agent has no pane to go to." };
     if (r?.open?.kind === "pane") {
-      // Only a pane an agent is still waiting in: the count may be a tick old.
-      return { label, click: () => { this.closePanel(); if (agents().some((a) => a.pane === r.open.pane)) run("pane.focus", { pane: r.open.pane }); } };
+      // Only an agent that is still here: the count may be a tick old. Focus only.
+      const o = r.open;
+      return { label, click: () => {
+        this.closePanel();
+        if (o.pane && agents().some((a) => a.pane === o.pane)) run("pane.focus", { pane: o.pane });
+        else if (o.terminal && agents().some((a) => a.address === o.terminal)) run("pane.focus", { terminal: o.terminal });
+      } };
     }
     return { label, click: () => { this.closePanel(); openRow(r); } };
   }
