@@ -3,6 +3,7 @@
 // send and merge paths run here without a host.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const dir = new URL("../../defaults/mods/astrolabe-diff/", import.meta.url);
 const review = await import(new URL("review.js", dir).href);
@@ -152,7 +153,7 @@ test("astrolabe-diff: the pane uses only its allowed imports, commands and progr
   const pure = code(await readFile(new URL("review.js", dir), "utf8"));
   expect(pure).not.toMatch(/\bimport\b/);
   const imports = main.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./review.js", "./tokens.js"]);
   const herdr = imports[2].match(/\{([^}]*)\}/)![1].split(",").map((s) => s.trim());
   expect(herdr).toEqual(["agents", "panes", "focused", "exec", "hc", "run", "shared", "setShared", "theme", "settings", "window", "props"]);
   expect(main).not.toMatch(/\bimport\s*\(|\bopenOverlay\b|\bwriteTextFile\b|\breadTextFile\b|\bfetch\(/);
@@ -186,7 +187,7 @@ type Scene = { agents?: any[]; panes?: any[]; tab?: string; props?: any; exec?: 
 
 // main.js with stand-ins: every element is a no-op chain; exec, hc and run record their calls.
 async function pane(scene: Scene) {
-  const source = (await readFile(new URL("main.js", dir), "utf8"))
+  const source = inlineTokens(await readFile(new URL("main.js", dir), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1");
   const el = (): any => new Proxy(() => {}, { get: (_t, k) => k === "when" ? (c: unknown, f: (e: any) => any) => (c ? f(el()) : el()) : () => el() });
   const calls: { exec: any[]; hc: any[]; run: any[] } = { exec: [], hc: [], run: [] };
@@ -589,7 +590,7 @@ test("astrolabe-diff: render calls only gpui-kit's declared builders, on every p
 });
 
 async function strictPane(el: () => any, list: (count: number, render: any) => void) {
-  const source = (await readFile(new URL("main.js", dir), "utf8"))
+  const source = inlineTokens(await readFile(new URL("main.js", dir), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export default class (\w+)/m, "class $1");
   const env: Record<string, unknown> = {
     View: class {}, div: el, v_flex: el, h_flex: el, Input: { new: el }, Scrollbar: { vertical: el },

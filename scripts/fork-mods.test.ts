@@ -5548,13 +5548,14 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const queue = code(await read("queue.js"));
   expect(queue).not.toMatch(/\bimport\b/);
   const sources = [...main.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
-  expect(sources).toEqual(["./queue.js", "gpui-base", "gpui-kit", "herdr"]);
+  expect(sources).toEqual(["./queue.js", "./tokens.js", "gpui-base", "gpui-kit", "herdr"]);
   const herdr = main.match(/import\s*\{([^}]*)\}\s*from\s*"herdr"/)![1].split(",").map((s) => s.trim()).filter(Boolean).sort();
   expect(herdr).toEqual(["agents", "appHome", "checking", "exec", "focused", "props", "readTextFile", "run", "theme"]);
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
-  // No key, token or fetch here: the tracker is read by the person's own command.
-  expect(main).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
+  // No key, token or fetch here: the tracker is read by the person's own command. The design
+  // tokens' import (sizes and radii, CAM-2798) is the one allowed use of the word.
+  expect(main.replace('import { TEXT, RADIUS } from "./tokens.js";', "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
   // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
   const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
   expect(execs.length).toBe(4);
