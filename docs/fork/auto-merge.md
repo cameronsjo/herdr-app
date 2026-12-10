@@ -6,14 +6,22 @@ Cloud Claude sessions can't merge or turn on auto-merge themselves. The `auto-me
 
 1. Open the PR from a `claude/*` branch as a draft.
 2. Review it at its head.
-3. Mark it ready for review. The job sets commit status `auto-merge` on that head and turns on auto-merge (a merge commit) for that exact head. GitHub merges once the required checks pass. If they already passed, the job merges at once.
+3. Mark it ready for review. The job sets commit status `auto-merge` on that head and turns on auto-merge (a merge commit) for that exact head. GitHub merges once the required checks pass. If they already passed, the job merges at once. A non-draft `claude/*` PR counts as marked ready, so any later event (an edit, say) turns auto-merge on if an earlier run was cancelled before it could; a push or someone turning auto-merge off does not.
 4. A push after that, a fix or a merge of master, gives the PR a head without the `auto-merge` status, so the job turns it back into a draft, which turns auto-merge off. Review the new head, then mark it ready again.
 
-A PR opened ready, not as a draft, or reopened, gets auto-merge at once. Open drafts.
+A PR opened ready, not as a draft, or reopened, gets auto-merge at once. Open drafts. To stop a Claude PR from merging, make it a draft.
+
+The `auto-merge` status means "the session marked this head ready", not that anyone reviewed it: the session's own code and security review is the review. Only the App's own status counts.
 
 A PR that touches protected paths (`scripts/fork/**`, `.github/**`, this file, agent configuration; see `docs/fork/weekly-sync.md` § Trust) fails `sync-paths`, so this job never runs for it. Cameron merges those with the admin bypass.
 
 On a `claude/*` PR, don't turn auto-merge on by hand: its head has no `auto-merge` status, so the job drafts it. Mark it ready instead, or merge it yourself.
+
+## Known limits
+
+- The draft-on-push runs after `sync-paths` passes on the new head. If `test` and `browser-webkit` pass first, GitHub can merge the pushed head before the job drafts it. CI takes minutes and the job about one, so this is unlikely, not impossible.
+- If `sync-paths` fails on a pushed head, the job is skipped and auto-merge stays on, but the failed required check blocks the merge.
+- If the run that should turn auto-merge on is cancelled and the next event is a push, auto-merge stays off; if an edit comes after that push, auto-merge turns on for the pushed head. Mark ready again after a push.
 
 ## Why an App
 

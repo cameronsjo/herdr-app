@@ -321,7 +321,11 @@ function namedRunBlock(name: string) {
   return lines.slice(0, end < 0 ? undefined : end).map((l) => l.slice(10)).join("\n") + "\n";
 }
 const AUTO_STEP = "Auto-merge a ready Claude PR, and draft it again after a push";
-type Am = { action?: string; ref?: string; draft?: boolean; auto?: boolean; state?: string; repo?: string; eventSha?: string; token?: string; reviewed?: string; enableErr?: string };
+// Statuses on the head, newest first, as the API lists them.
+type Status = { context: string; state: string; by?: string };
+const APP_BOT = "herdr-app-auto-merge[bot]";
+const MARKED: Status[] = [{ context: "auto-merge", state: "success", by: APP_BOT }];
+type Am = { action?: string; ref?: string; draft?: boolean; auto?: boolean; state?: string; repo?: string; eventSha?: string; token?: string; statuses?: Status[]; enableErr?: string; draftErr?: string };
 function autoMerge(o: Am = {}) {
   const d = mkdtempSync(join(tmpdir(), "fork-auto-merge-test-"));
   try {
@@ -337,22 +341,25 @@ function autoMerge(o: Am = {}) {
       `printf '%s\\n' "$*" >> "${d}/gh.log"`,
       'case "$*" in',
       `  "api repos/cameronsjo/herdr-app/pulls/7") cat "${d}/pr.json" ;;`,
-      `  "api repos/cameronsjo/herdr-app/commits/${HEAD}/statuses "*) printf '%s\\n' "$STUB_REVIEWED" ;;`,
+      // The real filter runs over the listed statuses: gh's --jq is jq.
+      `  "api repos/cameronsjo/herdr-app/commits/${HEAD}/statuses?per_page=100 --jq "*) jq -r "$4" "${d}/statuses.json" ;;`,
       `  "api repos/cameronsjo/herdr-app/statuses/${HEAD} "*) echo '{}' ;;`,
       '  *enablePullRequestAutoMerge*) [ -n "$STUB_ENABLE_ERR" ] && { echo "$STUB_ENABLE_ERR" >&2; exit 1; }; echo "{}" ;;',
+      '  *convertPullRequestToDraft*) [ -n "$STUB_DRAFT_ERR" ] && { echo "$STUB_DRAFT_ERR" >&2; exit 1; }; echo "{}" ;;',
       '  "api graphql "*) echo "{}" ;;',
       "  *) exit 9 ;;",
       "esac",
       "",
     ].join("\n"));
     chmodSync(join(d, "bin/gh"), 0o755);
+    writeFileSync(join(d, "statuses.json"), JSON.stringify((o.statuses ?? []).map((x) => ({ context: x.context, state: x.state, creator: { login: x.by ?? "cameronsjo" } }))));
     const r = spawnSync("bash", [join(d, "step.sh")], {
       encoding: "utf8",
       env: {
         PATH: `${join(d, "bin")}:${process.env.PATH}`,
         GH_TOKEN: o.token ?? "tok", REPO: "cameronsjo/herdr-app", PR: "7",
         ACTION: o.action ?? "ready_for_review", EVENT_HEAD_SHA: o.eventSha ?? HEAD,
-        STUB_REVIEWED: o.reviewed ?? "", STUB_ENABLE_ERR: o.enableErr ?? "",
+        APP_SLUG: "herdr-app-auto-merge", STUB_ENABLE_ERR: o.enableErr ?? "", STUB_DRAFT_ERR: o.draftErr ?? "",
       },
     });
     const log = existsSync(join(d, "gh.log")) ? readFileSync(join(d, "gh.log"), "utf8") : "";
@@ -360,8 +367,9 @@ function autoMerge(o: Am = {}) {
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 
-test.skipIf(skip)("a claude/* PR opened, reopened or marked ready gets its head marked and auto-merge for that head", () => {
-  for (const action of ["opened", "reopened", "ready_for_review"]) {
+test.skipIf(skip)("a claude/* PR that is not a draft gets its head marked and auto-merge for that head, on any event but a push or auto-merge turned off", () => {
+  // Not only ready_for_review: a later event makes up for a run cancel-in-progress dropped.
+  for (const action of ["opened", "reopened", "ready_for_review", "edited", "auto_merge_enabled"]) {
     const r = autoMerge({ action });
     expect(r.code).toBe(0);
     expect(r.log).toContain(`statuses/${HEAD} -f state=success -f context=auto-merge`);
@@ -373,8 +381,8 @@ test.skipIf(skip)("a claude/* PR opened, reopened or marked ready gets its head 
   }
 });
 
-test.skipIf(skip)("other events never turn auto-merge on, so auto-merge someone turned off stays off", () => {
-  for (const action of ["edited", "synchronize", "auto_merge_disabled", "auto_merge_enabled"]) {
+test.skipIf(skip)("a push never turns auto-merge on, and auto-merge someone turned off stays off", () => {
+  for (const action of ["synchronize", "auto_merge_disabled"]) {
     const r = autoMerge({ action });
     expect(r.code).toBe(0);
     expect(r.log).not.toContain("graphql");
@@ -394,14 +402,28 @@ test.skipIf(skip)("drafts, other branches, other repos, closed PRs and a head th
 test.skipIf(skip)("auto-merge on a head that was not marked ready goes back to draft, whatever the event", () => {
   // Any event: the push's own run may have been cancelled by a later one.
   for (const action of ["synchronize", "edited", "auto_merge_enabled", "ready_for_review"]) {
-    const r = autoMerge({ action, auto: true, reviewed: "" });
+    const r = autoMerge({ action, auto: true, statuses: [] });
     expect(r.code).toBe(0);
     expect(r.log).toContain("convertPullRequestToDraft");
     expect(r.log).not.toContain("enablePullRequestAutoMerge");
   }
-  const kept = autoMerge({ action: "synchronize", auto: true, reviewed: "success" });
+  const kept = autoMerge({ action: "synchronize", auto: true, statuses: [{ context: "ci", state: "success" }, ...MARKED] });
   expect(kept.code).toBe(0);
   expect(kept.log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("only the App's newest auto-merge status counts as marked ready", () => {
+  // Posted by someone else: not the App's mark, so the PR goes back to draft.
+  expect(autoMerge({ auto: true, statuses: [{ context: "auto-merge", state: "success", by: "cameronsjo" }] }).log).toContain("convertPullRequestToDraft");
+  // The newest of the App's statuses decides.
+  expect(autoMerge({ auto: true, statuses: [{ context: "auto-merge", state: "failure", by: APP_BOT }, ...MARKED] }).log).toContain("convertPullRequestToDraft");
+  expect(autoMerge({ auto: true, statuses: [...MARKED, { context: "auto-merge", state: "failure", by: APP_BOT }] }).log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("a refused draft or merge fails the job and says what GitHub said", () => {
+  const r = autoMerge({ auto: true, draftErr: "GraphQL: Resource not accessible by integration" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("GitHub refused: GraphQL: Resource not accessible by integration");
 });
 
 test.skipIf(skip)("a PR whose checks already passed is merged at its head instead", () => {
