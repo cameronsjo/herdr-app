@@ -282,6 +282,10 @@ test.skipIf(skip)("an app that does not quit is left running and nothing is inst
   expect(existsSync(daily)).toBe(false);
   expect(existsSync(join(state, "installed"))).toBe(false);
   expect(readOr(join(home, "open.log"))).toBe("");
+  // A quit that never happened doesn't use up the build's one restart.
+  const again = checkWith({ HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(again.out).toContain("so it restarts to install it");
+  expect(readFileSync(join(state, "installed"), "utf8").trim()).toBe(gatedSha);
 });
 
 // browser-daily on (what `daily-update apply` runs) under DRY_RUN: it checks the

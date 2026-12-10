@@ -826,7 +826,6 @@ restart_and_install() {
   # quit_wait is set at the top level further down (with download-only apply),
   # which runs before any command does.
   [[ $quit_wait =~ ^[0-9]{1,3}$ ]] || quit_wait=30
-  printf '%s\n' "$sha" > "$restarted_file"
   osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
     -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
     say "the quit request failed; waiting for it to quit anyway"
@@ -835,6 +834,8 @@ restart_and_install() {
     say "${sha:0:8}: Herdr Browser did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
     return 0
   fi
+  # Only a quit that happened uses up this build's one restart.
+  printf '%s\n' "$sha" > "$restarted_file"
   if ! install_bundle "$sha"; then
     say "${sha:0:8}: install failed; reopening the app that was there"
     notify "Build ${sha:0:8} did not install; see $log"
