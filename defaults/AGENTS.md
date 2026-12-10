@@ -355,7 +355,7 @@ Properties any node can have:
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
   is optional). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) --> Toasts hang from the top center of the panes; a layout's `toast_position` option (`top`, `pane` for the focused pane, `corner`) moves them. <!-- FORK(toasts) -->
+  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) --> Toasts hang from the top center of the panes; a layout's `toast_position` option (`top`, `pane` for the focused pane, `corner`) moves them. <!-- FORK(toasts) --> After an app update, a layout's `update_line` switch (on in astrolabe) moves "Updated to" from the frame's pill to a line at the foot of the sidebar, published as shared `fork.updated` (`{version}`, or null once "What's new" is clicked); the Restart pill for a waiting update stays. <!-- FORK(update-line) -->
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.
