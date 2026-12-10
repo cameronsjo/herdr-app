@@ -3823,6 +3823,15 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
 // approval surface: it imports nothing native, reads no relay state and runs only show, select and
 // focus commands. fork.js (agents/fork.js, byte for byte) keeps its one native import for the agents
 // list's needs-you view, which the tree never calls.
+test("astrolabe-agents: the update line shows only while the layout asks and a version is set", async () => {
+  const { updatedVersion } = await import("../defaults/mods/astrolabe-agents/tree.js");
+  const on = { update_line: true };
+  expect(updatedVersion({ version: "0.1.21" }, on)).toBe("0.1.21");
+  expect(updatedVersion({ version: "0.1.21" }, { update_line: false })).toBe(null);
+  expect(updatedVersion({ version: "0.1.21" }, {})).toBe(null);
+  for (const bad of [null, {}, { version: "" }, { version: "  " }, { version: 21 }]) expect(updatedVersion(bad, on)).toBe(null);
+});
+
 test("astrolabe-agents: each file uses only its allowed imports, commands and shared keys", async () => {
   const { readdir } = await import("node:fs/promises");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);

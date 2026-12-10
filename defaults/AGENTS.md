@@ -355,7 +355,7 @@ Properties any node can have:
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
   is optional). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) --> Toasts hang from the top center of the panes; a layout's `toast_position` option (`top`, `pane` for the focused pane, `corner`) moves them. <!-- FORK(toasts) --> After an app update, a layout's `update_line` switch (on in astrolabe) moves "Updated to" from the frame's pill to a line at the foot of the sidebar, published as shared `fork.updated` (`{version}`, or null once "What's new" is clicked); the Restart pill for a waiting update stays. <!-- FORK(update-line) -->
+  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) --> Toasts hang from the top center of the panes; a layout's `toast_position` option (`top`, `pane` for the focused pane, `corner`) moves them. <!-- FORK(toasts) -->
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.
@@ -1058,7 +1058,9 @@ What's about the user, never a look:
   its What's new button opens the waiting update's release range, or this
   version's notes, in the What's new window. Reading never clears the waiting-update dot.
   Rare spotlight releases open What’s new after restart, once; otherwise a
-  quiet Updated pill lasts for that launch. A build from source never updates.
+  quiet Updated pill lasts for that launch. A layout whose `update_line` switch is on (astrolabe)
+  says "Updated to" at the foot of its sidebar instead (shared `fork.updated`, `{version}`, set once a
+  launch and cleared by its What's new); the Restart pill stays. <!-- FORK(update-line) --> A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
   media are optional. `update-notes.json` records the last successful app
   version and presented spotlights; `update-notes-cache.md` caches remote

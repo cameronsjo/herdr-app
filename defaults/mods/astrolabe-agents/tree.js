@@ -401,3 +401,11 @@ export function relayChats(sessions, panes, terminals, spaces) {
     .slice(0, CHATS_MAX)
     .map(({ at, ...row }) => row);
 }
+
+// FORK(update-line): the version the sidebar's update line announces (update.js draws it), or
+// null: only while the layout asks for the line.
+export function updatedVersion(value, options) {
+  if (options?.update_line !== true) return null;
+  const v = value?.version;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}

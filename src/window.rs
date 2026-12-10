@@ -5666,8 +5666,8 @@ impl AppWindow {
     fn render_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let app_version = crate::update::ready();
         let app_ready = app_version.is_some();
-        let success = self.update_ready.is_none() && self.update_success
-            && !self.update_line_in_layout(); // FORK(update-line): the layout's sidebar says it
+        let success = self.update_ready.is_none() && self.update_success;
+        let success = self.update_pill_success(success); // FORK(update-line): the sidebar may say it
         let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
