@@ -9,6 +9,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+mod fork_harness; // FORK(harness-alerts): programs' desktop notices (OSC 9/777)
+pub use fork_harness::HarnessNote; // FORK(harness-alerts)
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CellPosition {
     pub row: u32,
@@ -760,6 +763,7 @@ impl Vt {
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, std::mem::transmute(hold));
             let title: GhosttyTerminalTitleChangedFn = Some(on_title);
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, std::mem::transmute(title));
+            fork_harness::install(term); // FORK(harness-alerts)
             let size: GhosttyTerminalSizeFn = Some(on_size);
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SIZE, std::mem::transmute(size));
             let write: GhosttyTerminalWritePtyFn = Some(on_write_pty);
@@ -2140,6 +2144,7 @@ impl Drop for Vt {
             ghostty_key_encoder_free(self.keys);
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows_it);
+            fork_harness::forget(self.term); // FORK(harness-alerts)
             ghostty_terminal_free(self.term);
             ghostty_render_state_free(self.shared.state);
         }

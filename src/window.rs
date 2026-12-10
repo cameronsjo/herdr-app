@@ -2600,6 +2600,7 @@ impl AppWindow {
         self.written_seen.retain(|a, _| self.live.contains_key(a));
         self.fork_claim_terminals(cx); // FORK(browser): agent-browser finds the app holding a terminal
         self.fork_attention_tick(cx); // FORK(attention)
+        self.fork_harness_tick(window, cx); // FORK(harness-alerts): programs' own notices fold into agent toasts
         changed |= self.share_seen(cx);
         // Changes already made before Herdr started aren't news.
         if self.listed_once {
