@@ -34,7 +34,9 @@ export const lonePane = (panes, tab) => panes.filter((p) => p.tab === tab).lengt
 
 // One command for one click, or null. Open splits beside the tab's focused pane (else its first
 // terminal pane, else its first pane); close takes the focused one of that kind, else the last.
-export function toggleAction(key, panes, browsers, space, tab) {
+// `lastTerminal`: the tab's terminal pane focused last (lastTerminals), whose folder a new pane
+// pins when a non-terminal pane has focus (CAM-2591).
+export function toggleAction(key, panes, browsers, space, tab, lastTerminal = null) {
   const toggle = TOGGLES.find((t) => t.key === key);
   if (!toggle || !tab) return null;
   const inTab = panes.filter((p) => p.tab === tab);
@@ -48,8 +50,9 @@ export function toggleAction(key, panes, browsers, space, tab) {
   if (!target) return null;
   if (toggle.kind === "browser") return { command: "browser.open", args: { url: "about:blank", place: "right", pane: target.pane } };
   // A new pane takes focus, and a mod or browser pane has no folder: pin the tab's terminal's
-  // folder (the focused terminal, else the first), else the space's.
-  const terminal = inTab.find((p) => p.focused && p.terminal) ?? inTab.find((p) => p.terminal);
+  // folder (the focused terminal, else the one focused last, else the first), else the space's.
+  // With several terminals in different folders, the one the person last worked in decides.
+  const terminal = inTab.find((p) => p.focused && p.terminal) ?? inTab.find((p) => p.terminal && p.pane === lastTerminal) ?? inTab.find((p) => p.terminal);
   const props = { bare: true, folder: terminal?.cwd || space?.folder || null, on: space?.machine ?? null };
   // The tab's agent: the focused agent pane, else the first. A comment from the Doc pane goes there.
   if (toggle.agent) props.agent = (inTab.find((p) => p.focused && p.terminal && p.program?.agent) ?? inTab.find((p) => p.terminal && p.program?.agent))?.terminal ?? null;
@@ -63,4 +66,15 @@ export function costAction(panes, tab) {
   const open = costPane(panes, tab);
   if (!open) return { command: "astrolabe-cost.open", args: {} };
   return lonePane(panes, tab) ? null : { command: "pane.close", args: { pane: open.pane } };
+}
+
+// Each tab's terminal pane focused last: `last` (tab -> pane id) with this look's focused terminal
+// panes put in, and tabs or panes that are gone dropped. → { last, changed }
+export function lastTerminals(last, panes) {
+  const out = new Map();
+  const live = new Set(panes.filter((p) => p.terminal).map((p) => `${p.tab}\n${p.pane}`));
+  for (const [tab, pane] of last instanceof Map ? last : []) if (live.has(`${tab}\n${pane}`)) out.set(tab, pane);
+  for (const p of panes) if (p.focused && p.terminal) out.set(p.tab, p.pane);
+  const changed = !(last instanceof Map) || out.size !== last.size || [...out].some(([tab, pane]) => last.get(tab) !== pane);
+  return { last: changed ? out : last, changed };
 }

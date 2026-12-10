@@ -2400,6 +2400,20 @@ test("astrolabe-tabs: a toggle is lit by its own kind of pane in the shown tab, 
   expect(litToggles(TOGGLES, panes, browsers, undefined)).toEqual([]);
 });
 
+test("astrolabe-tabs: lastTerminals keeps each tab's terminal pane focused last (CAM-2591)", async () => {
+  const { lastTerminals } = await tabsModule("toggles.js");
+  const first = lastTerminals(new Map(), [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { terminal: "2", focused: true }), tp("p9", "t2", { terminal: "9", focused: true })]);
+  expect([...first.last]).toEqual([["t1", "p2"], ["t2", "p9"]]);
+  expect(first.changed).toBe(true);
+  // A mod pane takes focus: the last terminal stays, and nothing changed.
+  const modFocused = lastTerminals(first.last, [tp("p1", "t1", { terminal: "1" }), tp("p2", "t1", { terminal: "2" }), tp("f1", "t1", { mod: "files", focused: true }), tp("p9", "t2", { terminal: "9" })]);
+  expect(modFocused.changed).toBe(false);
+  expect(modFocused.last).toBe(first.last);
+  // A closed pane, or a closed tab, is forgotten.
+  expect([...lastTerminals(first.last, [tp("p1", "t1", { terminal: "1" })]).last]).toEqual([]);
+  expect([...lastTerminals(null, []).last]).toEqual([]);
+});
+
 test("astrolabe-tabs: opening splits beside the tab's focused pane with that pane's folder pinned", async () => {
   const { toggleAction } = await tabsModule("toggles.js");
   const space = { folder: "/space", machine: "vps" };
@@ -2416,6 +2430,13 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   expect(toggleAction("diff", afterFiles, [], space, "t1")?.args).toMatchObject({ pane: "f1", props: { folder: "/a" } });
   // A terminal whose folder is not known yet (""): the space's folder, never "".
   expect(toggleAction("files", [tp("p1", "t1", { terminal: "1", cwd: "", focused: true })], [], space, "t1")?.args.props.folder).toBe("/space");
+  // Several terminals, a mod pane focused: the terminal focused last decides, not the first (CAM-2591).
+  const three = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("f1", "t1", { mod: "files", focused: true })];
+  expect(toggleAction("diff", three, [], space, "t1", "p2")?.args).toMatchObject({ pane: "f1", props: { folder: "/b" } });
+  // A last terminal that has closed, or one in another tab: the first again.
+  expect(toggleAction("diff", three, [], space, "t1", "p9")?.args.props.folder).toBe("/a");
+  // A focused terminal beats the one focused before.
+  expect(toggleAction("diff", [tp("p1", "t1", { terminal: "1", cwd: "/a", focused: true }), tp("p2", "t1", { terminal: "2", cwd: "/b" })], [], space, "t1", "p2")?.args.props.folder).toBe("/a");
   // No shown tab (the first-open view) or an unknown toggle: nothing to do.
   expect(toggleAction("files", panes, [], space, undefined)).toBeNull();
   expect(toggleAction("factory", panes, [], space, "t1")).toBeNull();
@@ -2609,7 +2630,7 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
   const ui = { View: class {}, div: el, svg: el, Button: { new: (id: string) => el().id(id) }, h_flex: el, Scrollbar: { horizontal: el }, ScrollHandle: { new: () => scene.scroll
     ? { viewport_size: () => ({ width: scene.scroll!.viewport, height: 35 }), content_size: () => ({ width: scene.scroll!.content, height: 35 }), scroll_to_item() {} }
     : el() } };
-  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
+  const env: Record<string, unknown> = { ...ui, ...herdr, ...sidebar, ICON_WIDTH: toggles.ICON_WIDTH, chipShown: toggles.chipShown, litToggles: toggles.litToggles, lonePane: toggles.lonePane, shownToggles: toggles.shownToggles, toggleAction: toggles.toggleAction, lastTerminals: toggles.lastTerminals, costAction: toggles.costAction, costPane: toggles.costPane, agentMarks: marks.agentMarks, LEDGER_KEY: cost.LEDGER_KEY, PACE_WARN: cost.PACE_WARN, chipText: cost.chipText, pace: cost.pace, spentToday: cost.spentToday };
   const Tabs = new Function(...Object.keys(env), `${strip(await read("main.js"))}; return Tabs;`)(...Object.values(env));
   const row = new Tabs();
   let task: ((cx: any) => Promise<unknown>) | null = null;
@@ -2627,6 +2648,20 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     // The size-change handlers of the first render: the scroll area's and every tab slot's.
     sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
+
+// CAM-2591: the row remembers the terminal focused last, so a toggle clicked while a mod pane has
+// focus pins that terminal's folder, not the tab's first terminal's.
+test("astrolabe-tabs: a toggle clicked with a mod pane focused pins the terminal focused last", async () => {
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b", focused: true })];
+  const scene = await tabRowScene({ panes });
+  // The person moves to a Files pane in the same tab; the row draws again.
+  panes.splice(0, panes.length, tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("f1", "t1", { mod: "files", focused: true }));
+  scene.row.render({ notify() {} });
+  scene.calls.length = 0;
+  const [[, click]] = scene.clicks("toggle-diff").slice(-1);
+  click({ click_count: 1 }, { stop_propagation() {}, notify() {} });
+  expect(scene.calls).toEqual([{ from: expect.any(String), command: "pane.split", args: expect.objectContaining({ pane: "f1", props: expect.objectContaining({ folder: "/b" }) }) }]);
+});
 
 // FORK(astrolabe-tabs): the all-tabs button (overflow). Every handler reading one layout agrees,
 // and a tab count change with no size change still gets a recheck.
