@@ -12,7 +12,7 @@ export const greeting = (hour) => (hour < 12 ? "Good morning." : hour < 18 ? "Go
 
 // The count as the footer shows it, in words.
 export function needsWords(n) {
-  const count = Number.isInteger(n) && n > 0 ? n : 0;
+  const count = Number.isInteger(n) && n > 0 ? Math.min(n, 999) : 0;
   if (count === 0) return "Nothing needs you.";
   return count === 1 ? "1 thing needs you." : `${count} things need you.`;
 }
@@ -90,25 +90,29 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
     const mine = sp.filter((s) => belongs(s, p, ps, homeDir));
     const ids = new Set(mine.map((s) => s.id));
     const rows = [];
+    const seen = new Set();
     for (const a of ag) {
       const s = spaceOfTab.get(a?.tab);
       if (!s || !ids.has(s.id) || !STATUS.has(a.status)) continue;
       const pane = typeof a.pane === "string" ? a.pane : null;
       rows.push({
-        key: `agent-${a.address ?? pane}`,
+        key: `agent-${a.address ?? pane ?? rows.length}`,
         name: agentName(a),
         why: a.status === "blocked" ? whyWord(a.reason) : "",
         status: a.status,
         needs: a.status === "blocked",
         click: pane ? { command: "pane.focus", args: { pane } } : null,
-        meta: metaOf(a.status, Number(a.since), spendOf(a.address), now),
+        meta: null,
+        address: a.address,
+        since: Number(a.since),
         at: Number(a.since) || 0,
       });
     }
     for (const c of Array.isArray(chats) ? chats : []) {
       // Raw relay sessions (shared "astrolabe.sessions"), as the sidebar's Chats section reads them.
       const status = CHAT_STATUS[c?.state];
-      if (!c || typeof c.id !== "string" || !SESSION_ID.test(c.id) || c.live !== true || !ids.has(c.space) || !status) continue;
+      if (!c || typeof c.id !== "string" || !SESSION_ID.test(c.id) || c.id === "unattributed" || seen.has(c.id) || c.live !== true || !ids.has(c.space) || !status) continue;
+      seen.add(c.id);
       if (labeled.has(c.id)) continue; // its terminal already has an agent row
       const open = ps.find((x) => x?.mod === "astrolabe-session" && x?.session === c.id && typeof x.pane === "string");
       rows.push({
@@ -123,7 +127,8 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
       });
     }
     rows.sort((a, b) => RANK[b.status] - RANK[a.status] || b.at - a.at);
-    const shown = rows.slice(0, ROWS_MAX).map(({ at, ...r }) => r);
+    // Spend is looked up only for the rows shown.
+    const shown = rows.slice(0, ROWS_MAX).map(({ at, address, since, ...r }) => (r.meta === null ? { ...r, meta: metaOf(r.status, since, spendOf(address), now) } : r));
     const local = p.machine === null;
     const folder = local && typeof p.folder === "string" ? expandHome(p.folder, homeDir) : null;
     const lastHere = last && folder && typeof last.folder === "string" && expandHome(last.folder, homeDir) === folder ? last : null;
@@ -134,16 +139,16 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
 
 // A card's buttons: New agent (a startable project: the palette's start, checked again by the
 // background copy), Diff (a local project: the Diff pane on its folder), Terminal (a shell
-// there), Resume last session (when the last session ran here). → [{ id, label, run }]
+// there), Reopen last folder (a shell where the last session ran, when that is here). → [{ id, label, run }]
 // `run` null means main.js handles it (open the project, reopen the session).
 export function actionsOf(p, space, folder, last) {
   const out = [];
   if (p.startable === true && typeof p.grant === "string") {
     out.push({ id: "new", label: "New agent", run: { command: `astrolabe-projects.start:${p.name}:${p.grant}:${shownField(p)}`, args: {} } });
   }
-  if (last) out.push({ id: "resume", label: "Resume last session", run: null });
+  if (last) out.push({ id: "resume", label: "Reopen last folder", run: null });
   if (folder && p.openable) {
-    const props = { bare: true, folder, on: null };
+    const props = { folder, on: null };
     out.push({ id: "diff", label: "Diff", run: space ? { command: "tab.new", args: { space: space.id, mod: "astrolabe-diff", props } } : null });
   }
   if (p.openable) out.push({ id: "terminal", label: "Terminal", run: space && folder ? { command: "tab.new", args: { space: space.id, folder } } : null });

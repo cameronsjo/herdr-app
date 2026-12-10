@@ -1397,6 +1397,8 @@ test("home: a card lists its project's agents and chats as sidebar rows, needs y
       { id: "c2", live: true, space: "s2", state: "working", topic: "Summarize the changelog", createdAtMs: 6 },
       { id: "c3", live: false, space: "s1", state: "working", topic: "gone" },
       { id: "c4", live: true, space: "s1", state: "working", topic: "has a terminal" },
+      { id: "c1", live: true, space: "s1", state: "blocked", topic: "a duplicate id" },
+      { id: "unattributed", live: true, space: "s1", state: "working", topic: "relay bookkeeping" },
     ],
     terminals: [{ labels: { "astrolabe.session": "c4" } }],
     homeDir: HOME, now,
@@ -1412,6 +1414,7 @@ test("home: a card lists its project's agents and chats as sidebar rows, needs y
   // Review runs the row's click: the agent's pane, or the chat opened in a tab.
   expect(alpha.rows[0].click).toEqual({ command: "pane.focus", args: { pane: "p2" } });
   expect(alpha.rows[1].click).toEqual({ command: "tab.new", args: { mod: "astrolabe-session", props: { session: "c1" } } });
+  expect(alpha.actions[1].run).toEqual({ command: "tab.new", args: { space: "s1", mod: "astrolabe-diff", props: { folder: "/h/alpha", on: null } } });
   expect(beta.rows.map((r: any) => [r.name, r.status, r.meta])).toEqual([["Summarize the changelog", "working", ""], ["api docs", "idle", "idle 40m"]]);
   // Buttons: New agent only where the project can start; Diff and Terminal in its space.
   expect(alpha.actions.map((a: any) => a.label)).toEqual(["New agent", "Diff", "Terminal"]);
@@ -1426,6 +1429,7 @@ test("home: a project with no space opens it, and the last session shows on its 
   expect(alpha.last).toBeNull();
   expect(beta.last).toEqual(last);
   expect(beta.actions.map((a: any) => [a.id, a.run === null])).toEqual([["new", false], ["resume", true], ["diff", true], ["terminal", true]]);
+  expect(beta.actions[1].label).toBe("Reopen last folder");
 });
 
 test("home: shared state that isn't a session or an agent row shows nothing", () => {
@@ -1436,6 +1440,7 @@ test("home: shared state that isn't a session or an agent row shows nothing", ()
     homeDir: HOME, now: 1,
   });
   expect(alpha.rows).toEqual([]);
+  expect(H.needsWords(1e21)).toBe("999 things need you.");
   expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
 });
 

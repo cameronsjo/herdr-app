@@ -750,7 +750,7 @@ export default class Projects extends View {
     const go = (c) => c && run(c.command, c.args ?? {});
     // The sidebar's status marks: a spinner while working, a dot when done, a ring when idle, gold when it needs you.
     const mark = (status) => {
-      if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
+      if (status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
       if (status === "idle") return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
       return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).bg(status === "blocked" ? t.blocked : t[status] ?? t.dim);
     };
@@ -770,12 +770,12 @@ export default class Projects extends View {
       const act = (a) => () => {
         if (a.id === "resume") return this.reopen(c.last);
         if (a.run) return go(a.run);
-        this.open(p);
+        openFromFile(p.name);
       };
       return v_flex().id(id).min_w(0).p(12).gap(2).rounded(RADIUS.card).bg(t.surface).border_1().border_color(t.border)
         .child(
           h_flex().id(`${id}-head`).gap(9).px(8).pb(8).items_center().min_w(0)
-            .when(p.openable, (el) => el.cursor_pointer().on_click(() => this.open(p)))
+            .when(p.openable, (el) => el.cursor_pointer().on_click(() => openFromFile(p.name)))
             .child(div().size(9).rounded(RADIUS.mark).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
             .child(div().flex_none().text_size(TEXT.body).font_weight(600).text_color(t.foreground).child(clip(p.name, 40)))
             .child(div().flex_1())
@@ -837,7 +837,7 @@ export default class Projects extends View {
             .text_size(poster ? TEXT.wordmark : TEXT.display).line_height(poster ? "70px" : "40px").text_color(t.accent).child("astrolabe."))
           .child(poster ? mascot(26, TEXT.title, 16 * 12.1) : mascot(13, TEXT.meta, 16 * 7.4)),
       );
-    const n = Number.isFinite(pending) && pending > 0 ? Math.floor(pending) : 0;
+    const n = Number.isFinite(pending) && pending > 0 ? Math.min(Math.floor(pending), 999) : 0;
     const stat = (id, value, label) => h_flex().id(id).gap(4).child(div().font_weight(600).text_color(t.foreground).child(value)).child(div().text_color(t.dim).child(label));
     const [count, ...rest] = top.agents.split(" ");
     const head = h_flex().id("home-top").gap(16).items_center().min_w(0)
@@ -976,6 +976,10 @@ async function planFound(start, plan) {
     return false;
   }
 }
+
+// Opens a project by name through the background copy, which reads it from its own parse of the
+// file (as the sidebar's row does): never a folder from shared state.
+const openFromFile = (name) => run(`astrolabe-projects.open:${name}`, {});
 
 // Shows `main` in the work-main stack, when the astrolabe layout shows first-open.
 function selectMain() {
