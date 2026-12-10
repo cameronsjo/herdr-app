@@ -326,6 +326,23 @@ fn parse_start_args(
     Ok((req, space_id))
 }
 
+/// FORK(astrolabe-sessions): a Chat (`astrolabe-session`) pane's `panes()` entry names the
+/// relay session it shows (`session`), so the sidebar's Chats rows can focus the pane showing
+/// one instead of opening a second. Only a valid relay session id is copied.
+pub(super) fn add_pane_session(entry: Option<&mut Value>, content: Option<&Content>) {
+    let Some(Content::Mod { name, props }) = content else { return };
+    if name != "astrolabe-session" {
+        return;
+    }
+    let Some(id) = props.get("session").and_then(Value::as_str) else { return };
+    if !crate::fork::astrolabe_session::is_valid_session_id(id) {
+        return;
+    }
+    if let Some(Value::Object(m)) = entry {
+        m.insert("session".into(), Value::String(id.into()));
+    }
+}
+
 #[cfg(test)]
 fn open_started_session_in_model(
     model: &mut crate::model::Model,
@@ -374,7 +391,24 @@ fn open_started_session_in_model(
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{Content, FlipOutcome, flip_pane_content};
+    use super::{Content, FlipOutcome, add_pane_session, flip_pane_content};
+
+    #[test]
+    fn a_chat_pane_entry_names_its_session_and_nothing_else_does() {
+        let chat = |props: Value| Content::Mod { name: "astrolabe-session".into(), props };
+        let entry = |content: &Content| {
+            let mut v = json!({ "pane": "p1", "mod": "x" });
+            add_pane_session(Some(&mut v), Some(content));
+            v.get("session").cloned()
+        };
+        assert_eq!(entry(&chat(json!({ "session": "cc-1a2b" }))), Some(json!("cc-1a2b")));
+        assert_eq!(entry(&chat(json!({ "session": "bad id" }))), None);
+        assert_eq!(entry(&chat(json!({ "session": 5 }))), None);
+        assert_eq!(entry(&chat(json!({}))), None);
+        assert_eq!(entry(&Content::Mod { name: "markdown".into(), props: json!({ "session": "cc-1" }) }), None);
+        assert_eq!(entry(&Content::Terminal { terminal: "t1".into() }), None);
+        add_pane_session(None, Some(&chat(json!({ "session": "cc-1" }))));
+    }
 
     #[test]
     fn blank_explicit_session_falls_back_to_terminal_label_or_fails() {

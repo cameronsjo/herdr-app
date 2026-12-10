@@ -3555,7 +3555,7 @@ const busyScene = (width?: number) => treeScene({
     { id: "cc-new", harness: "claude-code", space: "s2", mode: "detached", live: true, topic: "Not open", state: "blocked", createdAtMs: 2 },
     { id: "pi-work", harness: "pi", space: null, mode: "ui", live: true, state: "working", createdAtMs: 3 },
   ],
-  chatPanes: [{ pane: "pc", mod: "astrolabe-session", props: { session: "cc-open" } }],
+  chatPanes: [{ pane: "pc", mod: "astrolabe-session", session: "cc-open" }],
 });
 
 // CAM-2392: the Needs you chip (and the rail's "!") breathes. Cameron asked for the working spinner
@@ -3702,7 +3702,8 @@ test("astrolabe-agents tree.js: relayChats lists live relay sessions, Needs you 
     { id: "cc-idle", harness: "pi", live: true, mode: "ui", topic: "Second copy of an id" },
     null,
   ];
-  const panes = [{ pane: "p9", mod: "astrolabe-session", props: { session: "cc-idle" } }, { pane: "p8", mod: "browser-prototype", props: { session: "cc-new-idle" } }];
+  // The window's own shape: a Chat pane's entry names its session (src/window/fork_session.rs add_pane_session).
+  const panes = [{ pane: "p9", mod: "astrolabe-session", session: "cc-idle" }, { pane: "p8", mod: "browser-prototype", session: "cc-new-idle" }, { pane: "p7", mod: "astrolabe-session", props: { session: "cc-new-idle" } }];
   const terminals = [{ address: "t1", labels: { "astrolabe.session": "cc-labeled" } }];
   const spaces = [{ id: "s1", name: "Work" }, { id: "s2", name: "Other" }];
   const rows = relayChats(sessions, panes, terminals, spaces);
@@ -4639,25 +4640,30 @@ test("needs-you: the background copy publishes the relay's sessions alone in ast
       unattributed: { live: true },
       "cc-3": "not an entry",
       "cc-4": { live: "yes", topic: 5, createdAtMs: "x" },
+      "cc-5": { live: true, topic: 5, createdAtMs: "x", harness: 3 },
     },
   });
   const { c, shared } = await needsYouCopy("background", [state, "{half", null]);
   await c.reload();
   expect(shared["astrolabe.sessions"]).toEqual([
     { id: "cc-1", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Fix it", state: "working", createdAtMs: 7 },
-    { id: "pi-2", harness: "pi", space: null, mode: "terminal", live: false, topic: null, state: null, createdAtMs: 0 },
-    { id: "cc-4", harness: null, space: null, mode: null, live: false, topic: null, state: null, createdAtMs: 0 },
+    { id: "cc-5", harness: null, space: null, mode: null, live: true, topic: null, state: null, createdAtMs: 0 },
   ]);
   expect(shared["astrolabe.state"]).not.toHaveProperty("sessions");
   // A half-written file keeps the last good list; no file (no relay) lists none.
   await c.reload();
-  expect((shared["astrolabe.sessions"] as any[]).map((x) => x.id)).toEqual(["cc-1", "pi-2", "cc-4"]);
+  expect((shared["astrolabe.sessions"] as any[]).map((x) => x.id)).toEqual(["cc-1", "cc-5"]);
   await c.reload();
   expect(shared["astrolabe.sessions"]).toEqual([]);
   // An old relay with no sessions map: none.
   const { parseStateSnapshot } = await load("astrolabe-needs-you", ["parseStateSnapshot"]);
   expect(parseStateSnapshot(JSON.stringify({ needsYou: [] })).sessions).toEqual([]);
   expect(parseStateSnapshot(JSON.stringify({ sessions: [{ id: "x" }] })).sessions).toEqual([]);
+  // Exited sessions never fill the cap: 300 dead ones before a live one still list it.
+  const map: Record<string, unknown> = {};
+  for (let i = 0; i < 300; i++) map[`dead-${i}`] = { live: false };
+  map["cc-live"] = { live: true };
+  expect(parseStateSnapshot(JSON.stringify({ sessions: map })).sessions.map((x: any) => x.id)).toEqual(["cc-live"]);
 });
 
 test("needs-you: a read that fails keeps the last good items, marked unreadable, and re-toasts nothing", async () => {

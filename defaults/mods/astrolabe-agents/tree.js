@@ -312,7 +312,8 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
 // "astrolabe.sessions" (the needs-you background copy publishes state.json `sessions` there).
 // Any mod can write that key, so every field is checked again here and text is display only.
 // A session whose terminal carries its `astrolabe.session` label already has an agent row and is
-// left out. A click focuses the session's open Chat pane, else opens one in a new tab
+// left out. A click focuses the session's open Chat pane (`panes()` names its `session`, a
+// FORK(astrolabe-sessions) field the window adds), else opens one in a new tab
 // (chatActionFor's Open in Chat); a session in a terminal the app doesn't hold opens nothing.
 // Order: Needs you, Done, Working, Idle, newest first; at most CHATS_MAX rows.
 // → [{ id, title, status, harness, where, inTerminal, click }]
@@ -342,7 +343,7 @@ export function relayChats(sessions, panes, terminals, spaces) {
     if (typeof id !== "string" || !SESSION_ID.test(id) || id === "unattributed" || seen.has(id)) continue;
     seen.add(id);
     if (s.live !== true || labeled.has(id)) continue;
-    const open = ps.find((p) => p?.mod === "astrolabe-session" && p?.props?.session === id && typeof p.pane === "string" && p.pane);
+    const open = ps.find((p) => p?.mod === "astrolabe-session" && p?.session === id && typeof p.pane === "string" && p.pane);
     const inTerminal = s.mode === "terminal";
     const click = open
       ? { command: "pane.focus", args: { pane: open.pane } }

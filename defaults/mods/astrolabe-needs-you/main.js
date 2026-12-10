@@ -127,7 +127,7 @@ function itemId(id) {
 }
 
 // FORK(astrolabe-sessions): the relay's sessions as a list for the sidebar's Chats section
-// (astrolabe-agents tree.js `relayChats`), published alone in shared "astrolabe.sessions" so
+// (astrolabe-agents tree.js `relayChats`): the live ones, published alone in shared "astrolabe.sessions" so
 // the tree reads no approval state. Only the fields a row draws, each type-checked; text stays
 // raw here and the tree cleans it. state.json `sessions` maps id -> entry (astrolabe AGENTS.md).
 const RELAY_SESSION = /^[A-Za-z0-9_-]{1,64}$/;
@@ -137,14 +137,15 @@ function relaySessions(map) {
   const out = [];
   for (const [id, e] of Object.entries(map)) {
     if (out.length >= SESSION_LIST_MAX) break;
-    if (!RELAY_SESSION.test(id) || id === "unattributed" || !e || typeof e !== "object") continue;
+    // Only live ones: the registry keeps every exited session, which must not crowd out the cap.
+    if (!RELAY_SESSION.test(id) || id === "unattributed" || !e || typeof e !== "object" || e.live !== true) continue;
     const str = (v) => (typeof v === "string" ? v : null);
     out.push({
       id,
       harness: str(e.harness),
       space: str(e.space),
       mode: str(e.mode),
-      live: e.live === true,
+      live: true,
       topic: str(e.topic),
       state: str(e.state),
       createdAtMs: Number.isFinite(e.createdAtMs) ? e.createdAtMs : 0,
