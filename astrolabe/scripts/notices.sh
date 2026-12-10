@@ -28,7 +28,7 @@ header() {
 
 if [[ ${1:-} == --check ]]; then
   want=$(header)
-  lines=$(wc -l <<<"$want")
+  lines=$(( $(wc -l <<<"$want") ))
   got=$(head -n "$lines" "$out" 2>/dev/null || true)
   if [[ $got != "$want" ]]; then
     echo "$out is stale: one of ${inputs[*]} changed since it was made. Run just notices in astrolabe/ and commit it." >&2

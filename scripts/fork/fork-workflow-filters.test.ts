@@ -93,9 +93,15 @@ test("fork-mac-build.yml releases the app when only the relay build fails", () =
   // Every relay step in publish is skipped when relay did not pass.
   const publish = MAC_BUILD_YML.split("\n  publish:\n")[1];
   expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);
-  expect(publish).toContain("        if: needs.relay.result == 'success'\n        with:\n          name: astrolabe-macos-aarch64\n");
-  expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n");
+  expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n        continue-on-error: true\n");
+  expect(publish).toContain("        if: needs.relay.result == 'success'\n        continue-on-error: true\n        with:\n          name: astrolabe-macos-aarch64\n");
   expect(publish).toContain("      - name: Attest where the relay was built\n        if: env.RELAY_TARBALL == '1'\n");
+});
+
+test("fork-mac-build.yml ships the relay built with the toolchain fork-astrolabe.yml tests", () => {
+  const tested = readFileSync(join(ROOT, ".github/workflows/fork-astrolabe.yml"), "utf8").match(/\n  RUST_TOOLCHAIN: (\S+)\n/)?.[1];
+  expect(tested).toBeTruthy();
+  expect(MAC_BUILD_YML).toContain(`\n  RELAY_TOOLCHAIN: ${tested}\n`);
 });
 
 test("fork-browser.yml wires changes output to browser-webkit without renaming the check", () => {

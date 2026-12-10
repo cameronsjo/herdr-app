@@ -128,6 +128,11 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do case $1 in -p) pat=$2; shift 2 ;; -D) dest=$2; shift 2 ;; *) shift ;; esac; done
     [ -f "$F/assets/$pat" ] || exit 1
     cp "$F/assets/$pat" "$dest/$pat"; exit 0 ;;
+  "release view")
+    # The asset names, as --jq '.assets[].name' gives them; STUB_VIEW_FAIL: no answer.
+    [ -z "\${STUB_VIEW_FAIL:-}" ] || exit 1
+    case " $* " in *" --json assets "*) ls "$F/assets"; exit 0 ;; esac
+    echo false; exit 0 ;;
   "attestation verify")
     file=$3 args=" $* " src='' signer='' jqx=''
     for pin in ${pins.map((p) => JSON.stringify(p)).join(" ")}; do
@@ -215,7 +220,9 @@ esac`);
   stub("plutil", `exit 0`);
   // mv: real, except moving the new app in when STUB_MV_FAIL is set.
   const realMv = existsSync("/bin/mv") ? "/bin/mv" : "/usr/bin/mv";
-  stub("mv", `case "$1" in *".app.next") [ -n "\${STUB_MV_FAIL:-}" ] && { echo "mv: stub failure" >&2; exit 1; } ;; esac\nexec ${realMv} "$@"`);
+  stub("mv", `case "$1" in *".app.next") [ -n "\${STUB_MV_FAIL:-}" ] && { echo "mv: stub failure" >&2; exit 1; } ;; esac
+case " $* " in *"/$\{STUB_RELAY_MV_FAIL:-none}.next "*) echo "mv: stub failure" >&2; exit 1 ;; esac
+exec ${realMv} "$@"`);
   // A quit request makes the app stop running, unless STUB_NO_QUIT is set.
   // A quit that waits for the app's reply (no `ignoring application
   // responses`) blocks for 20 s, as AppleScript does behind a dialog.
@@ -1047,16 +1054,62 @@ test.skipIf(skip)("a running relay is never replaced; a check after it exits ins
   expect(read(join(state, "relay-installed")).trim()).toBe(SHA);
 });
 
-test.skipIf(skip)("a relay tarball that fails its attestation is refused once and not retried", () => {
+test.skipIf(skip)("a relay tarball that fails its attestation is refused, notified once, and tried again", () => {
   relayRelease("new", { attested: false });
   const r = run(["check"]);
   expect(r.out).toContain(`${RELAY} did not verify`);
   expect(existsSync(join(bin(), "astrolabe-relay"))).toBe(false);
-  expect(read(join(state, "relay-skipped"))).toStartWith(`${SHA} `);
-  expect(notified()).toContain("The Astrolabe relay from aaaaaaaa was not installed");
-  const before = read(join(home, "gh.log")).split(`-p ${RELAY}`).length;
+  expect(existsSync(join(state, "relay-skipped"))).toBe(false);
+  expect(notified().split("The Astrolabe relay from aaaaaaaa was not installed").length).toBe(2);
+  // A lookup that failed for a passing reason: the next check gets it.
+  attest(RELAY);
   run(["check"]);
-  expect(read(join(home, "gh.log")).split(`-p ${RELAY}`).length).toBe(before);
+  expect(notified().split("The Astrolabe relay from aaaaaaaa was not installed").length).toBe(2);
+  expect(relayText("astrolabe-relay")).toBe("astrolabe-relay new\n");
+});
+
+test.skipIf(skip)("a relay download that fails while the release lists it is tried again", () => {
+  relayRelease();
+  // The download fails (the stub finds no file), but the release still lists it.
+  const asset = join(fixtures, "assets", RELAY);
+  const keep = readFileSync(asset);
+  rmSync(asset);
+  writeFileSync(join(fixtures, "assets", "listed-only"), "");
+  const r = run(["check"], { STUB_VIEW_FAIL: "1" });
+  expect(r.out).toContain(`download of ${RELAY} failed; the next check tries again`);
+  expect(existsSync(join(state, "relay-skipped"))).toBe(false);
+  writeFileSync(asset, keep);
+  run(["check"]);
+  expect(relayText("astrolabe-relay")).toBe("astrolabe-relay new\n");
+});
+
+test.skipIf(skip)("an unchanged program keeps its .prev, the real rollback target", () => {
+  mkdirSync(bin(), { recursive: true });
+  for (const b of RELAY_BINS) {
+    writeFileSync(join(bin(), b), `${b} new\n`);
+    writeFileSync(join(bin(), `${b}.prev`), `${b} older\n`);
+  }
+  writeFileSync(join(bin(), "astrolabe-hook"), "astrolabe-hook old\n");
+  relayRelease();
+  run(["check"]);
+  expect(read(join(bin(), "astrolabe-relay.prev"))).toBe("astrolabe-relay older\n");
+  expect(read(join(bin(), "astrolabe-hook.prev"))).toBe("astrolabe-hook old\n");
+  expect(read(join(state, "relay-installed")).trim()).toBe(SHA);
+});
+
+test.skipIf(skip)("a failed move puts back what this run replaced and removes what it added", () => {
+  mkdirSync(bin(), { recursive: true });
+  writeFileSync(join(bin(), "astrolabe-relay"), "astrolabe-relay old\n");
+  // astrolabe-ctl absent before; astrolabe-hook's move fails (relay, ctl, hook order).
+  relayRelease();
+  const r = run(["check"], { STUB_RELAY_MV_FAIL: "astrolabe-hook" });
+  expect(r.out).toContain("could not move astrolabe-hook into");
+  expect(relayText("astrolabe-relay")).toBe("astrolabe-relay old\n");
+  expect(existsSync(join(bin(), "astrolabe-ctl"))).toBe(false);
+  expect(existsSync(join(bin(), "astrolabe-hook"))).toBe(false);
+  for (const b of RELAY_BINS) expect(existsSync(join(bin(), `${b}.next`))).toBe(false);
+  expect(existsSync(join(state, "relay-installed"))).toBe(false);
+  expect(notified()).toContain("did not install");
 });
 
 test.skipIf(skip)("a relay tarball holding anything else is refused", () => {
