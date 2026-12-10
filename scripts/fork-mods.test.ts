@@ -5757,15 +5757,38 @@ test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones
 });
 
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
-// browser it was opened for, with one of the three parts and three destinations.
+// browser it was opened for, with one of the three parts and four destinations; "agent" carries
+// a project row's name, grant and shown fields, which the projects mod checks at the start.
 test("browser-markdown: the menu runs only browser.markdown on its own browser", async () => {
   const src = await readFile(new URL("../defaults/mods/browser-markdown/main.js", import.meta.url), "utf8");
   const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
-  expect(herdr.sort()).toEqual(["closeOverlay", "props", "run", "theme"]);
-  for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(c).toBe("browser.markdown");
-  expect([...src.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1])).toEqual(["name"]);
-  const mod = new Function("View", src.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "") + "; return { SCOPES, ACTIONS, choice };")(class {});
+  expect(herdr.sort()).toEqual(["closeOverlay", "props", "run", "shared", "theme"]);
+  for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(["browser.markdown", "astrolabe.projects"]).toContain(c);
+  expect([...src.matchAll(/\bshared\(\s*([^)]*)\)/g)].map((m) => m[1])).toEqual(['"astrolabe.projects"']);
+  expect([...src.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1])).toEqual(["name", "name"]);
+  const mod = new Function("View", src.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "") + "; return { SCOPES, ACTIONS, choice, sendTo, shownField, projectRows };")(class {});
   expect(mod.SCOPES.map((s: string[]) => s[0])).toEqual(["main", "page", "selection"]);
-  expect(mod.ACTIONS.map((a: string[]) => a[0])).toEqual(["copy", "doc", "file"]);
+  expect(mod.ACTIONS.map((a: string[]) => a[0])).toEqual(["copy", "doc", "file", "agent"]);
   expect(mod.choice("b3", "page", "doc")).toEqual(["browser.markdown", { browser: "b3", scope: "page", to: "doc" }]);
+  // The rows: startable projects on this computer only, hints from the fields the start compares.
+  const PJ = await import("../defaults/mods/astrolabe-projects/projects.js");
+  const rec = (o: any) => {
+    const r = { name: "app", startable: true, machine: null, harness: "claude", mode: "plan", model: "opus", folder: "~/app", modeShown: "lies", ...o };
+    return { ...r, grant: "grant" in o ? o.grant : PJ.grant(r) };
+  };
+  const rows = mod.projectRows({ projects: [
+    rec({}),
+    rec({ name: "pi", harness: "pi", mode: null, model: null }),
+    rec({ name: "far", machine: "vps" }),
+    rec({ name: "off", startable: false }),
+    rec({ name: "nogrant", grant: null }),
+    rec({ name: "a:b" }),
+    rec({ name: "x".repeat(41) }),
+  ] });
+  expect(rows.map((r: any) => [r.name, r.hint])).toEqual([["app", "claude · plan · opus"], ["pi", "pi · no permission control"]]);
+  expect(mod.projectRows(null)).toEqual([]);
+  // shownField equals the projects mod's, so a row that showed the file's settings passes the start.
+  for (const r of [rec({}), rec({ harness: "pi", mode: null, model: null, folder: "/x y" }), {}]) expect(mod.shownField(r)).toBe(PJ.shownField(r));
+  expect(mod.sendTo("b3", "main", rows[0])).toEqual(["browser.markdown", { browser: "b3", scope: "main", to: "agent", project: "app", grant: rows[0].grant, shown: PJ.shownField(rec({})) }]);
+  expect(PJ.clipCommand(`${rows[0].name}:${rows[0].grant}:${rows[0].shown}`)).toEqual({ name: "app", grant: rows[0].grant, shown: rows[0].shown });
 });

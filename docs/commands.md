@@ -362,7 +362,7 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips) or "doc" (that file, opened in the Doc pane beside the page). A toast says how many words. The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips) "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
@@ -370,6 +370,9 @@ A browser's page as markdown, with front matter (title, address, date), on the W
 | `browser` | no |
 | `scope` | no |
 | `to` | no |
+| `project` | no |
+| `grant` | no |
+| `shown` | no |
 
 ## `browser.agent_access`
 

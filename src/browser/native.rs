@@ -48,7 +48,8 @@ pub struct Browsers {
     asking: Option<String>,
     /// Where each browser's running `browser.markdown` goes (the answer comes later).
     /// One at a time per browser; an entry older than `MARKDOWN_WAIT` is a lost answer.
-    markdown_to: std::collections::HashMap<String, (super::markdown::Target, std::time::Instant)>,
+    /// With `to: "agent"`, the projects command that starts the agent.
+    markdown_to: std::collections::HashMap<String, (super::markdown::Target, Option<String>, std::time::Instant)>,
 }
 
 impl Browsers {
@@ -93,11 +94,11 @@ impl Browsers {
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
                 use super::markdown::{self, Target};
-                let to = self.markdown_to.remove(&browser).map_or(Target::Copy, |(t, _)| t);
+                let (to, start) = self.markdown_to.remove(&browser).map_or((Target::Copy, None), |(t, s, _)| (t, s));
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
                 let done = markdown::document(answer, &url).and_then(|c| match to {
                     Target::Copy => Ok((c, None)),
-                    Target::File | Target::Doc => {
+                    Target::File | Target::Doc | Target::Agent => {
                         let home = crate::fork::astrolabe::account_home()?;
                         let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
                         let path = markdown::save(&dir, &c.title, &c.text)?;
@@ -109,6 +110,12 @@ impl Browsers {
                         tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
                         let note = markdown::copied_note(&c);
                         Update { browser, notice: Some(("Copied as markdown".to_owned(), note, false)), copy: Some(c.text), ..Update::default() }
+                    }
+                    // The projects mod says what it started, or why it couldn't.
+                    Ok((c, Some(path))) if start.is_some() => {
+                        tracing::info!("browser: {} saved as markdown for a new agent ({} words)", super::log_safe(&browser), c.words);
+                        let start = start.unwrap_or_default();
+                        Update { browser, agent: Some((start, path.to_string_lossy().into_owned())), ..Update::default() }
                     }
                     Ok((c, Some(path))) => {
                         tracing::info!("browser: {} saved as markdown ({} words)", super::log_safe(&browser), c.words);
@@ -232,12 +239,13 @@ impl Browsers {
             "browser.markdown" => {
                 let scope = super::markdown::Scope::from_args(args)?;
                 let to = super::markdown::Target::from_args(args)?;
+                let start = if to == super::markdown::Target::Agent { Some(super::markdown::agent_command(args)?) } else { None };
                 // A second request before the first answers would take the first one's page.
-                if self.markdown_to.get(browser).is_some_and(|(_, at)| at.elapsed() < MARKDOWN_WAIT) {
+                if self.markdown_to.get(browser).is_some_and(|(_, _, at)| at.elapsed() < MARKDOWN_WAIT) {
                     return Err(format!("browser {browser} is still converting its page to markdown"));
                 }
                 engine::markdown(browser, scope)?;
-                self.markdown_to.insert(browser.to_owned(), (to, std::time::Instant::now()));
+                self.markdown_to.insert(browser.to_owned(), (to, start, std::time::Instant::now()));
                 Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
             }
             other => Err(format!("{other} is not a browser command")),

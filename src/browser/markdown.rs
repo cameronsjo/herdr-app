@@ -55,6 +55,9 @@ pub enum Target {
     File,
     /// A new file in the clips folder, opened in the Doc pane.
     Doc,
+    /// A new file in the clips folder, handed to a new agent in a project
+    /// (`astrolabe-projects`' `clip` command starts it).
+    Agent,
 }
 
 impl Target {
@@ -63,6 +66,7 @@ impl Target {
             Target::Copy => "copy",
             Target::File => "file",
             Target::Doc => "doc",
+            Target::Agent => "agent",
         }
     }
 
@@ -74,11 +78,33 @@ impl Target {
                 "copy" => Ok(Target::Copy),
                 "file" => Ok(Target::File),
                 "doc" => Ok(Target::Doc),
-                other => Err(format!("browser.markdown: to {other:?} is not \"copy\", \"file\" or \"doc\"")),
+                "agent" => Ok(Target::Agent),
+                other => Err(format!("browser.markdown: to {other:?} is not \"copy\", \"file\", \"doc\" or \"agent\"")),
             },
-            Some(_) => Err("browser.markdown: to must be \"copy\", \"file\" or \"doc\"".to_owned()),
+            Some(_) => Err("browser.markdown: to must be \"copy\", \"file\", \"doc\" or \"agent\"".to_owned()),
         }
     }
+}
+
+/// For `to: "agent"`: the `astrolabe-projects` command that starts the new agent,
+/// `clip:<project>:<grant>:<shown>`, from the `project`, `grant` and `shown` args (what
+/// the menu's row showed; the projects mod checks them against its own parse of
+/// projects.json, as a palette start). Only the shape is checked here.
+pub fn agent_command(args: &Value) -> Result<String, String> {
+    let field = |k: &str| args.get(k).and_then(Value::as_str).ok_or_else(|| format!("browser.markdown: to \"agent\" needs {k}"));
+    let (project, grant, shown) = (field("project")?, field("grant")?, field("shown")?);
+    let name_ok = (1..=64).contains(&project.len()) && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
+    if !name_ok {
+        return Err("browser.markdown: project must be a projects.json name (letters, digits, . _ - and spaces)".to_owned());
+    }
+    if grant.len() != 8 || !grant.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("browser.markdown: grant must be 8 lowercase hex digits".to_owned());
+    }
+    let shown_ok = shown.len() > 1 && shown.len() <= 12_001 && shown.starts_with('=') && shown[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b"%._~!*'()-".contains(&b));
+    if !shown_ok {
+        return Err("browser.markdown: shown must be what the projects list showed (=<encoded fields>)".to_owned());
+    }
+    Ok(format!("clip:{project}:{grant}:{shown}"))
 }
 
 /// The clips folder: the setting (`~/` is `home`), else `~/Documents/Clips`.
@@ -289,7 +315,28 @@ mod tests {
         assert_eq!(Target::from_args(&json!({})), Ok(Target::Copy));
         assert_eq!(Target::from_args(&json!({ "to": "doc" })), Ok(Target::Doc));
         assert_eq!(Target::from_args(&json!({ "to": "file" })), Ok(Target::File));
+        assert_eq!(Target::from_args(&json!({ "to": "agent" })), Ok(Target::Agent));
         assert!(Target::from_args(&json!({ "to": "mail" })).is_err());
+    }
+
+    #[test]
+    fn an_agent_start_names_a_project_its_grant_and_what_was_shown() {
+        let ok = json!({ "project": "herdr app", "grant": "0123abcd", "shown": "=%5B%22claude%22%5D" });
+        assert_eq!(agent_command(&ok).as_deref(), Ok("clip:herdr app:0123abcd:=%5B%22claude%22%5D"));
+        let with = |k: &str, v: Value| {
+            let mut a = ok.clone();
+            a[k] = v;
+            agent_command(&a)
+        };
+        assert!(with("project", json!("a:b")).is_err());
+        assert!(with("project", json!("")).is_err());
+        assert!(with("project", json!("x".repeat(65))).is_err());
+        assert!(with("grant", json!("0123ABCD")).is_err());
+        assert!(with("grant", json!("0123abc")).is_err());
+        assert!(with("shown", json!("[\"claude\"]")).is_err());
+        assert!(with("shown", json!("=a:b")).is_err());
+        assert!(with("shown", json!("=")).is_err());
+        assert!(agent_command(&json!({ "project": "a", "grant": "0123abcd" })).is_err());
     }
 
     #[test]
