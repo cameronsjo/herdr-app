@@ -53,6 +53,15 @@ impl Drop for StopOnDrop {
     }
 }
 
+struct ExitedOnDrop<'a>(&'a Shared);
+
+impl Drop for ExitedOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.lock().exited = true;
+        self.0.changed.notify_all();
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(|p| p.into_inner())
@@ -79,9 +88,9 @@ impl FileWriter {
         std::thread::Builder::new()
             .name(format!("astrolabe-write-{what}"))
             .spawn(move || {
+                // Marks the thread returned even if `run` panics, so `close` never waits on it.
+                let _exited = ExitedOnDrop(&thread_shared);
                 run(&thread_shared, what);
-                thread_shared.lock().exited = true;
-                thread_shared.changed.notify_all();
             })
             .expect("spawn state file writer thread");
         Self {
@@ -136,10 +145,16 @@ impl FileWriter {
     /// from then on nothing reaches disk, and later posts are dropped. The relay calls this
     /// before letting go of `relay.lock`, so no write from it lands over a new relay's files.
     pub fn close(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        let mut slot = self.shared.lock();
-        slot.stop = true;
+        close_all(std::slice::from_ref(self), timeout)
+    }
+
+    fn stop(&self) {
+        self.shared.lock().stop = true;
         self.shared.changed.notify_all();
+    }
+
+    fn wait_exited(&self, deadline: Instant) -> bool {
+        let mut slot = self.shared.lock();
         while !slot.exited {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -154,6 +169,16 @@ impl FileWriter {
         }
         true
     }
+}
+
+/// Stops every writer in `writers` at once, then waits until `timeout` for all of them to
+/// return ([`FileWriter::close`]). True once all have.
+pub fn close_all(writers: &[FileWriter], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    for w in writers {
+        w.stop();
+    }
+    writers.iter().all(|w| w.wait_exited(deadline))
 }
 
 fn run(shared: &Shared, what: &str) {

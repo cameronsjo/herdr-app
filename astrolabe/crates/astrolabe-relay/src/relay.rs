@@ -257,19 +257,13 @@ impl RelayState {
     }
 }
 
-/// Stops the `state.json` and registry writer threads, waiting up to `timeout` for both to
-/// return (each writes what was posted first). True once both have: nothing this relay
-/// writes reaches those files after that. Call it before letting go of `relay.lock`.
-pub fn close_writers(state: &SharedRelay, timeout: Duration) -> bool {
-    let (state_writer, registry) = {
-        let st = lock(state);
-        (st.state_writer.clone(), st.sessions.writer().cloned())
-    };
-    let deadline = Instant::now() + timeout;
-    let state_done = state_writer.close(timeout);
-    let registry_done =
-        registry.is_none_or(|w| w.close(deadline.saturating_duration_since(Instant::now())));
-    state_done && registry_done
+/// The `state.json` and registry writers, for stopping them without the state lock
+/// ([`crate::writer::close_all`]) before letting go of `relay.lock`.
+pub fn state_writers(state: &SharedRelay) -> Vec<FileWriter> {
+    let st = lock(state);
+    std::iter::once(st.state_writer.clone())
+        .chain(st.sessions.writer().cloned())
+        .collect()
 }
 
 /// Waits up to `timeout` for `state.json` and the session registry to reach disk, without

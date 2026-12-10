@@ -1,5 +1,5 @@
 use astrolabe_relay::http::{HttpState, build_router};
-use astrolabe_relay::relay;
+use astrolabe_relay::{relay, writer};
 use std::fs::{self, File, OpenOptions};
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
@@ -67,6 +67,15 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
 /// How long a stopping relay waits for its tasks to stop before it exits anyway. Well under
 /// [`LOCK_WAIT`], so a new relay waiting for the lock still gets it.
 const TASKS_WAIT: Duration = Duration::from_secs(3);
+
+/// Stops the state file writers when dropped (bounded by [`WRITERS_WAIT`]).
+struct CloseWritersOnDrop(Vec<writer::FileWriter>);
+
+impl Drop for CloseWritersOnDrop {
+    fn drop(&mut self) {
+        writer::close_all(&self.0, WRITERS_WAIT);
+    }
+}
 
 /// How long exit waits for the state file writer threads to stop before exiting with
 /// `relay.lock` still held.
@@ -240,6 +249,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         euid,
     ))?;
     let state = handles.state;
+    // Declared after `_instance_lock`, so it drops first: an early return below stops the
+    // state file writers before the lock goes.
+    let writers = relay::state_writers(&state);
+    let _close_writers = CloseWritersOnDrop(writers.clone());
     let mut shutdown_rx = handles.shutdown_rx;
     let conns = handles.conns;
     {
@@ -436,9 +449,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await;
     // The state file writers run on their own threads: stop them too, so no write lands
     // over a new relay's files once the lock is gone (CAM-2820).
-    let closing = Arc::clone(&state);
+    let closing = writers.clone();
     let writers_closed = finished.is_ok()
-        && tokio::task::spawn_blocking(move || relay::close_writers(&closing, WRITERS_WAIT))
+        && tokio::task::spawn_blocking(move || writer::close_all(&closing, WRITERS_WAIT))
             .await
             .unwrap_or(false);
     if finished.is_ok() && !writers_closed {
