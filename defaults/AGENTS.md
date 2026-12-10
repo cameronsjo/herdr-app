@@ -1058,7 +1058,9 @@ What's about the user, never a look:
   its What's new button opens the waiting update's release range, or this
   version's notes, in the What's new window. Reading never clears the waiting-update dot.
   Rare spotlight releases open What’s new after restart, once; otherwise a
-  quiet Updated pill lasts for that launch. A build from source never updates.
+  quiet Updated pill lasts for that launch. A layout whose `update_line` switch is on (astrolabe)
+  says "Updated to" at the foot of its sidebar instead (shared `fork.updated`, `{version}`, set once a
+  launch and cleared by its What's new); the Restart pill stays. <!-- FORK(update-line) --> A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
   media are optional. `update-notes.json` records the last successful app
   version and presented spotlights; `update-notes-cache.md` caches remote

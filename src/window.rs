@@ -14,6 +14,7 @@ mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
 mod fork_toasts; // FORK(toasts): where the toast stack hangs
+mod fork_update_line; // FORK(update-line): "Updated to" in the layout's sidebar
 mod movable;
 mod pane_drag;
 mod pane_size;
@@ -944,6 +945,7 @@ impl AppWindow {
         } else {
             w.update_success = crate::update_notes::changed();
         }
+        fork_update_line::publish(w.update_success); // FORK(update-line)
         crate::telemetry::window_open();
         w
     }
@@ -5665,6 +5667,7 @@ impl AppWindow {
         let app_version = crate::update::ready();
         let app_ready = app_version.is_some();
         let success = self.update_ready.is_none() && self.update_success;
+        let success = self.update_pill_success(success); // FORK(update-line): the sidebar may say it
         let label = self.update_ready.clone().or_else(|| success.then(|| format!("Updated to {}", env!("CARGO_PKG_VERSION"))))?;
         let dismissal = app_version.map(|v| format!("app:{v}")).unwrap_or_else(|| label.clone());
         if self.update_dismissed.as_ref() == Some(&dismissal) { return None; }
