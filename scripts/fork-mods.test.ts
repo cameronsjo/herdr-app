@@ -2571,6 +2571,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next",
     "layout.show", "layout.hide", "layout.resize",
     "window.minimize", "window.maximize", "window.close",
+    "astrolabe-projects.main", // a tab click leaves the home view (CAM-2799)
   ];
   // The four toggle commands are written only in toggles.js: main.js reaches them through the one
   // action.command call, so a literal pane.close there (a bare close takes the focused pane, maybe
@@ -2594,7 +2595,7 @@ test("astrolabe-tabs: the tab row uses only its allowed imports, commands, layou
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${allowed(f, c) ? c : "<not allowed>"}`);
     // run() takes a literal, a choice between two literals, or (once, in main.js) the toggle's action.
     for (const [, arg] of src.matchAll(/\brun\(\s*([^,)]+)/g)) {
-      const ok = /^"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
+      const ok = /^"[a-z][a-z-]*\.[a-z_]+"$/.test(arg.trim()) || /^[^"]+\?\s*"[a-z]+\.[a-z_]+"\s*:\s*"[a-z]+\.[a-z_]+"$/.test(arg.trim()) || (f === "main.js" && arg.trim() === "action.command");
       expect(`${f}: run(${arg.trim()})`).toBe(`${f}: run(${ok ? arg.trim() : "<not a literal>"})`);
     }
     // Layout ids it names: the sidebar and the margin that stands in for it. Never the approval blocks.
@@ -2784,7 +2785,7 @@ test("astrolabe-tabs: every click the row can make sends only allowed commands, 
   for (const kept of ["toggle-web", "toggle-diff", "cost-chip"]) expect(on.ids).toContain(kept);
   // As the tree's click test on master: every command any fired handler (or render) sends is in one
   // allowed set, and the scenes reach every toggle command, so that check is not empty.
-  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close"]);
+  const allowed = new Set([...TOGGLE_COMMANDS, "astrolabe-cost.open", "tab.select", "tab.move", "tab.rename", "tab.prev", "tab.next", "layout.show", "layout.hide", "layout.resize", "window.minimize", "window.maximize", "window.close", "astrolabe-projects.main"]);
   const seen = new Set<string>();
   for (const scene of scenes) {
     const { calls, clicks } = await tabRowScene(scene);
@@ -3798,7 +3799,8 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
 // handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new"]);
+  // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {} };
@@ -3846,7 +3848,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
   // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new"];
+  // astrolabe-projects.main: lets go of the home view (CAM-2799).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
@@ -3955,8 +3958,10 @@ test("astrolabe-agents: the Chats section draws after the projects; a row opens 
     scene.nodes.find((n) => n.id === id).handlers.on_click({ button: "left" }, { stop_propagation() {}, notify() {} });
     return scene.runs.slice(before);
   };
-  expect(click("chat-row-cc-open")).toEqual([["pane.focus", { pane: "pc" }]]);
-  expect(click("chat-row-cc-new")).toEqual([["tab.new", { mod: "astrolabe-session", props: { session: "cc-new" } }]]);
+  // Each click first lets the home view go (it may hold the very pane the row focuses).
+  const main = ["astrolabe-projects.main", {}];
+  expect(click("chat-row-cc-open")).toEqual([main, ["pane.focus", { pane: "pc" }]]);
+  expect(click("chat-row-cc-new")).toEqual([main, ["tab.new", { mod: "astrolabe-session", props: { session: "cc-new" } }]]);
   // Nothing on the rail; nothing with no relay sessions.
   expect((await busyScene(60)).nodes.some((n) => n.id === "relay-chats")).toBe(false);
   expect((await treeScene()).nodes.some((n) => n.id === "relay-chats")).toBe(false);
@@ -5701,9 +5706,9 @@ test("astrolabe-trouble: the mod types nothing into a terminal, starts only a ch
 });
 
 // FORK(astrolabe): CAM-2392's states and motion pass. Motion is opacity, size and position only, and
-// the one thing that loops is the Needs you chip's breath. The one spinner is the sidebar's working
-// mark (Cameron, 2026-12-08).
-test("astrolabe motion: one spinner (the sidebar's working mark), no frames; the only loop is the Needs you breath", async () => {
+// the one thing that loops is the Needs you chip's breath. The spinners are the sidebar's working
+// mark (Cameron, 2026-12-08) and the same mark on the home view's rows.
+test("astrolabe motion: spinners only as the sidebar's working mark, no frames; the only loop is the Needs you breath", async () => {
   const { readdir } = await import("node:fs/promises");
   const root = new URL("../defaults/mods/", import.meta.url);
   const mods = (await readdir(root)).filter((m) => m.startsWith("astrolabe-"));
@@ -5712,7 +5717,8 @@ test("astrolabe motion: one spinner (the sidebar's working mark), no frames; the
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(`${mod}/${file}: ${m[1]}`).toBe("astrolabe-agents/main.js: 900");
+      // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/main.js: 900", "astrolabe-projects/main.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }
