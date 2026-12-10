@@ -24,7 +24,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 Upstream files the fork changes that can't carry a `FORK(` comment. A sync resolver re-applies these from the fork's diff.
 
 - `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`).
-- `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
+- `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`). 2026-12-10: `ecdsa` 0.17.0 → 0.17.1 (and `elliptic-curve` 0.14.1 → 0.14.3) for RUSTSEC-2026-0662, via `cargo update -p ecdsa --precise 0.17.1`; `p521` comes in through `llrt_crypto` (the shell's JS crypto). A sync that takes upstream's lock keeps this unless upstream has the fix: re-run that command.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
