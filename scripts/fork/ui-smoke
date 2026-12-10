@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# FORK(ui-smoke): launches the app in a headless sandbox (scripts/sandbox) with fixture
+# state, runs scripted flows through `herdr-app do`, and saves a screenshot after each
+# step. Fails when a step's command fails or the window reports a mod or layout error.
+#
+#   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
+#
+# Linux only: needs weston, Xwayland, python3, uv (pointer and key input) and herdr-core
+# (`hc`) on PATH.
+# CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
+# Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+out=${1:-$repo/target/ui-smoke}
+fixtures=$here/ui-smoke-fixtures
+export HERDR_APP_SANDBOX=ui-smoke
+root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
+user=$root/user
+export HERDR_APP_SANDBOX_USER_HOME=$user
+sandbox=$repo/scripts/sandbox
+bin=${HERDR_APP_BIN:-$repo/target/debug/herdr-app}
+# How long a step gets to draw before its shot (seconds).
+settle=${UI_SMOKE_SETTLE:-2}
+
+# The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
+app() {
+  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+}
+
+# On any exit: keep the logs, then stop the sandbox (it deletes $root).
+finish() {
+  cp "$root/app.log" "$out/app.log" 2>/dev/null || true
+  cp "$root/weston.log" "$out/weston.log" 2>/dev/null || true
+  rm -f "$out/.do.out" "$out/.shot.err"
+  "$sandbox" down >/dev/null 2>&1 || true
+}
+
+# ---- fixture state, written before the window starts --------------------------
+"$sandbox" down >/dev/null 2>&1 || true
+# Only this script's own outputs go: out-dir may be any folder the caller names.
+mkdir -p "$out"
+rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+trap finish EXIT
+mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
+for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
+# The sandbox puts $root/bin first on the window's PATH.
+cp "$fixtures/forgectl" "$root/bin/"
+for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
+# The relay state both repos test against. Edit it in astrolabe, never here.
+python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/scripts/fixtures/astrolabe-state.json"
+# Rust parts (the approval card, the chat pane) read the relay's files under the account's
+# passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
+# run never writes there (the card then says "approval not found").
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+  account=$(getent passwd "$(id -un)" | cut -d: -f6)
+  target=$account/.local/state/astrolabe/state.json
+  if [[ -n $account && ! -e $target && ! -L $target ]]; then
+    mkdir -p "$account/.local/state/astrolabe"
+    cp "$user/.local/state/astrolabe/state.json" "$target"
+  fi
+fi
+# The first-run welcome is upstream's screen and would cover every shot.
+printf '{"frame.welcomed":"ui-smoke"}\n' >"$root/home/shared.json"
+cat >"$root/home/astrolabe/projects.json" <<JSON
+{
+  "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
+  "projects": [
+    {"name": "alpha", "folder": "$user/Projects/alpha"},
+    {"name": "beta", "folder": "$user/Projects/beta", "harness": "codex", "mode": "read-only"}
+  ]
+}
+JSON
+
+"$sandbox" up
+
+# ---- steps ----------------------------------------------------------------------
+n=0
+failed=0
+printf 'step\tresult\terrors\n' >"$out/steps.tsv"
+
+errors_now() { app status 2>/dev/null | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("errors") or []))' 2>/dev/null || echo "status did not answer"; }
+
+shot() {
+  local file=$1
+  if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
+    echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
+    import -display "$(cat "$root/display")" -window Herdr "$file"
+  fi
+}
+
+# step <name> [herdr-app do args...]: runs the command (if any), waits, shoots, checks errors.
+# step <name> - <sandbox input...>: the same with pointer or key input (`- click 230 65`).
+step() {
+  local name=$1; shift
+  n=$((n + 1))
+  ((n <= 99)) || { echo "ui-smoke: at most 99 steps (shot names are NN-name.png)" >&2; exit 1; }
+  local file result=ok
+  file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
+  if [[ ${1:-} == - ]]; then
+    shift
+    "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+  elif (($#)); then
+    app do "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+  fi
+  sleep "$settle"
+  shot "$file" || result="shot failed"
+  local errs
+  errs=$(errors_now)
+  [[ $result == ok && -z $errs ]] || failed=$((failed + 1))
+  printf '%s\t%s\t%s\n' "$(basename "$file" .png)" "$result" "$errs" >>"$out/steps.tsv"
+  echo "step $n $name: $result${errs:+ (errors: $errs)}"
+}
+
+# A setup command whose failure counts against the run, without a shot of its own.
+setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
+
+# Dismiss whatever opens on first launch (welcome, what's new) without failing.
+close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
+
+step launch
+step astrolabe layout.switch '{"name":"astrolabe"}'
+step agent-tab space.new "{\"name\":\"alpha\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"claude\",\"login fix\"]}"
+setup tab.new "{\"name\":\"release notes\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"codex\",\"release notes\"]}"
+setup space.new "{\"name\":\"beta\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"pi\",\"api docs\"]}"
+step two-spaces
+for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"claude\",\"extra $i\"]}"; done
+step tab-overflow
+# Pointer and keys go through the sandbox's XTest helper (window px, as in the shots).
+step sidebar-by-state - click 230 65
+step sidebar-by-project - click 181 65
+step asks-panel astrolabe-asks.open
+close_overlays
+step palette-hotkey - key p Control_L Shift_L
+close_overlays
+step palette app.palette
+close_overlays
+step cost-pane astrolabe-cost.open
+step needs-you-pane astrolabe-needs-you.open
+step settings app.settings
+close_overlays
+
+app ls >"$out/ls.json" 2>&1 || true
+app status >"$out/status.json" 2>&1 || true
+
+echo "ui-smoke: $n steps, $failed with problems; shots in $out"
+((failed == 0))

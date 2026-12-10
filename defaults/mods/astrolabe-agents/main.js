@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
+import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -98,13 +98,14 @@ function liveTitle(l) {
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
 // A name of digits doesn't count: a row reads it as a tab number. Nor does the program's own name
-// ("Claude Code"): it names the harness, and the agent's title says what the session is.
+// ("Claude Code"): it names the harness, and the agent's title says what the session is. A tab
+// someone renamed to the program's name on purpose (`kept`: name-sync saw it, CAM-2593) does count.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
 // named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
-function paneLabel(a, tab, named, alone) {
-  const harness = tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
+function paneLabel(a, tab, named, alone, kept = false) {
+  const harness = !kept && tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
   const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
   return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
@@ -135,6 +136,8 @@ export default class Agents extends View {
   init(_props, cx) {
     // Agents whose helpers someone unfolded; helpers fold into a count by default.
     this.opened = new Set();
+    // Whether the Helpers with no parent list shows all its helpers, not only blocked ones.
+    this.straysOpen = false;
     this.scroll = ScrollHandle.new();
     this.shownSpace = null;
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -229,14 +232,16 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = []) {
+  // keep(k): whether k draws under this tree; the walk doesn't go past one that doesn't, so a
+  // worker in another project takes its own helpers with it (CAM-2593).
+  tree(all, addr, lead = [], keep = () => true) {
     // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
-    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address));
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address) && keep(k));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...this.tree(all, k.address, [...lead, last ? "" : "│"], keep),
       ];
     });
   }
@@ -292,6 +297,34 @@ export default class Agents extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
+  // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
+  // its status mark, its project, its topic and harness. A click opens or focuses its Chat pane.
+  chats(t, all, sp) {
+    const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
+    if (!list.length) return [];
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
+      .child(div().text_color(t.dim).child("Chats"))
+      .child(div().text_color(t.dim).child(String(list.length)));
+    const row = (chat) => h_flex()
+      .id(`chat-row-${chat.id}`)
+      .px(8)
+      .h(30)
+      .flex_none()
+      .rounded(8)
+      .items_center()
+      .gap(9)
+      .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
+      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
+        const c = chat.click;
+        run(c.command, c.args);
+      }))
+      .when(Boolean(chat.where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
+      .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" ? t.muted : t.foreground).child(chat.title))
+      .when(Boolean(chat.harness), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(chat.harness)))
+      .child(this.status(t, { status: chat.status, address: `chat-${chat.id}` }));
+    return [header, ...list.map(row)];
+  }
+
   // Keeps `space.colors` as sheet-side's spaces list did (tree.js assignColors).
   keepColors(sp) {
     const ms = machines();
@@ -317,12 +350,12 @@ export default class Agents extends View {
     // its own tab, when both are in one project and it isn't pinned (CAM-2577). Pinned, it stays
     // at the top of its tab; in another project, it stays in its tab, so a fold there hides nothing.
     const byAddress = new Map(list.map((a) => [a.address, a]));
-    const under = (a, s) => {
-      const own = byAddress.get(s.t.address);
+    const under = (a, k) => {
+      const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address).filter((s) => under(a, s))]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
@@ -339,6 +372,11 @@ export default class Agents extends View {
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
+    // Helpers whose parent chain loops or breaks hang under no row: they draw under the tree (CAM-2593).
+    const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
+    // A crashed agent keeps its own row in its tab, so it is never a stray too.
+    const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -362,7 +400,10 @@ export default class Agents extends View {
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
-    const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
+    // Tabs named like their program on purpose (name-sync's list; display only, any mod can write it).
+    const keptRaw = shared("name-sync.kept");
+    const kept = new Set(Array.isArray(keptRaw) ? keptRaw.filter((x) => typeof x === "string") : []);
+    const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1, kept.has(a.tab));
 
     // A helper with its own pane draws under its parent; a blocked one always keeps its own row;
     // the rest (no pane) fold into a count the chevron unfolds.
@@ -397,9 +438,8 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; depth: 1 under its project, 2 under its tab's group row.
-    // where: the project's name, dim before the row's own (the state view, which has no project rows).
-    const agentRow = (a, { edge = false, depth = 0, folded = false, where = null } = {}) => {
+    // and gold edge; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
+    const agentRow = (a, { edge = false, depth = 0, folded = false } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
       const own = label(a);
@@ -430,8 +470,9 @@ export default class Agents extends View {
         // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
         .when(Boolean(pic), (el) => el.child(pic))
-        .when(Boolean(where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${where} ·`)))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+        // A pinned row says so, except in the State view's Pinned section, whose header does.
+        .when(a.pinned === true && !sections, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
@@ -486,13 +527,17 @@ export default class Agents extends View {
 
     const twins = sharedNames(sp);
     const letters = layoutOptions().space_marks === "letter";
-    const mark = (p) => {
+    // small: the State view's project label (2026-12-09), the same mark at label size.
+    const mark = (p, small = false) => {
       const m = projectMark(p.space, letters, colors);
       const fill = /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : t[m.color] ?? t.dim;
       return m.letter
-        ? h_flex().size(18).flex_none().rounded(5).bg(m.strong ?? fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(m.letter)
-        : div().size(12).flex_none().rounded(4).bg(fill).opacity(p.shown ? 1 : 0.75);
+        ? h_flex().size(small ? 14 : 18).flex_none().rounded(small ? 4 : 5).bg(m.strong ?? fill).items_center().justify_center().text_size(small ? 9 : 10.5).font_bold().text_color("#ffffff").child(m.letter)
+        : div().size(small ? 8 : 12).flex_none().rounded(small ? 3 : 4).bg(fill).opacity(small || p.shown ? 1 : 0.75);
     };
+    // A project's menu (sheet-side's), from its row and from its State view label.
+    const spaceMenu = (p) => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } });
+    const agentsIn = (p) => p.groups.reduce((n, g) => n + g.members.length, 0);
     const projectRow = (p) => h_flex()
       .id(`proj-${p.space.id}`)
       .px(8)
@@ -512,11 +557,13 @@ export default class Agents extends View {
         }
         go({ kind: "project", id: p.space.id });
       })
-      .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }))
+      .on_mouse_down("right", () => spaceMenu(p))
       .child(mark(p))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.shown ? t.foreground : t.muted).child(p.space.name || ""))
       .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(folderTail(p.space.folder))))
       .when(Boolean(p.space.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(p.space.machine)))
+      // An open project counts its agents, as a state section does.
+      .when(p.open && agentsIn(p) > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(agentsIn(p)))))
       .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(11).text_color(t.blocked).child(String(p.needs))))
       .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)))
       // A space no machine lists yet stays folded until it loads: no chevron to fold or open it.
@@ -565,8 +612,36 @@ export default class Agents extends View {
         const tail = twins.has(name) ? folderTail(p.space.folder) : "";
         return tail ? `${name} (${tail})` : name;
       };
-      // By state: a header per section (a click folds it), then each tab: a lone agent's row with its
-      // project's name, or the tab's "project · tab" line with its agents under it.
+      // By state (Cameron, 2026-12-09: one look with the tree): a section row drawn like a project row
+      // (its state's mark, name, count, chevron; a click folds it). Under it each project once, as a
+      // small label, then that project's tabs: a lone agent's row, or the tab's name with its agents.
+      // Projects keep the order of their newest tab, so the section's sort still reads top down.
+      // Runs of one project's tabs (stateSections already pulls them together), so what draws is
+      // always the walk's order, whatever that sort does.
+      const byProject = (items) => {
+        const out = [];
+        for (const x of items) {
+          if (out.at(-1)?.project !== x.project) out.push({ project: x.project, groups: [] });
+          out.at(-1).groups.push(x.group);
+        }
+        return out;
+      };
+      const projectLabel = (status, p) => h_flex()
+        .id(`in-${status}-${p.space.id}`)
+        .ml(INDENT)
+        .px(8)
+        .h(26)
+        .flex_none()
+        .rounded(8)
+        .items_center()
+        .gap(8)
+        .text_size(12)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .on_click(() => go({ kind: "project", id: p.space.id }))
+        .on_mouse_down("right", () => spaceMenu(p))
+        .child(mark(p, true))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(whereOf(p)));
       rows = [];
       for (const sec of sections) {
         const folded = this.sections[sec.status] === true;
@@ -574,13 +649,12 @@ export default class Agents extends View {
         rows.push(h_flex()
           .id(`sec-${sec.status}`)
           .px(8)
-          .pt(8)
+          .pt(4)
           .h(30)
           .flex_none()
-          .gap(6)
+          .gap(8)
           .items_center()
           .rounded(8)
-          .text_size(12)
           .font_medium()
           .cursor_pointer()
           .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -588,35 +662,46 @@ export default class Agents extends View {
             this.foldSection(sec.status);
             cx.notify();
           })
-          .child(div().text_color(t[sec.status] ?? t.muted).child(sec.label))
-          .child(div().text_color(t.dim).child(String(count)))
-          .child(div().flex_1())
-          .when(folded, (el) => el.child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim))));
-        // A folded section still shows its pinned agents, as a folded project does.
-        if (folded) {
-          for (const { project, group } of sec.items) for (const a of group.members.filter((x) => x.pinned === true)) rows.push(...agentRow(a, { where: whereOf(project) }));
-          continue;
-        }
-        for (const { project, group } of sec.items) {
-          const where = whereOf(project);
-          if (group.members.length === 1) {
-            rows.push(...agentRow(group.members[0], { edge: group.shown, where }));
+          .child(h_flex().w(12).flex_none().items_center().justify_center().child(sec.status === "pinned" ? svg("mods/workspace-chrome/pin.svg").size(12).flex_none().text_color(t.accent) : this.status(t, { status: sec.status }, true)))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(sec.label))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)))
+          .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
+            .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
+        for (const { project, groups } of byProject(sec.items)) {
+          // Pinned agents have their own section (2026-12-09), so a folded section hides what it holds.
+          // Folded Pinned still shows a pinned agent that needs you (blocked, or with a blocked helper):
+          // it left the Needs you section, so it would show nowhere else.
+          if (folded) {
+            const waiting = sec.status === "pinned" ? groups.flatMap((g) => g.members).filter((a) => a.status === "blocked" || urgent.has(a.address)) : [];
+            if (!waiting.length) continue;
+            rows.push(projectLabel(sec.status, project));
+            for (const a of waiting) rows.push(...agentRow(a, { depth: 2 }));
             continue;
           }
-          rows.push(h_flex()
-            .id(`grp-${group.tab.id}`)
-            .px(8)
-            .h(26)
-            .flex_none()
-            .rounded(8)
-            .items_center()
-            .text_size(12)
-            .cursor_pointer()
-            .when(group.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
-            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
-            .on_click(() => go({ kind: "group", id: group.tab.id }))
-            .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${where} · ${group.tab.name || ""}`)));
-          for (const a of group.members) rows.push(...agentRow(a, { depth: 1 }));
+          rows.push(projectLabel(sec.status, project));
+          for (const group of groups) {
+            // Pinned agents draw one by one, with no tab edge (their tab's other agents draw in their own
+            // state's section, which keeps it).
+            if (group.members.length === 1 || sec.status === "pinned") {
+              for (const a of group.members) rows.push(...agentRow(a, { edge: sec.status !== "pinned" && group.shown, depth: 2 }));
+              continue;
+            }
+            rows.push(h_flex()
+              .id(`grp-${group.tab.id}`)
+              .ml(INDENT * 2)
+              .px(8)
+              .h(26)
+              .flex_none()
+              .rounded(8)
+              .items_center()
+              .text_size(12)
+              .cursor_pointer()
+              .when(group.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+              .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              .on_click(() => go({ kind: "group", id: group.tab.id }))
+              .child(div().flex_1().min_w(0).truncate().text_color(group.shown ? t.foreground : t.muted).child(group.tab.name || "")));
+            for (const a of group.members) rows.push(...agentRow(a, { depth: 3 }));
+          }
         }
       }
       if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No agents yet."));
@@ -654,6 +739,38 @@ export default class Agents extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
+    // Helpers with no parent to hang under: a header, the blocked ones, and a count the chevron unfolds.
+    if (strays.length) {
+      const subs = strays.flatMap((x) => x.subs);
+      const open = this.straysOpen === true;
+      const blocked = subs.filter((s) => kidStatus(s.t, this.listed) === "blocked");
+      const drawn = open ? subs : blocked;
+      const hidden = subs.length - drawn.length;
+      rows.push(h_flex()
+        .id("strays")
+        .px(8)
+        .pt(8)
+        .h(30)
+        .flex_none()
+        .gap(6)
+        .items_center()
+        .rounded(8)
+        .text_size(12)
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .tooltip(open ? "Fold these helpers" : "Helpers whose parent session is gone")
+        .on_click((_e, cx) => {
+          this.straysOpen = !open;
+          cx.notify();
+        })
+        .child(div().flex_1().min_w(0).truncate().child("Helpers with no parent"))
+        .when(hidden > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(hidden))))
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim)));
+      // Folded, a blocked helper draws without the tree lines of helpers that are not drawn.
+      rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
+    }
+    if (!collapsed) rows.push(...this.chats(t, all, sp)); // FORK(astrolabe-sessions): the relay's live sessions
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
     if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(4).border_1().border_color(t.border).text_size(12).line_height("18px").text_color(t.muted).child(note));

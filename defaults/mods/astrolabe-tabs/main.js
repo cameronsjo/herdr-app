@@ -6,7 +6,7 @@ import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, browsers, run, notify, openOverlay, theme, window, shared, setShared, layout, layoutOptions, settings, terminals } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
-import { ICON_WIDTH, chipShown, costAction, costPane, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
+import { ICON_WIDTH, chipShown, costAction, costPane, lastTerminals, litToggles, lonePane, shownToggles, toggleAction } from "./toggles.js";
 import { agentMarks } from "./marks.js";
 import { LEDGER_KEY, PACE_WARN, chipText, pace, spentToday } from "./cost.js";
 
@@ -48,6 +48,8 @@ function inkOn(hex) {
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
+    // Each tab's terminal pane focused last: a toggle pins its folder while a mod pane has focus.
+    this.lastTerminal = new Map();
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
     this.overflow = false;
@@ -128,7 +130,9 @@ export default class Tabs extends View {
   // The toggle's or the cost chip's one command; the only run() whose command is not a literal in this file. run()
   // throws only when the host refuses the arguments' shape: say so. A command that fails later shows nothing here.
   toggle(toggle, space, tab) {
-    this.act(toggleAction(toggle.key, panes(), browsers(), space, tab), toggle.label);
+    const all = panes();
+    this.lastTerminal = lastTerminals(this.lastTerminal, all).last;
+    this.act(toggleAction(toggle.key, all, browsers(), space, tab, this.lastTerminal.get(tab) ?? null), toggle.label);
   }
 
   act(action, label) {
@@ -166,6 +170,7 @@ export default class Tabs extends View {
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
+    this.lastTerminal = lastTerminals(this.lastTerminal, allPanes).last;
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);

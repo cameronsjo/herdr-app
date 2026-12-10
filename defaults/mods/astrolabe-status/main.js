@@ -21,13 +21,9 @@ function formatNetworkPosture(posture, allowCount = 0) {
   }
 }
 
-function activeSpacePosture(stateSnapshot, activeSpaceId) {
-  const spaceState = stateSnapshot?.spaces?.[activeSpaceId];
-  const posture = spaceState?.networkPosture;
-  const allowCount = Array.isArray(spaceState?.allowedDomains) ? spaceState.allowedDomains.length : 0;
-  return formatNetworkPosture(posture, allowCount);
-}
-
+// FORK(astrolabe-net): the relay writes no per-space posture (state.json has no `spaces` key;
+// each session's posture is `unknown` for now), so the pill reads unknown. Reading a posture
+// from shared state would let any process that writes state.json show "Off".
 export default class AstrolabeStatus extends View {
   hint() {
     const mac = window()?.platform === "macos";
@@ -50,7 +46,7 @@ export default class AstrolabeStatus extends View {
     const list = agents();
     const snap = shared("astrolabe.state");
     const pendingCount = typeof snap?.pendingCount === "number" ? snap.pendingCount : list.filter((a) => a.status === "blocked").length;
-    const net = activeSpacePosture(snap, space?.id ?? "default");
+    const net = formatNetworkPosture(undefined);
     const netColor = net.tone === "blocked" ? t.blocked : net.tone === "accent" ? t.accent : net.tone === "muted" ? t.muted : t.dim;
 
     const label = (icon, text) =>
