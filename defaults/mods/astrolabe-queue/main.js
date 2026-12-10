@@ -15,7 +15,7 @@ import {
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
 
-// Column widths. A narrow pane shrinks State and Hand to (its buttons wrap) before the title,
+// Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
 // The floors sum to about 490 px with padding and gaps: a half-width pane.
 const COL = { title: 140, state: 180, stateMin: 80, hand: 280, handMin: 120 };
