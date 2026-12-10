@@ -86,7 +86,8 @@ impl AppWindow {
         // latest per agent: one toast rebuild each.
         let mut latest: Vec<(String, String, String)> = Vec::new();
         for (addr, note) in notes {
-            let agent = self.model.agents.get(&addr).is_some_and(|a| a.app.is_some());
+            // The live report, not the model's `app` (which outlasts the agent's exit).
+            let agent = self.live.get(&addr).and_then(|r| r.pointer("/report/app")).and_then(Value::as_str).is_some_and(|a| !a.is_empty());
             if !agent || (self.window_active && visible.contains(&addr)) {
                 continue;
             }
