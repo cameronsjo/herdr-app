@@ -17,6 +17,7 @@ use crate::phase::Observed;
 use crate::runtime::{
     FrameGate, HarnessBins, QueuedLine, RuntimeNotice, SessionRuntime, SessionWriter, SpawnPlan,
 };
+use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
 use crate::writer::{FileWriter, write_atomic};
 use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
@@ -1125,7 +1126,7 @@ pub async fn handoff_to_terminal(
     state: &SharedRelay,
     session_id: &str,
     peer_pid: Option<u32>,
-) -> Result<TerminalHandoffSpec, String> {
+) -> Result<TerminalHandoffSpec, RelayError> {
     let started = Instant::now();
     let spec = lock(state)
         .sessions
@@ -1188,7 +1189,7 @@ pub async fn handoff_to_ui(
     state: &SharedRelay,
     session_id: &str,
     eager_resume: bool,
-) -> Result<TrackedSession, String> {
+) -> Result<TrackedSession, RelayError> {
     let started = Instant::now();
     let (sess, runtime, events_tx, log, fallback_seq, blocked) = {
         let mut st = lock(state);
@@ -1285,7 +1286,7 @@ pub async fn handoff_to_ui(
                     elapsed_ms: Some(started.elapsed().as_millis() as u64),
                 },
             );
-            return Err(e);
+            return Err(e.into());
         }
         {
             let mut st = lock(state);
@@ -1339,9 +1340,12 @@ pub async fn handle_session_send(
     text: String,
     behavior: Option<String>,
     client_id: Option<String>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, RelayError> {
     if !is_valid_session_id(session_id) {
-        return Err(format!("invalid session_id: {}", log_text(session_id)));
+        return Err(RelayError::new(
+            ErrorCode::NoSession,
+            format!("invalid session_id: {}", log_text(session_id)),
+        ));
     }
     let message_id = client_id
         .clone()
@@ -1635,14 +1639,14 @@ async fn dispatch_client_command(
     state: &SharedRelay,
     cmd: ClientCommand,
     pre_write_event: Option<RelayEvent>,
-) -> Result<(), String> {
+) -> Result<(), RelayError> {
     if let Some(sid) = command_session_id(&cmd).filter(|sid| !is_valid_session_id(sid)) {
         let msg = format!(
             "command refused: session id must be 1-{SESSION_ID_MAX} letters, digits, '-' or '_', and not {}",
             astrolabe_protocol::UNATTRIBUTED_SESSION_ID
         );
         eprintln!("[astrolabe-relay] {msg}. SessionId: {sid:?}");
-        return Err(msg);
+        return Err(RelayError::new(ErrorCode::NoSession, msg));
     }
     let (runtime, default_cwd, events_tx, log, fallback_seq, blocked) = {
         let mut st = lock(state);
@@ -1673,8 +1677,9 @@ async fn dispatch_client_command(
     // again under the state lock across the spawn itself.
     if let Some(sid) = terminal_bound(&lock(state), &cmd) {
         refuse_terminal_command(&log, &fallback_seq, &events_tx, &sid);
-        return Err(format!(
-            "session {sid} is handed off to a terminal; hand it back to the UI first"
+        return Err(RelayError::new(
+            ErrorCode::InTerminal,
+            format!("session {sid} is handed off to a terminal; hand it back to the UI first"),
         ));
     }
     let spawning = match &cmd {
@@ -1709,8 +1714,9 @@ async fn dispatch_client_command(
         if let Some(sid) = terminal_bound(&st, &cmd) {
             drop(st);
             refuse_terminal_command(&log, &fallback_seq, &events_tx, &sid);
-            return Err(format!(
-                "session {sid} is handed off to a terminal; hand it back to the UI first"
+            return Err(RelayError::new(
+                ErrorCode::InTerminal,
+                format!("session {sid} is handed off to a terminal; hand it back to the UI first"),
             ));
         }
         // A stopping relay takes no prompt: `spawning` was read before this lock, and a
@@ -1721,7 +1727,10 @@ async fn dispatch_client_command(
                 st.sessions.observe(sid, Observed::Gone);
                 st.write_state_file();
             }
-            return Err("the relay is stopping; send the message again".into());
+            return Err(RelayError::new(
+                ErrorCode::Stopping,
+                "the relay is stopping; send the message again",
+            ));
         }
         let mut rt = lock_runtime(&runtime);
         let res = rt.handle_command(
@@ -1752,7 +1761,7 @@ async fn dispatch_client_command(
         (res, live)
     };
     let Some((sid, live)) = live_after else {
-        return cmd_res;
+        return cmd_res.map_err(RelayError::from);
     };
     if cmd_res.is_ok()
         && let ClientCommand::PromptSend { text, .. } = &cmd
@@ -1778,7 +1787,7 @@ async fn dispatch_client_command(
         _ => {}
     }
     lock(state).write_state_file();
-    cmd_res
+    cmd_res.map_err(RelayError::from)
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.
@@ -2426,12 +2435,8 @@ fn now_ms() -> u64 {
 // operator.sock
 // ---------------------------------------------------------------------------------------
 
-fn refusal(error: String) -> OperatorResponse {
-    OperatorResponse {
-        ok: false,
-        data: None,
-        error: Some(error),
-    }
+fn refusal(code: ErrorCode, error: impl Into<String>) -> OperatorResponse {
+    OperatorResponse::failed(code, error, None)
 }
 
 pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
@@ -2449,13 +2454,13 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
             eprintln!(
                 "[astrolabe-relay] operator request over {REQUEST_LINE_MAX} bytes from peer {peer}; refused unread"
             );
-            refusal(format!(
+            refusal(ErrorCode::VersionMismatch, format!(
                 "request over {REQUEST_LINE_MAX} bytes; nothing was resolved"
             ))
         }
         RequestLine::Line(line) => match serde_json::from_str::<OperatorRequest>(line.trim()) {
             Ok(req) => handle_operator_request(&state, peer, identity, req).await,
-            Err(e) => refusal(format!("invalid request: {e}")),
+            Err(e) => refusal(ErrorCode::VersionMismatch, format!("invalid request: {e}")),
         },
     };
 
@@ -2481,7 +2486,7 @@ pub async fn handle_operator_request(
                 eprintln!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
-                return refusal(reason);
+                return refusal(ErrorCode::NotAllowed, reason);
             }
             handle_other_request(state, peer, req).await
         }
@@ -2512,7 +2517,7 @@ pub async fn handle_operator_request(
                     eprintln!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
-                    return refusal(reason);
+                    return refusal(ErrorCode::NotAllowed, reason);
                 }
             }
             handle_other_request(state, peer, other).await
@@ -2545,7 +2550,7 @@ async fn resolve_by_operator(
         Ok(p) => p,
         Err(reason) => {
             eprintln!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
-            return refusal(reason);
+            return refusal(ErrorCode::NotAllowed, reason);
         }
     };
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
@@ -2562,7 +2567,7 @@ async fn resolve_by_operator(
         st.last_activity = now;
         if let Some(option_id) = &requested {
             let Some(pending) = st.approvals.get(&id) else {
-                return refusal(format!("approval {id} not found or already resolved"));
+                return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
             };
             if let Err(refused) = check_shown(&pending.item, option_id, shown.as_ref()) {
                 let session_id = pending.item.session_id.clone();
@@ -2577,7 +2582,12 @@ async fn resolve_by_operator(
                     "[astrolabe-relay] approve refused; item stays pending. ApprovalId: {id_log}, Reason: {}, Field: {}, PeerPid: {}",
                     refused.reason, refused.field, peer.pid
                 );
-                return refusal(match refused.reason {
+                let code = if refused.reason == "shown_version" {
+                    ErrorCode::VersionMismatch
+                } else {
+                    ErrorCode::StaleCard
+                };
+                return refusal(code, match refused.reason {
                     "shown_missing" => format!(
                         "approval {id} refused (shown_missing): the Approve carried no \"shown\" text; the item stays pending"
                     ),
@@ -2611,13 +2621,13 @@ async fn resolve_by_operator(
                     "[astrolabe-relay] approve refused: session is handed off to a terminal. ApprovalId: {id_log}, SessionId: {session_id}, PeerPid: {}",
                     peer.pid
                 );
-                return refusal(format!(
+                return refusal(ErrorCode::InTerminal, format!(
                     "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
                 ));
             }
         } else if let Err(e) = &reason {
             let Some(pending) = st.approvals.get(&id) else {
-                return refusal(format!("approval {id} not found or already resolved"));
+                return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
             };
             let session_id = pending.item.session_id.clone();
             let ev = RelayEvent::ApprovalRefused {
@@ -2631,7 +2641,7 @@ async fn resolve_by_operator(
                 "[astrolabe-relay] deny refused; item stays pending. ApprovalId: {id_log}, Reason: {e}, PeerPid: {}",
                 peer.pid
             );
-            return refusal(format!(
+            return refusal(ErrorCode::BadReason, format!(
                 "approval {id} refused (deny_reason): {e}; the item stays pending"
             ));
         }
@@ -2646,7 +2656,7 @@ async fn resolve_by_operator(
         })
     };
     let Some((pending, writer, waiter)) = claimed else {
-        return refusal(format!("approval {id} not found or already resolved"));
+        return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
     };
     // Recorded `child_exit` if this task is cancelled before step 7.
     let pending = ClaimedApproval::new(state, pending);
@@ -2757,15 +2767,16 @@ async fn resolve_by_operator(
         Some(peer.pid),
         requested.as_deref(),
     );
-    OperatorResponse {
-        ok: error.is_none(),
-        data: Some(serde_json::json!({
-            "id": pending.item.id,
-            "decision": decision.as_str(),
-            "resolvedBy": resolved_by,
-            "reasonDelivered": reason_delivered && error.is_none(),
-        })),
-        error,
+    let data = Some(serde_json::json!({
+        "id": pending.item.id,
+        "decision": decision.as_str(),
+        "resolvedBy": resolved_by,
+        "reasonDelivered": reason_delivered && error.is_none(),
+    }));
+    match error {
+        // The answer never reached the requester: recorded as a deny.
+        Some(error) => OperatorResponse::failed(ErrorCode::NotDelivered, error, data),
+        None => OperatorResponse::success(data),
     }
 }
 
@@ -2785,14 +2796,15 @@ async fn handle_other_request(
             // The killed child left `live` before its kill was sent; show that now rather
             // than after its reap, which can take up to `CHILD_REAP_TIMEOUT`.
             lock(state).write_state_file();
-            OperatorResponse {
-                ok: killed,
-                data: Some(serde_json::json!({ "sessionId": session_id, "killed": killed })),
-                error: if killed {
-                    None
-                } else {
-                    Some(format!("session {session_id} not running"))
-                },
+            let data = Some(serde_json::json!({ "sessionId": session_id, "killed": killed }));
+            if killed {
+                OperatorResponse::success(data)
+            } else {
+                OperatorResponse::failed(
+                    ErrorCode::NoSession,
+                    format!("session {session_id} not running"),
+                    data,
+                )
             }
         }
         OperatorRequest::Stop => {
@@ -2809,6 +2821,7 @@ async fn handle_other_request(
                 ok: true,
                 data: Some(serde_json::json!({ "stopping": true, "killedSessions": killed })),
                 error: None,
+                ..Default::default()
             }
         }
         OperatorRequest::HandoffToTerminal { session_id } => {
@@ -2817,8 +2830,9 @@ async fn handle_other_request(
                     ok: true,
                     data: Some(serde_json::json!({ "argv": spec.argv, "cwd": spec.cwd })),
                     error: None,
+                    ..Default::default()
                 },
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::HandoffToUi { session_id } => {
@@ -2841,11 +2855,12 @@ async fn handle_other_request(
                                 "url": format!("http://127.0.0.1:{}/session/{}?nonce={}", port, sess.session_id, nonce),
                             })),
                             error: None,
+                            ..Default::default()
                         },
-                        Err(e) => refusal(format!("mint nonce failed: {e}")),
+                        Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                     }
                 }
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::SessionNew {
@@ -2869,8 +2884,9 @@ async fn handle_other_request(
                     ok: true,
                     data: Some(data),
                     error: None,
+                    ..Default::default()
                 },
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         other => handle_sync_request(&mut lock(state), peer, other),
@@ -2902,14 +2918,17 @@ const STOPPING_START: &str = "session_new: the relay is stopping; start the sess
 pub async fn session_new(
     state: &SharedRelay,
     req: NewSession,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, RelayError> {
+    let refused = |e: String| RelayError::new(ErrorCode::StartRefused, format!("session_new: {e}"));
     if req.worktree {
-        return Err("session_new: worktree is not supported; the relay makes no git worktree. Create it and pass its folder".into());
+        return Err(refused(
+            "worktree is not supported; the relay makes no git worktree. Create it and pass its folder".into(),
+        ));
     }
     // Checked first so a start during shutdown is told so, then again at registration and
     // across the spawn, where it decides.
     if lock(state).stopping {
-        return Err(STOPPING_START.into());
+        return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
     }
     // Model and mode go to the policy exactly as sent: an empty or padded value is refused
     // by name, never read as "none". Omit a field to get the default.
@@ -2917,7 +2936,7 @@ pub async fn session_new(
     let permission_mode = req.permission_mode;
     let space = non_empty(req.space);
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
-        .map_err(|e| format!("session_new: {e}"))?;
+        .map_err(refused)?;
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
         (st.default_cwd.clone(), st.allowed_roots.clone())
@@ -2930,12 +2949,12 @@ pub async fn session_new(
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
     let cwd = crate::start_policy::check_folder(&requested, &default_cwd, &allowed_roots, euid)
-        .map_err(|e| format!("session_new: {e}"))?;
+        .map_err(refused)?;
 
     let (session_id, tracked) = {
         let mut st = lock(state);
         if st.stopping {
-            return Err(STOPPING_START.into());
+            return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
         }
         st.last_activity = Instant::now();
         let session_id = st.sessions.mint_session_id(req.harness);
@@ -2973,7 +2992,7 @@ pub async fn session_new(
         if st.stopping {
             st.sessions.observe(&session_id, Observed::Gone);
             st.write_state_file();
-            return Err(STOPPING_START.into());
+            return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
         }
         let spawned = lock_runtime(&runtime).ensure_session(
             &session_id,
@@ -2993,7 +3012,8 @@ pub async fn session_new(
         st.write_state_file();
         return Err(format!(
             "session_new: {session_id} registered but its harness failed to start: {e}"
-        ));
+        )
+        .into());
     }
     {
         // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
@@ -3062,12 +3082,14 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "eventLog": event_log,
                 })),
                 error: None,
+                ..Default::default()
             }
         }
         OperatorRequest::Ps => OperatorResponse {
             ok: true,
             data: Some(ps_data(st)),
             error: None,
+            ..Default::default()
         },
         OperatorRequest::HandoffToUi { session_id } => {
             match st.sessions.handoff_to_ui(&session_id, std::process::id()) {
@@ -3085,11 +3107,12 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                                 "url": format!("http://127.0.0.1:{}/session/{}?nonce={}", st.port, sess.session_id, nonce),
                             })),
                             error: None,
+                            ..Default::default()
                         },
-                        Err(e) => refusal(format!("mint nonce failed: {e}")),
+                        Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                     }
                 }
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::MintPaneNonce { scope, target } => {
@@ -3112,16 +3135,17 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                             ok: true,
                             data: Some(serde_json::json!({ "url": url, "scope": scope })),
                             error: None,
+                            ..Default::default()
                         }
                     }
-                    Err(e) => refusal(format!("mint nonce failed: {e}")),
+                    Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                 },
-                None => refusal(format!(
+                None => refusal(ErrorCode::VersionMismatch, format!(
                     "invalid pane scope: {scope} (expected session|doc)"
                 )),
             }
         }
-        other => refusal(format!("operation not yet wired: {other:?}")),
+        other => refusal(ErrorCode::VersionMismatch, format!("operation not yet wired: {other:?}")),
     }
 }
 

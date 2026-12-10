@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod auth;
 pub mod backfill;
 pub mod egress;
+pub mod error;
 pub mod event_log;
 pub mod files;
 pub mod hook;

@@ -6,6 +6,7 @@
 use crate::adapters::is_session_file_ready_for_handoff;
 use crate::lease::{LeaseHolder, LeaseTable, SessionKey};
 use crate::phase::{Observed, next_state};
+use crate::error::{ErrorCode, RelayError};
 use crate::writer::FileWriter;
 use astrolabe_protocol::{HarnessKind, SessionMode};
 use serde::{Deserialize, Serialize};
@@ -458,11 +459,13 @@ impl SessionManager {
         &mut self,
         session_id: &str,
         terminal_id: String,
-    ) -> Result<TerminalHandoffSpec, String> {
+    ) -> Result<TerminalHandoffSpec, RelayError> {
         let sess = self
             .sessions
             .get_mut(session_id)
-            .ok_or_else(|| format!("unknown session {session_id}"))?;
+            .ok_or_else(|| {
+                RelayError::new(ErrorCode::NoSession, format!("unknown session {session_id}"))
+            })?;
 
         let argv = match sess.harness {
             HarnessKind::Pi => {
@@ -491,7 +494,8 @@ impl SessionManager {
                 if !is_uuid(id) {
                     return Err(format!(
                         "claude session's harness session id {id:?} is not a UUID; refusing to put it in a resume argv"
-                    ));
+                    )
+                    .into());
                 }
                 vec!["claude".into(), "--resume".into(), id.clone()]
             }
@@ -527,11 +531,17 @@ impl SessionManager {
     }
 
     /// Transitions a session back to Rich UI, acquiring the exclusive RPC lease.
-    pub fn handoff_to_ui(&mut self, session_id: &str, relay_pid: u32) -> Result<TrackedSession, String> {
+    pub fn handoff_to_ui(
+        &mut self,
+        session_id: &str,
+        relay_pid: u32,
+    ) -> Result<TrackedSession, RelayError> {
         let sess = self
             .sessions
             .get_mut(session_id)
-            .ok_or_else(|| format!("unknown session {session_id}"))?;
+            .ok_or_else(|| {
+                RelayError::new(ErrorCode::NoSession, format!("unknown session {session_id}"))
+            })?;
 
         let key = SessionKey {
             harness: sess.harness,
@@ -921,7 +931,7 @@ mod tests {
             ..TrackedSession::new("cc-2", HarnessKind::ClaudeCode, "/w".into())
         });
         let err = mgr.handoff_to_terminal("cc-2", "t".into()).unwrap_err();
-        assert!(err.contains("not a UUID"), "{err}");
+        assert!(err.message.contains("not a UUID"), "{err}");
         assert_eq!(mgr.get("cc-2").unwrap().mode, SessionMode::Ui);
     }
 
