@@ -2028,7 +2028,11 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "pane_gaps", "space_marks"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "pane_gaps", "space_marks", "toast_position"].sort());
+  // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
+  expect(doc.options.toast_position).toMatchObject({ kind: "choice", default: "top" });
+  expect(doc.options.toast_position.choices.map((c: { value: string }) => c.value)).toEqual(["top", "pane", "corner"]);
+  expect(doc.options.toast_position.set).toBeUndefined();
   for (const k of chips) {
     expect(doc.options[k]).toMatchObject({ kind: "switch", default: true });
     expect(doc.options[k].set).toBeUndefined();
