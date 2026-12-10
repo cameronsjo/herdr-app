@@ -205,6 +205,10 @@ Added 2026-12-10 (Linear CAM-2800, part). After an app update, the astrolabe lay
 
 Added 2026-12-10 (Linear CAM-2822). The relay sends `hint` beside `error` (astrolabe `ErrorCode::hint`). Where the app shows a relay error, the hint goes on a second line, "Next: <hint>": the approval card's status line and the chat pane's composer (`astrolabe_card::error_lines`, a thin blocked-colored bar beside both lines), and the toast for a chat that did not start (title "Chat not started: <reason>", body the hint). The hint travels inside the existing error string as `\nNext: ` (`astrolabe::with_hint` / `split_hint`). An older relay sends no hint: the error shows alone, as before. A chat pane `send` error now reads "Not sent: <error>".
 
+## Relay version hello (`FORK(astrolabe)`)
+
+Added 2026-12-10 (Linear CAM-2821). The app and the relay say which socket protocol they speak (`astrolabe::RELAY_PROTOCOL`, astrolabe `PROTOCOL_VERSION`, both 1). A chat pane's first line on `session.sock` is a hello; the relay answers with its protocol and features. A relay older than `astrolabe::MIN_RELAY_PROTOCOL`, one from before the hello, or one that refuses this app ends the pane's connection with one plain error and its next step ("Update Herdr and the relay to the same release."), drawn like other relay errors, and no reconnect loop. Every `operator.sock` request line carries `protocol`; an older relay ignores it, and its "invalid request" refusal of a request it can't read reads as the same "relay is older than this app" error. Approvals and other `operator.sock` requests still work with a relay from before the hello. Nothing changed in `state.json`.
+
 ## Astrolabe relay in `astrolabe/` (`FORK(astrolabe)`)
 
 The relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`, `astrolabe-protocol`, the web chat page) moved here from its own repo as a snapshot of that repo's `main` at `a1695a5` (2026-12-10). Its history stays in the old repo. Nothing upstream owns changed: `astrolabe/` is a new folder with its own Cargo workspace, which the root workspace neither lists nor sees, so syncs never touch it.

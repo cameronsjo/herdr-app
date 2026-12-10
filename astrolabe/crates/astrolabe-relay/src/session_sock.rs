@@ -127,6 +127,20 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                             }
                         };
                         match req {
+                            SessionSocketRequest::Hello { protocol } => {
+                                let too_old = astrolabe_protocol::client_too_old(protocol);
+                                let reply = if too_old {
+                                    SessionSocketFrame::error("hello", ErrorCode::VersionMismatch, format!(
+                                        "this app speaks protocol {protocol}; the relay needs {} or newer",
+                                        astrolabe_protocol::MIN_CLIENT_PROTOCOL
+                                    ))
+                                } else {
+                                    SessionSocketFrame::hello()
+                                };
+                                if write_frame(&mut write_half, &reply).await.is_err() || too_old {
+                                    break;
+                                }
+                            }
                             SessionSocketRequest::Subscribe { session_id, last_seq } => {
                                 if !is_valid_session_id(&session_id) {
                                     if write_frame(
@@ -296,6 +310,7 @@ async fn dispatch_command(
 ) -> SessionSocketFrame {
     match req {
         SessionSocketRequest::Subscribe { .. } => SessionSocketFrame::error("subscribe", ErrorCode::Internal, "internal: subscribe handled directly"),
+        SessionSocketRequest::Hello { .. } => SessionSocketFrame::error("hello", ErrorCode::Internal, "internal: hello handled directly"),
         SessionSocketRequest::Send {
             session_id,
             text,

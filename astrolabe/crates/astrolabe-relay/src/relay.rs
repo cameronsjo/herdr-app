@@ -2448,7 +2448,7 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     let identity = peer_auth::peer_identity(&stream);
 
     let (read_half, mut write_half) = stream.into_split();
-    let resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
+    let mut resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
         RequestLine::Closed => return Ok(()),
         RequestLine::TooLong => {
             eprintln!(
@@ -2458,15 +2458,41 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
                 "request over {REQUEST_LINE_MAX} bytes; nothing was resolved"
             ))
         }
-        RequestLine::Line(line) => match serde_json::from_str::<OperatorRequest>(line.trim()) {
-            Ok(req) => handle_operator_request(&state, peer, identity, req).await,
+        RequestLine::Line(line) => match parse_operator_line(line.trim()) {
+            Ok((protocol, _)) if astrolabe_protocol::client_too_old(protocol) => {
+                refusal(ErrorCode::VersionMismatch, format!(
+                    "this app speaks protocol {protocol}; the relay needs {} or newer",
+                    astrolabe_protocol::MIN_CLIENT_PROTOCOL
+                ))
+            }
+            Ok((_, req)) => handle_operator_request(&state, peer, identity, req).await,
             Err(e) => refusal(ErrorCode::VersionMismatch, format!("invalid request: {e}")),
         },
     };
+    resp.protocol = Some(astrolabe_protocol::PROTOCOL_VERSION);
 
     let out = serde_json::to_string(&resp)? + "\n";
     write_half.write_all(out.as_bytes()).await?;
     Ok(())
+}
+
+/// An `operator.sock` request line and the app protocol it names (CAM-2821): a top-level
+/// `protocol` number next to `op`, 0 when absent (an app from before the hello).
+/// The request is parsed straight from the line, as before the hello: serde ignores the
+/// extra key and still refuses duplicate keys.
+pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_json::Error> {
+    let req: OperatorRequest = serde_json::from_str(line)?;
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(default)]
+        protocol: serde_json::Value,
+    }
+    // A line the second parse can't read (a repeated `protocol`) counts as protocol 0.
+    let protocol = serde_json::from_str::<Version>(line)
+        .ok()
+        .and_then(|v| v.protocol.as_u64())
+        .map_or(0, |p| u32::try_from(p).unwrap_or(u32::MAX));
+    Ok((protocol, req))
 }
 
 /// One `operator.sock` request from a peer identified at connect time.
@@ -3151,6 +3177,22 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_operator_line_names_its_protocol_or_is_taken_as_zero() {
+        use astrolabe_protocol::OperatorRequest;
+        let (p, req) = super::parse_operator_line(r#"{"op":"status","protocol":1}"#).unwrap();
+        assert_eq!((p, req), (1, OperatorRequest::Status));
+        let (p, _) = super::parse_operator_line(r#"{"op":"status"}"#).unwrap();
+        assert_eq!(p, 0, "an app from before the hello");
+        let (p, _) = super::parse_operator_line(r#"{"op":"status","protocol":"x"}"#).unwrap();
+        assert_eq!(p, 0, "a protocol that is not a number counts as none");
+        assert!(super::parse_operator_line(r#"{"op":"hello"}"#).is_err());
+        assert!(
+            super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
+            "a duplicate key is still refused"
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_state_write_is_retried_until_it_works() {
         let dir = std::env::temp_dir().join(format!("astrolabe-state-retry-{}", std::process::id()));

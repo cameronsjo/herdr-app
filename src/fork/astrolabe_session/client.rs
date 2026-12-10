@@ -139,6 +139,11 @@ impl SessionClient {
     pub fn send(&self, req: SessionSocketRequest) -> bool {
         let is_send = matches!(req, SessionSocketRequest::Send { .. });
         let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The reader has stopped for good (a version mismatch, or the client is closing):
+        // nothing would write it.
+        if guard.shutdown {
+            return false;
+        }
         // A Stop or cancel-queued Interrupt discards every message not yet written,
         // also when made online: the writer may be stuck on a dying socket.
         if matches!(
@@ -342,6 +347,58 @@ fn write_one(
     }
 }
 
+/// How long the relay has to answer the hello.
+#[cfg(unix)]
+const HELLO_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the relay answered to the hello.
+#[cfg(unix)]
+#[derive(Debug)]
+enum Greeting {
+    /// A relay this app works with.
+    Matched,
+    /// The app and the relay don't match: the error to show. Retrying won't help.
+    Mismatched(String),
+    /// The connection went away first; the frame that came instead, if any (an auth refusal).
+    Lost(Option<SessionSocketFrame>),
+}
+
+/// Sends the hello (CAM-2821) and reads the relay's answer, at most [`HELLO_WAIT`].
+#[cfg(unix)]
+fn greet(
+    stream: &std::os::unix::net::UnixStream,
+    reader: &mut std::io::BufReader<&std::os::unix::net::UnixStream>,
+) -> Greeting {
+    use crate::fork::astrolabe::{MIN_RELAY_PROTOCOL, RELAY_PROTOCOL, relay_too_old, with_hint};
+    use std::io::{BufRead, Write};
+
+    let hello = SessionSocketRequest::Hello { protocol: RELAY_PROTOCOL };
+    let sent = serde_json::to_string(&hello)
+        .is_ok_and(|line| (&*stream).write_all(format!("{line}\n").as_bytes()).is_ok());
+    if !sent || stream.set_read_timeout(Some(HELLO_WAIT)).is_err() {
+        return Greeting::Lost(None);
+    }
+    let mut line = String::new();
+    let read = reader.read_line(&mut line);
+    if stream.set_read_timeout(None).is_err() || !matches!(read, Ok(n) if n > 0) {
+        return Greeting::Lost(None);
+    }
+    match serde_json::from_str::<SessionSocketFrame>(line.trim()) {
+        Ok(SessionSocketFrame::Hello { protocol, .. }) if protocol < MIN_RELAY_PROTOCOL => {
+            Greeting::Mismatched(relay_too_old(Some(protocol)))
+        }
+        Ok(SessionSocketFrame::Hello { .. }) => Greeting::Matched,
+        // This relay refuses this app: its own words and next step.
+        Ok(SessionSocketFrame::Error { op, error, hint, .. }) if op == "hello" => {
+            Greeting::Mismatched(with_hint(error, hint.as_deref()))
+        }
+        // A relay from before the hello can't read it.
+        Ok(SessionSocketFrame::Error { op, .. }) if op == "parse" => Greeting::Mismatched(relay_too_old(None)),
+        Ok(other) => Greeting::Lost(Some(other)),
+        Err(_) => Greeting::Lost(None),
+    }
+}
+
 #[cfg(unix)]
 fn run_reader_loop(
     session_id: String,
@@ -391,13 +448,31 @@ fn run_reader_loop(
                 #[cfg(not(target_os = "macos"))]
                 let _ = verify_peer;
 
+                let mut reader = BufReader::new(&stream);
+                let greeted = match greet(&stream, &mut reader) {
+                    Greeting::Matched => true,
+                    Greeting::Mismatched(error) => {
+                        // Reconnecting can't fix a version mismatch: say so once and stop.
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        let _ = ev_tx.send_blocking(ClientEvent::Error(error));
+                        break;
+                    }
+                    Greeting::Lost(frame) => {
+                        if let Some(frame) = frame {
+                            let _ = ev_tx.send_blocking(ClientEvent::Frame(frame));
+                        }
+                        false
+                    }
+                };
+
                 let sub = SessionSocketRequest::Subscribe {
                     session_id: session_id.clone(),
                     last_seq: last_seq.load(Ordering::Relaxed),
                 };
-                let subscribed = serde_json::to_string(&sub)
-                    .map(|line| (&stream).write_all(format!("{line}\n").as_bytes()).is_ok())
-                    .unwrap_or(false);
+                let subscribed = greeted
+                    && serde_json::to_string(&sub)
+                        .map(|line| (&stream).write_all(format!("{line}\n").as_bytes()).is_ok())
+                        .unwrap_or(false);
 
                 let mut my_gen = None;
                 if subscribed {
@@ -417,7 +492,6 @@ fn run_reader_loop(
                     };
                     my_gen = Some(conn_gen);
 
-                    let mut reader = BufReader::new(&stream);
                     let mut buf = String::new();
                     loop {
                         buf.clear();
@@ -523,6 +597,88 @@ mod tests {
 
     use super::*;
 
+    /// Answers the client's hello the way a current relay does.
+    fn answer_hello(conn: &std::os::unix::net::UnixStream, reader: &mut BufReader<std::os::unix::net::UnixStream>) {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"op\":\"hello\""), "expected hello first, got {line}");
+        let hello = SessionSocketFrame::Hello {
+            protocol: crate::fork::astrolabe::RELAY_PROTOCOL,
+            min_client: 0,
+            relay_version: "test".into(),
+            features: vec![],
+        };
+        writeln!(&*conn, "{}", serde_json::to_string(&hello).unwrap()).unwrap();
+    }
+
+    /// The error a client reports when a relay answers its hello with `answer`, and how
+    /// many more times it connected after that (none: a mismatch is not retried).
+    fn mismatch_after(tag: &str, answer: &'static str) -> (String, usize) {
+        let sock = temp_sock_path(tag);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("\"op\":\"hello\""), "got {line}");
+            writeln!(&conn, "{answer}").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_millis(800);
+            let mut again = 0;
+            while Instant::now() < until {
+                if listener.accept().is_ok() {
+                    again += 1;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            again
+        });
+        let mut client = SessionClient::connect_internal("s-v".into(), Ok(sock.clone()), false);
+        let handles = client.take_handles();
+        let error = loop {
+            match client.events.recv_blocking().unwrap() {
+                ClientEvent::Error(e) => break e,
+                other => panic!("expected the mismatch error, got {other:?}"),
+            }
+        };
+        let again = server.join().unwrap();
+        let typed = SessionSocketRequest::Send { session_id: "s-v".into(), text: "hi".into(), behavior: None, client_id: None };
+        assert!(!client.send(typed), "a message typed after a mismatch is refused, not queued");
+        drop(client);
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_file(&sock);
+        (error, again)
+    }
+
+    /// CAM-2821: a relay from before the hello can't read it and says "parse"; the Chat says
+    /// the relay is too old and what to do, once, instead of reconnecting forever.
+    #[test]
+    fn a_relay_older_than_the_hello_gets_a_plain_error_and_no_retry() {
+        let (error, again) = mismatch_after(
+            "old",
+            r#"{"frame":"error","op":"parse","error":"invalid request: unknown variant `hello`"}"#,
+        );
+        let (what, next) = crate::fork::astrolabe::split_hint(&error);
+        assert!(what.contains("older than this app"), "{error}");
+        assert!(next.is_some_and(|n| n.contains("same release")), "{error}");
+        assert_eq!(again, 0, "a mismatch is not retried");
+    }
+
+    #[test]
+    fn a_relay_below_the_floor_or_refusing_the_app_is_a_mismatch() {
+        let (error, again) = mismatch_after("zero", r#"{"frame":"hello","protocol":0}"#);
+        assert!(error.contains("speaks protocol 0"), "{error}");
+        assert_eq!(again, 0);
+        let (error, _) = mismatch_after(
+            "refuse",
+            r#"{"frame":"error","op":"hello","error":"this app speaks protocol 1; the relay needs 2 or newer","code":"version_mismatch","hint":"Update both."}"#,
+        );
+        assert_eq!(crate::fork::astrolabe::split_hint(&error), ("this app speaks protocol 1; the relay needs 2 or newer", Some("Update both.")));
+    }
+
     #[test]
     fn an_unreachable_session_sock_says_what_to_do() {
         use std::io::{Error, ErrorKind};
@@ -562,6 +718,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
+            answer_hello(&conn, &mut reader);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert!(line.contains("\"op\":\"subscribe\""), "expected subscribe, got {line}");
@@ -611,6 +768,7 @@ mod tests {
             {
                 let (mut conn1, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(conn1.try_clone().unwrap());
+                answer_hello(&conn1, &mut reader);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 assert!(line.contains("\"op\":\"subscribe\""));
@@ -627,6 +785,7 @@ mod tests {
             // Connection 2: accept re-subscribe, send Live, then read 3 commands.
             let (mut conn2, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn2.try_clone().unwrap());
+            answer_hello(&conn2, &mut reader);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert!(line.contains("\"op\":\"subscribe\""));
@@ -713,6 +872,7 @@ mod tests {
                 drop(listener);
                 let _ = std::fs::remove_file(&server_sock);
                 let mut reader = BufReader::new(conn1.try_clone().unwrap());
+                answer_hello(&conn1, &mut reader);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 let live = serde_json::to_string(&SessionSocketFrame::Live {
@@ -729,6 +889,7 @@ mod tests {
             let listener = UnixListener::bind(&server_sock).unwrap();
             let (conn2, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(conn2.try_clone().unwrap());
+            answer_hello(&conn2, &mut reader);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert!(line.contains("\"op\":\"subscribe\""), "got {line}");

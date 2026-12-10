@@ -472,12 +472,23 @@ impl ThreadStore {
         self.prompt_suggestions.clear();
     }
 
-    /// Notes a message the client refused (offline queue full); the text stays
+    /// The connection ended for good (a version mismatch): retrying won't help.
+    fn connection_closed(&self) -> bool {
+        matches!(self.connection, ConnectionState::Error(_))
+    }
+
+    /// Notes a message the client refused (offline queue full, or the connection
+    /// ended for good); the text stays
     /// in the composer.
     pub fn record_not_sent(&mut self) {
+        let message = if self.connection_closed() {
+            "Not sent: this chat can't reach the relay (see the error under the box). Your text is still in the box."
+        } else {
+            "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box."
+        };
         self.push_block(BlockKind::SystemNotice {
             subtype: "error".into(),
-            message: "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box.".into(),
+            message: message.into(),
             detail: None,
         });
         self.reproject_incremental();
@@ -486,7 +497,11 @@ impl ThreadStore {
     /// Notes a Stop or Interrupt the client could not send (relay offline or
     /// the request queue full).
     pub fn record_control_not_sent(&mut self, what: &str, discarded_waiting: bool) {
-        let mut message = format!("{what} not sent: the relay is offline or busy. Try again in a moment.");
+        let mut message = if self.connection_closed() {
+            format!("{what} not sent: this chat can't reach the relay (see the error under the box).")
+        } else {
+            format!("{what} not sent: the relay is offline or busy. Try again in a moment.")
+        };
         if discarded_waiting {
             message.push_str(" Any messages still waiting to send were discarded.");
         }
@@ -547,6 +562,8 @@ impl ThreadStore {
                 SessionSocketFrame::Ack { .. } => {
                     self.last_error = None;
                 }
+                // The client reads the hello itself (CAM-2821); none reaches the store.
+                SessionSocketFrame::Hello { .. } => {}
                 SessionSocketFrame::Error { op, error, hint, .. } => {
                     let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
                     let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
