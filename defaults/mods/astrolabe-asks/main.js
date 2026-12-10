@@ -611,12 +611,12 @@ export default class Asks extends View {
   rowEl(t, r, docked = false, verb = null) {
     const act = verb ?? this.rowAction(r);
     const words = v_flex().flex_1().min_w(0).gap(2)
-      .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).truncate().child(r.label)))
+      .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
-      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(r.detail)));
+      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
     return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().px(14).py(10).rounded(RADIUS.card).bg(t.surface)
-      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.muted).truncate().child(r.label)))
+      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
   }

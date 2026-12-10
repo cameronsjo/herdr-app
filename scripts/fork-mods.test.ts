@@ -1414,7 +1414,7 @@ async function loadPalette(listed: any[] = [], env: Record<string, unknown> = {}
   const source = (await readFile(new URL("../defaults/frame/palette/fork.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/^export /gm, "").replace("let listed = [];", "let listed = __listed;");
   const all = { appHome: () => "/h/.config/herdr-app", commands: () => [{ name: "pane.split" }, { name: "app.quit" }], readTextFile: async () => null, exec: async () => ({ code: 1, stdout: "", stderr: "" }), win: () => ({ platform: "linux" }), fs: { readdir: async () => [] }, shared: () => null, localStorage: { getItem: () => null, setItem: () => {} }, agents: () => [], spaces: () => [], terminals: () => [], panes: () => [], focused: () => null, ...env };
-  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, projectShown, PROJECT_WORDS, agentRows, sessionFlipRow, byTier, MAX_SESSIONS, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
+  return new Function("__listed", "openOverlay", ...Object.keys(all), `${source}; return { commandsOf, entries, go, listable, text, load, withPicked, projectStarts, projectGrant, projectShown, PROJECT_WORDS, agentRows, sessionFlipRow, byTier, MAX_SESSIONS, searchWords, keyHints, keyHintsRow, current: () => listed };`)(listed, (o: any) => opened.push(o), ...Object.values(all));
 }
 const opened: any[] = [];
 const entry = (name: string, args: any = {}, group = "Pane") => ({ name, args, group, title: name, words: "", id: `${name}:${JSON.stringify(args)}` });
@@ -1787,12 +1787,40 @@ test("palette: byTier puts a title-matched session first and is stable within a 
   expect([...byWords].sort(byTier).map((x) => x.e.title)).toEqual(["Close tab", "app"]);
 });
 
-test("palette: typing a task label finds its session, and there is no recap row", async () => {
+test("palette: typing a task label finds its session, and the recap row opens the Asks panel", async () => {
   const { agentRows, base } = await agentPalette();
   const rows = agentRows({ ...base, typed: true });
   expect(rows.find((r: any) => r.group === "Sessions" && r.words.includes("flaky sync"))?.args).toEqual({ terminal: "t1" });
-  // "What happened while I was away" waits on CAM-2359: no row, no stub.
-  expect(rows.some((r: any) => /away|recap/i.test(`${r.title} ${r.words}`))).toBe(false);
+  const recap = rows.filter((r: any) => r.title === "What happened while I was away");
+  expect(recap).toEqual([expect.objectContaining({ name: "astrolabe-asks.open", args: {}, group: "Actions" })]);
+  // Only while typing: the untyped list keeps This agent's rows alone.
+  expect(agentRows(base).some((r: any) => r.name === "astrolabe-asks.open")).toBe(false);
+});
+
+test("palette: the astrolabe layout reads Search or run and shows the key hints; other layouts keep upstream's", async () => {
+  const { searchWords, keyHints } = await loadPalette();
+  expect(searchWords("astrolabe")).toBe("Search or run");
+  expect(keyHints("astrolabe").map(([, what]: string[]) => what)).toEqual(["move", "open", "close"]);
+  for (const layout of ["main", "win98", undefined]) {
+    expect(searchWords(layout)).toBeNull();
+    expect(keyHints(layout)).toEqual([]);
+  }
+  // The footer row itself, built with a recording stand-in for the palette's builders.
+  const el = (): any => {
+    const node: any = { kids: [] as any[] };
+    const proxy: any = new Proxy(node, { get: (o, k: string) => k in o ? o[k] : (...a: any[]) => { if (k === "child") o.kids.push(a[0]); if (k === "children") o.kids.push(...a[0]); return proxy; } });
+    return proxy;
+  };
+  const ui = { h_flex: el, div: el };
+  const t = { hover: "h", muted: "m", border: "b", dim: "d" };
+  const words = (n: any): string[] => typeof n === "string" ? [n] : (n?.kids ?? []).flatMap(words);
+  expect((await loadPalette([], { shared: () => "main" })).keyHintsRow(t, ui)).toEqual([]);
+  const rows = (await loadPalette([], { shared: () => "astrolabe" })).keyHintsRow(t, ui);
+  expect(rows).toHaveLength(1);
+  expect(words(rows[0])).toEqual(["↑↓", "move", "↵", "open", "Esc", "close"]);
+  const main = await readFile(new URL("../defaults/frame/palette/main.js", import.meta.url), "utf8");
+  expect(main).toMatch(/placeholder: fork\.liveSearchWords\(\) \?\? "Type a command…" \}\); \/\/ FORK\(astrolabe-palette\)/);
+  expect(main).toMatch(/\.children\(fork\.keyHintsRow\(t, \{ h_flex, div \}\)\); \/\/ FORK\(astrolabe-palette\)/);
 });
 
 test("palette: This agent and Projects follow Recent with nothing typed, and typed results sort by tier", async () => {

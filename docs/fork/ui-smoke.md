@@ -31,7 +31,10 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 | Relay state (`~/.local/state/astrolabe/state.json`) | `scripts/fixtures/astrolabe-state.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. Edit it in astrolabe, not here. |
 | Asks (`forgectl attention list`) | `scripts/fork/ui-smoke-fixtures/forgectl`, a stand-in on the window's PATH |
 | Projects | `<app home>/astrolabe/projects.json`, written by the script |
-| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. Not real agents, so no working or blocked states. |
+| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. A first word like `@working` or `@blocked:kind=permission` is the status it reports over OSC 7501, so the sidebar shows working, blocked, done and idle agents. |
+| Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
+| Diff and Doc panes | The `beta` project is a git repo with one uncommitted change and a `plan.md` |
+| Theme | The first-open screen is shot in the default theme, then every later step runs in `artificer-dark` |
 
 ## Adding a step
 
