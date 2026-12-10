@@ -5,6 +5,7 @@
 
 use crate::adapters::is_session_file_ready_for_handoff;
 use crate::lease::{LeaseHolder, LeaseTable, SessionKey};
+use crate::phase::{Observed, next_state};
 use astrolabe_protocol::{HarnessKind, SessionMode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -287,7 +288,7 @@ impl SessionManager {
             }
         }
         for mut s in sessions {
-            s.state = SessionState::Exited;
+            s.state = next_state(s.state, Observed::Restored);
             mgr.sessions.insert(s.session_id.clone(), s);
         }
         mgr
@@ -393,13 +394,15 @@ impl SessionManager {
         out
     }
 
-    /// Moves a session to `state`. Saves only when something changed. False for an unknown id.
-    pub fn set_state(&mut self, session_id: &str, state: SessionState) -> bool {
+    /// Moves a session to the state `event` leads to (`phase::next_state`, the only writer
+    /// of `state`). Saves only when something changed. False for an unknown id.
+    pub fn observe(&mut self, session_id: &str, event: Observed) -> bool {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
-        if s.state != state {
-            s.state = state;
+        let next = next_state(s.state, event);
+        if s.state != next {
+            s.state = next;
             self.save();
         }
         true
@@ -699,7 +702,7 @@ mod tests {
         assert_eq!(pi.session_file, Some(PathBuf::from("/s/pi.jsonl")));
 
         // The next save rewrites the file without the old field.
-        mgr.set_state("cc-1", SessionState::Idle);
+        mgr.observe("cc-1", Observed::Reported(SessionState::Idle));
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"cc-1\"") && saved.contains("\"pi-2\""));
         assert!(
@@ -718,9 +721,9 @@ mod tests {
             "/w".into(),
         ));
         assert_eq!(mgr.get("cc-1").unwrap().state, SessionState::Starting);
-        assert!(mgr.set_state("cc-1", SessionState::Working));
+        assert!(mgr.observe("cc-1", Observed::Reported(SessionState::Working)));
         assert_eq!(mgr.get("cc-1").unwrap().state, SessionState::Working);
-        assert!(!mgr.set_state("nope", SessionState::Idle));
+        assert!(!mgr.observe("nope", Observed::Reported(SessionState::Idle)));
 
         assert!(mgr.set_identity(
             "cc-1",
@@ -755,7 +758,7 @@ mod tests {
                 space: Some("demo".into()),
                 ..TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/w".into())
             });
-            mgr.set_state("cc-1", SessionState::Working);
+            mgr.observe("cc-1", Observed::Reported(SessionState::Working));
             mgr.set_identity(
                 "cc-1",
                 HarnessIdentity {
@@ -842,7 +845,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             "/w".into(),
         ));
-        mgr.set_state("cc-1", SessionState::Working);
+        mgr.observe("cc-1", Observed::Reported(SessionState::Working));
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
@@ -895,7 +898,7 @@ mod tests {
         assert!(mgr.is_persistent());
         assert_eq!(set_asides(&dir), vec![original.to_string()]);
 
-        mgr.set_state("cc-1", SessionState::Working);
+        mgr.observe("cc-1", Observed::Reported(SessionState::Working));
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"cc-1\"") && !saved.contains("\"pi-2\""));
         let _ = fs::remove_dir_all(&dir);

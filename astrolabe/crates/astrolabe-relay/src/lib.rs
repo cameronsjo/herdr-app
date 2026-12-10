@@ -10,6 +10,7 @@ pub mod http;
 pub mod lease;
 pub mod network;
 pub mod peer_auth;
+pub mod phase;
 pub mod pool;
 pub mod probe;
 pub mod relay;
