@@ -421,7 +421,7 @@ impl SessionView {
     }
 
     /// The open chip's choices, as a list above the composer box. The current value is checked.
-    fn render_chip_menu(&self, menu: ChipMenu, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_chip_menu(&self, menu: ChipMenu, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
         let hover = crate::settings::color("hover");
@@ -453,7 +453,11 @@ impl SessionView {
             ),
         };
 
+        // Capped and scrollable, so a long model list never pushes the draft out of view.
         let mut list = div()
+            .id(ElementId::Name(format!("as-menu-{menu:?}").into()))
+            .max_h(px(240.))
+            .overflow_y_scroll()
             .w(px(220.))
             .p(px(4.))
             .rounded(px(8.))

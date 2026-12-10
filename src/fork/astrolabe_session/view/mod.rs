@@ -519,6 +519,15 @@ impl Render for SessionView {
         div()
             .id(ElementId::Name(format!("astrolabe-session-{}", self.store.session_id).into()))
             .track_focus(&self.focus_handle)
+            // Esc closes an open chip menu wherever focus sits in the pane (a chip click can
+            // leave focus on the pane root, outside the composer's own key handler).
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && this.open_menu.is_some() {
+                    this.open_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
