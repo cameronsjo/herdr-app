@@ -66,13 +66,19 @@ impl AppWindow {
     pub(super) fn open_agent_toast(&mut self, home: &str, alert: model::Alert, mut notification: Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = agent_toast_id(home);
         let up = self.agent_toast_up(home);
+        // FORK(toast-on-finish): with the layout's switch off, a finish opens
+        // no card. It clears the agent's card only once nothing under that
+        // agent still needs you (a sub-agent can finish while the top waits).
+        if alert == model::Alert::Done && !self.toast_on_finish() {
+            let waiting = self.model.agents.iter()
+                .any(|(addr, a)| a.word.as_deref() == Some("blocked") && self.root_agent(addr) == home);
+            if up.is_some() && !waiting {
+                self.remove_overlay(&id, window, cx);
+            }
+            return;
+        }
         if up.is_some() {
             self.remove_overlay(&id, window, cx);
-        }
-        // FORK(toast-on-finish): with the layout's switch off, a finish only
-        // clears the agent's card (its "needs you" is no longer true).
-        if alert == model::Alert::Done && !self.toast_on_finish() {
-            return;
         }
         // A set timeout also turns off astrolabe-toast's own 3.6 s close, so no
         // timer from the replaced card can close this one (same overlay id).
