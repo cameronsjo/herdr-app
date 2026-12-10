@@ -104,9 +104,9 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     cx.update(herdr_shell::init);
     let tree = tree_scene(cx, "[]", 268);
     // Order: the open project, its tabs by state (done, working, idle, empty) and agents; then the
-    // folded project.
+    // folded project, its pinned agent first (Cameron, 2026-12-09).
     let order = [
-        "proj-s1", "ag-d1", "sub-h1", "grp-two", "ag-c1", "ag-c3", "grp-mix", "ag-c4", "ag-x1", "grp-empty", "proj-s2", "ag-o1", "ag-p1",
+        "proj-s1", "ag-d1", "sub-h1", "grp-two", "ag-c1", "ag-c3", "grp-mix", "ag-c4", "ag-x1", "grp-empty", "proj-s2", "ag-p1", "ag-o1",
     ];
     for pair in order.windows(2) {
         assert!(at(&tree, pair[0]) < at(&tree, pair[1]), "{} before {}: {tree}", pair[0], pair[1]);
@@ -134,7 +134,8 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
     assert!(tree.contains("fold-d1") && !tree.contains("sub-h2"), "{tree}");
     // Parked: h1, h2 and z1.
     assert!(node(&tree, "parked-row").contains("\"3\""), "{tree}");
-    // No pin mark (CAM-2610), no + button, no sort button.
+    // A pinned row carries the pin mark (Cameron, 2026-12-09); no pin button (CAM-2610), no + button, no sort button.
+    assert!(node(&tree, "ag-p1").contains("pin.svg") && !node(&tree, "ag-o1").contains("pin.svg"), "{tree}");
     for gone in ["pin-", "plus.svg", "ag-sort", "sec-"] {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
@@ -154,7 +155,7 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
     let other = node(&tree, "grp-mix");
     assert!(shown.lines().next().unwrap().contains("border"), "{shown}");
     assert!(!other.lines().next().unwrap().contains("border"), "{other}");
-    assert!(at(&tree, "ag-p1") < at(&tree, "outside-agents"), "{tree}");
+    assert!(at(&tree, "ag-o1") < at(&tree, "outside-agents"), "{tree}");
     assert!(tree.contains("outside-row-cm1"), "{tree}");
 }
 
@@ -162,7 +163,7 @@ fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAp
 fn the_sidebar_rail_numbers_agents_in_tree_order(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let rail = tree_scene(cx, "[]", 60);
-    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-o1", "ag-o2", "ag-p1"];
+    let order = ["ag-d1", "ag-c1", "ag-c3", "ag-c4", "ag-x1", "ag-p1", "ag-o1", "ag-o2"];
     for pair in order.windows(2) {
         assert!(at(&rail, pair[0]) < at(&rail, pair[1]), "{} before {}: {rail}", pair[0], pair[1]);
     }

@@ -471,6 +471,8 @@ export default class Agents extends View {
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
+        // A pinned row says so, except in the State view's Pinned section, whose header does.
+        .when(a.pinned === true && !sections, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
         .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
@@ -660,19 +662,19 @@ export default class Agents extends View {
             this.foldSection(sec.status);
             cx.notify();
           })
-          .child(h_flex().w(12).flex_none().items_center().justify_center().child(this.status(t, { status: sec.status }, true)))
+          .child(h_flex().w(12).flex_none().items_center().justify_center().child(sec.status === "pinned" ? svg("mods/workspace-chrome/pin.svg").size(12).flex_none().text_color(t.accent) : this.status(t, { status: sec.status }, true)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(sec.label))
           .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)))
           .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
         for (const { project, groups } of byProject(sec.items)) {
-          // A folded section still shows its pinned agents, as a folded project does.
-          const shownGroups = folded ? groups.map((g) => ({ ...g, members: g.members.filter((x) => x.pinned === true) })).filter((g) => g.members.length) : groups;
-          if (!shownGroups.length) continue;
+          // Pinned agents have their own section (2026-12-09), so a folded section hides all it holds.
+          if (folded) continue;
           rows.push(projectLabel(sec.status, project));
-          for (const group of shownGroups) {
-            if (folded || group.members.length === 1) {
-              for (const a of group.members) rows.push(...agentRow(a, { edge: !folded && group.shown, depth: 2 }));
+          for (const group of groups) {
+            // Pinned agents draw one by one: the rest of their tab draws its own row in its state's section.
+            if (group.members.length === 1 || sec.status === "pinned") {
+              for (const a of group.members) rows.push(...agentRow(a, { edge: group.shown && group.members.length === 1, depth: 2 }));
               continue;
             }
             rows.push(h_flex()
