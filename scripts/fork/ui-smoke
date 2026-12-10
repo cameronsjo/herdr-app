@@ -32,7 +32,9 @@ mkdir -p "$out" "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 # The sandbox puts $root/bin first on the window's PATH.
 cp "$fixtures/forgectl" "$fixtures/fake-agent" "$root/bin/"
-python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json"
+# The relay state both repos test against (scripts/fixtures/astrolabe-state.json), when present.
+shared_state=$repo/scripts/fixtures/astrolabe-state.json
+python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" $([[ -f $shared_state ]] && printf '%s' "$shared_state")
 cat >"$root/home/astrolabe/projects.json" <<JSON
 {
   "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
