@@ -26,6 +26,9 @@ const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
+// A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
+// buttons to a second line instead of clipping them (the status text keeps a floor).
+const NAV_W = 250, NAV_MIN = 140, DIFF_MIN = 240, STATUS_MIN = 120;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
 
@@ -542,7 +545,7 @@ export default class Diff extends View {
         .child(div().flex_none().max_w(420).truncate().child(title(this.pr, this.branch)))
         .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.muted).child(subtitle(this.pr, this.branch, this.base, this.repo))))
       .child(h_flex().flex_1().min_h(0)
-        .child(v_flex().id("diff-nav").w(250).flex_none().h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(12)
+        .child(v_flex().id("diff-nav").w(NAV_W).min_w(NAV_MIN).flex_shrink(1).h_full().p(12).gap(4).border_r(1).border_color(t.border).text_size(12)
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
@@ -561,7 +564,7 @@ export default class Diff extends View {
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))
             .child(div().id("commit-next").px(6).rounded(4).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(1, cx)).child("›"))))
           .when(Boolean(commit), (e) => e.child(div().text_color(t.dim).truncate().child(visible(commit.subject)))))
-        .child(v_flex().flex_1().min_w(0).min_h(0)
+        .child(v_flex().flex_1().min_w(DIFF_MIN).min_h(0).h_full() // h_flex centers its children: without h_full the bar floats mid-pane
           // The open file's whole path, wrapped (gpui breaks a long word where it must): the list
           // truncates it, and its end (conftest.py, build.rs) decides what runs it.
           .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(14).pt(10).text_size(12).text_color(t.muted)
@@ -577,8 +580,8 @@ export default class Diff extends View {
             .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
             .when(!items.length, (e) => e.child(div().absolute().top(12).px(14).text_size(12).text_color(t.dim).font_family(settings().ui_font ?? "Recursive")
               .child(this.loading || this.pending > 0 ? "Loading…" : this.message ?? (this.files.length ? "Select a file" : "No changes")))))
-          .child(h_flex().flex_none().gap(10).px(14).py(10).items_center().border_t(1).border_color(t.border)
-            .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
+          .child(h_flex().flex_none().flex_wrap().gap(10).px(14).py(10).items_center().border_t(1).border_color(t.border)
+            .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(12).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
             .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
             .child(this.button(t, "open-github", "Open on GitHub", { block: githubUrl(this.pr?.url) ? null : "No PR for this branch", onClick: () => this.openOnGithub() }))
             .child(this.button(t, "merge", this.armed && Date.now() < this.armed.until ? `Merge PR ${this.armed.pr.number} into ${visible(this.armed.pr.repo)}?` : "Merge", { primary: true, block: mergeOff, onClick: (cx) => this.merge(cx) })))));
