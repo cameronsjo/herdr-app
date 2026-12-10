@@ -74,6 +74,14 @@ test("astrolabe-projects: a default model goes only to projects on the defaults'
   const bad = P.parse(file({ defaults: { harness: "claude", model: "-x" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", harness: "codex" }] }));
   expect(bad.projects[0].startable).toBe(false);
   expect(bad.projects[1].startable).toBe(true);
+  // A project's own model never needs the default one.
+  expect(P.parse(file({ defaults: { model: "-x" }, projects: [{ name: "a", folder: "~/a", model: "sonnet" }] })).projects[0]).toMatchObject({ model: "sonnet", startable: true });
+  // A refused default harness takes its model with it, even for a claude project.
+  const typo = P.parse(file({ defaults: { harness: "codx", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }] }));
+  expect(typo.projects[0]).toMatchObject({ harness: "claude", model: null, startable: true });
+  // Under codex defaults, claude and pi projects get no model.
+  const cx = good({ defaults: { harness: "codex", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }, { name: "b", folder: "~/b", harness: "pi" }] });
+  expect(cx.projects.map((p: any) => p.model)).toEqual([null, null]);
 });
 
 test("astrolabe-projects: parse refuses an unknown key, a worktree field, a bad name, folder or machine by position, and keeps the rest", () => {
