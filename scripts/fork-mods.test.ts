@@ -2628,6 +2628,20 @@ async function tabRowScene(scene: { panes: any[]; browsers?: any[]; fail?: strin
     sizeHandlers: () => nodes.slice(rendered).filter((n) => n.id === "tab-scroll" || n.id?.startsWith("tab-slot-")).flatMap((n) => n.handlers.filter(([k]) => k === "on_size_change").map(([, h]) => h)) };
 }
 
+// CAM-2591: the row remembers the terminal focused last, so a toggle clicked while a mod pane has
+// focus pins that terminal's folder, not the tab's first terminal's.
+test("astrolabe-tabs: a toggle clicked with a mod pane focused pins the terminal focused last", async () => {
+  const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b", focused: true })];
+  const scene = await tabRowScene({ panes });
+  // The person moves to a Files pane in the same tab; the row draws again.
+  panes.splice(0, panes.length, tp("p1", "t1", { terminal: "1", cwd: "/a" }), tp("p2", "t1", { terminal: "2", cwd: "/b" }), tp("f1", "t1", { mod: "files", focused: true }));
+  scene.row.render({ notify() {} });
+  scene.calls.length = 0;
+  const [[, click]] = scene.clicks("toggle-diff").slice(-1);
+  click({ click_count: 1 }, { stop_propagation() {}, notify() {} });
+  expect(scene.calls).toEqual([{ from: expect.any(String), command: "pane.split", args: expect.objectContaining({ pane: "f1", props: expect.objectContaining({ folder: "/b" }) }) }]);
+});
+
 // FORK(astrolabe-tabs): the all-tabs button (overflow). Every handler reading one layout agrees,
 // and a tab count change with no size change still gets a recheck.
 test("astrolabe-tabs: overflow handlers reading one layout agree on the all-tabs button", async () => {
