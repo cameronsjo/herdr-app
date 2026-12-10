@@ -872,7 +872,8 @@ test("name-sync: a tab renamed to its program's name after this mod named it kee
   // Renamed again to anything else: pinned as any other name is.
   expect(look(world("auth"), kept.state)).toEqual({ renames: [], state: { c1: { done: true } } });
   // No agent in the tab for a while (it restarts): the kept name stays.
-  const empty = look({ ...world("Claude Code"), list: [], all: [] }, kept.state);
+  // The machine lists another tab's terminal, so the tab is decidable with no agent in it.
+  const empty = look({ ...world("Claude Code"), list: [], all: [core("t2")], where: new Map([["t2", "c2"]]) }, kept.state);
   expect(empty).toEqual({ renames: [], state: kept.state });
   expect(looks(world("Claude Code"), 2, empty.state).asked).toEqual([]);
   // name-sync.follow on a kept tab: its task names it again.

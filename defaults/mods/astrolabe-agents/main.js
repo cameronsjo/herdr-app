@@ -136,6 +136,8 @@ export default class Agents extends View {
   init(_props, cx) {
     // Agents whose helpers someone unfolded; helpers fold into a count by default.
     this.opened = new Set();
+    // Whether the Helpers with no parent list shows all its helpers, not only blocked ones.
+    this.straysOpen = false;
     this.scroll = ScrollHandle.new();
     this.shownSpace = null;
     // Each agent's last state and when it changed (ms), kept across restarts.
