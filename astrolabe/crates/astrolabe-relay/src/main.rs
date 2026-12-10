@@ -64,6 +64,10 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
     Err(err)
 }
 
+/// How long a stopping relay waits for its tasks to stop before it exits anyway. Well under
+/// [`LOCK_WAIT`], so a new relay waiting for the lock still gets it.
+const TASKS_WAIT: Duration = Duration::from_secs(3);
+
 /// How long a new relay waits for a stopping one to let go of `relay.lock`. A stopping relay
 /// waits up to 2.5 s for its children; 10 s leaves room for a busy machine.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -416,11 +420,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for task in &handles.tasks {
         task.abort();
     }
-    for task in handles.tasks {
-        let _ = task.await;
+    // A task stops at its next await; one stuck in blocking code would hold `relay.lock`
+    // forever, so the wait is bounded (a new relay waits only `LOCK_WAIT` for the lock).
+    let finished = tokio::time::timeout(TASKS_WAIT, async {
+        for task in handles.tasks {
+            let _ = task.await;
+        }
+        let _ = command_task.await;
+        conns.finish().await;
+    })
+    .await;
+    if finished.is_err() {
+        eprintln!(
+            "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
+            TASKS_WAIT.as_secs()
+        );
     }
-    let _ = command_task.await;
-    conns.finish().await;
     exit_status(&reason)
 }
 

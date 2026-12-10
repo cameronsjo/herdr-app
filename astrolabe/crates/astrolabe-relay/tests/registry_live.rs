@@ -4,7 +4,7 @@
 
 use astrolabe_protocol::{ClientCommand, HarnessKind, SessionMode};
 use astrolabe_relay::peer_auth::ApproverPolicy;
-use astrolabe_relay::relay::{self, RelayConfig, SharedRelay};
+use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::{HarnessBins, RuntimeNotice};
 use astrolabe_relay::sessions::{HarnessIdentity, SessionState};
 use astrolabe_relay::start_policy::check_private_dir;
@@ -866,5 +866,31 @@ async fn session_new_is_refused_once_the_relay_is_stopping() {
             "nothing spawned"
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2823: a prompt between planning and spawning when shutdown runs spawns nothing, so
+/// no child starts after shutdown's `kill_all`.
+#[tokio::test]
+async fn a_prompt_racing_shutdown_spawns_nothing() {
+    let dir = scratch("race");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().pre_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let sending = tokio::spawn(async move { relay::handle_client_command(&st, prompt("cc-1")).await });
+    barrier.reached.notified().await;
+    relay::shutdown(&state).await;
+    barrier.release.notify_one();
+    sending.await.unwrap();
+
+    let rt = Arc::clone(&state.lock().unwrap().runtime);
+    assert!(
+        !rt.lock().unwrap().is_live("cc-1"),
+        "a child was spawned after shutdown"
+    );
+    assert_eq!(rt.lock().unwrap().active_count(), 0);
     let _ = fs::remove_dir_all(&dir);
 }

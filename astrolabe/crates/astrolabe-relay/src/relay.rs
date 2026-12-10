@@ -1673,8 +1673,9 @@ async fn dispatch_client_command(
                 "session {sid} is handed off to a terminal; hand it back to the UI first"
             ));
         }
-        // A stopping relay starts no child: its `kill_all` may already have run (CAM-2823).
-        if st.stopping && spawning.is_some() {
+        // A stopping relay takes no prompt: `spawning` was read before this lock, and a
+        // session live then may since have been killed by `kill_all` (CAM-2823).
+        if st.stopping && matches!(cmd, ClientCommand::PromptSend { .. }) {
             return Err("the relay is stopping; send the message again".into());
         }
         let mut rt = lock_runtime(&runtime);
@@ -2843,14 +2844,14 @@ fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Starts a new session: checks the request (start policy and folder grant), picks the id,
-/// registers the session, and spawns its harness. Returns the reply `data` (`sessionId`,
-/// `harness`, `cwd`, `space`). The relay makes no git worktree: a caller that wants one
-/// creates it and passes its folder.
 /// `session_new`'s answer while the relay is stopping: the app starts a new relay and tries
 /// once more, and the new relay waits for this one's `relay.lock`.
 const STOPPING_START: &str = "session_new: the relay is stopping; start the session again";
 
+/// Starts a new session: checks the request (start policy and folder grant), picks the id,
+/// registers the session, and spawns its harness. Returns the reply `data` (`sessionId`,
+/// `harness`, `cwd`, `space`). The relay makes no git worktree: a caller that wants one
+/// creates it and passes its folder.
 pub async fn session_new(
     state: &SharedRelay,
     req: NewSession,
