@@ -425,6 +425,15 @@ pub struct LiveSessionHandle {
     pub reaped: Arc<AtomicBool>,
 }
 
+impl LiveSessionHandle {
+    /// Whether this child can still take a line: its writer is open and the reader has not
+    /// seen it end. The writer alone is not enough: it stays open after a child exits on its
+    /// own until a write to it fails, so a closed-writer check would call a dead child live.
+    fn running(&self) -> bool {
+        !self.stdin_tx.is_closed() && !self.exited.load(Ordering::SeqCst)
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSessionInfo {
@@ -490,11 +499,11 @@ impl SessionRuntime {
         self.live.get(session_id).map(|h| h.generation)
     }
 
-    /// True when `session_id` already has a live child.
+    /// True when `session_id` already has a live child: one the reader has not seen end.
     pub fn is_live(&self, session_id: &str) -> bool {
         self.live
             .get(session_id)
-            .is_some_and(|h| !h.stdin_tx.is_closed())
+            .is_some_and(LiveSessionHandle::running)
     }
 
     /// How `session_id`'s current child was spawned.
@@ -507,7 +516,7 @@ impl SessionRuntime {
     pub fn writer_for(&self, session_id: &str, generation: u64) -> Option<SessionWriter> {
         self.live
             .get(session_id)
-            .filter(|h| h.generation == generation && !h.stdin_tx.is_closed())
+            .filter(|h| h.generation == generation && h.running())
             .map(|h| h.stdin_tx.clone())
     }
 
@@ -515,7 +524,7 @@ impl SessionRuntime {
         let mut out: Vec<LiveSessionInfo> = self
             .live
             .iter()
-            .filter(|(_, h)| !h.stdin_tx.is_closed())
+            .filter(|(_, h)| h.running())
             .map(|(sid, h)| LiveSessionInfo {
                 session_id: sid.clone(),
                 harness: h.harness,
@@ -558,7 +567,7 @@ impl SessionRuntime {
     pub fn active_count(&self) -> usize {
         self.live
             .values()
-            .filter(|h| !h.stdin_tx.is_closed())
+            .filter(|h| h.running())
             .count()
     }
 
@@ -607,7 +616,7 @@ impl SessionRuntime {
         blocked_pids: Arc<Mutex<HashSet<u32>>>,
     ) -> std::io::Result<SessionWriter> {
         if let Some(existing) = self.live.get(session_id)
-            && !existing.stdin_tx.is_closed()
+            && existing.running()
         {
             if plan.warm.is_some() {
                 eprintln!(
