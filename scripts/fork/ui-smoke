@@ -96,6 +96,7 @@ shot() {
 step() {
   local name=$1; shift
   n=$((n + 1))
+  ((n <= 99)) || { echo "ui-smoke: at most 99 steps (shot names are NN-name.png)" >&2; exit 1; }
   local file result=ok
   file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
   if [[ ${1:-} == - ]]; then

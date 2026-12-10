@@ -195,6 +195,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # The token goes in a header for this repo's commands only, never in the remote URL.
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
           git config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
           git remote add origin "https://github.com/${REPO}.git"
           if git fetch -q --depth 1 origin ui-shots; then
@@ -210,13 +211,19 @@ jobs:
           git add -A "pr-$PR"
           # A re-run of the same head can draw the same bytes: nothing new to commit.
           git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
-          # Another PR's run may push first: replay this one commit on top and retry.
+          # Another PR's run may push first: start again from its tip and retry.
           pushed=false
           for i in 1 2 3; do
             if git push -q origin ui-shots; then pushed=true; break; fi
+            (( i < 3 )) || break
             sleep $((i * 5))
             git fetch -q --depth 1 origin ui-shots || continue
-            git rebase -q FETCH_HEAD || { git rebase --abort; git reset -q --hard FETCH_HEAD; rm -rf "pr-$PR"; mkdir -p "pr-$PR"; for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done; git add -A "pr-$PR"; git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"; }
+            git reset -q --hard FETCH_HEAD
+            rm -rf "pr-$PR"
+            mkdir -p "pr-$PR"
+            for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
+            git add -A "pr-$PR"
+            git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
           done
           $pushed || { echo "::error::could not push the shots to ui-shots"; exit 1; }
           commit=$(git rev-parse HEAD)
