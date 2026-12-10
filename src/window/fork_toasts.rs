@@ -3,6 +3,8 @@
 //! the top center of the panes by default. The layout option `toast_position`
 //! picks `top` (the default), `pane` (the top center of the focused pane) or
 //! `corner` (upstream's place). `src/window.rs` carries one call site.
+//! FORK(toast-max): the option `toast_max` caps how many show at once; the
+//! "needs you" cards that made room are counted under the stack.
 
 use super::*;
 
@@ -10,6 +12,36 @@ use super::*;
 const OPTION: &str = "toast_position";
 const PANE: &str = "pane";
 const CORNER: &str = "corner";
+
+/// FORK(toast-max): the layout option capping how many toasts show at once
+/// (`1`, `3` or `5`; missing: no cap, as upstream).
+const MAX_OPTION: &str = "toast_max";
+
+/// Per window (by entity id): agents whose "needs you" card made room for a
+/// newer one. They are still in Needs you, and the stack says how many
+/// ("+2 more in Needs you"). A fork-side table, so the window struct stays upstream's.
+static CROWDED: std::sync::Mutex<std::collections::BTreeMap<gpui::EntityId, std::collections::BTreeSet<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn crowded() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<gpui::EntityId, std::collections::BTreeSet<String>>> {
+    CROWDED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cap a `toast_max` value sets: a whole number from 1, given as a number
+/// or a string (choice values are strings).
+pub(super) fn max_toasts(value: Option<&Value>) -> Option<usize> {
+    let n = match value? {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(s) => s.parse().ok()?,
+        _ => return None,
+    };
+    usize::try_from(n).ok().filter(|n| *n >= 1)
+}
+
+/// The line under the stack, or none.
+pub(super) fn more_line(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("+{count} more in Needs you"))
+}
 
 /// A strip the stack is centered in: its left edge, width and top.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,8 +83,9 @@ fn over(panes: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 impl AppWindow {
     /// The toast stack, and where it goes: `(Some(stack), None)` keeps it in
     /// the corner column, `(None, Some(element))` hangs it (see [`hang`]).
-    /// Nothing is read unless a toast is up.
-    pub(super) fn toast_stack(&self, toasts: Vec<OverlaySlot>, viewport: Size<Pixels>, inset: Pixels, shadow: Pixels, gap: Pixels) -> (Option<Stateful<Div>>, Option<AnyElement>) {
+    /// Nothing is read unless a toast is up; the "+N more" line shows only
+    /// under cards, so it goes when the last card does.
+    pub(super) fn toast_stack(&self, toasts: Vec<OverlaySlot>, viewport: Size<Pixels>, inset: Pixels, shadow: Pixels, gap: Pixels, cx: &mut Context<Self>) -> (Option<Stateful<Div>>, Option<AnyElement>) {
         if toasts.is_empty() {
             return (None, None);
         }
@@ -61,11 +94,56 @@ impl AppWindow {
             .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex().flex_col().map(|d| if at.is_some() { d.items_center() } else { d.items_end() }).gap(gap)
-            .children(toasts.into_iter().rev());
+            .children(toasts.into_iter().rev())
+            // FORK(toast-max): the "needs you" cards that made room for newer ones.
+            .children(more_line(self.crowded_count(cx)).map(|line| {
+                div().id("toast-more").occlude().flex_none().px(settings::z(8.0)).py(settings::z(2.0)).rounded_md().cursor_pointer()
+                    .text_size(settings::z(12.0)).text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        crowded().remove(&cx.entity_id()); // seen: the list shows them all
+                        this.run("astrolabe-needs-you.open", json!({}), w, cx);
+                    }))
+                    .child(line)
+            }));
         match at {
             None => (Some(stack), None),
             Some(at) => (None, Some(hung(stack, at, viewport, inset))),
         }
+    }
+
+    /// FORK(toast-max): after an agent's toast opens, closes the oldest
+    /// toasts past the layout's `toast_max`. A "needs you" card that goes this
+    /// way is counted under the stack while its agent still needs you.
+    pub(super) fn cap_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
+        let Some(max) = max_toasts(options.get(MAX_OPTION)) else {
+            crowded().remove(&cx.entity_id());
+            return;
+        };
+        let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
+        for id in toasts.iter().take(toasts.len().saturating_sub(max)) {
+            let needs = self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["kind"] == "needs");
+            if let Some(home) = id.strip_prefix("agent-toast:").filter(|_| needs) {
+                crowded().entry(cx.entity_id()).or_default().insert(home.to_owned());
+            }
+            self.close_overlay(id, window, cx);
+        }
+    }
+
+    /// How many crowded-out agents still need the person and have no card up.
+    /// An agent leaves the count once nothing under it needs you (its card
+    /// names the top agent, the wait may be a sub-agent's), or once its own
+    /// card is back up (a card that later times out on its own was seen).
+    pub(super) fn crowded_count(&self, cx: &Context<Self>) -> usize {
+        let mut all = crowded();
+        let Some(homes) = all.get_mut(&cx.entity_id()) else { return 0 };
+        homes.retain(|home| {
+            let blocked = self.model.agents.iter()
+                .any(|(addr, a)| a.word.as_deref() == Some("blocked") && self.root_agent(addr) == *home);
+            let shown = self.overlays.iter().any(|o| o.id.strip_prefix("agent-toast:") == Some(home.as_str()));
+            blocked && !shown
+        });
+        homes.len()
     }
 
     fn toast_hang(&self, viewport: Size<Pixels>, inset: Pixels) -> Option<Hang> {
@@ -93,6 +171,14 @@ fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -
         .into_any_element()
 }
 
+/// Root `options` holding only `toast_max`, defaulting to `max`.
+#[cfg(test)]
+pub(super) fn max_option(max: &str) -> Value {
+    json!({ (MAX_OPTION): { "kind": "choice", "label": "At most on screen", "default": max, "choices": [
+        { "value": "1", "label": "1" }, { "value": "3", "label": "3" }
+    ] } })
+}
+
 /// Root `options` holding only `toast_position`, defaulting to `corner`: for
 /// window tests that click where upstream puts the stack.
 #[cfg(test)]
@@ -104,7 +190,23 @@ pub(super) fn corner_option() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::hang;
+    use super::{hang, max_toasts, more_line};
+    use serde_json::json;
+
+    #[test]
+    fn the_cap_reads_numbers_and_choice_strings() {
+        assert_eq!(max_toasts(Some(&json!(3))), Some(3));
+        assert_eq!(max_toasts(Some(&json!("5"))), Some(5));
+        assert_eq!(max_toasts(Some(&json!(0))), None);
+        assert_eq!(max_toasts(Some(&json!("many"))), None);
+        assert_eq!(max_toasts(None), None);
+    }
+
+    #[test]
+    fn the_line_counts_what_made_room() {
+        assert_eq!(more_line(0), None);
+        assert_eq!(more_line(2).as_deref(), Some("+2 more in Needs you"));
+    }
     use gpui::{Bounds, Pixels, Size, point, px, size};
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

@@ -159,3 +159,43 @@ export default class Fixture extends View {
         assert_eq!(props["title"], "An agent needs you", "and no longer says finished");
     });
 }
+
+// FORK(toast-max): the oldest toasts make room, and a crowded-out "needs you"
+// is counted while something under that agent still needs you.
+#[test]
+fn the_stack_keeps_at_most_the_cap() {
+    in_own_process("toast_cap");
+}
+
+#[gpui::test]
+fn toast_cap(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("toast_cap") {
+        return;
+    }
+    let fixture = r#"import { View, div } from "gpui-kit";
+export default class Fixture extends View {
+  render() { return div().size_full(); }
+}
+"#;
+    let mut layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+    layout["options"] = super::fork_toasts::max_option("1");
+    let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
+    view.update_in(cx, |this, window, cx| {
+        // t1 waits through its sub-agent t1a; the top agent itself works.
+        this.live.insert("t1".into(), json!({ "address": "t1", "report": { "app": "claude" } }));
+        this.live.insert("t1a".into(), json!({ "address": "t1a", "parent": "t1", "report": { "app": "claude" } }));
+        this.model.set_word("t1", Some("working".into()), None, false);
+        this.model.set_word("t1a", Some("blocked".into()), None, false);
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "level": "error" }), window, cx);
+        this.open_agent_toast("t2", crate::model::Alert::Done, json!({ "title": "codex finished" }), window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |this, _, cx| {
+        let ids: Vec<_> = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).map(|o| o.id.clone()).collect();
+        assert_eq!(ids, vec![super::fork_agent_toasts::agent_toast_id("t2")], "the newest stays, the oldest made room");
+        assert_eq!(this.crowded_count(cx), 1, "t1 still needs you through its sub-agent");
+        this.model.set_word("t1a", Some("idle".into()), None, false);
+        assert_eq!(this.crowded_count(cx), 0, "nothing under t1 needs you now");
+    });
+}
