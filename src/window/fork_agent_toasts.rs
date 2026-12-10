@@ -9,6 +9,9 @@
 
 use super::*;
 
+/// FORK(toast-on-finish): the layout switch that keeps "finished" cards.
+const FINISH_OPTION: &str = "toast_on_finish";
+
 /// How long an agent's toast stays, by alert.
 pub(super) fn agent_toast_ms(alert: model::Alert) -> u64 {
     match alert {
@@ -66,6 +69,11 @@ impl AppWindow {
         if up.is_some() {
             self.remove_overlay(&id, window, cx);
         }
+        // FORK(toast-on-finish): with the layout's switch off, a finish only
+        // clears the agent's card (its "needs you" is no longer true).
+        if alert == model::Alert::Done && !self.toast_on_finish() {
+            return;
+        }
         // A set timeout also turns off astrolabe-toast's own 3.6 s close, so no
         // timer from the replaced card can close this one (same overlay id).
         if notification.get("timeout").is_none() {
@@ -95,6 +103,13 @@ impl AppWindow {
         }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
         self.cap_toasts(window, cx); // FORK(toast-max)
+    }
+
+    /// FORK(toast-on-finish): the layout's `toast_on_finish` switch; on when
+    /// the layout has none.
+    fn toast_on_finish(&self) -> bool {
+        let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
+        options.get(FINISH_OPTION).and_then(Value::as_bool).unwrap_or(true)
     }
 
     /// FORK(harness-alerts): every tick, the programs' own notices (OSC 9,
