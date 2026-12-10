@@ -16,12 +16,16 @@
     "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION",
     "SUMMARY", "TABLE", "UL", "TR", "TD", "TH", "TBODY", "THEAD", "TFOOT", "CAPTION", "HGROUP"]);
   const main = scope === "main";
+  // A selection is converted from a detached copy (the page never sees it),
+  // where styles don't answer: the person saw what they selected.
+  const detached = scope === "selection";
 
   const hidden = (el) => {
-    if (el.hidden || el.getAttribute("aria-hidden") === "true") return true;
-    if (typeof el.checkVisibility === "function") return !el.checkVisibility();
+    if (el.hidden) return true;
+    if (detached) return false;
+    if (typeof el.checkVisibility === "function") return !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
     const s = el.ownerDocument.defaultView?.getComputedStyle(el);
-    return !!s && (s.display === "none" || s.visibility === "hidden");
+    return !!s && (s.display === "none" || s.visibility === "hidden" || s.opacity === "0");
   };
   const skipped = (el) => {
     if (SKIP.has(el.tagName.toUpperCase())) return true;
@@ -55,7 +59,7 @@
     return top || best || body;
   };
 
-  const esc = (t) => t.replace(/([\\`*\[\]])/g, "\\$1").replace(/(^|\s)_|_(\s|$)/g, (m) => m.replace("_", "\\_"));
+  const esc = (t) => t.replace(/([\\`*\[\]])/g, "\\$1").replace(/<(?=[A-Za-z\/!?])/g, "\\<").replace(/(^|\s)_|_(\s|$)/g, (m) => m.replace("_", "\\_"));
   const lineStart = (t) => t.replace(/^(\s*)([#>+-]|\d+[.)])(?=\s)/gm, "$1\\$2");
   const fence = (t, min) => { let n = min; for (const m of t.match(/`+/g) || []) n = Math.max(n, m.length + 1); return "`".repeat(n); };
   const url = (u) => (u && !/^(javascript|data|vbscript):/i.test(u) ? u.replace(/[()\s]/g, (c) => encodeURIComponent(c)) : "");
@@ -83,7 +87,9 @@
       else if (tag === "A") {
         const href = url(c.href);
         const text = inner.trim();
-        out += href && text ? inner.replace(text, `[${text}](${href})`) : inner;
+        if (!href || !text) { out += inner; continue; }
+        const lead = inner.match(/^\s*/)[0], trail = inner.match(/\s*$/)[0];
+        out += lead + "[" + text.replace(/\s*\n\s*/g, " ") + "](" + href + ")" + trail;
       } else out += inner;
     }
     return out;
@@ -127,6 +133,10 @@
     return f + (cls ? cls[1] : "") + "\n" + text + "\n" + f;
   };
 
+  // An inline element wrapping blocks (a card's <a>, a custom element) is a block itself.
+  const BLOCK_QUERY = [...BLOCK].map((t) => t.toLowerCase()).join(",");
+  const holdsBlocks = (el) => el.querySelector(BLOCK_QUERY) !== null;
+
   // Block markdown of a node's children, paragraphs split by a blank line.
   const blocks = (node, depth = 0) => {
     const parts = [];
@@ -138,7 +148,7 @@
     };
     for (const c of node.childNodes) {
       if (c.nodeType === 1 && skipped(c)) continue;
-      if (c.nodeType !== 1 || !BLOCK.has(c.tagName.toUpperCase())) { run.push(c); continue; }
+      if (c.nodeType !== 1 || (!BLOCK.has(c.tagName.toUpperCase()) && !holdsBlocks(c))) { run.push(c); continue; }
       flush();
       const tag = c.tagName.toUpperCase();
       let t = "";
@@ -161,14 +171,23 @@
   if (scope === "selection") {
     const sel = document.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return { error: "nothing is selected on the page" };
-    root = document.createElement("div");
-    for (let i = 0; i < sel.rangeCount; i++) root.appendChild(sel.getRangeAt(i).cloneContents());
-    document.body.appendChild(root); // in the document, so styles answer; removed below
-    root.style.cssText = "position:absolute;left:-99999px;top:0";
+    const at = sel.getRangeAt(0).commonAncestorContainer;
+    const inPre = (at.nodeType === 1 ? at : at.parentElement)?.closest("pre");
+    if (inPre) {
+      const text = sel.toString().replace(/\n$/, "");
+      const f = fence(text, 3);
+      return { title: "", markdown: f + "\n" + text + "\n" + f, truncated: false };
+    }
+    // A copy in an inert document: nothing in it loads or runs, and the page can't observe it.
+    const inert = document.implementation.createHTMLDocument("");
+    const base = inert.createElement("base"); // relative links and images resolve as on the page
+    base.href = document.baseURI;
+    inert.head.appendChild(base);
+    root = inert.createElement("div");
+    for (let i = 0; i < sel.rangeCount; i++) root.appendChild(root.ownerDocument.importNode(sel.getRangeAt(i).cloneContents(), true));
   } else root = main ? pickMain() : document.body;
   if (!root) return { error: "the page has no body yet" };
-  let md;
-  try { md = blocks(root); } finally { if (scope === "selection") root.remove(); }
+  let md = blocks(root);
   md = md.replace(/\n{3,}/g, "\n\n").trim();
   const title = (document.title || "").replace(/\s+/g, " ").trim();
   if (scope !== "selection" && title && !/^# /m.test(md)) md = "# " + esc(title) + (md ? "\n\n" + md : "");

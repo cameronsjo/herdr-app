@@ -210,7 +210,8 @@ markdown button, `cmd-shift-m`, or the palette, on WebKit. A small converter
 default) keeps the article and drops the page's frame, `page` keeps
 everything visible, `selection` the selection. Front matter carries the
 title, the address from Herdr's record of the page, and the date. The
-control socket converts only agent-profile pages.
+control socket converts only agent-profile pages, a guard against
+accidents: a mod's `run()` counts as the person's, as for `copy_url`'s R3.
 
 Later, and mod-shaped where possible: browser tabs, docked
 DevTools (today `browser.devtools` opens CEF's own window, or makes a WebKit

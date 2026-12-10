@@ -76,7 +76,7 @@ pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, S
     if !title.is_empty() {
         front.push_str(&format!("title: {}\n", quoted(&title)));
     }
-    let url = scalar(url);
+    let url = without_userinfo(&scalar(url));
     if !url.is_empty() {
         front.push_str(&format!("source: {}\n", quoted(&url)));
     }
@@ -93,6 +93,16 @@ pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, S
 /// page title can't break out of its front-matter line.
 fn scalar(text: &str) -> String {
     text.chars().filter(|c| !c.is_control() && !super::hidden(*c)).collect::<String>().trim().to_owned()
+}
+
+/// The address without a `user:password@`, which the copy has no reason to carry.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_owned() };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_owned(),
+    }
 }
 
 /// A YAML double-quoted scalar. JSON's string syntax is one.
@@ -147,6 +157,13 @@ mod tests {
         let answer = json!({ "title": "a\n---\nevil: 1\u{202e}", "markdown": "x" });
         let c = document(Ok(answer), "").unwrap();
         assert_eq!(c.text, "---\ntitle: \"a---evil: 1\"\n---\n\nx\n");
+    }
+
+    #[test]
+    fn the_source_drops_userinfo() {
+        assert_eq!(without_userinfo("https://u:p@a.test/x@y?q=a@b"), "https://a.test/x@y?q=a@b");
+        assert_eq!(without_userinfo("https://a.test/x"), "https://a.test/x");
+        assert_eq!(without_userinfo("about:blank"), "about:blank");
     }
 
     #[test]
