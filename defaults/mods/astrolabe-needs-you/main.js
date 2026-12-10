@@ -166,7 +166,6 @@ function parseStateSnapshot(raw) {
       pendingCount: typeof parsed.pendingCount === "number" ? parsed.pendingCount : 0,
       needsYou: Array.isArray(parsed.needsYou) ? parsed.needsYou : [],
       forms: Array.isArray(parsed.forms) ? parsed.forms : [],
-      spaces: parsed.spaces && typeof parsed.spaces === "object" ? parsed.spaces : {},
       sessions: relaySessions(parsed.sessions),
     };
   } catch {
@@ -376,7 +375,7 @@ export default class NeedsYou extends View {
     const count = items.length + (unreadable ? 1 : 0);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable) return;
     this.published = { count, raw: this.raw, unreadable };
-    const { sessions = [], ...rest } = snap ?? { version: 1, relayPid: 0, port: 48110, spaces: {} };
+    const { sessions = [], ...rest } = snap ?? { version: 1, relayPid: 0, port: 48110 };
     const merged = { ...rest, pendingCount: count, unreadable };
     setShared("astrolabe.state", merged);
     setShared("astrolabe.sessions", sessions); // FORK(astrolabe-sessions): the sidebar's Chats

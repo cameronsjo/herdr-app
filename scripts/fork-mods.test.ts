@@ -1763,7 +1763,7 @@ test("palette: This agent and Projects follow Recent with nothing typed, and typ
   expect(main).toMatch(/\n\s*\.sort\(fork\.byTier\); \/\/ FORK\(astrolabe-palette\)/);
 });
 
-test("palette: Flip pane between Chat and Terminal appears for session panes, labeled terminals, and relay state", async () => {
+test("palette: Flip pane between Chat and Terminal appears for session panes and labeled terminals, never from relay state", async () => {
   const { sessionFlipRow } = await loadPalette();
   // Active astrolabe-session pane with a backing terminal
   expect(sessionFlipRow({
@@ -1802,30 +1802,13 @@ test("palette: Flip pane between Chat and Terminal appears for session panes, la
     args: { pane: "p2" },
     title: "Flip pane between Chat and Terminal",
   });
-  // Terminal listed in relay state.json (even without label)
+  // Relay state never names a pane: the relay's fixture, its sessions and its asks, flips nothing.
+  const relay = JSON.parse(await readFile(new URL("fixtures/astrolabe-state.json", import.meta.url), "utf8"));
   expect(sessionFlipRow({
     focused: { pane: "p3", terminal: "t3" },
     panes: [{ pane: "p3", terminal: "t3" }],
     terminals: [{ address: "t3", labels: {} }],
-    state: { spaces: { s1: { sessions: [{ sessionId: "sess_99", terminal: "t3" }] } } },
-  })).toMatchObject({
-    name: "session.flip",
-    args: { pane: "p3", session: "sess_99" },
-    title: "Flip pane between Chat and Terminal",
-  });
-  // needsYou/forms item.id is an approval/form id, not a session id
-  expect(sessionFlipRow({
-    focused: { pane: "p3b", terminal: "t3b" },
-    panes: [{ pane: "p3b", terminal: "t3b" }],
-    terminals: [{ address: "t3b", labels: {} }],
-    state: { needsYou: [{ id: "apr_123", terminal: "t3b" }], forms: [{ id: "frm_456", terminal: "t3b" }] },
-  })).toBeNull();
-  // Plain terminal with neither label nor relay state entry
-  expect(sessionFlipRow({
-    focused: { pane: "p4", terminal: "t4" },
-    panes: [{ pane: "p4", terminal: "t4" }],
-    terminals: [{ address: "t4", labels: {} }],
-    state: { spaces: {} },
+    state: relay,
   })).toBeNull();
   // Invalid session id is rejected
   expect(sessionFlipRow({
@@ -3881,22 +3864,18 @@ test("no shipped mod execs astrolabe-ctl to approve or deny, or talks to operato
 });
 
 test("astrolabe-status formats Space network posture pills accurately", async () => {
-  const { formatNetworkPosture, activeSpacePosture } = await load("astrolabe-status", [
-    "formatNetworkPosture",
-    "activeSpacePosture",
-  ]);
+  const { formatNetworkPosture } = await load("astrolabe-status", ["formatNetworkPosture"]);
   expect(formatNetworkPosture("off")).toEqual({ label: "Net: Off", tone: "muted" });
   expect(formatNetworkPosture("pkg_mgrs")).toEqual({ label: "Net: Pkg Mgrs", tone: "accent" });
   expect(formatNetworkPosture("allowlist", 3)).toEqual({ label: "Net: Allowlist (3)", tone: "accent" });
   expect(formatNetworkPosture("all")).toEqual({ label: "Net: All", tone: "blocked" });
-  expect(
-    activeSpacePosture({ spaces: { sp1: { networkPosture: "allowlist", allowedDomains: ["a.com", "b.com"] } } }, "sp1"),
-  ).toEqual({ label: "Net: Allowlist (2)", tone: "accent" });
-  // No entry, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
-  expect(activeSpacePosture(null, "sp1")).toEqual({ label: "Net: unknown", tone: "unknown" });
-  expect(activeSpacePosture({ spaces: {} }, "sp1")).toEqual({ label: "Net: unknown", tone: "unknown" });
+  // No posture, or a value the mod doesn't know, is unknown, never Off (CAM-2397).
+  expect(formatNetworkPosture(undefined)).toEqual({ label: "Net: unknown", tone: "unknown" });
   expect(formatNetworkPosture("unknown")).toEqual({ label: "Net: unknown", tone: "unknown" });
-  expect(activeSpacePosture({ spaces: { sp1: { networkPosture: "off" } } }, "sp1")).toEqual({ label: "Net: Off", tone: "muted" });
+  // The relay writes no per-space posture, so the bar reads none from shared state.
+  const source = await readFile(new URL("../defaults/mods/astrolabe-status/main.js", import.meta.url), "utf8");
+  expect(source).toContain("formatNetworkPosture(undefined)");
+  expect(source).not.toMatch(/\.spaces\b/);
 });
 
 // FORK(astrolabe-net): the pane header's network pill (CAM-2607, CAM-2397).

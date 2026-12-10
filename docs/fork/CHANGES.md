@@ -502,6 +502,7 @@ Added 2026-12-10: the astrolabe sidebar's "Chats" section lists the relay's live
 - Look unchecked: built and tested in the cloud, not drawn in the app.
 - Pins: `src/window/fork_session.rs` (`add_pane_session`), `scripts/fork-mods.test.ts` (`relayChats`, the drawn section and its clicks, the published list, `astrolabe.sessions` on the tree's allowed keys).
 - Shared contract fixture (added 2026-12-10): `scripts/fixtures/astrolabe-state.json` is a byte copy of astrolabe's `tests/fixtures/state-sessions.json`, which the relay's Rust types round-trip and which shows every session state and harness. `scripts/fork/astrolabe-state-contract.test.ts` runs it through needs-you's parse, the Chats rows and Asks' relay list. Never edit the copy here. A contract change copies the new file over in a herdr-app PR that merges first; astrolabe's CI job `state-contract` fails while the two differ. Fork-only files, no seam.
+- Dead `spaces` reads removed (2026-12-10, found by the fixture): the relay writes no `spaces` key. The palette's Flip row no longer looks in relay state (its sessions carry no herdr pane or terminal id, so it never matched; the `astrolabe.session` label and Chat panes still flip). `astrolabe-status` (in no shipped layout) reads no posture from shared state and shows unknown, so a written `state.json` can't make it say Off. needs-you no longer carries `spaces` into shared `astrolabe.state`.
 
 ### Capture box
 
