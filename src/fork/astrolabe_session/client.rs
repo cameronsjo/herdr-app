@@ -139,7 +139,8 @@ impl SessionClient {
     pub fn send(&self, req: SessionSocketRequest) -> bool {
         let is_send = matches!(req, SessionSocketRequest::Send { .. });
         let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
-        // The reader has stopped for good (a version mismatch): nothing would write it.
+        // The reader has stopped for good (a version mismatch, or the client is closing):
+        // nothing would write it.
         if guard.shutdown {
             return false;
         }

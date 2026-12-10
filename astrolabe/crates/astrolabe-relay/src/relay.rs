@@ -2487,6 +2487,7 @@ pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_j
         #[serde(default)]
         protocol: serde_json::Value,
     }
+    // A line the second parse can't read (a repeated `protocol`) counts as protocol 0.
     let protocol = serde_json::from_str::<Version>(line)
         .ok()
         .and_then(|v| v.protocol.as_u64())
@@ -3186,6 +3187,10 @@ mod tests {
         let (p, _) = super::parse_operator_line(r#"{"op":"status","protocol":"x"}"#).unwrap();
         assert_eq!(p, 0, "a protocol that is not a number counts as none");
         assert!(super::parse_operator_line(r#"{"op":"hello"}"#).is_err());
+        assert!(
+            super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
+            "a duplicate key is still refused"
+        );
     }
 
     #[tokio::test]
