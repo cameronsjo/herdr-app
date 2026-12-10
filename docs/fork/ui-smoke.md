@@ -44,8 +44,8 @@ setup tab.new '{"name":"x"}'       # a command with no shot of its own
 close_overlays                     # dismiss what the step opened
 ```
 
-Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps; the post
-job drops other names. Keep fixture data
+Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps. The post
+job drops other names and posts at most 40 shots. Keep fixture data
 generic: this repo is public.
 
 ## Not covered

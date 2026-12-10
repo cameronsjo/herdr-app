@@ -38,8 +38,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # The PR's head, not the merge with master: the comment names this commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: true
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -235,7 +237,13 @@ jobs:
             body+="<details open><summary><code>${name%.png}</code></summary>"$'\n\n'
             body+="![${name%.png}](https://raw.githubusercontent.com/${REPO}/${commit}/pr-${PR}/${name})"$'\n\n'"</details>"$'\n'
           done
-          id=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fork-ui-smoke -->")))][0].id // empty')
+          id=''
+          for page in $(seq 1 30); do
+            batch=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100&page=$page")
+            found=$(jq -r '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- fork-ui-smoke -->")))][0].id // empty' <<<"$batch")
+            [[ -n $found ]] && { id=$found; break; }
+            (( $(jq length <<<"$batch") == 100 )) || break
+          done
           if [[ -n $id ]]; then
             gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
           else
