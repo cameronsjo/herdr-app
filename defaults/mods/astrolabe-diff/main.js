@@ -28,7 +28,7 @@ const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; show
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
-const NAV_W = 250, NAV_MIN = 160, DIFF_MIN = 300, STATUS_MIN = 120;
+const NAV_W = 250, NAV_MIN = 140, DIFF_MIN = 240, STATUS_MIN = 120;
 const rowHeight = (size) => Math.ceil(size * 1.8), charWidth = (size) => size * 0.64;
 const short = (sha) => sha ? sha.slice(0, 12) : "working tree";
 
