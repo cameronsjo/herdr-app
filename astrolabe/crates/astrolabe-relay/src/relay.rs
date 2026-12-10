@@ -700,8 +700,8 @@ fn record_resolution(
 
 /// An approval taken off the queue whose resolution is not recorded yet. If the task
 /// holding it is cancelled first (shutdown aborts connection and background tasks while an
-/// ack is awaited), dropping it records the item `child_exit` deny, as shutdown records
-/// every other item: the answer may already have reached the child, which shutdown kills.
+/// ack is awaited), dropping it records the item `child_exit` with its unchosen answer
+/// (deny, or `none` for a hook item), as shutdown records every other item: the answer may already have reached the child, which shutdown kills.
 /// So every item that leaves the queue gets exactly one `approval.resolved` (Linear
 /// CAM-2844). `settle` hands the item back for the normal record.
 struct ClaimedApproval {
@@ -737,7 +737,7 @@ impl Drop for ClaimedApproval {
                 log_text(&p.item.id),
                 p.item.session_id
             );
-            record_resolution(&self.state, &p, Decision::Deny, ResolvedBy::ChildExit, None);
+            record_resolution(&self.state, &p, p.unchosen(), ResolvedBy::ChildExit, None);
         }
     }
 }
@@ -1016,7 +1016,7 @@ fn enqueue_harness_approval(
 /// One expiry pass: removes every expired item, writes its deny (harness frame or egress
 /// waiter), and records `timeout`. This is the only place approvals expire.
 pub async fn approval_tick(state: &SharedRelay) {
-    let expired: Vec<(ClaimedApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
+    let swept: Vec<(PendingApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
         let mut st = lock(state);
         let swept = st.approvals.sweep_expired(Instant::now());
         swept
@@ -1028,10 +1028,16 @@ pub async fn approval_tick(state: &SharedRelay) {
                 } else {
                     None
                 };
-                (ClaimedApproval::new(state, p), writer, waiter)
+                (p, writer, waiter)
             })
             .collect()
     };
+    // Wrapped once the state lock is released: a guard dropped while it is held would
+    // deadlock recording itself.
+    let expired: Vec<(ClaimedApproval, Option<SessionWriter>, Option<EgressWaiter>)> = swept
+        .into_iter()
+        .map(|(p, w, waiter)| (ClaimedApproval::new(state, p), w, waiter))
+        .collect();
     if expired.is_empty() {
         return;
     }
