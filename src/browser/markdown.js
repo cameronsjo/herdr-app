@@ -16,18 +16,31 @@
     "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION",
     "SUMMARY", "TABLE", "UL", "TR", "TD", "TH", "TBODY", "THEAD", "TFOOT", "CAPTION", "HGROUP"]);
   const main = scope === "main";
-  // A selection is converted from a detached copy (the page never sees it),
-  // where styles don't answer: the person saw what they selected.
-  const detached = scope === "selection";
+  // A selection converts in place: only nodes inside its range count, and
+  // the boundary text nodes are cut at its offsets. Nothing is cloned, so
+  // nothing loads and the page sees no change.
+  let range = null;
+  const inRange = (n) => !range || range.intersectsNode(n);
+  const textOf = (t) => {
+    let d = t.data;
+    if (range && t === range.endContainer) d = d.slice(0, range.endOffset);
+    if (range && t === range.startContainer) d = d.slice(range.startOffset);
+    return d;
+  };
 
   const hidden = (el) => {
     if (el.hidden) return true;
-    if (detached) return false;
-    if (typeof el.checkVisibility === "function") return !el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
-    const s = el.ownerDocument.defaultView?.getComputedStyle(el);
-    return !!s && (s.display === "none" || s.visibility === "hidden" || s.opacity === "0");
+    const s = () => el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (typeof el.checkVisibility === "function") {
+      // Both spellings of the options: older WebKit knows checkOpacity / checkVisibilityCSS.
+      if (el.checkVisibility({ visibilityProperty: true, opacityProperty: true, checkOpacity: true, checkVisibilityCSS: true })) return false;
+      return s()?.display !== "contents"; // a box-less wrapper: its children decide
+    }
+    const st = s();
+    return !!st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0");
   };
   const skipped = (el) => {
+    if (!inRange(el)) return true;
     if (SKIP.has(el.tagName.toUpperCase())) return true;
     if (hidden(el)) return true;
     if (!main) return false;
@@ -70,7 +83,7 @@
   const inlineOf = (nodes) => {
     let out = "";
     for (const c of nodes) {
-      if (c.nodeType === 3) { out += esc(c.data.replace(/\s+/g, " ")); continue; }
+      if (c.nodeType === 3) { if (inRange(c)) out += esc(textOf(c).replace(/\s+/g, " ")); continue; }
       if (c.nodeType !== 1 || skipped(c)) continue;
       const tag = c.tagName.toUpperCase();
       if (tag === "BR") { out += "  \n"; continue; }
@@ -178,21 +191,19 @@
       const f = fence(text, 3);
       return { title: "", markdown: f + "\n" + text + "\n" + f, truncated: false };
     }
-    // A copy in an inert document: nothing in it loads or runs, and the page can't observe it.
-    const inert = document.implementation.createHTMLDocument("");
-    const base = inert.createElement("base"); // relative links and images resolve as on the page
-    base.href = document.baseURI;
-    inert.head.appendChild(base);
-    root = inert.createElement("div");
-    for (let i = 0; i < sel.rangeCount; i++) root.appendChild(root.ownerDocument.importNode(sel.getRangeAt(i).cloneContents(), true));
+    range = sel.getRangeAt(0);
+    root = at.nodeType === 1 ? at : at.parentElement;
   } else root = main ? pickMain() : document.body;
   if (!root) return { error: "the page has no body yet" };
   let md = blocks(root);
   md = md.replace(/\n{3,}/g, "\n\n").trim();
-  const title = (document.title || "").replace(/\s+/g, " ").trim();
+  let title = (document.title || "").replace(/\s+/g, " ").trim();
+  if (typeof title.toWellFormed === "function") title = title.toWellFormed();
   if (scope !== "selection" && title && !/^# /m.test(md)) md = "# " + esc(title) + (md ? "\n\n" + md : "");
   if (!md) return { error: "the page has no text to convert" };
   const truncated = md.length > LIMIT;
   if (truncated) md = md.slice(0, LIMIT);
+  // A lone surrogate (a cut emoji, or one in the page) would make the answer invalid JSON.
+  if (typeof md.toWellFormed === "function") md = md.toWellFormed();
   return { title, markdown: md, truncated };
 }
