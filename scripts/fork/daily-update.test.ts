@@ -247,6 +247,32 @@ test.skipIf(skip)("the no-auto-apply file keeps the old wait-for-a-quit behaviou
   expect(readOr(join(home, "open.log"))).toBe("");
 });
 
+test.skipIf(skip)("a build install_bundle holds restarts the app once, not every check", () => {
+  const daily = runningApp(600);
+  mkdirSync(join(daily, "Contents/MacOS"), { recursive: true });
+  writeFileSync(join(daily, "Contents/MacOS/old"), "");
+  const first = checkWith({ STUB_SIGN: "stapler-invalid" });
+  expect(first.out).toContain("so it restarts to install it");
+  expect(first.out).toContain("not installed: signed by the fork's Developer ID, but stapler validate fails");
+  expect(existsSync(join(daily, "Contents/MacOS/old"))).toBe(true);
+  expect(existsSync(join(daily, "Contents/MacOS/herdr"))).toBe(false);
+  expect(readOr(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+  rmSync(join(home, "quit"));  // it opened again: running
+  const second = checkWith({ STUB_SIGN: "stapler-invalid" });
+  expect(second.out).toContain("so it waits (already restarted once for this build)");
+  expect(readOr(join(home, "open.log")).trim().split("\n").length).toBe(1);
+  expect(readOr(join(home, "notified.log"))).toContain("It installs when you quit Herdr Browser");
+});
+
+test.skipIf(skip)("with auto-apply off the notification says it waits for a quit", () => {
+  runningApp(30);
+  writeFileSync(join(state, "no-auto-apply"), "");
+  checkWith({});
+  const notified = readOr(join(home, "notified.log"));
+  expect(notified).toContain("It installs when you quit Herdr Browser");
+  expect(notified).not.toContain("once the Mac is idle");
+});
+
 test.skipIf(skip)("an app that does not quit is left running and nothing is installed", () => {
   const daily = runningApp(600);
   const r = checkWith({ STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });

@@ -128,7 +128,8 @@ the Mac has had no keyboard or mouse input for 5 minutes
 (`HERDR_DAILY_IDLE=<seconds>` sets another wait; an idle time it cannot read
 never counts). It quits the app, installs, and opens it again; terminals and
 agents keep running in `herdr-core`. An app that does not quit within 30
-seconds is left alone until the next check. To go back to waiting for you to
+seconds is left alone until the next check. It restarts the app at most once
+per build, so a build it holds back doesn't restart it again. To go back to waiting for you to
 quit it, `touch ~/.local/share/herdr-fork/no-auto-apply`; `status` says which
 is in effect. Download-only mode (below) never restarts it.
 
