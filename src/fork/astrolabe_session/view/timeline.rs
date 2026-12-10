@@ -21,6 +21,7 @@ impl SessionView {
             TimelineRow::ToolCall { row_key, block_index } => self.render_tool_call_block(ix, &row_key, block_index, cx),
             TimelineRow::Approval { block_index, .. } => self.render_approval_block(block_index),
             TimelineRow::SystemNotice { block_index, .. } => self.render_system_notice(block_index),
+            TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
         };
 
         div().w_full().px(px(12.)).py(px(4.)).child(inner).into_any_element()
@@ -228,6 +229,25 @@ impl SessionView {
         div().w_full().text_size(px(11.5)).text_color(color).child(SharedString::from(msg)).into_any_element()
     }
 
+    /// A quiet line under a finished turn: "Done in 1m 12s", or the failure in red.
+    pub(super) fn render_turn_end(&self, block_index: usize) -> AnyElement {
+        let Some(BlockKind::TurnEnd { duration_ms, is_error }) = self.store.blocks.get(block_index).map(|b| &b.kind) else {
+            return div().into_any_element();
+        };
+        let color = crate::settings::color(if *is_error { "blocked" } else { "dim" });
+        div()
+            .w_full()
+            .px(px(8.))
+            .h(px(20.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(step_mark(if *is_error { StepState::Failed } else { StepState::Done }))
+            .child(div().text_size(px(11.)).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
+            .into_any_element()
+    }
+
     pub(super) fn render_system_notice(&self, block_index: usize) -> AnyElement {
         let Some(block) = self.store.blocks.get(block_index) else {
             return div().into_any_element();
@@ -259,4 +279,37 @@ impl SessionView {
             .into_any_element()
     }
 
+}
+
+/// "Done in 1m 12s"; "Stopped with an error after 4s"; no time when the relay sent none.
+fn turn_end_text(duration_ms: Option<u64>, is_error: bool) -> String {
+    let lead = if is_error { "Stopped with an error" } else { "Done" };
+    match duration_ms {
+        Some(ms) => {
+            let secs = (ms + 500) / 1000;
+            let took = match (secs / 60, secs % 60) {
+                (0, 0) => "under a second".to_owned(),
+                (0, s) => format!("{s}s"),
+                (m, 0) => format!("{m}m"),
+                (m, s) => format!("{m}m {s}s"),
+            };
+            let joiner = if is_error { "after" } else { "in" };
+            format!("{lead} {joiner} {took}")
+        }
+        None => lead.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_end_reads_in_words() {
+        assert_eq!(turn_end_text(Some(72_000), false), "Done in 1m 12s");
+        assert_eq!(turn_end_text(Some(120_000), false), "Done in 2m");
+        assert_eq!(turn_end_text(Some(4_200), true), "Stopped with an error after 4s");
+        assert_eq!(turn_end_text(Some(200), false), "Done in under a second");
+        assert_eq!(turn_end_text(None, false), "Done");
+    }
 }

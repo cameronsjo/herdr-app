@@ -99,6 +99,11 @@ pub enum BlockKind {
         message: String,
         detail: Option<String>,
     },
+    /// The end of a top-level turn: how long it ran and whether it failed.
+    TurnEnd {
+        duration_ms: Option<u64>,
+        is_error: bool,
+    },
 }
 
 /// State of a single tool invocation, including an isolated child arena for
@@ -216,6 +221,10 @@ pub enum TimelineRow {
         row_key: String,
         block_index: usize,
     },
+    TurnEnd {
+        row_key: String,
+        block_index: usize,
+    },
 }
 
 impl TimelineRow {
@@ -228,7 +237,8 @@ impl TimelineRow {
             | TimelineRow::ActivityGroup { row_key, .. }
             | TimelineRow::ToolCall { row_key, .. }
             | TimelineRow::Approval { row_key, .. }
-            | TimelineRow::SystemNotice { row_key, .. } => row_key,
+            | TimelineRow::SystemNotice { row_key, .. }
+            | TimelineRow::TurnEnd { row_key, .. } => row_key,
         }
     }
 }
@@ -1004,6 +1014,10 @@ impl ThreadStore {
                         _ => {}
                     }
                 }
+                // One end row per turn, even if the relay repeats the event.
+                if !matches!(self.blocks.last().map(|b| &b.kind), Some(BlockKind::TurnEnd { .. })) {
+                    self.push_block(BlockKind::TurnEnd { duration_ms, is_error });
+                }
             }
 
             RelayEvent::HandoffState { target, status, .. } => {
@@ -1289,7 +1303,8 @@ fn row_first_block_index(row: &TimelineRow) -> usize {
         | TimelineRow::Thinking { block_index, .. }
         | TimelineRow::ToolCall { block_index, .. }
         | TimelineRow::Approval { block_index, .. }
-        | TimelineRow::SystemNotice { block_index, .. } => *block_index,
+        | TimelineRow::SystemNotice { block_index, .. }
+        | TimelineRow::TurnEnd { block_index, .. } => *block_index,
         TimelineRow::ActivityGroup { preceding_thinking, tool_indices, .. } => {
             preceding_thinking.unwrap_or_else(|| tool_indices[0])
         }
@@ -1303,7 +1318,8 @@ fn row_end_block_index(row: &TimelineRow) -> usize {
         | TimelineRow::Thinking { block_index, .. }
         | TimelineRow::ToolCall { block_index, .. }
         | TimelineRow::Approval { block_index, .. }
-        | TimelineRow::SystemNotice { block_index, .. } => *block_index + 1,
+        | TimelineRow::SystemNotice { block_index, .. }
+        | TimelineRow::TurnEnd { block_index, .. } => *block_index + 1,
         TimelineRow::ActivityGroup { tool_indices, .. } => tool_indices.last().copied().unwrap_or(0) + 1,
     }
 }
@@ -1408,6 +1424,13 @@ fn project_slice(blocks: &[BlockState], start: usize) -> Vec<TimelineRow> {
                 });
                 i += 1;
             }
+            BlockKind::TurnEnd { .. } => {
+                rows.push(TimelineRow::TurnEnd {
+                    row_key: format!("turn-end:{}", block.id),
+                    block_index: i,
+                });
+                i += 1;
+            }
         }
     }
     rows
@@ -1422,6 +1445,25 @@ fn reported_mode(mode: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_top_level_turn_end_adds_one_row() {
+        let mut store = ThreadStore::new("s1");
+        let end = |seq| ev(seq, RelayEvent::TurnEnd {
+            session_id: "s1".into(),
+            duration_ms: Some(1200),
+            cost_usd: None,
+            is_error: false,
+            parent_tool_use_id: None,
+        });
+        store.apply_frame(ev(1, tool_call("t1", "Read", serde_json::json!({"file_path": "a.rs"}))));
+        store.apply_frame(end(2));
+        assert_eq!(store.timeline_len(), 2);
+        assert!(matches!(store.timeline_row(1), Some(TimelineRow::TurnEnd { .. })));
+        // A repeated end (seq 0 skips the dedupe) adds nothing.
+        store.apply_frame(end(0));
+        assert_eq!(store.timeline_len(), 2);
+    }
+
     #[test]
     fn waiting_on_approval_follows_the_open_ask() {
         let mut store = ThreadStore::new("s1");
