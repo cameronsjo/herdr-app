@@ -278,7 +278,7 @@ function fuzzy(q, text) {
 export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
-    this.input = InputState.new({ placeholder: "Type a command…" });
+    this.input = InputState.new({ placeholder: fork.liveSearchWords() ?? "Type a command…" }); // FORK(astrolabe-palette): "Search or run"
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
     this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
     this.input.focus();
@@ -471,6 +471,7 @@ export default class Palette extends View {
               })
               .children(fixed ? list : [v_flex().children(list)])
           : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
-      );
+      )
+      .children(fork.keyHintsRow(t, { h_flex, div })); // FORK(astrolabe-palette): the key hints footer
   }
 }
