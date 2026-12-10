@@ -156,7 +156,7 @@ step cost-pane astrolabe-cost.open                                             #
 step needs-you-pane astrolabe-needs-you.open                                   # opens the inbox (the Needs you panel)
 step asks-panel                                                                # 4, still open (astrolabe-asks.open would toggle it shut)
 step approve-card - click 337 255                                              # 3
-"$sandbox" key Escape >/dev/null 2>&1 || true                                   # the review window is a modal, not an overlay
+"$sandbox" key Escape >/dev/null 2>&1 || true                                   # the card is not an overlay
 close_overlays
 close_overlays
 step capture mod.open '{"name":"astrolabe-capture"}'                           # 5
