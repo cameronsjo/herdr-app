@@ -108,8 +108,6 @@ mod tests {
                 },
                 [S::Idle, S::Idle, S::Working, S::Blocked, S::Done, S::Idle],
             ),
-            (Observed::Reported(S::Idle), [S::Idle; 6]),
-            (Observed::Reported(S::Done), [S::Done; 6]),
             (Observed::ApprovalAsked, [S::Blocked; 6]),
             (
                 Observed::ApprovalsCleared,
@@ -122,76 +120,38 @@ mod tests {
                     S::Exited,
                 ],
             ),
-            (
-                prompt(true, false, false),
-                [
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Exited,
-                ],
-            ),
-            (
-                prompt(false, false, false),
-                [
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Exited,
-                ],
-            ),
-            (
-                prompt(true, true, false),
-                [
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                ],
-            ),
-            (
-                prompt(false, true, false),
-                [
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Working,
-                    S::Exited,
-                ],
-            ),
-            (
-                prompt(true, true, true),
-                [
-                    S::Starting,
-                    S::Idle,
-                    S::Working,
-                    S::Blocked,
-                    S::Done,
-                    S::Exited,
-                ],
-            ),
-            (
-                prompt(true, false, true),
-                [
-                    S::Starting,
-                    S::Idle,
-                    S::Working,
-                    S::Blocked,
-                    S::Done,
-                    S::Exited,
-                ],
-            ),
         ];
         for (event, want) in table {
             for (from, to) in ALL.iter().zip(want) {
                 assert_eq!(next_state(*from, event), to, "{from:?} on {event:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_is_taken_as_is() {
+        for from in ALL {
+            for reported in ALL {
+                assert_eq!(next_state(from, Observed::Reported(reported)), reported);
+            }
+        }
+    }
+
+    #[test]
+    fn a_prompt_marks_working_unless_exited_or_waiting() {
+        for from in ALL {
+            for bits in 0..8 {
+                let (alive, spawned, approval_pending) =
+                    (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                // An `Exited` record stands unless the prompt respawned a child that is alive.
+                let exited = from == S::Exited && !(spawned && alive);
+                let want = if exited || approval_pending {
+                    from
+                } else {
+                    S::Working
+                };
+                let event = prompt(alive, spawned, approval_pending);
+                assert_eq!(next_state(from, event), want, "{from:?} on {event:?}");
             }
         }
     }
