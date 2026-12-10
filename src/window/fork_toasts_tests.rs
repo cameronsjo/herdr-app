@@ -154,5 +154,6 @@ export default class Fixture extends View {
     view.read_with(cx, |this, _| {
         let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
         assert_eq!(props["timeout"], 8000, "a notice on a finished toast gets the needs-you time, not its 4 s");
+        assert_ne!(props["title"], "claude finished", "and no longer says finished");
     });
 }

@@ -69,7 +69,7 @@ impl AppWindow {
         notification["body"] = agent_toast_body(notification["harness"].as_str(), notification["place"].as_str());
         // FORK(desktop-notices): needing the person (or a program's notice) also goes to the system.
         if alert == model::Alert::Blocked {
-            self.post_desktop_notice(home, &notification, cx);
+            self.post_desktop_notice(home, &notification, window, cx);
         }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
     }
@@ -109,6 +109,10 @@ impl AppWindow {
                         }
                     }
                     p["harness"] = json!(line);
+                    // A "finished" card that gets a notice is no longer finished: it names the agent.
+                    if p.get("level").and_then(Value::as_str) != Some("error") {
+                        p["title"] = json!(self.agent_toast_name(&addr));
+                    }
                     p
                 }
                 None => json!({

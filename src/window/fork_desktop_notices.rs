@@ -1,6 +1,6 @@
 //! FORK(desktop-notices): an agent that needs the person, or a program's own
 //! notice (`FORK(harness-alerts)`), also goes to the system's notifications
-//! when no Herdr window is in front. The layout option `desktop_notices`
+//! when the agent's Herdr window is not in front. The layout option `desktop_notices`
 //! picks `background` (only then), `always` or `never`; a layout without it
 //! gets `never`, so upstream's layouts never ask for notification rights.
 //! A notice's tag is the agent's toast id, so the next one replaces it, and
@@ -49,10 +49,11 @@ static ANSWERING: AtomicBool = AtomicBool::new(false);
 
 impl AppWindow {
     /// Posts `notification` (an agent toast's props) as the system notice of
-    /// the agent at `home`, when the layout's option says so.
-    pub(super) fn post_desktop_notice(&self, home: &str, notification: &Value, cx: &mut Context<Self>) {
+    /// the agent at `home`, when the layout's option says so. "In front" is
+    /// this window being active (`mainWindow` stays set when the app is not).
+    pub(super) fn post_desktop_notice(&self, home: &str, notification: &Value, window: &Window, cx: &mut Context<Self>) {
         let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
-        if !posts(when(options.get(OPTION).and_then(Value::as_str)), cx.active_window().is_some()) {
+        if !posts(when(options.get(OPTION).and_then(Value::as_str)), window.is_window_active()) {
             return;
         }
         if !ANSWERING.swap(true, Ordering::SeqCst) {
