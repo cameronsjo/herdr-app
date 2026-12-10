@@ -3,7 +3,8 @@
 //! when the agent's Herdr window is not in front. The layout option `desktop_notices`
 //! picks `background` (only then), `always` or `never`; a layout without it
 //! gets `never`, so upstream's layouts never ask for notification rights.
-//! A notice's tag is the agent's toast id, so the next one replaces it, and
+//! A notice's tag is the agent's toast id, so the next one replaces it (on
+//! macOS; Linux keeps each), and
 //! clicking it brings the window up on that agent. Called from
 //! `fork_agent_toasts.rs`; `src/window.rs` carries only the `mod` line.
 
