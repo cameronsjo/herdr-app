@@ -1308,7 +1308,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
   - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
   - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
-  - a tab called only by its agent's program name ("Claude Code") counts as unnamed.
+  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
