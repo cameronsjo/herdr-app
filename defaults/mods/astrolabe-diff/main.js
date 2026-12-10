@@ -564,7 +564,7 @@ export default class Diff extends View {
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))
             .child(div().id("commit-next").px(6).rounded(4).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(1, cx)).child("›"))))
           .when(Boolean(commit), (e) => e.child(div().text_color(t.dim).truncate().child(visible(commit.subject)))))
-        .child(v_flex().flex_1().min_w(DIFF_MIN).min_h(0)
+        .child(v_flex().flex_1().min_w(DIFF_MIN).min_h(0).h_full() // h_flex centers its children: without h_full the bar floats mid-pane
           // The open file's whole path, wrapped (gpui breaks a long word where it must): the list
           // truncates it, and its end (conftest.py, build.rs) decides what runs it.
           .when(Boolean(this.open), (e) => e.child(div().id("diff-path").flex_none().w_full().min_w(0).px(14).pt(10).text_size(12).text_color(t.muted)
