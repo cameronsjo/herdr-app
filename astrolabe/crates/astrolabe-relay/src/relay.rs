@@ -14,11 +14,12 @@ use crate::egress::{deny_response, egress_operator_response, egress_request_to_n
 use crate::event_log::{EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
 use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
+use crate::phase::Observed;
 use crate::runtime::{
     FrameGate, HarnessBins, QueuedLine, RuntimeNotice, SessionRuntime, SessionWriter, SpawnPlan,
 };
 use crate::session_sock;
-use crate::sessions::{SessionManager, SessionState, TerminalHandoffSpec, TrackedSession};
+use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -731,11 +732,9 @@ fn record_resolution_with(
         // `state.json` never shows an answered session as still blocked.
         if resolved_by != ResolvedBy::ChildExit
             && !st.approvals.has_pending_for(&pending.item.session_id)
-            && st.sessions.get(&pending.item.session_id).map(|s| s.state)
-                == Some(SessionState::Blocked)
         {
             st.sessions
-                .set_state(&pending.item.session_id, SessionState::Working);
+                .observe(&pending.item.session_id, Observed::ApprovalsCleared);
         }
         st.write_state_file();
     }
@@ -780,7 +779,7 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 end_child_network(&state, &(session_id.clone(), generation));
                 if is_current_child(&state, &session_id, generation, true) {
                     let mut st = lock(&state);
-                    st.sessions.set_state(&session_id, SessionState::Exited);
+                    st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
             }
@@ -791,7 +790,7 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
             } => {
                 if is_current_child(&state, &session_id, generation, false) {
                     let mut st = lock(&state);
-                    st.sessions.set_state(&session_id, next);
+                    st.sessions.observe(&session_id, Observed::Reported(next));
                     st.write_state_file();
                 }
             }
@@ -961,7 +960,7 @@ fn enqueue_harness_approval(
             }
         }
     }
-    st.sessions.set_state(&sid, SessionState::Blocked);
+    st.sessions.observe(&sid, Observed::ApprovalAsked);
     st.write_state_file();
     // Logged and broadcast while the state lock is still held: an Approve needs that lock
     // to claim the item, so approval.request always precedes its approval.resolved.
@@ -1099,7 +1098,7 @@ pub async fn handoff_to_terminal(
     };
     let session_meta = {
         let mut st = lock(state);
-        st.sessions.set_state(session_id, SessionState::Exited);
+        st.sessions.observe(session_id, Observed::Gone);
         let offset = st
             .sessions
             .get(session_id)
@@ -1233,7 +1232,7 @@ pub async fn handoff_to_ui(
         if let Err(e) = spawn_res {
             {
                 let mut st = lock(state);
-                st.sessions.set_state(session_id, SessionState::Exited);
+                st.sessions.observe(session_id, Observed::Gone);
                 st.write_state_file();
             }
             emit_event(
@@ -1250,13 +1249,8 @@ pub async fn handoff_to_ui(
         }
         {
             let mut st = lock(state);
-            if st
-                .sessions
-                .get(session_id)
-                .is_some_and(|s| matches!(s.state, SessionState::Starting | SessionState::Exited))
-            {
-                st.sessions.set_state(session_id, SessionState::Idle);
-            }
+            st.sessions
+                .observe(session_id, Observed::Spawned { after_handoff: true });
             st.write_state_file();
         }
     }
@@ -1681,7 +1675,7 @@ async fn dispatch_client_command(
         if st.stopping && matches!(cmd, ClientCommand::PromptSend { .. }) {
             // `track_spawn` marked a session it was about to start `Starting`: undo that.
             if let Some(sid) = &spawning {
-                st.sessions.set_state(sid, SessionState::Exited);
+                st.sessions.observe(sid, Observed::Gone);
                 st.write_state_file();
             }
             return Err("the relay is stopping; send the message again".into());
@@ -1722,24 +1716,23 @@ async fn dispatch_client_command(
     {
         lock(state).sessions.set_topic_if_unset(&sid, text);
     }
-    let next = match (&cmd, live) {
-        (_, false) if spawning.is_some() => Some(SessionState::Exited),
-        (ClientCommand::PromptSend { .. }, true) => Some(SessionState::Working),
-        _ => None,
-    };
-    if let Some(next) = next {
-        let mut st = lock(state);
-        // A child that already exited keeps its `Exited` record until it is respawned. On a
-        // spawn, an `Exited` record counts only while the runtime agrees the child is gone:
-        // the new child may have exited in the meantime, but another writer (a failed
-        // handoff respawn) can also leave `Exited` beside a live child. State, then runtime.
-        let exited = st.sessions.get(&sid).map(|s| s.state) == Some(SessionState::Exited)
-            && (spawning.is_none() || !lock_runtime(&runtime).is_live(&sid));
-        // An approval the child raised since the command went out keeps it `Blocked`.
-        let waiting = next == SessionState::Working && st.approvals.has_pending_for(&sid);
-        if !exited && !waiting {
-            st.sessions.set_state(&sid, next);
+    match (&cmd, live) {
+        (_, false) if spawning.is_some() => {
+            lock(state).sessions.observe(&sid, Observed::Gone);
         }
+        (ClientCommand::PromptSend { .. }, true) => {
+            let mut st = lock(state);
+            // The child may have exited since the command went out: on a spawn, ask the
+            // runtime again (state, then runtime).
+            let alive = spawning.is_none() || lock_runtime(&runtime).is_live(&sid);
+            let event = Observed::PromptSent {
+                alive,
+                spawned: spawning.is_some(),
+                approval_pending: st.approvals.has_pending_for(&sid),
+            };
+            st.sessions.observe(&sid, event);
+        }
+        _ => {}
     }
     lock(state).write_state_file();
     cmd_res
@@ -1819,7 +1812,7 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
     let mut st = lock(state);
     if let Some(known) = st.sessions.get(session_id) {
         let cwd = known.cwd.clone();
-        st.sessions.set_state(session_id, SessionState::Starting);
+        st.sessions.observe(session_id, Observed::Spawning);
         st.write_state_file();
         return cwd;
     }
@@ -2932,7 +2925,7 @@ pub async fn session_new(
     let spawned = {
         let mut st = lock(state);
         if st.stopping {
-            st.sessions.set_state(&session_id, SessionState::Exited);
+            st.sessions.observe(&session_id, Observed::Gone);
             st.write_state_file();
             return Err(STOPPING_START.into());
         }
@@ -2950,23 +2943,17 @@ pub async fn session_new(
     };
     if let Err(e) = spawned {
         let mut st = lock(state);
-        st.sessions.set_state(&session_id, SessionState::Exited);
+        st.sessions.observe(&session_id, Observed::Gone);
         st.write_state_file();
         return Err(format!(
             "session_new: {session_id} registered but its harness failed to start: {e}"
         ));
     }
     {
-        // Only a session still `Starting` becomes `Idle`: a fast child may already have
-        // exited (or reported work), and that state stands.
+        // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
-        if st
-            .sessions
-            .get(&session_id)
-            .is_some_and(|s| s.state == SessionState::Starting)
-        {
-            st.sessions.set_state(&session_id, SessionState::Idle);
-        }
+        st.sessions
+            .observe(&session_id, Observed::Spawned { after_handoff: false });
         st.write_state_file();
     }
 
