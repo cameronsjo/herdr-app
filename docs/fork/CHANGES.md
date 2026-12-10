@@ -322,6 +322,10 @@ Added 2026-12-05 (cameronsjo/herdr-app#159). The mod runtime cuts off a render o
 - Seam: the `render` field of `Budgets::default` picks 400 ms when `herdr-shell`'s `render-test-support` feature is on, marked `FORK(render-test-budget)`. That feature comes only from `herdr-app`'s `[dev-dependencies]`, so release and install builds (resolver 2) never see it; a dev binary from `cargo build --all-targets` does.
 - If upstream changes its budgets or measures CPU time instead of wall-clock time, take upstream's and drop the seam.
 
+## UI smoke run (`FORK(ui-smoke)`)
+
+Added 2026-12-10 (cameronsjo/herdr-app#261). `fork-ui-smoke.yml` runs the app in the headless sandbox with fixture state, shoots each scripted step, and comments the shots on the PR (`docs/fork/ui-smoke.md`). Fork-only files: `.github/workflows/fork-ui-smoke.yml`, `scripts/fork/ui-smoke`, `scripts/fork/ui-smoke-fixtures/`. No seams.
+
 ## Pane close refuses a tab id
 
 Added 2026-11-30 (cameronsjo/herdr-app#69). Upstream's `pane.close` finds the pane's tab with `tab_of`, which also matches a tab's own id and a split's id, since both are nodes in the tab's tree. So `herdr-app do pane.close --pane <tab id>` answered `ok` and closed nothing. In a one-pane tab it closed the whole tab. The fork refuses any id that isn't a pane, as `pane.rename` already does. A tab id gets a hint to use `tab.close`.
