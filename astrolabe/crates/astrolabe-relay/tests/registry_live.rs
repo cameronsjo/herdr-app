@@ -838,3 +838,33 @@ async fn a_bad_registry_row_is_refused_on_the_warm_pi_path() {
     relay::shutdown(&state).await;
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// CAM-2823: a start that reaches a stopping relay is refused and spawns nothing, so no
+/// harness outlives the shutdown's `kill_all` while the app starts the session elsewhere.
+#[tokio::test]
+async fn session_new_is_refused_once_the_relay_is_stopping() {
+    let dir = scratch("shutdown");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let folder = dir.join("project");
+    fs::create_dir_all(&folder).unwrap();
+
+    relay::shutdown(&state).await;
+    let err = relay::session_new(&state, new_session(HarnessKind::Pi, &folder))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "session_new: the relay is stopping; start the session again"
+    );
+    {
+        let st = state.lock().unwrap();
+        assert!(st.sessions.list().is_empty(), "nothing registered");
+        assert_eq!(
+            st.runtime.lock().unwrap().active_count(),
+            0,
+            "nothing spawned"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

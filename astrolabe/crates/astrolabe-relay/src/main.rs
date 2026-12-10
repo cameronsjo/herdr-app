@@ -233,6 +233,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ))?;
     let state = handles.state;
     let mut shutdown_rx = handles.shutdown_rx;
+    let conns = handles.conns;
     {
         let st = state.lock().unwrap();
         eprintln!(
@@ -333,7 +334,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_operator_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] operator conn error: {e}");
                     }
@@ -355,7 +356,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_hook_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] hook conn error: {e}");
                     }
@@ -372,7 +373,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = relay::handle_egress_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] egress conn error: {e}");
                     }
@@ -409,9 +410,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // for the lock binds the same port next.
     let _ = http_task.await;
     command_task.abort();
-    for task in handles.tasks {
+    // Background tasks first (the session.sock listener among them, so it starts no more
+    // connection tasks), then every connection task. Each is awaited, so nothing the relay
+    // runs writes after this point, and `relay.lock` goes only after (CAM-2823).
+    for task in &handles.tasks {
         task.abort();
     }
+    for task in handles.tasks {
+        let _ = task.await;
+    }
+    let _ = command_task.await;
+    conns.finish().await;
     exit_status(&reason)
 }
 
