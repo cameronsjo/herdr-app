@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: scripts/install.sh renders the three at-sign placeholders below into
+     ~/Library/LaunchAgents/com.cameronsjo.astrolabe-relay.plist. Do not copy this file by hand. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cameronsjo.astrolabe-relay</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@BIN_DIR@/astrolabe-relay</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>@BIN_DIR@:@HOME@/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>ASTROLABE_PORT</key>
+        <string>48110</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Restart on a nonzero exit or death by a signal (a crash, or a fatal accept error on a socket).
+         Exit 0 stays down: "astrolabe-ctl stop", a handled SIGTERM or SIGINT, the idle exit, and a
+         second relay that finds relay.lock held. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>@STATE_DIR@/relay.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>@STATE_DIR@/relay.stderr.log</string>
+</dict>
+</plist>

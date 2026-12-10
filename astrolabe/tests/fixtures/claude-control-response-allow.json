@@ -1,0 +1,14 @@
+{
+  "type": "control_response",
+  "response": {
+    "subtype": "success",
+    "request_id": "bc6d508d-2960-4adb-bd08-48ea4acf85c3",
+    "response": {
+      "behavior": "allow",
+      "updatedInput": {
+        "plan": "# Create two empty files\n\n1. `touch first.txt`\n2. `touch second.txt`\n",
+        "planFilePath": "/Users/operator/.claude/plans/capture.md"
+      }
+    }
+  }
+}

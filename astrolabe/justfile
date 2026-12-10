@@ -1,0 +1,39 @@
+set shell := ["zsh", "-cu"]
+
+default:
+    @just --list
+
+test:
+    cargo test --workspace --no-fail-fast
+
+build:
+    cargo build --workspace
+
+check:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+web-build:
+    cd web && bun run build
+
+web-test:
+    cd web && bun test test/
+
+# Build release binaries, back up the installed pair, install, render and bootstrap the launchd agent, restart the relay. Pass --no-launchd to skip the agent.
+install *FLAGS:
+    bash scripts/install.sh install {{FLAGS}}
+
+# Put the previous binaries back and restart the relay.
+rollback *FLAGS:
+    bash scripts/install.sh rollback {{FLAGS}}
+
+install-test:
+    bash scripts/install-pair.test.sh
+    bash scripts/install-launchd.test.sh
+
+trial-day-test:
+    node --test scripts/trial-day.test.cjs
+
+soak:
+    node scripts/soak-handoff.mjs
+
+all: test build check web-build web-test trial-day-test install-test

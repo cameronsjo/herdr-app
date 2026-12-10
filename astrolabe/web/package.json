@@ -1,0 +1,17 @@
+{
+  "name": "@cameronsjo/astrolabe-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p dist && cp src/app.css dist/app.css && bun build src/session.ts --outfile dist/session.js --target browser && bun build src/doc.ts --outfile dist/doc.js --target browser",
+    "test": "bun test test/"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.5"
+  }
+}

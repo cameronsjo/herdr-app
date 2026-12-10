@@ -14,6 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, shared, theme, watchFolder } from "herdr";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -533,7 +534,7 @@ export default class NeedsYou extends View {
       .px(10)
       .py(8)
       .gap(6)
-      .rounded(8)
+      .rounded(RADIUS.card)
       .bg(t.surface)
       .border_1()
       .border_color(t.border)
@@ -548,9 +549,9 @@ export default class NeedsYou extends View {
               .flex_none()
               .px(6)
               .h(18)
-              .rounded(5)
+              .rounded(RADIUS.control)
               .bg(t.blocked + "26")
-              .text_size(10.5)
+              .text_size(TEXT.meta)
               .font_semibold()
               .text_color(t.blocked)
               .flex()
@@ -562,14 +563,14 @@ export default class NeedsYou extends View {
               .flex_1()
               .min_w(0)
               .truncate()
-              .text_size(12.5)
+              .text_size(TEXT.meta)
               .font_medium()
               .text_color(t.foreground)
               .tooltip(title)
               .child(title),
           )
           .when(Boolean(ttl), (el) =>
-            el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(ttl)),
+            el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(ttl)),
           ),
       )
       .when(Boolean(detail), (el) =>
@@ -578,7 +579,7 @@ export default class NeedsYou extends View {
             .w_full()
             .min_w(0)
             .truncate()
-            .text_size(11.5)
+            .text_size(TEXT.meta)
             .text_color(t.dim)
             .tooltip(detail)
             .child(detail),
@@ -596,10 +597,10 @@ export default class NeedsYou extends View {
                 .flex_none()
                 .h(24)
                 .px(9)
-                .rounded(6)
+                .rounded(RADIUS.control)
                 .items_center()
                 .bg(t.accent)
-                .text_size(11.5)
+                .text_size(TEXT.meta)
                 .font_medium()
                 .text_color(t.accent_foreground ?? t.background)
                 .cursor_pointer()
@@ -622,12 +623,12 @@ export default class NeedsYou extends View {
                 .h(24)
                 .px(8)
                 .gap(5)
-                .rounded(6)
+                .rounded(RADIUS.control)
                 .items_center()
                 .bg(t.raised)
                 .border_1()
                 .border_color(t.border)
-                .text_size(11.5)
+                .text_size(TEXT.meta)
                 .font_medium()
                 .text_color(t.foreground)
                 .cursor_pointer()
@@ -659,12 +660,12 @@ export default class NeedsYou extends View {
           div()
             .id("ny-rail-count")
             .size(22)
-            .rounded(6)
+            .rounded(RADIUS.control)
             .flex()
             .items_center()
             .justify_center()
             .bg(items.length > 0 ? t.blocked + "26" : t.raised)
-            .text_size(11)
+            .text_size(TEXT.meta)
             .font_semibold()
             .text_color(items.length > 0 ? t.blocked : t.dim)
             .tooltip(items.length > 0 ? `${items.length} ${items.length === 1 ? "item needs" : "items need"} you` : "All clear")
@@ -679,7 +680,7 @@ export default class NeedsYou extends View {
       .bg(t.chrome)
       // A sidebar section's top rule; a pane has its own header above it.
       .when(this.role !== "pane", (el) => el.border_t(1).border_color(t.border))
-      .text_size(13)
+      .text_size(TEXT.body)
       .child(
         h_flex()
           .px(16)
@@ -689,16 +690,16 @@ export default class NeedsYou extends View {
           .flex_none()
           .items_center()
           .gap(6)
-          .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Needs you"))
+          .child(div().text_size(TEXT.meta).font_medium().text_color(t.dim).child("Needs you"))
           .when(items.length > 0, (el) =>
             el.child(
               div()
                 .flex_none()
                 .px(6)
                 .h(18)
-                .rounded(5)
+                .rounded(RADIUS.control)
                 .bg(t.blocked + "26")
-                .text_size(10.5)
+                .text_size(TEXT.meta)
                 .font_semibold()
                 .text_color(t.blocked)
                 .flex()
@@ -714,7 +715,7 @@ export default class NeedsYou extends View {
           div()
             .px(16)
             .py(4)
-            .text_size(12)
+            .text_size(TEXT.meta)
             .text_color(t.dim)
             // Only a state file that was read and parsed can say "all clear" (CAM-2550).
             .child(this.idleText()),
@@ -722,7 +723,7 @@ export default class NeedsYou extends View {
       )
       // A bad read shows the last good items, and says so.
       .when(items.length > 0 && this.unreadable(), (el) =>
-        el.child(div().id("ny-unreadable").px(16).py(4).text_size(12).text_color(t.blocked).child(this.idleText())),
+        el.child(div().id("ny-unreadable").px(16).py(4).text_size(TEXT.meta).text_color(t.blocked).child(this.idleText())),
       )
       .when(items.length > 0, (el) =>
         el.child(

@@ -5,12 +5,13 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as R from "../../defaults/mods/astrolabe-asks/rows.js";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/${p}`, import.meta.url);
 
 // A mod's main.js with its imports dropped, so its pure functions load without the app.
 async function load(name: string, names: string[], env: Record<string, unknown> = {}) {
-  const source = (await readFile(here(`mods/${name}/main.js`), "utf8"))
+  const source = inlineTokens(await readFile(here(`mods/${name}/main.js`), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "");
   return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
 }

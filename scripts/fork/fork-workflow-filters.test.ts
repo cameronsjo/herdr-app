@@ -94,7 +94,15 @@ test("fork-browser.yml wires changes output to browser-webkit without renaming t
 
 test("fork-mods.yml wires changes output to the full fork-mods matrix", () => {
   expect(MODS_YML).toContain("  changes:\n");
-  expect(MODS_YML).toContain("  fork-mods:\n    needs: [changes]\n    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.run != 'false') }}\n");
+  // Skipped per step, never per job: the ruleset requires each matrix leg by
+  // name, and a job-level skip reports one "fork-mods" check, which blocks the PR.
+  expect(MODS_YML).toContain("  fork-mods:\n    needs: [changes]\n");
+  expect(MODS_YML).toContain("    if: ${{ !cancelled() }}\n");
+  expect(MODS_YML).toContain("      RUN: ${{ github.event_name == 'push' || needs.changes.outputs.run != 'false' }}\n");
+  const steps = MODS_YML.split("  fork-mods:\n")[1].split("\n    steps:\n")[1].split(/\n  \S/)[0]
+    .split(/^      - /m).slice(1);
+  expect(steps.length).toBe(5);
+  for (const step of steps) expect(step).toMatch(/^(if: env\.RUN [!=]= 'true'|.*\n\s+if: env\.RUN == 'true'\n)/s);
   expect(MODS_YML).toContain("os: [ubuntu-latest, windows-latest, macos-latest]");
 });
 
@@ -113,6 +121,7 @@ for (const [label, entries] of [
   ["README.md", ["README.md"]],
   ["AGENTS.md", ["AGENTS.md"]],
   ["CLAUDE.md", ["CLAUDE.md"]],
+  ["astrolabe/crates/astrolabe-relay/src/main.rs", ["astrolabe/crates/astrolabe-relay/src/main.rs"]],
   ["all skip-safe kinds", ["docs/README.md", ".claude/settings.json", "scripts/fork/daily-update", "README.md"]],
   ["rename within docs", [{ filename: "docs/b.md", previous_filename: "docs/a.md" }]],
   ["298 renamed docs files", Array.from({ length: 298 }, (_, i) => ({ filename: `docs/b-${i}.md`, previous_filename: `docs/a-${i}.md` }))],
@@ -149,6 +158,7 @@ for (const [label, entries, opts] of [
   ["rename CHANGELOG.md -> docs/old.md", [{ filename: "docs/old.md", previous_filename: "CHANGELOG.md" }], undefined],
   ["mixed docs + src/main.rs", ["docs/README.md", "src/main.rs"], undefined],
   ["mixed docs + CHANGELOG.md", ["docs/README.md", "CHANGELOG.md"], undefined],
+  ["mixed astrolabe + src/main.rs", ["astrolabe/README.md", "src/main.rs"], undefined],
   ["empty file list", [], undefined],
   ["299 docs files", Array.from({ length: 299 }, (_, i) => `docs/file-${i}.md`), undefined],
   ["gh api failure", ["docs/README.md"], { fail: true }],

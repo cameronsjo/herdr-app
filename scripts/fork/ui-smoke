@@ -131,13 +131,30 @@ setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup
 # Dismiss whatever opens on first launch (welcome, what's new) without failing.
 close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
 
+# app.theme sets only the layout's dark or light half; which half shows follows settings.json
+# `appearance` (default: the system's, light on CI). The app reloads the file when it changes.
+appearance() {
+  python3 - "$root/home/settings.json" "$1" <<'PY'
+import json, os, sys
+path, mode = sys.argv[1], sys.argv[2]
+data = json.load(open(path)) if os.path.exists(path) else {}
+data["appearance"] = mode
+with open(path + ".tmp", "w") as f:
+    json.dump(data, f)
+os.replace(path + ".tmp", path)  # whole or not at all: the app may read it mid-write
+PY
+  sleep "$settle"  # the app picks the change up on its next look at the file
+}
+
 # Numbers in the comments are the Astrolabe screen each step shows (CHANGES.md uses the same).
 alpha=$user/Projects/alpha beta=$user/Projects/beta
 pane_mod() { printf '{"direction":"right","mod":"%s","props":{"bare":true,"folder":"%s"%s}}' "$1" "$beta" "${2:-}"; }
 step launch
 step first-open-light layout.switch '{"name":"astrolabe"}'                    # 2, light theme
+appearance dark
 step first-open-dark app.theme '{"name":"artificer-dark"}'                    # 2, the design's theme
 step agent-working space.new "{\"name\":\"alpha\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"login fix\"]}"
+setup tab.rename '{"name":"login fix"}'                                        # a bare tab reads "1"
 step two-agents-one-tab pane.split "{\"direction\":\"right\",\"argv\":[\"pi\",\"@blocked:kind=permission\",\"rate limit\"]}"  # 16
 setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"argv\":[\"codex\",\"@done\",\"release notes\"]}"
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
