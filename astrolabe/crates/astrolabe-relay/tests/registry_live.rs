@@ -4,6 +4,7 @@
 
 use astrolabe_protocol::{ClientCommand, HarnessKind, SessionMode};
 use astrolabe_relay::peer_auth::ApproverPolicy;
+use astrolabe_relay::error::ErrorCode;
 use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::{HarnessBins, RuntimeNotice};
 use astrolabe_relay::sessions::{HarnessIdentity, SessionState};
@@ -333,7 +334,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         },
     )
     .await;
-    assert!(pi_mode.unwrap_err().contains("Claude Code only"));
+    assert!(pi_mode.unwrap_err().message.contains("Claude Code only"));
 
     // A start never reaches a permission-skipping mode, and no value becomes a flag.
     for (model, mode) in [
@@ -359,7 +360,8 @@ async fn session_new_refuses_bad_requests_without_registering() {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("is not allowed"), "{model:?} {mode:?}: {err}");
+        assert!(err.message.contains("is not allowed"), "{model:?} {mode:?}: {err}");
+        assert_eq!(err.code, ErrorCode::StartRefused);
     }
 
     let file = dir.join("a-file");
@@ -370,6 +372,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, not_dir)
             .await
             .unwrap_err()
+            .message
             .contains("not a directory")
     );
 
@@ -379,6 +382,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, relative)
             .await
             .unwrap_err()
+            .message
             .contains("absolute")
     );
 
@@ -388,6 +392,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, missing)
             .await
             .unwrap_err()
+            .message
             .contains("not a directory")
     );
 
@@ -400,14 +405,17 @@ async fn session_new_refuses_bad_requests_without_registering() {
         },
     )
     .await;
-    assert!(wt.unwrap_err().contains("makes no git worktree"));
+    let wt = wt.unwrap_err();
+    assert!(wt.message.contains("makes no git worktree"));
+    assert_eq!(wt.code, ErrorCode::StartRefused);
 
     // A folder outside the allowed roots, even an existing one owned by this user.
     let outside = scratch("new-refuse-outside");
     let err = relay::session_new(&state, new_session(HarnessKind::Pi, &outside))
         .await
         .unwrap_err();
-    assert!(err.contains("not inside an allowed root"), "{err}");
+    assert!(err.message.contains("not inside an allowed root"), "{err}");
+    assert_eq!(err.code, ErrorCode::StartRefused);
     let _ = fs::remove_dir_all(&outside);
 
     // A folder another user can write.
@@ -417,7 +425,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
     let err = relay::session_new(&state, new_session(HarnessKind::Pi, &open))
         .await
         .unwrap_err();
-    assert!(err.contains("writable by another user"), "{err}");
+    assert!(err.message.contains("writable by another user"), "{err}");
 
     assert!(state.lock().unwrap().sessions.list().is_empty());
     relay::shutdown(&state).await;
@@ -854,9 +862,10 @@ async fn session_new_is_refused_once_the_relay_is_stopping() {
         .await
         .unwrap_err();
     assert_eq!(
-        err,
+        err.message,
         "session_new: the relay is stopping; start the session again"
     );
+    assert_eq!(err.code, ErrorCode::Stopping);
     {
         let st = state.lock().unwrap();
         assert!(st.sessions.list().is_empty(), "nothing registered");

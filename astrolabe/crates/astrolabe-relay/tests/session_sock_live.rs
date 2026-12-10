@@ -108,9 +108,16 @@ async fn peer_auth_refuses_non_gui_client_before_reading_bytes() {
     let mut reader = BufReader::new(stream);
     let frame = read_frame(&mut reader).await;
     match frame {
-        SessionSocketFrame::Error { op, error } => {
+        SessionSocketFrame::Error {
+            op,
+            error,
+            code,
+            hint,
+        } => {
             assert_eq!(op, "auth");
             assert!(error.contains("herdr-app GUI"), "{error}");
+            assert_eq!(code.as_deref(), Some("not_allowed"));
+            assert_eq!(hint.as_deref(), Some("Use the button in the Herdr app."));
         }
         other => panic!("expected auth Error frame, got {other:?}"),
     }
