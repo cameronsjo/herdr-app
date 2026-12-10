@@ -2897,7 +2897,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2948,11 +2948,11 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, theme: () => ({}),
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
+    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
@@ -3199,6 +3199,14 @@ test("astrolabe-agents: a pane-less helper whose chain loops or breaks draws und
   expect(panedOpen).toContain("ag-w7");
   expect(panedOpen).toContain("sub-g1");
   expect(panedOpen).not.toContain("sub-w7");
+  // A crashed helper keeps its crash row in its tab and is no stray (it left agents(), its pane remains).
+  const crashed = await treeScene({
+    helpers: [{ ...h("g5", "gone", "error"), pane: "p-g5" }],
+    trouble: { crashed: { "p-g5": { pane: "p-g5", terminal: "g5", space: "s1", tab: "tB", name: "helper-g5" } } },
+    extraPanes: [{ pane: "p-g5", terminal: "g5", tab: "tB" }],
+  });
+  expect(crashed.ids).toContain("ag-g5");
+  expect(crashed.nodes.some((n) => n.id === "strays")).toBe(false);
   // A helper some row reaches draws there, not here; with none left, no header.
   const fine = await treeScene();
   expect(fine.nodes.some((n) => n.id === "strays")).toBe(false);

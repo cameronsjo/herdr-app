@@ -374,7 +374,9 @@ export default class Agents extends View {
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
     // Helpers whose parent chain loops or breaks hang under no row: they draw under the tree (CAM-2593).
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
-    const strays = collapsed ? [] : strayRoots(all, this.listed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !this.listed.has(k.address))] }));
+    // A crashed agent keeps its own row in its tab, so it is never a stray too.
+    const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
