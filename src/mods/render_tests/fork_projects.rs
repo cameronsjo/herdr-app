@@ -18,9 +18,10 @@ setShared("astrolabe.lastSession", { name: "docs-pass", program: "Codex", key: "
 fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, LIST, astrolabe_layout);
-    // Screen 2: the band (wordmark, mascot), the projects heading, one pane per project and
-    // Other…, and the last session with Reopen (Linear CAM-2612).
-    for text in ["astrolabe.", "first-open-band", "first-open-mascot", "PROJECTS", "app", "~/app", "Other…", "Any folder", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
+    // The home view (Linear CAM-2799; was screen 2, CAM-2612): the band (wordmark, mascot),
+    // the projects heading, one card per project with its buttons, "Open another folder…",
+    // and the last session with Reopen.
+    for text in ["astrolabe.", "first-open-band", "first-open-mascot", "PROJECTS", "app", "~/app", "Open another folder…", "New agent", "Diff", "Terminal", "Nothing needs you.", "line 4, column 3: not valid JSON", "docs-pass", "Codex · finished", "Reopen"] {
         assert!(tree.contains(text), "the view shows {text:?}: {tree}");
     }
     // The design's panes carry a name and a place only: no start line, no shell line.
@@ -29,7 +30,7 @@ fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppCont
     }
     assert!(tree.contains("unknown key"), "a refused entry shows its reason: {tree}");
     assert!(tree.contains("Folder not found"), "{tree}");
-    assert!(tree.contains("project-1") && tree.contains("project-other") && tree.contains("first-open-reopen"), "{tree}");
+    assert!(tree.contains("home-card-1") && tree.contains("home-other") && tree.contains("first-open-reopen"), "{tree}");
     // Drawing starts nothing and moves nothing (the fixture also refuses any file read or exec).
     assert!(!effects.iter().any(|(name, args)| name == "run" && args.iter().any(|a| a.get("argv").is_some())), "{effects:?}");
 }
@@ -38,7 +39,7 @@ fn the_first_open_view_draws_each_project_from_shared_state(cx: &mut TestAppCont
 fn the_first_open_view_draws_with_no_published_list(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-projects", json!({ "part": "first-open" }), 268, "", astrolabe_layout);
-    assert!(tree.contains("Other…") && tree.contains("astrolabe."), "{tree}");
+    assert!(tree.contains("Open another folder…") && tree.contains("astrolabe."), "{tree}");
     // No session has finished here yet: no last-session line.
     assert!(!tree.contains("Reopen") && !tree.contains("first-open-last"), "{tree}");
 }

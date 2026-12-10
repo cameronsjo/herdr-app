@@ -3,6 +3,7 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as C from "../../defaults/mods/astrolabe-capture/capture.js";
+import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-capture/${p}`, import.meta.url);
 const AT = new Date(2026, 11, 7, 14, 5).getTime();
@@ -79,7 +80,7 @@ async function box(over: Record<string, unknown> = {}) {
     writeTextFile: async (path: string, text: string, expected: any) => { writes.push({ path, text, expected }); files[path] = text; },
     ...over,
   };
-  const source = (await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const source = inlineTokens(await readFile(here("main.js"), "utf8")).replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const Capture = new Function("View", "div", "v_flex", "h_flex", ...Object.keys(env), `${source}; return Capture;`)(class {}, () => el, () => el, () => el, ...Object.values(env));
   const v = new Capture();
   v.init({}, {});

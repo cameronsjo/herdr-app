@@ -68,7 +68,8 @@
     "cmd-0": "browser.zoom:reset",
     "cmd-shift-c": "browser.copy_url",
     "cmd-f": "browser.find",
-    "cmd-p": "browser.print"
+    "cmd-p": "browser.print",
+    "cmd-shift-m": "browser.markdown"
   },
   "terminal": {
     "cmd-f": "terminal.search",

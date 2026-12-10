@@ -15,6 +15,8 @@
 //   matched (`byTier`); "Hand <agent> to another agent…" (the astrolabe-projects
 //   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
+//   Typing also offers "What happened while I was away" (the Asks panel). The field
+//   reads "Search or run" and a footer names the keys (`searchWords`, `keyHintsRow`).
 
 import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
 import * as fs from "fs/promises";
@@ -122,7 +124,8 @@ export function projectStarts(data, layoutName) {
 // "This agent". Hand is offered for a local agent, off Windows, when a project can
 // start (the dialog decides which projects cover its folder). Move only when its tab
 // has more than one pane (move-pane's own rule for a new tab). Arrange when the
-// focused tab has two or more panes.
+// focused tab has two or more panes. While typing, an "Actions" row opens the Asks
+// panel's recap.
 export const MAX_SESSIONS = 50;
 export function agentRows(s) {
   if (s?.layoutName !== "astrolabe") return [];
@@ -158,12 +161,28 @@ export function agentRows(s) {
       out.push({ name: "fork.move", args: {}, group, title: `Move ${name} to its own tab`, words: "move own tab new tab", fork: "move", pane: a.pane, terminal: a.address, id: `fork.move:${a.address}` });
     }
   }
+  // The recap: the Asks panel opens on "Since you left" when there is one.
+  if (s.typed) out.push({ name: "astrolabe-asks.open", args: {}, group: "Actions", title: "What happened while I was away", words: "recap since you left away missed summary asks", id: "astrolabe-asks.open:recap" });
   const here = tabs.get(s.focused?.tab);
   if ((Number(here?.panes) || 0) >= 2) {
     const args = { how: "side-by-side" };
     out.push({ name: "tab.arrange", args, group: "Pane", title: "Arrange panes: side by side", words: "arrange layout columns even equal", id: `tab.arrange:${JSON.stringify(args)}` });
   }
   return out;
+}
+
+// FORK(astrolabe-palette): on the astrolabe layout the field reads "Search or run" and a
+// footer names the keys that move, open and close. Off it both stay upstream's (null, []).
+export const KEY_HINTS = [["↑↓", "move"], ["↵", "open"], ["Esc", "close"]];
+export const searchWords = (layoutName) => (layoutName === "astrolabe" ? "Search or run" : null);
+export const keyHints = (layoutName) => (layoutName === "astrolabe" ? KEY_HINTS : []);
+export const liveSearchWords = () => searchWords(shared("layout"));
+// The footer as a list of zero or one rows; `ui` carries the palette's own element builders.
+export function keyHintsRow(t, ui) {
+  const hints = keyHints(shared("layout"));
+  if (!hints.length) return [];
+  const hint = ([key, what]) => ui.h_flex().gap(6).items_center().child(ui.div().px(5).rounded(4).bg(t.hover).text_color(t.muted).child(key)).child(what);
+  return [ui.h_flex().flex_none().gap(14).px(10).pt(8).border_t_1().border_color(t.border).text_size(11).text_color(t.dim).children(hints.map(hint))];
 }
 
 // Typed results, ranked: a "Sessions" row whose title matched comes first (tier 0);
@@ -175,7 +194,7 @@ export const byTier = (a, b) => tier(a) - tier(b);
 // Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
 // `astrolabe-session` pane or a terminal carrying an `astrolabe.session` label. Relay
 // `state.json` can't name one: its sessions carry no herdr pane or terminal id (astrolabe
-// AGENTS.md, scripts/fixtures/astrolabe-state.json), so the palette doesn't read it.
+// AGENTS.md, astrolabe/tests/fixtures/state-sessions.json), so the palette doesn't read it.
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function validSessionId(v) {

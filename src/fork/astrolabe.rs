@@ -186,7 +186,9 @@ pub fn operator_socket_path() -> Result<PathBuf, String> {
 }
 
 #[cfg(unix)]
-fn connect(sock: &Path) -> Result<std::os::unix::net::UnixStream, String> {
+/// Connects to `sock`; on failure, the message and whether no relay was listening
+/// (no socket, or refused).
+fn connect_unix(sock: &Path) -> Result<std::os::unix::net::UnixStream, (String, bool)> {
     // std has no connect timeout for Unix sockets; a full backlog can block, so connect on a helper thread.
     let (tx, rx) = std::sync::mpsc::channel();
     let path = sock.to_owned();
@@ -195,8 +197,11 @@ fn connect(sock: &Path) -> Result<std::os::unix::net::UnixStream, String> {
     });
     match rx.recv_timeout(IO_TIMEOUT) {
         Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(e)) => Err(format!("could not connect to the Astrolabe relay at {}: {e}", sock.display())),
-        Err(_) => Err(format!("connecting to the Astrolabe relay at {} timed out after {}s", sock.display(), IO_TIMEOUT.as_secs())),
+        Ok(Err(e)) => Err((
+            format!("could not connect to the Astrolabe relay at {}: {e}", sock.display()),
+            matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused),
+        )),
+        Err(_) => Err((format!("connecting to the Astrolabe relay at {} timed out after {}s", sock.display(), IO_TIMEOUT.as_secs()), false)),
     }
 }
 
@@ -283,20 +288,54 @@ fn send_with_timeout(
     relay: Option<&Path>,
     read_timeout: Duration,
 ) -> Result<Value, String> {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let stream = connect(sock)?;
+    exchange(sock, line, relay, read_timeout).map_err(|e| e.message)
+}
+
+/// A request that got no answer, and whether it may be sent again. A refused peer,
+/// a timeout or a bad answer is never sent again (`cut_off: None`).
+#[cfg(unix)]
+struct NoAnswer {
+    message: String,
+    cut_off: Option<Cut>,
+}
+
+/// How the relay cut a request off.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// No relay was listening, or the write failed: the relay never read the request.
+    Unsent,
+    /// The relay closed the connection after the request was written. An idle exit
+    /// racing the request does this, but so could a relay that started the session and
+    /// then failed, so it is sent again only once that relay is gone.
+    Unanswered,
+}
+
+#[cfg(unix)]
+fn exchange(sock: &Path, line: &str, relay: Option<&Path>, read_timeout: Duration) -> Result<Value, NoAnswer> {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    let other = |message: String| NoAnswer { message, cut_off: None };
+    let cut = |message: String, how: Cut| NoAnswer { message, cut_off: Some(how) };
+    let closed = |e: &std::io::Error| matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof);
+    let stream = connect_unix(sock).map_err(|(message, refused)| NoAnswer { message, cut_off: refused.then_some(Cut::Unsent) })?;
     if let Some(want) = relay {
-        peer_allowed(&peer_exe(&stream)?, want)?;
+        peer_allowed(&peer_exe(&stream).map_err(other)?, want).map_err(other)?;
     }
-    stream.set_read_timeout(Some(read_timeout)).map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
-    (&stream).write_all(line.as_bytes()).map_err(|e| format!("writing to the Astrolabe relay failed: {e}"))?;
+    stream.set_read_timeout(Some(read_timeout)).map_err(|e| other(e.to_string()))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| other(e.to_string()))?;
+    (&stream).write_all(line.as_bytes()).map_err(|e| {
+        let message = format!("writing to the Astrolabe relay failed: {e}");
+        if closed(&e) { cut(message, Cut::Unsent) } else { other(message) }
+    })?;
     let mut reply = String::new();
-    BufReader::new((&stream).take(REPLY_MAX)).read_line(&mut reply).map_err(|e| format!("reading the Astrolabe relay's answer failed: {e}"))?;
+    BufReader::new((&stream).take(REPLY_MAX)).read_line(&mut reply).map_err(|e| {
+        let message = format!("reading the Astrolabe relay's answer failed: {e}");
+        if closed(&e) { cut(message, Cut::Unanswered) } else { other(message) }
+    })?;
     if reply.trim().is_empty() {
-        return Err("the Astrolabe relay closed the connection without answering".into());
+        return Err(cut("the Astrolabe relay closed the connection without answering".into(), Cut::Unanswered));
     }
-    serde_json::from_str(reply.trim()).map_err(|e| format!("the Astrolabe relay's answer is not JSON: {e}"))
+    serde_json::from_str(reply.trim()).map_err(|e| other(format!("the Astrolabe relay's answer is not JSON: {e}")))
 }
 
 #[cfg(not(unix))]
@@ -455,24 +494,76 @@ pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
 
 /// Sends `session_new` to `sock` (verifying `relay` when given) and parses the reply.
 /// Uses a longer read timeout because `session_new` spawns a harness child process.
+/// A request the relay cut off (see [`NoAnswer`]) is sent once more.
 /// Blocking: call it off the UI thread.
 pub fn start_session_on(
     sock: &Path,
     req: &StartSessionRequest,
     relay: Option<&Path>,
 ) -> Result<StartedSession, String> {
-    let line = start_session_line(req)?;
     #[cfg(unix)]
-    let reply = send_with_timeout(sock, &line, relay, START_IO_TIMEOUT)?;
+    return start_session_retrying(sock, req, relay, || Ok(()));
     #[cfg(not(unix))]
-    let reply = send_with_timeout(sock, &line, relay, std::time::Duration::from_secs(10))?;
+    {
+        let line = start_session_line(req)?;
+        let reply = send_with_timeout(sock, &line, relay, std::time::Duration::from_secs(10))?;
+        parse_start_response(&reply)
+    }
+}
+
+/// How long a relay that cut a written request off gets to go away before the
+/// request is resent (an exiting relay removes its sockets first).
+#[cfg(unix)]
+const GONE_WAIT: Duration = Duration::from_secs(2);
+
+/// `start_session_on`, running `before_retry` (start the relay again) before the one
+/// resend. Herdr core's client does the same for a call an exiting core cut off.
+/// A request the relay read and then dropped is resent only when that relay is gone
+/// within [`GONE_WAIT`]: a relay that is still there may have started the session.
+#[cfg(unix)]
+fn start_session_retrying(
+    sock: &Path,
+    req: &StartSessionRequest,
+    relay: Option<&Path>,
+    before_retry: impl FnOnce() -> Result<(), String>,
+) -> Result<StartedSession, String> {
+    let line = start_session_line(req)?;
+    let reply = match exchange(sock, &line, relay, START_IO_TIMEOUT) {
+        Ok(reply) => reply,
+        Err(NoAnswer { message, cut_off: Some(how) }) => {
+            if how == Cut::Unanswered && !relay_gone(sock, GONE_WAIT) {
+                return Err(format!("{message}. The relay is still running, so the start was not sent again; check Chat for the session before starting another"));
+            }
+            tracing::info!("astrolabe: session_new got no answer ({message}); starting the relay and sending once more");
+            before_retry()?;
+            // The resend's own failure is the answer: no third try.
+            send_with_timeout(sock, &line, relay, START_IO_TIMEOUT)?
+        }
+        Err(NoAnswer { message, cut_off: None }) => return Err(message),
+    };
     parse_start_response(&reply)
+}
+
+/// Whether nothing listens on `sock` within `wait`.
+#[cfg(unix)]
+fn relay_gone(sock: &Path, wait: Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if super::astrolabe_autostart::is_down(sock) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Starts a new Astrolabe relay session on this account's `operator.sock`,
 /// verifying the listener is `<passwd_home>/.local/bin/astrolabe-relay` on macOS.
 /// A relay that is not running (it idle-exits) is started first
-/// (`astrolabe_autostart`); the request is sent once, never retried.
+/// (`astrolabe_autostart`). A request the relay cut off (an idle exit racing it)
+/// starts the relay again and is sent once more, never more (see `start_session_retrying`).
 /// Blocking: call it off the UI thread.
 pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String> {
     #[cfg(unix)]
@@ -481,7 +572,12 @@ pub fn start_session(req: &StartSessionRequest) -> Result<StartedSession, String
         // Off macOS the peer check refuses every start, so a started relay would only idle.
         #[cfg(target_os = "macos")]
         super::astrolabe_autostart::ensure_running(&sock)?;
-        start_session_on(&sock, req, Some(&relay_exe()?))
+        let restart = || {
+            #[cfg(target_os = "macos")]
+            super::astrolabe_autostart::ensure_running(&sock)?;
+            Ok(())
+        };
+        start_session_retrying(&sock, req, Some(&relay_exe()?), restart)
     });
     #[cfg(not(unix))]
     return start_session_on(Path::new(""), req, None);
@@ -748,5 +844,136 @@ mod tests {
         assert_eq!(snake.session_id, "pi-7");
         let refused = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed"})).unwrap_err();
         assert_eq!(refused, "folder not allowed");
+    }
+
+    fn pi_request() -> StartSessionRequest {
+        StartSessionRequest { harness: "pi".into(), folder: "/tmp/app".into(), space: None, model: None, permission_mode: None }
+    }
+
+    /// Reads one request on `listener` and closes without answering.
+    fn read_and_drop(listener: &UnixListener) -> String {
+        let (s, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&s).read_line(&mut line).unwrap();
+        line
+    }
+
+    /// CAM-2819: a relay that exits after reading `session_new` without answering (an
+    /// idle exit racing the request) is started again and sent the request once more.
+    #[test]
+    fn a_session_start_cut_off_by_an_exiting_relay_is_sent_once_more() {
+        let dir = scratch("cut");
+        let sock = dir.join("operator.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        // restart: the client asks for the relay (after its gone-check); bound: it is up.
+        let (restart_tx, restart_rx) = std::sync::mpsc::channel::<()>();
+        let (bound_tx, bound_rx) = std::sync::mpsc::channel::<()>();
+        let server = {
+            let sock = sock.clone();
+            std::thread::spawn(move || {
+                let first = read_and_drop(&listener);
+                // The relay exits: its socket goes, and a new one comes up on restart.
+                drop(listener);
+                std::fs::remove_file(&sock).unwrap();
+                // Bound only once asked (the gone-check must not see it), and before
+                // the restart returns, so the resend finds it.
+                restart_rx.recv().unwrap();
+                let listener = UnixListener::bind(&sock).unwrap();
+                bound_tx.send(()).unwrap();
+                let (second, _) = listener.accept().unwrap();
+                let mut again = String::new();
+                BufReader::new(&second).read_line(&mut again).unwrap();
+                (&second).write_all(b"{\"ok\":true,\"data\":{\"sessionId\":\"cc-9\"}}\n").unwrap();
+                (first, again)
+            })
+        };
+        let restarts = AtomicUsize::new(0);
+        let started = start_session_retrying(&sock, &pi_request(), None, || {
+            restarts.fetch_add(1, Ordering::Relaxed);
+            restart_tx.send(()).unwrap();
+            bound_rx.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(started.session_id, "cc-9");
+        assert_eq!(restarts.load(Ordering::Relaxed), 1, "the relay is started again before the resend");
+        let (first, again) = server.join().unwrap();
+        assert_eq!(first, again, "the same request is sent twice");
+    }
+
+    #[test]
+    fn a_relay_that_dropped_a_start_but_still_runs_is_not_sent_it_again() {
+        // It may have started the session: the error says so, and nothing is resent.
+        let dir = scratch("live");
+        let sock = dir.join("operator.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            read_and_drop(&listener);
+            // Every later connect is a liveness probe; none carries a request.
+            listener.set_nonblocking(true).unwrap();
+            let until = std::time::Instant::now() + GONE_WAIT + std::time::Duration::from_millis(300);
+            let mut requests = 0;
+            while std::time::Instant::now() < until {
+                if let Ok((s, _)) = listener.accept() {
+                    // macOS refuses socket options (EINVAL) on a probe that already hung up.
+                    if s.set_nonblocking(false).is_err() || s.set_read_timeout(Some(std::time::Duration::from_millis(50))).is_err() {
+                        continue;
+                    }
+                    let mut line = String::new();
+                    if BufReader::new(&s).read_line(&mut line).is_ok() && !line.is_empty() {
+                        requests += 1;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            requests
+        });
+        let restarts = AtomicUsize::new(0);
+        let err = start_session_retrying(&sock, &pi_request(), None, || {
+            restarts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("still running"), "{err}");
+        assert_eq!(restarts.load(Ordering::Relaxed), 0);
+        assert_eq!(server.join().unwrap(), 0, "no second request");
+    }
+
+    #[test]
+    fn a_session_start_is_resent_at_most_once_and_never_after_an_answer() {
+        let req = pi_request();
+        // No relay at all: started again; the resend's own failure stands, with no third try.
+        let dir = scratch("gone");
+        let restarts = AtomicUsize::new(0);
+        let err = start_session_retrying(&dir.join("operator.sock"), &req, None, || {
+            restarts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(err.contains("could not connect"), "{err}");
+        assert_eq!(restarts.load(Ordering::Relaxed), 1);
+        // A relay that does not start: its error stands, and nothing is resent.
+        let err = start_session_retrying(&dir.join("operator.sock"), &req, None, || Err("the relay did not start".into())).unwrap_err();
+        assert_eq!(err, "the relay did not start");
+
+        // A refusal is an answer: never resent.
+        let dir = scratch("refused");
+        let sock = dir.join("operator.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            (&s).write_all(b"{\"ok\":false,\"error\":\"folder not allowed\"}\n").unwrap();
+        });
+        let restarts = AtomicUsize::new(0);
+        let err = start_session_retrying(&sock, &req, None, || {
+            restarts.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(err, "folder not allowed");
+        assert_eq!(restarts.load(Ordering::Relaxed), 0);
     }
 }

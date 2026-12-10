@@ -176,6 +176,10 @@ pub fn print(_id: &str) -> Result<(), String> {
     Err("browser.print is only supported on the WebKit engine".into())
 }
 
+pub fn markdown(_id: &str, _scope: super::markdown::Scope) -> Result<(), String> {
+    Err("browser.markdown is only supported on the WebKit engine".into())
+}
+
 pub fn has_loaded_extensions() -> bool {
     false
 }

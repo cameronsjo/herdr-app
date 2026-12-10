@@ -90,6 +90,7 @@ export function playSound(sound: string): null;
  *   browser.navigate {browser, url}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?},
  *   browser.open_external {browser?} (the page in the default web browser; http and https only),
  *   browser.copy_url {} (the focused browser's whole address to the clipboard; its key or the palette only; the socket and another mod's plain run() are refused, a guard against accidents, not against a mod that replaces a shared builtin: docs/browser-prototype.md, the copy's R3),
+ *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection", to?: "copy" | "file" | "doc" | "agent", project?, grant?, shown?} (the page as markdown onto the clipboard, into a new file in the clips folder, that file in the Doc pane, or that file handed to a new agent in a projects.json project (project, grant, shown as the markdown menu's row gives them; never from the socket); WebKit only; the socket converts only agent-profile pages),
  *   browser.agent_browser_setup {} (adds Herdr's provider to ~/.agent-browser/config.json for terminals older than this Herdr),
  *   browser.agent_access {browser, on: false} (only the person's click in the pane turns it on).
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).

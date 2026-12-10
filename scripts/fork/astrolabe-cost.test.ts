@@ -9,11 +9,12 @@ const term = (address: string, labels: Record<string, unknown> = {}, extra: Reco
 const NOON = new Date(2026, 11, 7, 12, 0, 0).getTime();
 const sec = (ms: number) => String(Math.floor(ms / 1000));
 
-test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane and astrolabe-asks", async () => {
+test("cost.js is copied byte for byte into astrolabe-tabs, sheet-pane, astrolabe-asks and astrolabe-projects", async () => {
   const source = await read("astrolabe-cost/cost.js");
   expect(await read("astrolabe-tabs/cost.js")).toBe(source);
   expect(await read("sheet-pane/cost.js")).toBe(source);
   expect(await read("astrolabe-asks/cost.js")).toBe(source);
+  expect(await read("astrolabe-projects/cost.js")).toBe(source); // the home view's top line (CAM-2799)
 });
 
 test("labels count only as plain numbers in range; anything else is not reported", () => {
@@ -175,7 +176,7 @@ test("limits warn once per window and step, and the daily line once per day", as
 test("astrolabe-cost uses only its allowed imports, commands and shared keys", async () => {
   const code = (await read("astrolabe-cost/main.js")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const imports = code.match(/^\s*import\b[^;]*;/gm) ?? [];
-  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js"]);
+  expect(imports.map((i) => i.match(/"([^"]+)";$/)?.[1])).toEqual(["gpui-kit", "gpui-base", "herdr", "./cost.js", "./tokens.js"]);
   expect(`${code.match(/\bimport\s*\*|\bimport\s*\(|^\s*export\b[^;\n]*\bfrom\b/m)?.[0] ?? "none"}`).toBe("none");
   const herdr = [...code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
   expect(herdr).toEqual(["agents", "checking", "focused", "nextCommand", "notify", "panes", "props", "run", "setShared", "shared", "terminals", "theme"]);

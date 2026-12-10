@@ -1,0 +1,10 @@
+#!/bin/sh
+# FORK(ui-smoke): a stand-in tracker for the Work queue pane (queue.json "list"). Fixed tasks.
+cat <<'JSON'
+{"tasks":[
+ {"id":"WID-101","title":"Retry the token refresh once","state":"ready"},
+ {"id":"WID-102","title":"Rate-limit the public API","state":"ready","needs_spec":true},
+ {"id":"WID-98","title":"Docs for the config file","state":"in_progress"},
+ {"id":"WID-95","title":"Fix the login redirect","state":"in_review","pr":{"number":42,"url":"https://github.com/example/widgets/pull/42"}}
+]}
+JSON

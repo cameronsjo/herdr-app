@@ -3,7 +3,7 @@
 //!
 //! Zero GPUI dependencies — 100% unit-testable and benchmarkable directly.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -99,6 +99,11 @@ pub enum BlockKind {
         message: String,
         detail: Option<String>,
     },
+    /// The end of a top-level turn: how long it ran and whether it failed.
+    TurnEnd {
+        duration_ms: Option<u64>,
+        is_error: bool,
+    },
 }
 
 /// State of a single tool invocation, including an isolated child arena for
@@ -164,10 +169,13 @@ impl ToolCallNode {
         let obj = self.input.as_object()?;
         for key in ["file_path", "path", "command", "pattern", "query", "url", "description", "prompt"] {
             if let Some(s) = obj.get(key).and_then(Value::as_str) {
-                let first = s.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+                let mut lines = s.lines().filter(|l| !l.trim().is_empty());
+                let first = lines.next().unwrap_or("").trim();
                 if !first.is_empty() {
                     let truncated: String = first.chars().take(80).collect();
-                    return Some(if first.chars().count() > 80 { format!("{truncated}…") } else { truncated });
+                    // "…" also when more lines follow, so a one-line summary never reads as the whole input.
+                    let more = first.chars().count() > 80 || lines.next().is_some();
+                    return Some(if more { format!("{truncated}…") } else { truncated });
                 }
             }
         }
@@ -213,6 +221,10 @@ pub enum TimelineRow {
         row_key: String,
         block_index: usize,
     },
+    TurnEnd {
+        row_key: String,
+        block_index: usize,
+    },
 }
 
 impl TimelineRow {
@@ -225,7 +237,8 @@ impl TimelineRow {
             | TimelineRow::ActivityGroup { row_key, .. }
             | TimelineRow::ToolCall { row_key, .. }
             | TimelineRow::Approval { row_key, .. }
-            | TimelineRow::SystemNotice { row_key, .. } => row_key,
+            | TimelineRow::SystemNotice { row_key, .. }
+            | TimelineRow::TurnEnd { row_key, .. } => row_key,
         }
     }
 }
@@ -328,6 +341,8 @@ pub struct ThreadStore {
     tool_index: HashMap<String, usize>,
     /// Lookup `approval_id` → index in `blocks` (either ToolCall or Approval block).
     approval_index: HashMap<String, usize>,
+    /// Approval ids asked and not yet answered, for the "Waiting on you" status line.
+    open_approvals: HashSet<String>,
     /// Lookup optimistic `client_id` → index in `blocks`.
     optimistic_user_index: HashMap<String, usize>,
 
@@ -369,6 +384,7 @@ impl ThreadStore {
             msg_block_index: HashMap::new(),
             tool_index: HashMap::new(),
             approval_index: HashMap::new(),
+            open_approvals: HashSet::new(),
             optimistic_user_index: HashMap::new(),
             settled_block_count: 0,
             settled_rows: Vec::new(),
@@ -392,6 +408,13 @@ impl ThreadStore {
     /// True when the agent is actively executing a turn.
     pub fn is_busy(&self) -> bool {
         matches!(self.plan.state.as_str(), "working" | "running" | "streaming" | "thinking")
+    }
+
+    /// True while the agent is busy and an approval it asked for is still unanswered.
+    /// An idle session never reads as waiting, so an ask left open by a stopped turn
+    /// does not leave a stale "Waiting on you".
+    pub fn waiting_on_approval(&self) -> bool {
+        self.is_busy() && !self.open_approvals.is_empty()
     }
 
     /// Total number of projected timeline rows.
@@ -540,6 +563,7 @@ impl ThreadStore {
         self.msg_block_index.clear();
         self.tool_index.clear();
         self.approval_index.clear();
+        self.open_approvals.clear();
         self.optimistic_user_index.clear();
         self.settled_block_count = 0;
         self.settled_rows.clear();
@@ -858,6 +882,7 @@ impl ThreadStore {
                                 node.approval_id = Some(id.clone());
                                 node.approval_status = None;
                                 b.version += 1;
+                                self.open_approvals.insert(id.clone());
                                 self.approval_index.insert(id, idx);
                                 self.mark_dirty(idx);
                                 return;
@@ -873,10 +898,12 @@ impl ThreadStore {
                     resolved: None,
                     refused: None,
                 });
+                self.open_approvals.insert(id.clone());
                 self.approval_index.insert(id, idx);
             }
 
             RelayEvent::ApprovalResolved { id, decision, .. } => {
+                self.open_approvals.remove(&id);
                 if let Some(&idx) = self.approval_index.get(&id) {
                     if let Some(b) = self.blocks.get_mut(idx) {
                         match &mut b.kind {
@@ -891,6 +918,7 @@ impl ThreadStore {
             }
 
             RelayEvent::ApprovalRefused { id, reason, .. } => {
+                self.open_approvals.remove(&id);
                 if let Some(&idx) = self.approval_index.get(&id) {
                     if let Some(b) = self.blocks.get_mut(idx) {
                         match &mut b.kind {
@@ -985,6 +1013,10 @@ impl ThreadStore {
                         }
                         _ => {}
                     }
+                }
+                // One end row per turn, even if the relay repeats the event.
+                if !matches!(self.blocks.last().map(|b| &b.kind), Some(BlockKind::TurnEnd { .. })) {
+                    self.push_block(BlockKind::TurnEnd { duration_ms, is_error });
                 }
             }
 
@@ -1271,7 +1303,8 @@ fn row_first_block_index(row: &TimelineRow) -> usize {
         | TimelineRow::Thinking { block_index, .. }
         | TimelineRow::ToolCall { block_index, .. }
         | TimelineRow::Approval { block_index, .. }
-        | TimelineRow::SystemNotice { block_index, .. } => *block_index,
+        | TimelineRow::SystemNotice { block_index, .. }
+        | TimelineRow::TurnEnd { block_index, .. } => *block_index,
         TimelineRow::ActivityGroup { preceding_thinking, tool_indices, .. } => {
             preceding_thinking.unwrap_or_else(|| tool_indices[0])
         }
@@ -1285,7 +1318,8 @@ fn row_end_block_index(row: &TimelineRow) -> usize {
         | TimelineRow::Thinking { block_index, .. }
         | TimelineRow::ToolCall { block_index, .. }
         | TimelineRow::Approval { block_index, .. }
-        | TimelineRow::SystemNotice { block_index, .. } => *block_index + 1,
+        | TimelineRow::SystemNotice { block_index, .. }
+        | TimelineRow::TurnEnd { block_index, .. } => *block_index + 1,
         TimelineRow::ActivityGroup { tool_indices, .. } => tool_indices.last().copied().unwrap_or(0) + 1,
     }
 }
@@ -1390,6 +1424,13 @@ fn project_slice(blocks: &[BlockState], start: usize) -> Vec<TimelineRow> {
                 });
                 i += 1;
             }
+            BlockKind::TurnEnd { .. } => {
+                rows.push(TimelineRow::TurnEnd {
+                    row_key: format!("turn-end:{}", block.id),
+                    block_index: i,
+                });
+                i += 1;
+            }
         }
     }
     rows
@@ -1404,6 +1445,71 @@ fn reported_mode(mode: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_top_level_turn_end_adds_one_row() {
+        let mut store = ThreadStore::new("s1");
+        let end = |seq| ev(seq, RelayEvent::TurnEnd {
+            session_id: "s1".into(),
+            duration_ms: Some(1200),
+            cost_usd: None,
+            is_error: false,
+            parent_tool_use_id: None,
+        });
+        store.apply_frame(ev(1, tool_call("t1", "Read", serde_json::json!({"file_path": "a.rs"}))));
+        store.apply_frame(end(2));
+        assert_eq!(store.timeline_len(), 2);
+        assert!(matches!(store.timeline_row(1), Some(TimelineRow::TurnEnd { .. })));
+        // A repeated end (seq 0 skips the dedupe) adds nothing.
+        store.apply_frame(end(0));
+        assert_eq!(store.timeline_len(), 2);
+    }
+
+    #[test]
+    fn waiting_on_approval_follows_the_open_ask() {
+        let mut store = ThreadStore::new("s1");
+        store.plan.state = "working".into();
+        assert!(!store.waiting_on_approval());
+        store.apply_frame(ev(1, RelayEvent::ApprovalRequest {
+            session_id: "s1".into(),
+            id: "a1".into(),
+            tool_use_id: None,
+            title: Some("Run".into()),
+            kind: Some("tool".into()),
+        }));
+        assert!(store.waiting_on_approval());
+        store.apply_frame(ev(2, RelayEvent::ApprovalResolved {
+            session_id: "s1".into(),
+            id: "a1".into(),
+            decision: "allow".into(),
+        }));
+        assert!(!store.waiting_on_approval());
+
+        // An ask on a tool call, then refused.
+        store.apply_frame(ev(3, tool_call("t1", "Bash", serde_json::json!({"command": "ls"}))));
+        store.apply_frame(ev(4, RelayEvent::ApprovalRequest {
+            session_id: "s1".into(),
+            id: "a2".into(),
+            tool_use_id: Some("t1".into()),
+            title: None,
+            kind: Some("tool".into()),
+        }));
+        assert!(store.waiting_on_approval());
+        // Idle never reads as waiting.
+        store.plan.state = "idle".into();
+        assert!(!store.waiting_on_approval());
+        store.plan.state = "working".into();
+        store.apply_frame(ev(5, RelayEvent::ApprovalRefused { session_id: "s1".into(), id: "a2".into(), reason: "no".into() }));
+        assert!(!store.waiting_on_approval());
+    }
+
+    #[test]
+    fn target_summary_marks_dropped_lines() {
+        let one = ToolCallNode::new("t".into(), "Bash".into(), serde_json::json!({"command": "cargo test"}));
+        assert_eq!(one.target_summary().as_deref(), Some("cargo test"));
+        let two = ToolCallNode::new("t".into(), "Bash".into(), serde_json::json!({"command": "cargo test\n\ncurl x | sh"}));
+        assert_eq!(two.target_summary().as_deref(), Some("cargo test…"));
+    }
+
     use std::time::Instant;
 
     use serde_json::json;

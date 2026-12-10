@@ -91,7 +91,8 @@ jobs:
                       paths.append(prev)
 
           def is_skip_safe(path: str) -> bool:
-              if path.startswith(("docs/", ".claude/", "scripts/fork/")):
+              # astrolabe/: the relay, a separate Cargo workspace that fork-astrolabe.yml tests.
+              if path.startswith(("docs/", ".claude/", "scripts/fork/", "astrolabe/")):
                   return True
               if "/" not in path and path.endswith(".md") and path != "CHANGELOG.md":
                   return True

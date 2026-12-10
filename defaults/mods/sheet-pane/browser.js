@@ -1,6 +1,6 @@
 // A browser pane's header (sheet-pane's, drawn through fork.js, for a pane with PaneInfo.browser):
 // back, forward, reload, the address, zoom, the viewport, open in the default
-// browser, DevTools. Only commands any mod may run. The address is what
+// browser, copy as markdown, DevTools. Only commands any mod may run. The address is what
 // browsers() gives: scheme and host only, so the field shows and copies the
 // host, never a page's path or query (CAM-2398). While nobody edits it, the
 // field is not drawn and an `address` slot (nativeView) takes its place, where
@@ -22,7 +22,7 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, InputState, Input } from "gpui-base";
-import { browsers, layout, run } from "herdr";
+import { browsers, layout, run, openOverlay } from "herdr";
 import { nativeView } from "herdr-native";
 
 /** Whether `text` is a hostname by the strict rule (the host's `strict_host`
@@ -216,6 +216,21 @@ export default class BrowserBar {
       .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
+  // Opens the markdown menu (browser-markdown) for this page: copy, Doc pane or clips folder.
+  markdownButton(t, pane, on) {
+    const b = div().id(`pb-md-${pane}`).p(3).rounded(4).flex_none();
+    if (!on) return b.text_color(t.dim).opacity(0.4).child(svg("mods/pane/markdown.svg").size(14));
+    return b
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip("Markdown (⌘⇧M copies)")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        openOverlay({ mod: "browser-markdown", kind: "popup", width: 280, height: 258, props: { browser: this.browser } });
+      })
+      .child(svg("mods/pane/markdown.svg").size(14));
+  }
+
   // What a held query shows: "Not searched" ("Held" in a narrow bar) and a Search
   // button, the only way the held text goes to the search engine (no key does).
   // The button keeps the press from the header, as the field does, so the field
@@ -346,6 +361,8 @@ export default class BrowserBar {
       .when(Boolean(b) && (hovered || Boolean(viewport)), (el) => el.child(this.viewport(t, pane, viewport)))
       // Pages Herdr's browser can't sign into (passkeys) open in the default browser.
       .when(Boolean(b) && hovered && !this.narrow, (el) => el.child(this.button(t, `pb-ext-${pane}`, "external", "browser.open_external", /^https?:\/\//i.test(b.url))))
+      // The page as markdown (CAM-2836): the menu picks the part and where it goes.
+      .child(this.markdownButton(t, pane, Boolean(b)))
       .child(this.button(t, `pb-dev-${pane}`, "devtools", "browser.devtools", Boolean(b)));
   }
 }

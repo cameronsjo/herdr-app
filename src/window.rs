@@ -13,6 +13,7 @@ mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
 mod fork_session; // FORK(astrolabe-session): flipping a pane between terminal and native session view
 mod fork_spaces; // FORK(spaces): moving a tab to another space, merging spaces
+mod fork_toasts; // FORK(toasts): where the toast stack hangs
 mod movable;
 mod pane_drag;
 mod pane_size;
@@ -5550,21 +5551,18 @@ impl AppWindow {
         let (update_pill_slot, update_pill) = self.render_update_pill(cx).map(|body| OverlaySlot::new(body, None)).unzip();
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
+        // FORK(toasts): the stack hangs from the top unless the layout keeps it in the corner.
+        let (stack, hung) = self.toast_stack(toasts, viewport, inset, shadow, gap);
         windows.push(
             div().absolute().right(inset).bottom(inset)
                 .max_h((viewport.height - inset * 2.0).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .children(update_error_slot)
-                .when(!toasts.is_empty(), |layer| layer.child(
-                    div().id(TOAST_STACK_ID).p(shadow).m(-shadow)
-                        .min_h_0().overflow_y_scroll().track_scroll(&self.toast_scroll)
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .flex().flex_col().items_end().gap(gap)
-                        .children(toasts.into_iter().rev()),
-                ))
+                .children(stack)
                 .children(update_pill_slot)
                 .into_any_element(),
         );
+        windows.extend(hung); // FORK(toasts)
         windows.extend(overlays);
         windows.extend(update_error);
         windows.extend(update_pill);
@@ -9165,6 +9163,7 @@ export default class Probe extends View {
     }
 
     include!("window/pane_size_tests.rs");
+    include!("window/fork_toasts_tests.rs"); // FORK(toasts)
 
     /// What a `{"command":"tab.move","args":{"by":-1}}` key runs.
     #[test]
@@ -9529,7 +9528,8 @@ export default class Fixture extends View {
   }
 }
 "#;
-        let layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+        let mut layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+        layout["options"] = super::fork_toasts::corner_option(); // FORK(toasts): this test clicks the corner
         let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
         let position = cx.update(|window, _| {
             let viewport = window.viewport_size();

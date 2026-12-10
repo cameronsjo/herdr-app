@@ -210,6 +210,14 @@ pub(super) fn capture_press(_: &mut AppWindow, _: &MouseDownEvent, window: &mut 
     });
 }
 
+/// What the control socket hears for `browser.markdown` on a person-profile page.
+const MARKDOWN_REFUSED_SOCKET: &str =
+    "browser.markdown is refused on the control socket for a person-profile page: the person converts it from the browser bar, its key or the palette; agents convert test-profile (agent) pages";
+
+/// What the control socket hears for `browser.markdown` with `to: "agent"`.
+const MARKDOWN_AGENT_SOCKET: &str =
+    "browser.markdown to \"agent\" is refused on the control socket: it starts a new agent, which only the person does (the browser bar's markdown menu)";
+
 /// How long after a press a mod's own focus call still counts as that press's.
 const LATE_FOCUS: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -507,6 +515,29 @@ impl AppWindow {
         let pane = self.browser_pane(&u.browser);
         if let Some(url) = &u.url {
             self.save_browser_url(&u.browser, url);
+        }
+        if let Some(text) = u.copy {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        // A saved page opens in the Doc pane beside its browser (CAM-2836).
+        // A browser shown as a layout block has no pane to split: the toast says where the file went.
+        if let (Some(file), Some(pane)) = (u.open_doc, &pane) {
+            let args = json!({ "direction": "right", "pane": pane, "mod": "astrolabe-doc", "props": { "file": file } });
+            let r = self.run_as("pane.split", args, true, window, cx);
+            if let Some(e) = r.get("error") {
+                tracing::warn!("browser {}: couldn't open the saved page in the Doc pane: {e}", crate::browser::log_safe(&u.browser));
+            }
+        }
+        // A page saved for a new agent goes to astrolabe-projects, which starts it and says so.
+        if let Some((start, path)) = u.agent {
+            mods::set_shared(crate::browser::CLIP_KEY.to_owned(), json!({ "path": path, "at": crate::model::now_ms() }));
+            if !mods::send_command("astrolabe-projects", &start) {
+                mods::set_shared(crate::browser::CLIP_KEY.to_owned(), serde_json::Value::Null);
+                tracing::warn!("browser {}: no projects mod to start an agent", crate::browser::log_safe(&u.browser));
+                let body = format!("The page is saved as {path}, but the projects mod isn't running, so no agent started.");
+                let spec = json!({ "kind": "toast", "notification": { "title": "Couldn't send to an agent", "body": body, "level": "error" } });
+                self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+            }
         }
         if let Some((title, body, error)) = u.notice {
             let level = if error { "error" } else { "info" };
@@ -1086,7 +1117,7 @@ impl AppWindow {
                 });
                 self.answer(r.map_err(str::to_owned));
             }
-            "browser.find" | "browser.extension_action" | "browser.print" => {
+            "browser.find" | "browser.extension_action" | "browser.print" | "browser.markdown" => {
                 let b = if let Some(pane) = Self::arg(a, "pane") {
                     let found = self.model.tabs().flat_map(|t| t.root.walk()).find(|n| n.id == pane).and_then(|n| n.browser()).map(str::to_owned);
                     match found {
@@ -1099,6 +1130,19 @@ impl AppWindow {
                 } else {
                     Self::owned(a, "browser").or_else(|| self.focused_browser()).unwrap_or_default()
                 };
+                // Starting an agent is the person's alone, on any page.
+                if name == "browser.markdown" && !person && a.get("to").and_then(serde_json::Value::as_str) == Some("agent") {
+                    self.answer(Err(MARKDOWN_AGENT_SOCKET.to_owned()));
+                    return true;
+                }
+                // The socket converts only test-profile pages (CAM-2836): a
+                // guard against an agent copying a signed-in page by accident,
+                // not against a mod (a mod's run() counts as the person's,
+                // like copy_url's R3 gap).
+                if name == "browser.markdown" && !person && !b.is_empty() && !self.fork.browsers.agent_profile(&b) {
+                    self.answer(Err(MARKDOWN_REFUSED_SOCKET.to_owned()));
+                    return true;
+                }
                 let r = if name == "browser.find" && should_open_find_bar(a) {
                     self.open_browser_find(&b, window, cx)
                 } else {
@@ -1584,6 +1628,41 @@ mod window_tests {
             let page = this.copies.get("page").expect("the browser block's mod copy after a restart");
             assert!(page.root.is_some() && page.error.is_none(), "browser-prototype did not load after restart_mods: {:?}", page.error);
         });
+    }
+
+    /// CAM-2836: the control socket can't convert a person-profile page, and
+    /// with no browser it hears what's missing. Every build.
+    #[test]
+    fn markdown_needs_a_browser_on_the_socket() {
+        in_own_process("window_markdown_needs_a_browser_on_the_socket");
+    }
+
+    #[gpui::test]
+    fn window_markdown_needs_a_browser_on_the_socket(cx: &mut gpui::TestAppContext) {
+        if !running_alone("window_markdown_needs_a_browser_on_the_socket") {
+            return;
+        }
+        let home = crate::mods::app_dir();
+        assert!(std::env::var_os("HERDR_APP_HOME").is_some_and(|h| home == std::path::Path::new(&h)), "never the real app home");
+        crate::mods::write_workspace().unwrap();
+        cx.update(crate::mods::init);
+        let requests = crate::mods::install_policy();
+        crate::mods::set_shared("frame.welcomed".into(), json!("test"));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        // A browser id nobody has is no agent-profile page: refused before any lookup.
+        let socket = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", json!({ "browser": "b9" }), false, window, cx)));
+        assert_eq!(socket["error"].as_str(), Some(super::MARKDOWN_REFUSED_SOCKET), "{socket}");
+        // Starting an agent is refused on the socket whatever the page.
+        let agent = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", json!({ "to": "agent" }), false, window, cx)));
+        assert_eq!(agent["error"].as_str(), Some(super::MARKDOWN_AGENT_SOCKET), "{agent}");
+        // No browser at all: the command says what's missing, from the socket and the person alike.
+        for person in [false, true] {
+            let r = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("browser.markdown", serde_json::Value::Null, person, window, cx)));
+            assert!(r["error"].as_str().is_some_and(|e| !e.contains("control socket")), "{r}");
+        }
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing was copied");
     }
 
     /// CAM-2531: the control socket can't copy a page's address (an agent

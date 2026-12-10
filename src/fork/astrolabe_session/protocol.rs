@@ -487,6 +487,129 @@ mod tests {
         }
     }
 
+    /// Drift test against the relay. `astrolabe/tests/fixtures/relay-events.jsonl` holds one
+    /// sample of every event the relay sends, every optional field set (the relay's own test
+    /// keeps it current). Each sample must parse into a known variant, and each field it carries
+    /// must come back out of this copy with the same value, unless `RENAMED` or `IGNORED` names
+    /// it. A field or event the relay adds and this copy drops fails here. It covers events
+    /// only, relay to app: a field only this copy reads, and the request shapes, are not checked.
+    #[test]
+    fn relay_events_fixture_matches_this_copy() {
+        const FIXTURE: &str =
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/astrolabe/tests/fixtures/relay-events.jsonl"));
+        // (event type, relay field, this copy's field), where this copy keeps its own name.
+        const RENAMED: &[(&str, &str, &str)] = &[
+            ("session.state", "status", "state"),
+            ("turn.delta", "kind", "channel"),
+            ("turn.delta", "delta", "text"),
+            ("handoff.state", "phase", "status"),
+        ];
+        // (event type, relay field) this copy does not read. Drop a row when the pane starts
+        // using that field.
+        const IGNORED: &[(&str, &str)] = &[
+            // Session facts the Chat pane does not draw.
+            ("session.state", "mode"),
+            ("session.state", "threadChild"),
+            ("session.state", "worktree"),
+            // Approvals are answered from `state.json` over `operator.sock` (`astrolabe_card`),
+            // so the stream's copy only marks that one is pending or done.
+            ("approval.request", "awakeTtlMs"),
+            ("approval.request", "detail"),
+            ("approval.request", "harness"),
+            ("approval.request", "options"),
+            ("approval.request", "provenance"),
+            ("approval.resolved", "harness"),
+            ("approval.resolved", "optionId"),
+            ("approval.resolved", "peerPid"),
+            ("approval.resolved", "resolvedBy"),
+            ("approval.resolved", "scope"),
+            ("approval.refused", "field"),
+            ("approval.refused", "peerPid"),
+            ("form.request", "awakeTtlMs"),
+            ("form.request", "harness"),
+            ("form.request", "inputKind"),
+            ("form.request", "placeholder"),
+            ("form.request", "schema"),
+            // Not drawn yet.
+            ("widget.update", "key"),
+            ("widget.update", "lines"),
+            ("widget.update", "placement"),
+            ("turn.summary", "filesChanged"),
+            ("handoff.state", "elapsedMs"),
+        ];
+
+        fn norm(key: &str) -> String {
+            key.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect()
+        }
+        // Object keys compared case- and underscore-blind, so `active_form` meets `activeForm`.
+        fn canon(v: &Value) -> Value {
+            match v {
+                Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (norm(k), canon(v))).collect()),
+                Value::Array(a) => Value::Array(a.iter().map(canon).collect()),
+                Value::Number(n) => serde_json::json!(n.as_f64()),
+                other => other.clone(),
+            }
+        }
+
+        let mut problems = Vec::new();
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for line in FIXTURE.lines().filter(|l| !l.trim().is_empty()) {
+            let relay: Value = serde_json::from_str(line).expect("fixture line is JSON");
+            let ty = relay["type"].as_str().expect("fixture line has a type").to_string();
+            let parsed: RelayEvent = match serde_json::from_str(line) {
+                Ok(e) => e,
+                Err(err) => {
+                    problems.push(format!("{ty}: does not parse: {err}"));
+                    continue;
+                }
+            };
+            if parsed == RelayEvent::Unknown {
+                problems.push(format!("{ty}: this copy has no variant for it"));
+                continue;
+            }
+            let ours = canon(&serde_json::to_value(&parsed).unwrap());
+            for (key, value) in relay.as_object().unwrap() {
+                seen.push((ty.clone(), key.clone()));
+                if key == "type" {
+                    continue;
+                }
+                if IGNORED.contains(&(ty.as_str(), key.as_str())) {
+                    if ours.get(&norm(key)).is_some() {
+                        problems.push(format!("{ty}: `{key}` is read now; drop its IGNORED row"));
+                    }
+                    continue;
+                }
+                let ours_key = RENAMED
+                    .iter()
+                    .find(|(t, k, _)| *t == ty && *k == key)
+                    .map_or_else(|| norm(key), |(_, _, mine)| norm(mine));
+                match ours.get(&ours_key) {
+                    None => problems.push(format!("{ty}: drops `{key}`")),
+                    Some(got) if *got != canon(value) => {
+                        problems.push(format!("{ty}: `{key}` reads as {got}, relay sent {}", canon(value)))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let known = |t: &str, k: &str| seen.iter().any(|(st, sk)| st == t && sk == k);
+        for (t, k) in IGNORED {
+            if !known(t, k) {
+                problems.push(format!("IGNORED row ({t}, {k}): the relay no longer sends it"));
+            }
+        }
+        for (t, k, _) in RENAMED {
+            if !known(t, k) {
+                problems.push(format!("RENAMED row ({t}, {k}): the relay no longer sends it"));
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "this copy disagrees with the relay's events (read the field, or list it in RENAMED or IGNORED):\n{}",
+            problems.join("\n")
+        );
+    }
+
     #[test]
     fn permission_mode_guard_rejects_bypass_modes() {
         for safe in SAFE_PERMISSION_MODES {

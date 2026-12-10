@@ -14,6 +14,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -200,7 +201,7 @@ export default class Capture extends View {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
-    const key = (k) => div().font_family(MONO).text_size(11).px(6).py(1).border_1().border_color(t.border).rounded(4).child(k);
+    const key = (k) => div().font_family(MONO).text_size(TEXT.mono).px(6).py(1).border_1().border_color(t.border).rounded(RADIUS.control).child(k);
     const hand = this.target();
     const chip = (d) => {
       const on = this.dest === d.id;
@@ -209,9 +210,9 @@ export default class Capture extends View {
         .id(`capture-dest-${d.id}`)
         .px(12)
         .py(6)
-        .rounded(999)
+        .rounded(RADIUS.pill)
         .border_1()
-        .text_size(12)
+        .text_size(TEXT.meta)
         .border_color(on ? t.accent : t.border)
         .text_color(off ? t.dim : t.foreground)
         .when(on, (el) => el.bg(t.selected))
@@ -236,10 +237,10 @@ export default class Capture extends View {
         .px(14)
         .gap(8)
         .items_center()
-        .rounded(4)
+        .rounded(RADIUS.control)
         .border_1()
         .border_color(t.accent)
-        .text_size(13)
+        .text_size(TEXT.body)
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
@@ -252,7 +253,7 @@ export default class Capture extends View {
       .w(620)
       .p(18)
       .gap(14)
-      .rounded(12)
+      .rounded(RADIUS.card)
       .bg(t.popover)
       .border_1()
       .border_color(t.foreground)
@@ -263,22 +264,22 @@ export default class Capture extends View {
         h_flex()
           .gap(10)
           .items_center()
-          .child(div().font_family(MONO).text_size(16).font_weight(600).text_color(t.foreground).child("Capture"))
+          .child(div().text_size(TEXT.title).font_weight(600).text_color(t.foreground).child("Capture"))
           .child(div().flex_1())
-          .when(Boolean(from), (el) => el.child(div().id("capture-from").text_size(12).text_color(t.dim).truncate().child(`You were in: ${from}`))),
+          .when(Boolean(from), (el) => el.child(div().id("capture-from").text_size(TEXT.meta).text_color(t.dim).truncate().child(`You were in: ${from}`))),
       )
-      .child(div().text_size(12).text_color(t.dim).child("Type or dictate. One thought is enough."))
-      .child(Textarea.new(this.input).w_full().p(12).rounded(8).border_1().border_color(t.border).bg(t.background).text_color(t.foreground).text_size(15))
+      .child(div().text_size(TEXT.meta).text_color(t.dim).child("Type or dictate. One thought is enough."))
+      .child(Textarea.new(this.input).w_full().p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.background).text_color(t.foreground).text_size(TEXT.body))
       .child(
         h_flex()
           .id("capture-dests")
           .gap(6)
           .items_center()
-          .child(div().mr(4).text_size(12).text_color(t.dim).child("Goes to"))
+          .child(div().mr(4).text_size(TEXT.meta).text_color(t.dim).child("Goes to"))
           .children(DESTINATIONS.map(chip)),
       )
-      .when(this.dest === "agent" && Boolean(hand), (el) => el.child(div().id("capture-hand-target").text_size(12).text_color(t.muted).child(`Enter starts ${hand.words}, with this thought as its first message.`)))
-      .when(Boolean(this.problem), (el) => el.child(div().id("capture-problem").text_size(12).text_color(t.blocked).child(this.problem)))
+      .when(this.dest === "agent" && Boolean(hand), (el) => el.child(div().id("capture-hand-target").text_size(TEXT.meta).text_color(t.muted).child(`Enter starts ${hand.words}, with this thought as its first message.`)))
+      .when(Boolean(this.problem), (el) => el.child(div().id("capture-problem").text_size(TEXT.meta).text_color(t.blocked).child(this.problem)))
       .child(
         h_flex()
           .gap(10)

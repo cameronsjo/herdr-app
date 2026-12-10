@@ -10,6 +10,7 @@ Upstream `herdrdev/herdr-app` plus the browser pane (`src/browser/`) and feature
 - **MUST NOT** push, open PRs, file issues, or comment on any `herdrdev/*` repo. Fork issues live on `cameronsjo/herdr-app`.
 - **MUST** pass `-R cameronsjo/herdr-app` to every `gh pr` and `gh issue` command: in a fork, `gh` defaults to the parent repo.
 - `origin/master` (this fork's `master`) is the mainline. Merge upstream into it; never rebase it. Sync PRs merge by auto-merge as merge commits, never squash or rebase (`docs/fork/weekly-sync.md`).
+- `astrolabe/` holds the Astrolabe relay: a separate Cargo workspace and a separate process, tested by `fork-astrolabe.yml`. Read `astrolabe/AGENTS.md` before changing it, and run cargo from that folder.
 
 ## Merge-friendly by construction
 
@@ -38,3 +39,7 @@ Run `scripts/fork/sync-upstream`; it is resumable, so re-run it after resolving 
 `vendor/ghostty` is a submodule (`git submodule update --init --depth 1 vendor/ghostty`) and needs Zig 0.16; set `ZIG` to its binary when the default `zig` is older. The TUI fork pinned 0.15.2, so its notes do not apply here.
 
 `scripts/browser-dev-run` builds and runs the browser build in an isolated home; `scripts/browser-daily` switches the everyday app to it and back. Never stop or restart the running app or `herdr-core` from a session.
+
+## Seeing the app
+
+Every same-repo PR gets a `fork-ui-smoke` comment with screenshots of the real app driven through scripted steps (`docs/fork/ui-smoke.md`). Read it before calling a UI change done. A new screen or flow adds a `step` to `scripts/fork/ui-smoke`.

@@ -131,6 +131,26 @@
         }
       ]
     },
+    "toast_position": {
+      "kind": "choice",
+      "label": "Toasts",
+      "description": "Where notices show: across the top of the panes, at the top of the focused pane, or in the bottom-right corner.",
+      "default": "top",
+      "choices": [
+        {
+          "value": "top",
+          "label": "Top center"
+        },
+        {
+          "value": "pane",
+          "label": "Focused pane"
+        },
+        {
+          "value": "corner",
+          "label": "Bottom right"
+        }
+      ]
+    },
     "asks_panel": {
       "kind": "switch",
       "label": "Asks panel",

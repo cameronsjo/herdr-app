@@ -1,0 +1,2 @@
+{"type":"extension_ui_request","id":"83ea463c-6d3a-40cd-ab91-fe5d1c6f79a3","method":"select","title":"Pick one","options":["alpha","beta"]}
+{"type":"extension_ui_request","id":"3b0c10ae-c283-4bfb-a0d2-af041738ffe1","method":"select","title":"Pick again","options":["gamma","delta"]}

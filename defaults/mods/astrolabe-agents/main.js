@@ -12,6 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
+import { TEXT, RADIUS } from "./tokens.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -64,7 +65,10 @@ function searchInTree(win, collapsed) {
 
 const go = (node) => {
   const c = clickFor(node);
-  if (c) run(c.command, c.args);
+  if (!c) return;
+  // The home view lets go even when the row's pane already had focus (CAM-2799).
+  run("astrolabe-projects.main", {});
+  run(c.command, c.args);
 };
 
 // Drops what an agent puts before its title: a status glyph or spinner and the separator
@@ -257,12 +261,12 @@ export default class Agents extends View {
       .when(depth > 0, (el) => el.ml(INDENT * depth))
       .pl(22)
       .pr(8)
-      .rounded(8)
+      .rounded(RADIUS.card)
       .h(26)
       .flex_none()
       .gap(0)
       .items_center()
-      .text_size(12.5)
+      .text_size(TEXT.meta)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
@@ -280,21 +284,21 @@ export default class Agents extends View {
   // natively too, but the host redraws the view about 30 times a second while a chip is on screen.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
-    if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(5).bg(t.blocked).text_size(10.5).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
-    if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(4).bg(t.dim + "26").text_size(10.5).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
-    if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(5).bg(t.dim + "26").text_size(10.5).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
+    if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
+    if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
+    if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
-    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // The Needs you chip; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
     // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
+    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
+    return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).bg(a.status === "done" ? color : t.dim + "00");
   }
 
   // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
@@ -302,7 +306,7 @@ export default class Agents extends View {
   chats(t, all, sp) {
     const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
     if (!list.length) return [];
-    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(TEXT.meta).font_medium()
       .child(div().text_color(t.dim).child("Chats"))
       .child(div().text_color(t.dim).child(String(list.length)));
     const row = (chat) => h_flex()
@@ -310,17 +314,18 @@ export default class Agents extends View {
       .px(8)
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(RADIUS.card)
       .items_center()
       .gap(9)
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
       .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
         const c = chat.click;
+        run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
         run(c.command, c.args);
       }))
       .when(Boolean(chat.where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
       .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" ? t.muted : t.foreground).child(chat.title))
-      .when(Boolean(chat.harness), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(chat.harness)))
+      .when(Boolean(chat.harness), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(chat.harness)))
       .child(this.status(t, { status: chat.status, address: `chat-${chat.id}` }));
     return [header, ...list.map(row)];
   }
@@ -422,8 +427,8 @@ export default class Agents extends View {
         .gap(3)
         .flex()
         .items_center()
-        .rounded(4)
-        .text_size(11)
+        .rounded(RADIUS.control)
+        .text_size(TEXT.meta)
         .text_color(t.dim)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
@@ -459,7 +464,7 @@ export default class Agents extends View {
         .px(8)
         .h(30)
         .flex_none()
-        .rounded(8)
+        .rounded(RADIUS.card)
         .items_center()
         .gap(9)
         .when(edge, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
@@ -471,7 +476,9 @@ export default class Agents extends View {
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
         .when(Boolean(pic), (el) => el.child(pic))
         .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-        .when(Boolean(machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+        // A pinned row says so, except in the State view's Pinned section, whose header does.
+        .when(a.pinned === true && !sections, (el) => el.child(svg("mods/workspace-chrome/pin.svg").id(`pinned-${a.address}`).size(11).flex_none().text_color(t.accent)))
+        .when(Boolean(machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(machine)))
         .when(Boolean(chat), (el) => el.child(
           div()
             .id(`chat-${a.address}`)
@@ -480,10 +487,10 @@ export default class Agents extends View {
             .px(5)
             .flex()
             .items_center()
-            .rounded(4)
+            .rounded(RADIUS.control)
             .border_1()
             .border_color(t.border)
-            .text_size(10.5)
+            .text_size(TEXT.meta)
             .text_color(t.dim)
             .cursor_pointer()
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
@@ -499,7 +506,7 @@ export default class Agents extends View {
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
         .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // A blocked row says why in words, then the chip (CAM-2610).
-        .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(11.5).text_color(t.muted).child(reasonOf(a))))
+        .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
         .child(this.status(t, a));
       // The level's margin goes on the row with its task line, so the two stay aligned.
       const block = fork.withTask(row, a, all, t, false).when(depth > 0, (el) => el.ml(INDENT * depth)); // FORK(agents)
@@ -513,10 +520,10 @@ export default class Agents extends View {
       .px(8)
       .h(26)
       .flex_none()
-      .rounded(8)
+      .rounded(RADIUS.card)
       .items_center()
       .gap(6)
-      .text_size(12)
+      .text_size(TEXT.meta)
       .cursor_pointer()
       .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -542,7 +549,7 @@ export default class Agents extends View {
       .pt(4)
       .h(30)
       .flex_none()
-      .rounded(8)
+      .rounded(RADIUS.card)
       .items_center()
       .gap(8)
       .cursor_pointer()
@@ -558,11 +565,11 @@ export default class Agents extends View {
       .on_mouse_down("right", () => spaceMenu(p))
       .child(mark(p))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.shown ? t.foreground : t.muted).child(p.space.name || ""))
-      .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(folderTail(p.space.folder))))
-      .when(Boolean(p.space.machine), (el) => el.child(div().text_size(10).text_color(t.dim).child(p.space.machine)))
+      .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(TEXT.meta).text_color(t.dim).child(folderTail(p.space.folder))))
+      .when(Boolean(p.space.machine), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(p.space.machine)))
       // An open project counts its agents, as a state section does.
-      .when(p.open && agentsIn(p) > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(agentsIn(p)))))
-      .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(11).text_color(t.blocked).child(String(p.needs))))
+      .when(p.open && agentsIn(p) > 0, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(agentsIn(p)))))
+      .when(!p.open && p.needs > 0, (el) => el.child(div().text_size(TEXT.meta).text_color(t.blocked).child(String(p.needs))))
       .when(!p.open && Boolean(p.top) && p.top !== "idle", (el) => el.child(this.status(t, { status: p.top }, true)))
       // A space no machine lists yet stays folded until it loads: no chevron to fold or open it.
       .when(p.space.unlisted !== true, (el) => el.child(div()
@@ -572,7 +579,7 @@ export default class Agents extends View {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(4)
+        .rounded(RADIUS.control)
         .text_color(t.dim)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
         .tooltip(p.open ? "Fold" : "Open")
@@ -593,7 +600,7 @@ export default class Agents extends View {
         .h(26)
         .mx(6)
         .px(2)
-        .rounded(6)
+        .rounded(RADIUS.control)
         .flex_none()
         .items_center()
         .gap(4)
@@ -630,10 +637,10 @@ export default class Agents extends View {
         .px(8)
         .h(26)
         .flex_none()
-        .rounded(8)
+        .rounded(RADIUS.card)
         .items_center()
         .gap(8)
-        .text_size(12)
+        .text_size(TEXT.meta)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "project", id: p.space.id }))
@@ -652,7 +659,7 @@ export default class Agents extends View {
           .flex_none()
           .gap(8)
           .items_center()
-          .rounded(8)
+          .rounded(RADIUS.card)
           .font_medium()
           .cursor_pointer()
           .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -660,19 +667,28 @@ export default class Agents extends View {
             this.foldSection(sec.status);
             cx.notify();
           })
-          .child(h_flex().w(12).flex_none().items_center().justify_center().child(this.status(t, { status: sec.status }, true)))
+          .child(h_flex().w(12).flex_none().items_center().justify_center().child(sec.status === "pinned" ? svg("mods/workspace-chrome/pin.svg").size(12).flex_none().text_color(t.accent) : this.status(t, { status: sec.status }, true)))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(sec.label))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(count)))
+          .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(count)))
           .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
             .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
         for (const { project, groups } of byProject(sec.items)) {
-          // A folded section still shows its pinned agents, as a folded project does.
-          const shownGroups = folded ? groups.map((g) => ({ ...g, members: g.members.filter((x) => x.pinned === true) })).filter((g) => g.members.length) : groups;
-          if (!shownGroups.length) continue;
+          // Pinned agents have their own section (2026-12-09), so a folded section hides what it holds.
+          // Folded Pinned still shows a pinned agent that needs you (blocked, or with a blocked helper):
+          // it left the Needs you section, so it would show nowhere else.
+          if (folded) {
+            const waiting = sec.status === "pinned" ? groups.flatMap((g) => g.members).filter((a) => a.status === "blocked" || urgent.has(a.address)) : [];
+            if (!waiting.length) continue;
+            rows.push(projectLabel(sec.status, project));
+            for (const a of waiting) rows.push(...agentRow(a, { depth: 2 }));
+            continue;
+          }
           rows.push(projectLabel(sec.status, project));
-          for (const group of shownGroups) {
-            if (folded || group.members.length === 1) {
-              for (const a of group.members) rows.push(...agentRow(a, { edge: !folded && group.shown, depth: 2 }));
+          for (const group of groups) {
+            // Pinned agents draw one by one, with no tab edge (their tab's other agents draw in their own
+            // state's section, which keeps it).
+            if (group.members.length === 1 || sec.status === "pinned") {
+              for (const a of group.members) rows.push(...agentRow(a, { edge: sec.status !== "pinned" && group.shown, depth: 2 }));
               continue;
             }
             rows.push(h_flex()
@@ -681,9 +697,9 @@ export default class Agents extends View {
               .px(8)
               .h(26)
               .flex_none()
-              .rounded(8)
+              .rounded(RADIUS.card)
               .items_center()
-              .text_size(12)
+              .text_size(TEXT.meta)
               .cursor_pointer()
               .when(group.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
               .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -693,14 +709,14 @@ export default class Agents extends View {
           }
         }
       }
-      if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No agents yet."));
+      if (!sections.length) rows.push(div().id("no-agents").px(8).h(28).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No agents yet."));
     } else {
       rows = [];
       for (const p of tree) {
         if (p.shown) shownAt = rows.length;
         rows.push(projectRow(p));
         for (const r of projectRows(p)) {
-          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(12).text_color(t.dim).child("No sessions yet."));
+          if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
           else if (r.kind === "group") rows.push(groupRow(r.group));
           else {
             const lone = r.group?.members.length === 1;
@@ -717,14 +733,14 @@ export default class Agents extends View {
           .pt(4)
           .h(30)
           .flex_none()
-          .rounded(8)
+          .rounded(RADIUS.card)
           .items_center()
           .gap(8)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
-          .child(div().size(12).flex_none().rounded(4).border(1.5).border_color(t.dim))
+          .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
@@ -743,8 +759,8 @@ export default class Agents extends View {
         .flex_none()
         .gap(6)
         .items_center()
-        .rounded(8)
-        .text_size(12)
+        .rounded(RADIUS.card)
+        .text_size(TEXT.meta)
         .text_color(t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -754,7 +770,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .child(div().flex_1().min_w(0).truncate().child("Helpers with no parent"))
-        .when(hidden > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(hidden))))
+        .when(hidden > 0, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child(String(hidden))))
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim)));
       // Folded, a blocked helper draws without the tree lines of helpers that are not drawn.
       rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
@@ -762,7 +778,7 @@ export default class Agents extends View {
     if (!collapsed) rows.push(...this.chats(t, all, sp)); // FORK(astrolabe-sessions): the relay's live sessions
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
-    if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(4).border_1().border_color(t.border).text_size(12).line_height("18px").text_color(t.muted).child(note));
+    if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).line_height("18px").text_color(t.muted).child(note));
 
     // Scroll to the shown project when the shown space changes; the rail has no project rows, so
     // a change made there scrolls once the sidebar is wide again.
@@ -784,7 +800,7 @@ export default class Agents extends View {
       .bg(t.chrome)
       // The field's row takes the top edge's place: the rule went where nothing sat above the tree.
       .when(!search, (el) => el.border_t(1).border_color(t.border))
-      .text_size(13)
+      .text_size(TEXT.body)
       .when(search, (el) => el.child(
         h_flex()
           .flex_none()
@@ -798,16 +814,16 @@ export default class Agents extends View {
               .px(8)
               .gap(8)
               .items_center()
-              .rounded(4)
+              .rounded(RADIUS.control)
               .bg(t.hover)
-              .text_size(12)
+              .text_size(TEXT.meta)
               .text_color(t.dim)
               .cursor_pointer()
               .hover((s) => s.bg(t.selected).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
               .on_click(() => run("app.palette"))
               .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
-              .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))),
+              .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(TEXT.meta).child(hint))),
           ),
       ))
       // The header: how many agents, and the view picker (By project / By state).
@@ -820,18 +836,18 @@ export default class Agents extends View {
           .mt(4)
           .gap(6)
           .items_center()
-          .text_size(12)
+          .text_size(TEXT.meta)
           .child(div().text_color(t.muted).child("Agents"))
           .child(div().text_color(t.dim).child(String(tree.reduce((n, p) => n + p.groups.reduce((m, g) => m + g.members.length, 0), 0))))
           .child(div().flex_1())
-          .child(h_flex().flex_none().rounded(6).bg(t.hover).p(2).gap(2).children([["projects", "Projects"], ["state", "State"]].map(([view, label]) => div()
+          .child(h_flex().flex_none().rounded(RADIUS.control).bg(t.hover).p(2).gap(2).children([["projects", "Projects"], ["state", "State"]].map(([view, label]) => div()
             .id(`view-${view}`)
             .px(6)
             .h(18)
             .flex()
             .items_center()
-            .rounded(4)
-            .text_size(11)
+            .rounded(RADIUS.control)
+            .text_size(TEXT.meta)
             .cursor_pointer()
             .when(this.view === view, (el) => el.bg(t.selected).text_color(t.foreground))
             .when(this.view !== view, (el) => el.text_color(t.dim))
@@ -852,18 +868,18 @@ export default class Agents extends View {
           .px(8)
           .h(28)
           .flex_none()
-          .rounded(8)
+          .rounded(RADIUS.card)
           .items_center()
           .gap(6)
           .border_t(1)
           .border_color(t.border)
-          .text_size(12)
+          .text_size(TEXT.meta)
           .text_color(t.muted)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
-          .child(div().text_size(11).text_color(t.dim).child(String(parked))),
+          .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
       ))
       .when(collapsed, (el) =>
         el.child(
@@ -874,7 +890,7 @@ export default class Agents extends View {
             .child(
               div()
                 .id("collapse")
-                .text_size(13)
+                .text_size(TEXT.body)
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
                 .on_click(toggleSidebar)

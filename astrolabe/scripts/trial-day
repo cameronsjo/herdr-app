@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+// Workday trial helper for Astrolabe (CAM-1902, Task 5).
+//
+//   trial-day start            refuse unless the relay reports eventLog "ok"; rotate any old
+//                              escapes.log; create a fresh one (mode 0600); print the
+//                              one-line escape command
+//   trial-day escape <reason>  append one escape (a moment you left Astrolabe for a raw
+//                              terminal or Claude Desktop) to escapes.log
+//   trial-day --summary        count escapes, approval.resolved events by resolvedBy, and
+//                              approval.refused events by reason, since the trial started
+//
+// Paths: ASTROLABE_STATE_DIR (default ~/.local/state/astrolabe). The relay is queried with
+// ASTROLABE_CTL (default astrolabe-ctl on PATH).
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+
+const START_MARKER = "# trial start ";
+
+function stateDir() {
+  return process.env.ASTROLABE_STATE_DIR || path.join(os.homedir(), ".local/state/astrolabe");
+}
+
+function escapesPath() {
+  return path.join(stateDir(), "escapes.log");
+}
+
+function fail(msg) {
+  process.stderr.write(`trial-day: ${msg}\n`);
+  process.exit(1);
+}
+
+function relayStatus() {
+  const ctl = process.env.ASTROLABE_CTL || "astrolabe-ctl";
+  let out;
+  try {
+    out = execFileSync(ctl, ["status"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    fail(`${ctl} status failed: ${(e.stderr || e.message || "").toString().trim()}`);
+  }
+  try {
+    return JSON.parse(out.trim());
+  } catch {
+    fail(`${ctl} status printed something other than JSON: ${out.trim()}`);
+  }
+}
+
+function start() {
+  const status = relayStatus();
+  const eventLog = status && status.data && status.data.eventLog;
+  if (eventLog !== "ok") {
+    fail(
+      `relay event log is ${JSON.stringify(eventLog ?? "unreported")}, expected "ok"; approval records would be lost, so the trial cannot be scored`,
+    );
+  }
+  const file = escapesPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (fs.existsSync(file)) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const rotated = `${file}.${stamp}`;
+    fs.renameSync(file, rotated);
+    process.stdout.write(`rotated previous log to ${rotated}\n`);
+  }
+  const fd = fs.openSync(file, "wx", 0o600);
+  fs.writeSync(fd, `${START_MARKER}${new Date().toISOString()}\n`);
+  fs.closeSync(fd);
+  const self = fs.realpathSync(__filename);
+  process.stdout.write(`trial started; escapes go to ${file}\n`);
+  process.stdout.write(`log an escape with:\n  ${self} escape "<reason>"\n`);
+}
+
+function escape(reason) {
+  const text = reason.join(" ").replace(/\s+/g, " ").trim();
+  if (!text) fail('usage: trial-day escape "<reason>"');
+  const file = escapesPath();
+  if (!fs.existsSync(file)) fail(`${file} does not exist; run "trial-day start" first`);
+  fs.appendFileSync(file, `${new Date().toISOString()}\t${text}\n`);
+  process.stdout.write(`escape logged: ${text}\n`);
+}
+
+/** Pure: scores one trial from the escapes.log text and the events.jsonl text. */
+function summarize(escapesText, eventsText) {
+  const lines = escapesText.split("\n");
+  const marker = lines.find((l) => l.startsWith(START_MARKER));
+  const startedAt = marker ? Date.parse(marker.slice(START_MARKER.length)) : NaN;
+  const escapes = lines.filter((l) => l.trim() && !l.startsWith("#"));
+  const resolvedBy = {};
+  const refused = {};
+  let malformed = 0;
+  for (const line of eventsText.split("\n")) {
+    if (!line.trim()) continue;
+    let rec;
+    try {
+      rec = JSON.parse(line);
+    } catch {
+      malformed += 1;
+      continue;
+    }
+    const ev = rec && rec.event;
+    if (!ev || (ev.type !== "approval.resolved" && ev.type !== "approval.refused")) continue;
+    if (Number.isFinite(startedAt) && !(rec.tsMs >= startedAt)) continue;
+    if (ev.type === "approval.refused") {
+      const reason = ev.reason || "unknown";
+      refused[reason] = (refused[reason] || 0) + 1;
+      continue;
+    }
+    const key = ev.resolvedBy || "unknown";
+    resolvedBy[key] = (resolvedBy[key] || 0) + 1;
+  }
+  return {
+    startedAt: Number.isFinite(startedAt) ? new Date(startedAt).toISOString() : null,
+    escapes: escapes.length,
+    escapeReasons: escapes.map((l) => l.split("\t").slice(1).join("\t") || l),
+    resolvedBy,
+    refused,
+    malformedEventLines: malformed,
+  };
+}
+
+function summary(asJson) {
+  const file = escapesPath();
+  if (!fs.existsSync(file)) fail(`${file} does not exist; run "trial-day start" first`);
+  const eventsFile = path.join(stateDir(), "events.jsonl");
+  const eventsText = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, "utf8") : "";
+  const s = summarize(fs.readFileSync(file, "utf8"), eventsText);
+  if (asJson) {
+    process.stdout.write(`${JSON.stringify(s)}\n`);
+    return;
+  }
+  const out = [];
+  out.push(`trial started: ${s.startedAt ?? "unknown (no start marker)"}`);
+  out.push(`escapes: ${s.escapes} (target <= 2)`);
+  for (const r of s.escapeReasons) out.push(`  - ${r}`);
+  out.push("approval.resolved by resolvedBy:");
+  const keys = Object.keys(s.resolvedBy).sort();
+  if (keys.length === 0) out.push("  (none)");
+  for (const k of keys) out.push(`  ${k}: ${s.resolvedBy[k]}`);
+  out.push(`timeouts: ${s.resolvedBy.timeout || 0} (target 0 that nobody saw)`);
+  const refusedKeys = Object.keys(s.refused).sort();
+  const refusedTotal = refusedKeys.reduce((n, k) => n + s.refused[k], 0);
+  out.push(`approval.refused (card did not match the relay record): ${refusedTotal}`);
+  for (const k of refusedKeys) out.push(`  ${k}: ${s.refused[k]}`);
+  if (s.malformedEventLines) out.push(`warning: ${s.malformedEventLines} unparseable events.jsonl line(s)`);
+  process.stdout.write(`${out.join("\n")}\n`);
+}
+
+function main(argv) {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "start":
+      return start();
+    case "escape":
+      return escape(rest);
+    case "--summary":
+    case "summary":
+      return summary(rest.includes("--json"));
+    case "-h":
+    case "--help":
+    case "help":
+      process.stdout.write(`${fs.readFileSync(__filename, "utf8").split("\n").slice(1, 15).map((l) => l.replace(/^\/\/ ?/, "")).join("\n")}\n`);
+      return undefined;
+    default:
+      process.stderr.write('usage: trial-day start | escape "<reason>" | --summary [--json]\n');
+      process.exit(2);
+  }
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2));
+}
+
+module.exports = { summarize };
