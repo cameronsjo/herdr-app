@@ -151,6 +151,26 @@
         }
       ]
     },
+    "desktop_notices": {
+      "kind": "choice",
+      "label": "Desktop notices",
+      "description": "When an agent that needs you also shows in the system's notifications.",
+      "default": "background",
+      "choices": [
+        {
+          "value": "background",
+          "label": "In background"
+        },
+        {
+          "value": "always",
+          "label": "Always"
+        },
+        {
+          "value": "never",
+          "label": "Never"
+        }
+      ]
+    },
     "update_line": {
       "kind": "switch",
       "label": "Update note in the sidebar",

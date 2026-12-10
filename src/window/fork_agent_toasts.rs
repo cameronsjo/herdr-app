@@ -67,6 +67,10 @@ impl AppWindow {
             notification["harness"] = h.clone();
         }
         notification["body"] = agent_toast_body(notification["harness"].as_str(), notification["place"].as_str());
+        // FORK(desktop-notices): needing the person (or a program's notice) also goes to the system.
+        if alert == model::Alert::Blocked {
+            self.post_desktop_notice(home, &notification, cx);
+        }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
     }
 

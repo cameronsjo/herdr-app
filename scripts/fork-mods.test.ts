@@ -2028,13 +2028,17 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "pane_gaps", "space_marks", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_position", "update_line"].sort());
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
   expect(doc.options.toast_position).toMatchObject({ kind: "choice", default: "top" });
   expect(doc.options.toast_position.choices.map((c: { value: string }) => c.value)).toEqual(["top", "pane", "corner"]);
   expect(doc.options.toast_position.set).toBeUndefined();
+  // The window reads desktop_notices itself (src/window/fork_desktop_notices.rs): only in the background by default.
+  expect(doc.options.desktop_notices).toMatchObject({ kind: "choice", default: "background" });
+  expect(doc.options.desktop_notices.choices.map((c: { value: string }) => c.value)).toEqual(["background", "always", "never"]);
+  expect(doc.options.desktop_notices.set).toBeUndefined();
   for (const k of chips) {
     expect(doc.options[k]).toMatchObject({ kind: "switch", default: true });
     expect(doc.options[k].set).toBeUndefined();
