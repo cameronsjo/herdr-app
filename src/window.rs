@@ -2191,6 +2191,7 @@ impl AppWindow {
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
                         panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                        fork_session::add_pane_session(panes.last_mut(), p.content()); // FORK(astrolabe-sessions): a Chat pane names its relay session
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };

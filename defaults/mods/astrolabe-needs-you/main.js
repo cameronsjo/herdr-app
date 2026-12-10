@@ -126,6 +126,34 @@ function itemId(id) {
   return typeof id === "string" && id.length > 0 && id.length <= 256;
 }
 
+// FORK(astrolabe-sessions): the relay's sessions as a list for the sidebar's Chats section
+// (astrolabe-agents tree.js `relayChats`): the live ones, published alone in shared "astrolabe.sessions" so
+// the tree reads no approval state. Only the fields a row draws, each type-checked; text stays
+// raw here and the tree cleans it. state.json `sessions` maps id -> entry (astrolabe AGENTS.md).
+const RELAY_SESSION = /^[A-Za-z0-9_-]{1,64}$/;
+const SESSION_LIST_MAX = 256;
+function relaySessions(map) {
+  if (!map || typeof map !== "object" || Array.isArray(map)) return [];
+  const out = [];
+  for (const [id, e] of Object.entries(map)) {
+    if (out.length >= SESSION_LIST_MAX) break;
+    // Only live ones: the registry keeps every exited session, which must not crowd out the cap.
+    if (!RELAY_SESSION.test(id) || id === "unattributed" || !e || typeof e !== "object" || e.live !== true) continue;
+    const str = (v) => (typeof v === "string" ? v : null);
+    out.push({
+      id,
+      harness: str(e.harness),
+      space: str(e.space),
+      mode: str(e.mode),
+      live: true,
+      topic: str(e.topic),
+      state: str(e.state),
+      createdAtMs: Number.isFinite(e.createdAtMs) ? e.createdAtMs : 0,
+    });
+  }
+  return out;
+}
+
 function parseStateSnapshot(raw) {
   if (!raw || typeof raw !== "string") return null;
   try {
@@ -139,6 +167,7 @@ function parseStateSnapshot(raw) {
       needsYou: Array.isArray(parsed.needsYou) ? parsed.needsYou : [],
       forms: Array.isArray(parsed.forms) ? parsed.forms : [],
       spaces: parsed.spaces && typeof parsed.spaces === "object" ? parsed.spaces : {},
+      sessions: relaySessions(parsed.sessions),
     };
   } catch {
     return null;
@@ -347,12 +376,10 @@ export default class NeedsYou extends View {
     const count = items.length + (unreadable ? 1 : 0);
     if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable) return;
     this.published = { count, raw: this.raw, unreadable };
-    const merged = {
-      ...(snap ?? { version: 1, relayPid: 0, port: 48110, spaces: {} }),
-      pendingCount: count,
-      unreadable,
-    };
+    const { sessions = [], ...rest } = snap ?? { version: 1, relayPid: 0, port: 48110, spaces: {} };
+    const merged = { ...rest, pendingCount: count, unreadable };
     setShared("astrolabe.state", merged);
+    setShared("astrolabe.sessions", sessions); // FORK(astrolabe-sessions): the sidebar's Chats
     // The sole macOS Dock badge owner, on every layout.
     setBadge(badgeTextForCount(count));
     // A bad read neither toasts nor forgets what was toasted, so the next good one re-toasts nothing.

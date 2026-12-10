@@ -2859,7 +2859,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number> } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2910,11 +2910,11 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, theme: () => ({}),
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : written[k]),
+    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => list.map((a) => ({ pane: a.pane, terminal: a.address })), layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
@@ -3549,6 +3549,13 @@ const busyScene = (width?: number) => treeScene({
   width,
   outside: [{ id: "cm1", name: "cmux-agent", status: "blocked" }, { id: "cm2", name: "cmux-two", status: "working" }],
   helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+  // FORK(astrolabe-sessions): one open in a Chat pane, one not, one blocked, one working.
+  sessions: [
+    { id: "cc-open", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Open one", state: "idle", createdAtMs: 1 },
+    { id: "cc-new", harness: "claude-code", space: "s2", mode: "detached", live: true, topic: "Not open", state: "blocked", createdAtMs: 2 },
+    { id: "pi-work", harness: "pi", space: null, mode: "ui", live: true, state: "working", createdAtMs: 3 },
+  ],
+  chatPanes: [{ pane: "pc", mod: "astrolabe-session", session: "cc-open" }],
 });
 
 // CAM-2392: the Needs you chip (and the rail's "!") breathes. Cameron asked for the working spinner
@@ -3566,6 +3573,8 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
     const spinner = (n: any) => n.id === "working" && /spinner/.test(n.svg ?? "") && n.motion.join() === "spin";
     expect(moving.filter((n) => !breath(n) && !spinner(n)).map((n) => `${n.id}: ${n.motion}`)).toEqual([]);
   }
+  // FORK(astrolabe-sessions): a blocked chat breathes too.
+  expect(nodesOf(wide.nodes.find((n) => n.id === "chat-row-cc-new")).some((n) => n.id === "needs-chat-cc-new")).toBe(true);
   // Every working row spins: c1 in the open project, the Elsewhere row, d1's working helper when unfolded.
   const working = (await busyScene()).nodes.filter((n) => n.id === "working");
   expect(working.length).toBeGreaterThan(0);
@@ -3588,7 +3597,7 @@ test("astrolabe-agents: every click in the tree runs only allowed commands", asy
   }
   expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
   // The fired handlers reach every row kind's command, so the check above is not empty.
-  for (const c of ["space.select", "tab.select", "pane.focus", "mod.open"]) expect(seen.has(c)).toBe(true);
+  for (const c of ["space.select", "tab.select", "pane.focus", "mod.open", "tab.new"]) expect(seen.has(c)).toBe(true);
   const { clickFor } = await treeJs();
   for (const kind of ["project", "group", "agent", "chip", "parked", "sub", "other", ""]) {
     const c = clickFor({ kind, id: "x", pane: "p", space: { id: "s" }, tab: { id: "t" } });
@@ -3630,7 +3639,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session"];
+  // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
@@ -3673,6 +3683,72 @@ test("astrolabe-agents tree.js: chatActionFor flips known panes and opens new ta
   });
   expect(chatActionFor({ address: "t2", pane: "p2" }, terms)).toBeNull();
   expect(chatActionFor({ address: "t3", pane: "p3" }, terms)).toBeNull();
+});
+
+// FORK(astrolabe-sessions): the Chats section lists the relay's live sessions from shared
+// "astrolabe.sessions". Any mod can write that key: ids are checked and text is cleaned.
+test("astrolabe-agents tree.js: relayChats lists live relay sessions, Needs you first, and opens or focuses their Chat", async () => {
+  const { relayChats, CHATS_MAX } = await treeJs();
+  const sessions = [
+    { id: "cc-idle", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Old idle", state: "idle", createdAtMs: 1 },
+    { id: "cc-new-idle", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "New idle", state: "idle", createdAtMs: 5 },
+    { id: "pi-ask", harness: "pi", space: "s2", mode: "detached", live: true, topic: "Needs an answer", state: "blocked", createdAtMs: 2 },
+    { id: "cc-start", harness: "claude-code", space: null, mode: "ui", live: true, state: "starting", createdAtMs: 3 },
+    { id: "cc-term", harness: "claude-code", space: "s1", mode: "terminal", live: true, topic: "In a shell", state: "working", createdAtMs: 4 },
+    { id: "cc-gone", harness: "claude-code", space: "s1", mode: "ui", live: false, topic: "Exited", state: "exited", createdAtMs: 9 },
+    { id: "cc-labeled", harness: "claude-code", space: "s1", mode: "terminal", live: true, topic: "Has an agent row", state: "working", createdAtMs: 8 },
+    { id: "bad id!", live: true, mode: "ui" },
+    { id: "unattributed", live: true, mode: "ui" },
+    { id: "cc-idle", harness: "pi", live: true, mode: "ui", topic: "Second copy of an id" },
+    null,
+  ];
+  // The window's own shape: a Chat pane's entry names its session (src/window/fork_session.rs add_pane_session).
+  const panes = [{ pane: "p9", mod: "astrolabe-session", session: "cc-idle" }, { pane: "p8", mod: "browser-prototype", session: "cc-new-idle" }, { pane: "p7", mod: "astrolabe-session", props: { session: "cc-new-idle" } }];
+  const terminals = [{ address: "t1", labels: { "astrolabe.session": "cc-labeled" } }];
+  const spaces = [{ id: "s1", name: "Work" }, { id: "s2", name: "Other" }];
+  const rows = relayChats(sessions, panes, terminals, spaces);
+  expect(rows.map((r: any) => r.id)).toEqual(["pi-ask", "cc-term", "cc-start", "cc-new-idle", "cc-idle"]);
+  const by = Object.fromEntries(rows.map((r: any) => [r.id, r]));
+  // Open in a Chat pane: focus it. Not open: a new Chat tab. Only an astrolabe-session pane counts.
+  expect(by["cc-idle"].click).toEqual({ command: "pane.focus", args: { pane: "p9" } });
+  expect(by["cc-new-idle"].click).toEqual({ command: "tab.new", args: { mod: "astrolabe-session", props: { session: "cc-new-idle" } } });
+  expect(by["pi-ask"].click).toEqual({ command: "tab.new", args: { mod: "astrolabe-session", props: { session: "pi-ask" } } });
+  // In a terminal the app doesn't hold: listed, opens nothing.
+  expect(by["cc-term"]).toMatchObject({ inTerminal: true, click: null });
+  // Status, title, harness and project.
+  expect(by["pi-ask"]).toMatchObject({ status: "blocked", title: "Needs an answer", harness: "Pi", where: "Other" });
+  expect(by["cc-start"]).toMatchObject({ status: "working", title: "New chat", harness: "Claude Code", where: "" });
+  // A relay before state: idle. A space the app doesn't list: no project name.
+  expect(relayChats([{ id: "x1", live: true, mode: "ui", space: "nope" }], [], [], spaces)[0]).toMatchObject({ status: "idle", where: "", harness: "" });
+  // Hidden and reordering characters go; long topics are cut.
+  const [odd] = relayChats([{ id: "x2", live: true, mode: "ui", topic: "a\u202eb\u0000c\n d" + "z".repeat(200) }], [], [], []);
+  expect(odd.title.startsWith("a b c d")).toBe(true);
+  expect(Array.from(odd.title).length).toBe(80);
+  // At most CHATS_MAX rows; junk in place of a list draws nothing.
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `s${i}`, live: true, mode: "ui", createdAtMs: i }));
+  expect(relayChats(many, [], [], []).length).toBe(CHATS_MAX);
+  for (const junk of [undefined, null, {}, "x", 3]) expect(relayChats(junk, [], [], [])).toEqual([]);
+});
+
+test("astrolabe-agents: the Chats section draws after the projects; a row opens or focuses its Chat", async () => {
+  const scene = await busyScene();
+  const ids = scene.nodes.map((n) => n.id).filter(Boolean);
+  expect(ids.indexOf("relay-chats")).toBeGreaterThan(ids.indexOf("ag-p1"));
+  expect(ids.indexOf("relay-chats")).toBeLessThan(ids.indexOf("outside-agents"));
+  expect(ids.filter((id: string) => id.startsWith("chat-row-"))).toEqual(["chat-row-cc-new", "chat-row-pi-work", "chat-row-cc-open"]);
+  expect(scene.row("chat-row-cc-new")).toContain("Not open");
+  expect(scene.row("chat-row-cc-new")).toContain("Other");
+  expect(scene.row("chat-row-pi-work")).toContain("New chat");
+  const click = (id: string) => {
+    const before = scene.runs.length;
+    scene.nodes.find((n) => n.id === id).handlers.on_click({ button: "left" }, { stop_propagation() {}, notify() {} });
+    return scene.runs.slice(before);
+  };
+  expect(click("chat-row-cc-open")).toEqual([["pane.focus", { pane: "pc" }]]);
+  expect(click("chat-row-cc-new")).toEqual([["tab.new", { mod: "astrolabe-session", props: { session: "cc-new" } }]]);
+  // Nothing on the rail; nothing with no relay sessions.
+  expect((await busyScene(60)).nodes.some((n) => n.id === "relay-chats")).toBe(false);
+  expect((await treeScene()).nodes.some((n) => n.id === "relay-chats")).toBe(false);
 });
 
 test("astrolabe-menu: a terminal pane's menu has Move to…, which opens move-pane", async () => {
@@ -4550,6 +4626,44 @@ test("needs-you: a new relay approval is badged, toasted once and published; an 
   await c.reload();
   expect(badges.at(-1)).toBeNull();
   expect(shared["astrolabe.state"]).toMatchObject({ pendingCount: 0, unreadable: false });
+});
+
+// FORK(astrolabe-sessions): the relay's sessions go to their own shared key, checked, and never
+// into "astrolabe.state", so the sidebar's Chats read no approval state.
+test("needs-you: the background copy publishes the relay's sessions alone in astrolabe.sessions", async () => {
+  const state = JSON.stringify({
+    needsYou: [],
+    sessions: {
+      "cc-1": { harness: "claude-code", space: "s1", mode: "ui", live: true, pane: { kind: "session_page", path: "/session/cc-1" }, network: {}, topic: "Fix it", state: "working", createdAtMs: 7 },
+      "pi-2": { harness: "pi", space: null, mode: "terminal", live: false, pane: null, network: {} },
+      "bad id": { live: true },
+      unattributed: { live: true },
+      "cc-3": "not an entry",
+      "cc-4": { live: "yes", topic: 5, createdAtMs: "x" },
+      "cc-5": { live: true, topic: 5, createdAtMs: "x", harness: 3 },
+    },
+  });
+  const { c, shared } = await needsYouCopy("background", [state, "{half", null]);
+  await c.reload();
+  expect(shared["astrolabe.sessions"]).toEqual([
+    { id: "cc-1", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Fix it", state: "working", createdAtMs: 7 },
+    { id: "cc-5", harness: null, space: null, mode: null, live: true, topic: null, state: null, createdAtMs: 0 },
+  ]);
+  expect(shared["astrolabe.state"]).not.toHaveProperty("sessions");
+  // A half-written file keeps the last good list; no file (no relay) lists none.
+  await c.reload();
+  expect((shared["astrolabe.sessions"] as any[]).map((x) => x.id)).toEqual(["cc-1", "cc-5"]);
+  await c.reload();
+  expect(shared["astrolabe.sessions"]).toEqual([]);
+  // An old relay with no sessions map: none.
+  const { parseStateSnapshot } = await load("astrolabe-needs-you", ["parseStateSnapshot"]);
+  expect(parseStateSnapshot(JSON.stringify({ needsYou: [] })).sessions).toEqual([]);
+  expect(parseStateSnapshot(JSON.stringify({ sessions: [{ id: "x" }] })).sessions).toEqual([]);
+  // Exited sessions never fill the cap: 300 dead ones before a live one still list it.
+  const map: Record<string, unknown> = {};
+  for (let i = 0; i < 300; i++) map[`dead-${i}`] = { live: false };
+  map["cc-live"] = { live: true };
+  expect(parseStateSnapshot(JSON.stringify({ sessions: map })).sessions.map((x: any) => x.id)).toEqual(["cc-live"]);
 });
 
 test("needs-you: a read that fails keeps the last good items, marked unreadable, and re-toasts nothing", async () => {
