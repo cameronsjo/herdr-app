@@ -23,6 +23,10 @@ pub(super) fn theme_text(path: &std::path::Path, name: &str) -> std::io::Result<
 const PREVIOUS: &[(&str, &str)] = &[
     ("artificer-dark", include_str!("artificer_previous/artificer-dark.v1.json")),
     ("artificer-light", include_str!("artificer_previous/artificer-light.v1.json")),
+    // CAM-2798: `dim` became a warm grey (light #5b5141, dark #b3ada3), so secondary text no
+    // longer reads as a link.
+    ("artificer-dark", include_str!("artificer_previous/artificer-dark.v2.json")),
+    ("artificer-light", include_str!("artificer_previous/artificer-light.v2.json")),
 ];
 
 /// Whether `installed` is an unedited earlier shipped copy of theme `name`.

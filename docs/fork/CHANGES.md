@@ -528,6 +528,8 @@ Added 2026-12-07 (Linear CAM-2387): the fork-only mod `astrolabe-capture`. `cmd-
 - Not built: dictation status ("Listening…"). Typing works; system dictation into the textarea is unchecked.
 - Pins: `scripts/fork/astrolabe-capture.test.ts`, `src/mods/render_tests/fork_capture.rs`. Seams: `src/mods/render_tests.rs` (the `mod fork_capture` line); the two key files (§ Unmarked seams); `defaults/AGENTS.md`, the `FORK(astrolabe-capture)` block.
 
+Changed 2026-12-10 (Linear CAM-2798): secondary text is a warm grey. The Artificer themes' `dim` (and `idle`, `unknown`, which draw the idle ring) were a blue-grey, so paths, harness names and empty-state lines read as links. Light is now `#5b5141` (5.3:1 on `canvas`), dark `#b3ada3` (4.6:1 on `popover`). The old texts are `src/settings/artificer_previous/*.v2.json`, so an unedited installed copy upgrades. The source repo (artificer-design-system) needs the same change.
+
 ## Astrolabe approvals
 
 Added 2026-12-02 (Linear CAM-1902). A relay approval in the `astrolabe-needs-you` mod is a native summary card, `approvalCard(id)` from `herdr-native` (`src/fork/astrolabe_card.rs`). The mod passes the approval id and nothing else. The card has Review and Deny and no Approve. Approve exists only in the review modal (`src/fork/astrolabe_modal.rs`), which Rust draws from the window root. No host function, global or component method lets mod JavaScript send an Approve or Deny. Every mod in a window shares one JavaScript context, so a JS-reachable approval path could be driven by any mod, and a mod draws around (and over) anything in its own block.
