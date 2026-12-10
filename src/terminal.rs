@@ -724,6 +724,7 @@ impl TerminalView {
                     }
                 }
             }
+            crate::fork::harness_alerts::push(&self.address, g.vt.take_harness_notes()); // FORK(harness-alerts)
             g.vt.take_title()
         };
         if let Some(title) = title {

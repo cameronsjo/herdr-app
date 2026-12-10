@@ -83,3 +83,76 @@ export default class Fixture extends View {
         assert_eq!(props["timeout"], 4000, "a finished toast stays 4 s");
     });
 }
+
+// FORK(harness-alerts): a program's own notice folds into its agent's toast.
+#[test]
+fn a_program_notice_folds_into_the_agent_toast() {
+    in_own_process("harness_notice_toast");
+}
+
+#[gpui::test]
+fn harness_notice_toast(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("harness_notice_toast") {
+        return;
+    }
+    let fixture = r#"import { View, div } from "gpui-kit";
+export default class Fixture extends View {
+  render() { return div().size_full(); }
+}
+"#;
+    let layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+    let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
+    let note = |body: &str| crate::vt::HarnessNote { title: String::new(), body: body.into() };
+    let body = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |this, _| {
+            let id = super::fork_agent_toasts::agent_toast_id("t1");
+            assert_eq!(this.overlays.iter().filter(|o| o.id == id).count(), 1, "one toast for the agent");
+            this.copies[&format!("overlay:{id}")].inst.props["body"].clone()
+        })
+    };
+    view.update_in(cx, |this, window, cx| {
+        this.listed_once = true;
+        this.live.insert("t1".into(), json!({ "address": "t1", "report": { "app": "claude" } }));
+        this.live.insert("shell".into(), json!({ "address": "shell", "report": {} }));
+        crate::fork::harness_alerts::push("shell", vec![note("A plain shell's notice")]);
+        crate::fork::harness_alerts::push("t1", vec![note("an older notice"), note("Claude needs your permission")]);
+        this.fork_harness_tick(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("Claude needs your permission"), "a notice alone opens the agent's toast, with the latest notice");
+    view.read_with(cx, |this, _| {
+        assert!(!this.overlays.iter().any(|o| o.id == super::fork_agent_toasts::agent_toast_id("shell")), "a terminal that isn't an agent gets no toast");
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("Claude needs your permission · alpha / build"), "the app's alert keeps the notice");
+    view.update_in(cx, |this, window, cx| {
+        crate::fork::harness_alerts::push("t1", vec![note("Allow Bash?")]);
+        this.fork_harness_tick(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("Allow Bash? · alpha / build"), "a newer notice takes the line; the place stays");
+    view.read_with(cx, |this, _| {
+        let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
+        assert_eq!(props["title"], "claude needs you", "the card stays the app's alert");
+        assert_eq!(props["timeout"], 8000, "a notice gets the needs-you time");
+    });
+    view.update_in(cx, |this, window, cx| {
+        this.open_agent_toast("t1", crate::model::Alert::Done, json!({ "title": "claude finished", "body": "alpha / build" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("alpha / build"), "finishing drops the old notice");
+    view.update_in(cx, |this, window, cx| {
+        crate::fork::harness_alerts::push("t1", vec![note("Waiting for your input")]);
+        this.fork_harness_tick(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("Waiting for your input · alpha / build"));
+    view.read_with(cx, |this, _| {
+        let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
+        assert_eq!(props["timeout"], 8000, "a notice on a finished toast gets the needs-you time, not its 4 s");
+    });
+}

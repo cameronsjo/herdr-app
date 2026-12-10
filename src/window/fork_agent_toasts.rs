@@ -3,7 +3,9 @@
 //! three cards. Here an agent's toast has a fixed overlay id, and a new alert
 //! for that agent (or one of its sub-agents) replaces the card that is up.
 //! The timings follow the notification design: "needs you" stays 8 s,
-//! "finished" 4 s. `src/window.rs` carries one call site in `alert`.
+//! "finished" 4 s. A program's own notice (OSC 9/777, `FORK(harness-alerts)`)
+//! is folded into the same toast as its second line. `src/window.rs` carries
+//! the call site in `alert` and the tick in `tend_terminals`.
 
 use super::*;
 
@@ -21,12 +23,31 @@ pub(super) fn agent_toast_id(home: &str) -> String {
     format!("agent-toast:{home}")
 }
 
+/// The toast's second line: the program's own notice (if any), then where
+/// the agent is.
+pub(super) fn agent_toast_body(harness: Option<&str>, place: Option<&str>) -> Value {
+    match (harness.filter(|h| !h.is_empty()), place.filter(|p| !p.is_empty())) {
+        (Some(h), Some(p)) => json!(format!("{h} · {p}")),
+        (Some(one), None) | (None, Some(one)) => json!(one),
+        (None, None) => Value::Null,
+    }
+}
+
 impl AppWindow {
+    /// The props of the toast up for the agent at `home`, if one is.
+    fn agent_toast_up(&self, home: &str) -> Option<Value> {
+        let id = agent_toast_id(home);
+        self.overlays.iter().any(|o| o.id == id).then(|| self.copies.get(&format!("overlay:{id}")).map(|c| c.inst.props.clone())).flatten()
+    }
+
     /// Shows `notification` as the toast of the agent at `home`, in place of
-    /// any toast that agent already has up.
+    /// any toast that agent already has up. Its `body` is where the agent is;
+    /// a program notice (`harness`) that the replaced toast carried stays,
+    /// shown before it.
     pub(super) fn open_agent_toast(&mut self, home: &str, alert: model::Alert, mut notification: Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = agent_toast_id(home);
-        if self.overlays.iter().any(|o| o.id == id) {
+        let up = self.agent_toast_up(home);
+        if up.is_some() {
             self.remove_overlay(&id, window, cx);
         }
         // A set timeout also turns off astrolabe-toast's own 3.6 s close, so no
@@ -34,13 +55,89 @@ impl AppWindow {
         if notification.get("timeout").is_none() {
             notification["timeout"] = json!(agent_toast_ms(alert));
         }
+        // FORK(harness-alerts): the place stays apart, so a later notice can be put before it.
+        if notification.get("place").is_none() {
+            notification["place"] = notification.get("body").cloned().unwrap_or(Value::Null);
+        }
+        // A finished agent's earlier notice ("Allow Bash?") is no longer news.
+        if alert == model::Alert::Blocked
+            && notification.get("harness").is_none()
+            && let Some(h) = up.as_ref().and_then(|p| p.get("harness")).filter(|h| h.is_string())
+        {
+            notification["harness"] = h.clone();
+        }
+        notification["body"] = agent_toast_body(notification["harness"].as_str(), notification["place"].as_str());
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// FORK(harness-alerts): every tick, the programs' own notices (OSC 9,
+    /// OSC 777), each folded into its agent's toast: the toast up gets the
+    /// notice as its second line (and 8 s again), else one opens for the
+    /// agent. Never a second card, none for an agent the person is looking
+    /// at, and none for a terminal that isn't an agent.
+    pub(super) fn fork_harness_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let notes = crate::fork::harness_alerts::drain();
+        // Notices from before the first listing are old news (as alerts are).
+        if notes.is_empty() || !self.listed_once {
+            return;
+        }
+        let visible: HashSet<String> = self.visible_addresses().into_iter().collect();
+        // Only agents' notices (a plain shell's go nowhere), and only the
+        // latest per agent: one toast rebuild each.
+        let mut latest: Vec<(String, String, String)> = Vec::new();
+        for (addr, note) in notes {
+            // The live report, not the model's `app` (which outlasts the agent's exit).
+            let agent = self.live.get(&addr).and_then(|r| r.pointer("/report/app")).and_then(Value::as_str).is_some_and(|a| !a.is_empty());
+            if !agent || (self.window_active && visible.contains(&addr)) {
+                continue;
+            }
+            let home = self.root_agent(&addr);
+            latest.retain(|(h, _, _)| *h != home);
+            latest.push((home, addr, crate::fork::harness_alerts::line(&note)));
+        }
+        for (home, addr, line) in latest {
+            let notification = match self.agent_toast_up(&home) {
+                Some(mut p) => {
+                    if let Some(o) = p.as_object_mut() {
+                        // `timeout` too: a notice gets the "needs you" time again.
+                        for key in ["overlay", "fitHeight", "timeout"] {
+                            o.remove(key);
+                        }
+                    }
+                    p["harness"] = json!(line);
+                    p
+                }
+                None => json!({
+                    "title": self.agent_toast_name(&addr), "place": self.agent_toast_place(&home), "harness": line, "level": "info",
+                    "action": { "name": "agent.focus", "args": { "terminal": addr } },
+                }),
+            };
+            self.open_agent_toast(&home, model::Alert::Blocked, notification, window, cx);
+        }
+    }
+
+    /// The agent's name, as `alert` names it.
+    fn agent_toast_name(&self, addr: &str) -> String {
+        let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
+        self.live
+            .get(addr)
+            .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+            .or_else(|| app.as_deref().map(crate::programs::name))
+            .unwrap_or_else(|| "An agent".into())
+    }
+
+    /// Where the agent at `home` is ("space / tab"), as `alert` says it.
+    fn agent_toast_place(&self, home: &str) -> Option<String> {
+        let pane = self.model.pane_of(home)?;
+        let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
+        Some(format!("{} / {}", self.model.space_name(p, &super::home()), Model::tab_name(p, c)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_toast_id, agent_toast_ms};
+    use super::{agent_toast_body, agent_toast_id, agent_toast_ms};
+    use serde_json::json;
     use crate::model;
 
     #[test]
@@ -53,5 +150,13 @@ mod tests {
     fn needing_you_stays_longer_than_finishing() {
         assert_eq!(agent_toast_ms(model::Alert::Blocked), 8000);
         assert_eq!(agent_toast_ms(model::Alert::Done), 4000);
+    }
+
+    #[test]
+    fn the_notice_comes_before_the_place() {
+        assert_eq!(agent_toast_body(Some("Approve a command"), Some("alpha / build")), json!("Approve a command · alpha / build"));
+        assert_eq!(agent_toast_body(None, Some("alpha / build")), json!("alpha / build"));
+        assert_eq!(agent_toast_body(Some("Approve"), Some("")), json!("Approve"));
+        assert_eq!(agent_toast_body(None, None), serde_json::Value::Null);
     }
 }

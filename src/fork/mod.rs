@@ -14,6 +14,7 @@ pub mod astrolabe_modal;
 pub mod astrolabe_requester;
 pub mod astrolabe_session;
 pub mod hardware;
+pub mod harness_alerts;
 pub mod attention;
 pub mod bold;
 pub mod keys_fill;
