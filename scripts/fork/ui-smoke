@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# FORK(ui-smoke): launches the app in a headless sandbox (scripts/sandbox) with fixture
+# state, runs scripted flows through `herdr-app do`, and saves a screenshot after each
+# step. Fails when a step's command fails or the window reports a mod or layout error.
+#
+#   scripts/fork/ui-smoke [out-dir]     default out-dir: target/ui-smoke
+#
+# Linux only: needs weston, Xwayland, python3, and herdr-core (`hc`) on PATH.
+# CI runs it in .github/workflows/fork-ui-smoke.yml and posts the shots on the PR.
+# Writes <out-dir>/NN-step.png, <out-dir>/steps.tsv (step, result, errors) and app.log.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+out=${1:-$repo/target/ui-smoke}
+fixtures=$here/ui-smoke-fixtures
+export HERDR_APP_SANDBOX=ui-smoke
+root=/var/tmp/herdr-app-$HERDR_APP_SANDBOX
+user=$root/user
+export HERDR_APP_SANDBOX_USER_HOME=$user
+sandbox=$repo/scripts/sandbox
+bin=${HERDR_APP_BIN:-$repo/target/debug/herdr-app}
+# How long a step gets to draw before its shot (seconds).
+settle=${UI_SMOKE_SETTLE:-2}
+
+app() { HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX "$bin" "$@"; }
+
+# ---- fixture state, written before the window starts --------------------------
+"$sandbox" down >/dev/null 2>&1 || true
+rm -rf "$out"
+mkdir -p "$out" "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
+for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
+# The sandbox puts $root/bin first on the window's PATH.
+cp "$fixtures/forgectl" "$fixtures/fake-agent" "$root/bin/"
+python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json"
+cat >"$root/home/astrolabe/projects.json" <<JSON
+{
+  "defaults": {"harness": "claude", "model": "opus", "mode": "manual"},
+  "projects": [
+    {"name": "alpha", "folder": "$user/Projects/alpha"},
+    {"name": "beta", "folder": "$user/Projects/beta", "harness": "codex", "mode": "read-only"}
+  ]
+}
+JSON
+
+"$sandbox" up
+
+# ---- steps ----------------------------------------------------------------------
+n=0
+failed=0
+printf 'step\tresult\terrors\n' >"$out/steps.tsv"
+
+errors_now() { app status 2>/dev/null | python3 -c 'import json,sys; print("; ".join(json.load(sys.stdin).get("errors") or []))' 2>/dev/null || echo "status did not answer"; }
+
+shot() {
+  local file=$1
+  if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
+    echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
+    import -display "$(cat "$root/display")" -window root "$file"
+  fi
+}
+
+# step <name> [herdr-app do args...]: runs the command (if any), waits, shoots, checks errors.
+step() {
+  local name=$1; shift
+  n=$((n + 1))
+  local file result=ok
+  file=$(printf '%s/%02d-%s.png' "$out" "$n" "$name")
+  if (($#)); then
+    if ! app do "$@" >"$out/.do.out" 2>&1; then
+      result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    fi
+  fi
+  sleep "$settle"
+  shot "$file" || result="shot failed"
+  local errs
+  errs=$(errors_now)
+  [[ $result == ok && -z $errs ]] || failed=$((failed + 1))
+  printf '%s\t%s\t%s\n' "$(basename "$file" .png)" "$result" "$errs" >>"$out/steps.tsv"
+  echo "step $n $name: $result${errs:+ (errors: $errs)}"
+}
+
+# A setup command whose failure counts against the run, without a shot of its own.
+setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
+
+# Dismiss whatever opens on first launch (welcome, what's new) without failing.
+close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
+
+step launch
+close_overlays
+step astrolabe layout.switch '{"name":"astrolabe"}'
+close_overlays
+step agent-tabs tab.new "{\"name\":\"login fix\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"login fix\"]}"
+setup tab.new "{\"name\":\"release notes\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"release notes\"]}"
+setup tab.new "{\"name\":\"api docs\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"api docs\"]}"
+step three-tabs
+for i in $(seq 4 14); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"focus\":false}"; done
+step tab-overflow
+step asks-panel astrolabe-asks.open
+close_overlays
+step palette app.palette
+close_overlays
+step cost-pane astrolabe-cost.open
+step needs-you-pane astrolabe-needs-you.open
+step settings app.settings
+close_overlays
+
+app ls >"$out/ls.json" 2>&1 || true
+app status >"$out/status.json" 2>&1 || true
+cp "$root/app.log" "$out/app.log" 2>/dev/null || true
+rm -f "$out/.do.out" "$out/.shot.err"
+"$sandbox" down >/dev/null 2>&1 || true
+
+echo "ui-smoke: $n steps, $failed with problems; shots in $out"
+((failed == 0))

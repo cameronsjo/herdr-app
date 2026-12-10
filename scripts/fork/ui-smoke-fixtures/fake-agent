@@ -1,0 +1,4 @@
+#!/bin/sh
+# FORK(ui-smoke): a long-running stand-in for an agent, so tabs have live terminals.
+printf '%s\n' "ui-smoke: ${1:-agent} is working on a fixture task" "  - read 3 files" "  - ran the tests"
+exec sleep 3600
