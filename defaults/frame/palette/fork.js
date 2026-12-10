@@ -15,6 +15,8 @@
 //   matched (`byTier`); "Hand <agent> to another agent…" (the astrolabe-projects
 //   dialog), "Move <agent> to its own tab" (move-pane) and "Arrange panes: side by
 //   side" (tab.arrange). With nothing typed, the focused agent's rows are "This agent".
+//   Typing also offers "What happened while I was away" (the Asks panel). The field
+//   reads "Search or run" and a footer names the keys (`searchWords`, `keyHintsRow`).
 
 import { appHome, readTextFile, openOverlay, commands, exec, shared, window as win, agents, spaces, focused, terminals, panes } from "herdr";
 import * as fs from "fs/promises";
@@ -122,7 +124,8 @@ export function projectStarts(data, layoutName) {
 // "This agent". Hand is offered for a local agent, off Windows, when a project can
 // start (the dialog decides which projects cover its folder). Move only when its tab
 // has more than one pane (move-pane's own rule for a new tab). Arrange when the
-// focused tab has two or more panes.
+// focused tab has two or more panes. While typing, an "Actions" row opens the Asks
+// panel's recap.
 export const MAX_SESSIONS = 50;
 export function agentRows(s) {
   if (s?.layoutName !== "astrolabe") return [];
