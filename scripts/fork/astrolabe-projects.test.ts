@@ -1423,6 +1423,11 @@ test("projects: clip starts the project's agent with the saved page, once, from 
   h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/two.md", at: Date.now() };
   await v.command(`clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck("/h/Documents/Clips/two.md")}`);
   expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/app", name: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/two.md") }]);
+  // A malformed command says so and drops any held page.
+  h.store["astrolabe.clip.handoff"] = { path: page, at: Date.now() };
+  await v.command("clip:app:nothex");
+  expect(notes(h.calls).at(-1)).toContain("not one the browser sends");
+  expect(h.store["astrolabe.clip.handoff"]).toBeNull();
   // Nothing ever goes to a terminal's keyboard.
   expect(h.calls.filter(([c]) => String(c).startsWith("terminal."))).toEqual([]);
 });

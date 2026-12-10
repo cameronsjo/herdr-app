@@ -453,7 +453,10 @@ export default class Projects extends View {
     else if (c?.action === "capture") await this.capture(c);
     else if (c?.action === "clip") await this.clip(c);
     else if (c?.action === "open") this.openNamed(c.name);
-    else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+    else if (String(text ?? "").startsWith("clip:")) {
+      setShared(CLIPPED, null);
+      notify({ title: "Send to agent", body: "Can't start an agent with the page: the command is not one the browser sends. Nothing started; the page is in the clips folder.", level: "error" });
+    } else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
 
@@ -528,8 +531,10 @@ export default class Projects extends View {
   // browser's markdown menu showed the project's name, harness, mode and model, the window
   // saved the page, put its path in shared CLIPPED and sent this command with the path's
   // digest. Only a local project from this process's own parse, with the grant and shown
-  // fields (harness, mode, model, folder) unchanged; its allowlisted argv, in its own folder; the path rides as the first-message
-  // argument after fixed words, never typed into a terminal. No running agent is touched.
+  // fields (harness, mode, model, folder) unchanged; its allowlisted argv, in its own
+  // folder. The path rides as the first-message argument after fixed words, never typed
+  // into a terminal. No running agent is touched. One send at a time: a second page sent
+  // within the same moment replaces the first, whose command then fails its digest.
   async clip(c) {
     const fail = (why) => notify({ title: "Send to agent", body: `Can't start an agent with the page: ${why}`, level: "error" });
     const held = shared(CLIPPED);

@@ -29,8 +29,8 @@ export function sendTo(browser, scope, row) {
   return ["browser.markdown", { browser, scope, to: "agent", project: row.name, grant: row.grant, shown: row.shown }];
 }
 
-// `astrolabe-projects/projects.js` shownField(): the harness, mode, model and folder a row
-// shows, which the start compares exactly (a test pins the two equal; a mod can't import
+// `astrolabe-projects/projects.js` shownField(): the harness, mode, model and folder behind a
+// row (the row shows the first three), which the start compares exactly (a test pins the two equal; a mod can't import
 // another mod's file).
 export const shownField = (p) => `=${encodeURIComponent(JSON.stringify([p?.harness ?? null, p?.mode ?? null, p?.model ?? null, p?.folder ?? null]))}`;
 
@@ -69,12 +69,18 @@ export default class MarkdownMenu extends View {
     if (!a || typeof p.browser !== "string") return;
     if (a[0] === "agent") {
       this.listing = true;
-      this.pick = 0;
+      this.top();
       return;
     }
     closeOverlay(p.overlay);
     const [name, args] = choice(p.browser, SCOPES[this.scope][0], a[0]);
     run(name, args);
+  }
+
+  // The project list opens at its first row, scrolled to the top.
+  top() {
+    this.pick = 0;
+    this.scroll.scroll_to_item(0);
   }
 
   send(row) {
@@ -107,7 +113,7 @@ export default class MarkdownMenu extends View {
   renderList(t, cx) {
     const rows = projectRows(shared("astrolabe.projects"));
     if (this.pick >= rows.length) this.pick = Math.max(0, rows.length - 1);
-    const back = () => { this.listing = false; this.pick = 0; cx.notify(); };
+    const back = () => { this.listing = false; this.top(); cx.notify(); };
     return v_flex()
       .id("bm")
       .track_focus(this.handle)
@@ -121,7 +127,7 @@ export default class MarkdownMenu extends View {
         if (e.key === "down" && rows.length) this.pick = (this.pick + 1) % rows.length;
         else if (e.key === "up" && rows.length) this.pick = (this.pick + rows.length - 1) % rows.length;
         else if (e.key === "enter") return this.send(rows[this.pick]);
-        else if (e.key === "left" || e.key === "escape") { this.listing = false; this.pick = 0; return cx.notify(); }
+        else if (e.key === "left" || e.key === "escape") { this.listing = false; this.top(); return cx.notify(); }
         else return;
         // The highlighted row stays in view: Enter never sends one the person can't see.
         this.scroll.scroll_to_item(this.pick);

@@ -93,7 +93,7 @@ impl Target {
 pub fn agent_command(args: &Value) -> Result<String, String> {
     let field = |k: &str| args.get(k).and_then(Value::as_str).ok_or_else(|| format!("browser.markdown: to \"agent\" needs {k}"));
     let (project, grant, shown) = (field("project")?, field("grant")?, field("shown")?);
-    let name_ok = (1..=40).contains(&project.len()) && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
+    let name_ok = (1..=40).contains(&project.len()) && project.trim() == project && project.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-'));
     if !name_ok {
         return Err("browser.markdown: project must be a projects.json name (letters, digits, . _ - and spaces)".to_owned());
     }
@@ -342,6 +342,7 @@ mod tests {
         };
         assert!(with("project", json!("a:b")).is_err());
         assert!(with("project", json!("")).is_err());
+        assert!(with("project", json!(" app")).is_err());
         assert!(with("project", json!("x".repeat(41))).is_err());
         assert!(with("grant", json!("0123ABCD")).is_err());
         assert!(with("grant", json!("0123abc")).is_err());
