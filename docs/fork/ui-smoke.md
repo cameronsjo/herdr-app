@@ -34,7 +34,7 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 | Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. A first word like `@working` or `@blocked:kind=permission` is the status it reports over OSC 7501, so the sidebar shows working, blocked, done and idle agents. |
 | Work queue | `<app home>/astrolabe/queue.json` lists with `scripts/fork/ui-smoke-fixtures/tracker`, a stand-in that prints fixed tasks |
 | Diff and Doc panes | The `beta` project is a git repo with one uncommitted change and a `plan.md` |
-| Theme | The first-open screen is shot in the default theme, then every later step runs in `artificer-dark` |
+| Theme | The first-open screen is shot in the default theme. The script then sets settings.json `appearance` to `dark` (the app reloads it) and every later step runs in `artificer-dark`: `app.theme` alone only sets the dark half, and CI's system is light |
 
 ## Adding a step
 
