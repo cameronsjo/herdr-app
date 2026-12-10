@@ -141,6 +141,8 @@ step cost-pane astrolabe-cost.open
 step needs-you-pane astrolabe-needs-you.open
 step settings app.settings
 close_overlays
+# The chat pane (no relay socket in CI, so it shows its frame: header, empty timeline, composer).
+step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
 
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
