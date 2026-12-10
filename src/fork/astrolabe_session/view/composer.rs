@@ -367,11 +367,11 @@ impl SessionView {
             .items_center()
             .gap(px(6.))
             .overflow_hidden()
-            .child(chip("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.cycle_model(cx))))
-            .child(chip("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.cycle_effort(cx))))
+            .child(chip("as-pill-model", model_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Model, cx))))
+            .child(chip("as-pill-effort", effort_label).on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Effort, cx))))
             .child(
                 chip("as-pill-perm", perm_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.cycle_permission_mode(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ChipMenu::Mode, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -383,6 +383,10 @@ impl SessionView {
                     .on_click(cx.listener(|this, _, window, cx| this.submit_composer(None, window, cx)))
                     .child(if busy { "Steer" } else { "↑" }),
             );
+
+        if let Some(menu) = self.open_menu {
+            box_el = box_el.child(self.render_chip_menu(menu, cx));
+        }
 
         box_el.child(
             div()
@@ -398,7 +402,11 @@ impl SessionView {
                 .border_1()
                 .border_color(border)
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape" && this.store.is_busy() {
+                    if ev.keystroke.key == "escape" && this.open_menu.is_some() {
+                        // Esc closes an open chip menu before it interrupts the agent.
+                        this.open_menu = None;
+                        cx.notify();
+                    } else if ev.keystroke.key == "escape" && this.store.is_busy() {
                         this.send_interrupt(false, cx);
                     }
                 }))
@@ -406,6 +414,95 @@ impl SessionView {
                 .child(controls),
         )
     }
+
+    fn toggle_menu(&mut self, menu: ChipMenu, cx: &mut Context<Self>) {
+        self.open_menu = if self.open_menu == Some(menu) { None } else { Some(menu) };
+        cx.notify();
+    }
+
+    /// The open chip's choices, as a list above the composer box. The current value is checked.
+    fn render_chip_menu(&self, menu: ChipMenu, cx: &mut Context<Self>) -> gpui::Div {
+        let fg = crate::settings::color("foreground");
+        let dim = crate::settings::color("dim");
+        let hover = crate::settings::color("hover");
+        let raised = crate::settings::color("raised");
+        let border = crate::settings::color("border");
+
+        let (choices, current, note): (Vec<(String, String)>, String, Option<&'static str>) = match menu {
+            ChipMenu::Model => (
+                self.store.capabilities.models.iter().map(|m| (m.clone(), model_chip_label(Some(m)))).collect(),
+                self.store.plan.model.clone().unwrap_or_default(),
+                self.store.capabilities.models.is_empty().then_some("This session lists no other models."),
+            ),
+            ChipMenu::Effort => (
+                EFFORT_LEVELS.iter().map(|e| ((*e).to_owned(), effort_chip_label(Some(e)))).collect(),
+                self.store.plan.effort.clone().unwrap_or_else(|| "medium".into()),
+                None,
+            ),
+            ChipMenu::Mode => (
+                if self.can_set_permission_mode() {
+                    SAFE_PERMISSION_MODES.iter().map(|m| ((*m).to_owned(), mode_chip_label(m))).collect()
+                } else {
+                    Vec::new()
+                },
+                self.pending_permission_mode
+                    .clone()
+                    .or_else(|| self.store.plan.permission_mode.clone())
+                    .unwrap_or_else(|| "manual".into()),
+                (!self.can_set_permission_mode()).then_some("Only Claude Code sessions can change this here."),
+            ),
+        };
+
+        let mut list = div()
+            .w(px(220.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(raised)
+            .border_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        if let Some(note) = note {
+            list = list.child(div().px(px(8.)).py(px(4.)).text_size(px(11.)).text_color(dim).child(note));
+        }
+        for (i, (value, label)) in choices.into_iter().enumerate() {
+            let on = value == current;
+            list = list.child(
+                div()
+                    .id(ElementId::Name(format!("as-menu-{menu:?}-{i}").into()))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_menu = None;
+                        match menu {
+                            ChipMenu::Model => this.set_model(&value, cx),
+                            ChipMenu::Effort => this.set_effort(&value, cx),
+                            ChipMenu::Mode => this.set_permission_mode(&value, cx),
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().flex_none().w(px(12.)).text_size(px(11.)).text_color(fg).child(if on { "✓" } else { "" }))
+                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(fg).child(SharedString::from(label))),
+            );
+        }
+        list
+    }
+}
+
+/// A composer chip whose choices open as a menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChipMenu {
+    Model,
+    Effort,
+    Mode,
 }
 
 /// The model as the agent names it, first letter raised ("opus" → "Opus").
