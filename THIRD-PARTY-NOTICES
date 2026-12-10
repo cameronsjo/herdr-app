@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 3df8d46b09f813225be68e7aafe95d043689852e7458006fcf2920efa5edd181 Cargo.lock
+Input-SHA256: 8a14b145397d8e9bc85e67f0b2545586a198b6cab9e3137977fe9288c45e4ba7 Cargo.lock
 Input-SHA256: 302c5a73f6a6a9decf234e181203c81bbc0e7a198f56efd578303a7146fc33d0 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -5679,7 +5679,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ecdsa 0.17.0 — https://github.com/RustCrypto/signatures
+  ecdsa 0.17.1 — https://github.com/RustCrypto/signatures
   ed25519 3.0.0 — https://github.com/RustCrypto/signatures
   rfc6979 0.6.0 — https://github.com/RustCrypto/signatures
 
@@ -8396,7 +8396,7 @@ Apache License 2.0 (Apache-2.0)
   der_derive 0.8.0 — https://github.com/RustCrypto/formats
   digest 0.10.7 — https://github.com/RustCrypto/traits
   digest 0.11.3 — https://github.com/RustCrypto/traits
-  elliptic-curve 0.14.1 — https://github.com/RustCrypto/traits
+  elliptic-curve 0.14.3 — https://github.com/RustCrypto/traits
   ghash 0.6.0 — https://github.com/RustCrypto/universal-hashes
   hmac 0.12.1 — https://github.com/RustCrypto/MACs
   hmac 0.13.0 — https://github.com/RustCrypto/MACs
@@ -8407,7 +8407,7 @@ Apache License 2.0 (Apache-2.0)
   md-5 0.11.0 — https://github.com/RustCrypto/hashes
   p256 0.14.0 — https://github.com/RustCrypto/elliptic-curves
   p384 0.14.0 — https://github.com/RustCrypto/elliptic-curves
-  p521 0.14.0 — https://github.com/RustCrypto/elliptic-curves
+  p521 0.14.1 — https://github.com/RustCrypto/elliptic-curves
   pbkdf2 0.12.2 — https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
   pbkdf2 0.13.0 — https://github.com/RustCrypto/password-hashes
   pem-rfc7468 1.0.0 — https://github.com/RustCrypto/formats
