@@ -244,16 +244,20 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
   return out;
 }
 
-// FORK(astrolabe-inbox): the forgectl rows the Asks panel lists (Linear CAM-2797), as the
-// Asks background copy counted them in shared "astrolabe.asks" `count`. Counted only on a
-// layout with the Asks row: there the Asks panel is the one list, and the count is its length.
-// Elsewhere the needs-you pane is the list, and it has no forgectl rows.
-const ASKS_MAX = 999;
-function asksCount(asks, tree) {
+// FORK(astrolabe-inbox): whether this layout draws the Asks list (its row or its dock): there
+// the Asks panel is the one list (Linear CAM-2797).
+function asksShown(tree) {
   const onLayout = (id) => find(tree, id)?.content?.mod === "astrolabe-asks";
-  if (!onLayout("asks") && !onLayout("asks-dock")) return 0;
+  return onLayout("asks") || onLayout("asks-dock");
+}
+
+// FORK(astrolabe-inbox): the forgectl rows the Asks panel lists, as the Asks background copy
+// counted them in shared "astrolabe.asks" `count`. Counted only where Asks is drawn; elsewhere
+// the needs-you pane is the list, and it has no forgectl rows.
+function asksCount(asks, tree) {
+  if (!asksShown(tree)) return 0;
   const n = asks?.count;
-  return Number.isInteger(n) && n > 0 ? Math.min(n, ASKS_MAX) : 0;
+  return Number.isInteger(n) && n > 0 ? n : 0;
 }
 
 // FORK(astrolabe-inbox): the waiting agents as published in "astrolabe.state" `waitingAgents`,
@@ -322,7 +326,7 @@ export default class NeedsYou extends View {
           const command = await nextCommand();
           const action = commandAction(command);
           // FORK(astrolabe-inbox): on a layout with the Asks row, its panel is the one list (CAM-2797).
-          if (action === "open") (find(layout(), "asks")?.content?.mod === "astrolabe-asks" ? run("astrolabe-asks.show", {}) : this.openPane(cx));
+          if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
           else if (action === "refresh") await this.reload();
           else if (action === "oldest-ask") this.jumpToOldest(cx);
           else if (action === "form") await this.openForm(commandSession(command));
@@ -474,11 +478,14 @@ export default class NeedsYou extends View {
     // Forms are listed in Asks too.
     const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable();
     if (relay) {
-      if (find(layout(), "asks")?.content?.mod === "astrolabe-asks") return run("astrolabe-asks.show", {});
+      if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);
     }
     const target = oldestAsk(agents());
     const cmd = target ? buildFocusCommand({ pane: target.pane, address: target.address }) : null;
+    // FORK(astrolabe-inbox): no agent waits, but the count holds the Asks panel's rows: open it,
+    // so the jump never says "Nothing needs you" under a nonzero badge.
+    if (!cmd && asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, layout()) > 0) return run("astrolabe-asks.show", {});
     if (!cmd) return notify({ title: "Needs you", body: "Nothing needs you.", level: "info" });
     run(cmd.command, cmd.args);
   }

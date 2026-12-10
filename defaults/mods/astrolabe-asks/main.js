@@ -32,6 +32,7 @@ const OPEN = "astrolabe.asks.open";
 // The relay's state, as the background needs-you copy publishes it (CAM-2541).
 const RELAY = "astrolabe.state";
 const ROW_NODE = "asks";
+const DOCK_NODE = "asks-dock";
 
 // forgectl is polled this often while the astrolabe layout shows and the window is up.
 const POLL_MS = 30000;
@@ -181,7 +182,7 @@ export default class Asks extends View {
   // shown or the window is hidden, unless `force` (the panel just opened).
   async poll(force) {
     if (this.polling) return;
-    if (!force && (!find(layout(), ROW_NODE) || window()?.visible === false)) return;
+    if (!force && ((!find(layout(), ROW_NODE) && !find(layout(), DOCK_NODE)) || window()?.visible === false)) return;
     this.polling = true;
     const was = shared(ASKS);
     // A failed poll keeps the rows it last read and says why; it never empties the list.
@@ -569,7 +570,12 @@ export default class Asks extends View {
       const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
       out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
     }
-    if (relay.unreadable) out.push(div().id("asks-relay-unreadable").flex_none().text_color(t.blocked).child("The relay's state file could not be read, so an approval may be waiting that is not listed here."));
+    // Counted as one waiting item, so it is a row with a verb: Read again asks the needs-you copy
+    // to read the file now.
+    if (relay.unreadable) {
+      const row = { key: "relay-unreadable", label: "Relay", title: "The relay's state could not be read", detail: "an approval may be waiting that is not listed here" };
+      out.push(this.rowEl(t, row, docked, { label: "Read again", click: () => run("astrolabe-needs-you.refresh", {}) }));
+    }
     return out;
   }
 

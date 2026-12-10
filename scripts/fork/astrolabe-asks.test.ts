@@ -467,3 +467,23 @@ test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over 
   c.publish();
   expect(published["astrolabe.state"].pendingCount).toBe(5);
 });
+
+test("astrolabe-asks: the jump opens the panel when only its forgectl rows wait, never 'Nothing needs you' under a count", async () => {
+  const runs: unknown[] = [];
+  const toasts: unknown[] = [];
+  let tree: any = { id: "root", children: [{ id: "asks-dock", content: { mod: "astrolabe-asks" } }] };
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
+    agents: () => [], layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { count: 2 } : undefined),
+    run: (c: string, a: unknown) => runs.push([c, a]), notify: (n: unknown) => toasts.push(n),
+  });
+  const c = new NeedsYou();
+  c.raw = "{}";
+  c.snapshot = { needsYou: [], forms: [] };
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(runs).toEqual([["astrolabe-asks.show", {}]]);
+  // No Asks on this layout: its rows aren't counted, and nothing needs you.
+  tree = { id: "root", children: [] };
+  c.jumpToOldest({ timer: { after() {} } });
+  expect(runs.length).toBe(1);
+  expect(toasts).toEqual([{ title: "Needs you", body: "Nothing needs you.", level: "info" }]);
+});
