@@ -88,6 +88,8 @@ jobs:
           def triggers_mods(path: str) -> bool:
               return (
                   path.startswith(("defaults/", "scripts/"))
+                  # The relay state fixture, which the mod tests read.
+                  or path == "astrolabe/tests/fixtures/state-sessions.json"
                   or path in (
                       ".github/workflows/fork-mods.yml",
                       ".github/workflows/fork-sync-paths.yml",

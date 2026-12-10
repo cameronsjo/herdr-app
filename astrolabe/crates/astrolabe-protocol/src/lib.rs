@@ -1443,8 +1443,7 @@ mod tests {
         assert!(serde_json::from_str::<OperatorRequest>(line).is_err());
     }
 
-    /// herdr-app tests its mods against a byte copy of this fixture
-    /// (`scripts/fixtures/astrolabe-state.json`), so the fixture must show every value a
+    /// herdr-app tests its mods against this fixture, so the fixture must show every value a
     /// client has to draw. A new variant fails to compile in the `match` until it is listed
     /// here, then fails this test until the fixture shows it.
     #[test]

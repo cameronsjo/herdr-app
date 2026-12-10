@@ -194,7 +194,7 @@ export const byTier = (a, b) => tier(a) - tier(b);
 // Chat (`astrolabe-session`) and its backing Terminal when the active pane is an
 // `astrolabe-session` pane or a terminal carrying an `astrolabe.session` label. Relay
 // `state.json` can't name one: its sessions carry no herdr pane or terminal id (astrolabe
-// AGENTS.md, scripts/fixtures/astrolabe-state.json), so the palette doesn't read it.
+// AGENTS.md, astrolabe/tests/fixtures/state-sessions.json), so the palette doesn't read it.
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function validSessionId(v) {

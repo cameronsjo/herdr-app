@@ -28,7 +28,7 @@ also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 
 | What | Where it comes from |
 |---|---|
-| Relay state (`~/.local/state/astrolabe/state.json`) | `scripts/fixtures/astrolabe-state.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. Edit it in astrolabe, not here. |
+| Relay state (`~/.local/state/astrolabe/state.json`) | `astrolabe/tests/fixtures/state-sessions.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. |
 | Asks (`forgectl attention list`) | `scripts/fork/ui-smoke-fixtures/forgectl`, a stand-in on the window's PATH |
 | Projects | `<app home>/astrolabe/projects.json`, written by the script |
 | Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. A first word like `@working` or `@blocked:kind=permission` is the status it reports over OSC 7501, so the sidebar shows working, blocked, done and idle agents. |

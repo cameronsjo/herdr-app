@@ -2,7 +2,7 @@
 #
 #   python3 state.py <out-file> <shared-fixture>
 #
-# The fixture is scripts/fixtures/astrolabe-state.json, a copy of the relay's own test
+# The fixture is astrolabe/tests/fixtures/state-sessions.json, the relay's own test
 # fixture. Only its time fields move: every `...AtMs` value shifts by one amount so the
 # newest lands five minutes ago. The shape stays the relay's.
 import json, sys, time

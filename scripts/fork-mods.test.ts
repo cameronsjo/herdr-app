@@ -1870,7 +1870,7 @@ test("palette: Flip pane between Chat and Terminal appears for session panes and
     title: "Flip pane between Chat and Terminal",
   });
   // Relay state never names a pane: the relay's fixture, its sessions and its asks, flips nothing.
-  const relay = JSON.parse(await readFile(new URL("fixtures/astrolabe-state.json", import.meta.url), "utf8"));
+  const relay = JSON.parse(await readFile(new URL("../astrolabe/tests/fixtures/state-sessions.json", import.meta.url), "utf8"));
   expect(sessionFlipRow({
     focused: { pane: "p3", terminal: "t3" },
     panes: [{ pane: "p3", terminal: "t3" }],

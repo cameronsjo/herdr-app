@@ -59,8 +59,8 @@ for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 cp "$fixtures/forgectl" "$root/bin/"
 for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
 cp "$fixtures/tracker" "$root/bin/"
-# The relay state both repos test against. Edit it in astrolabe, never here.
-python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/scripts/fixtures/astrolabe-state.json"
+# The relay's own state fixture, which the relay and the mods test against.
+python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/astrolabe/tests/fixtures/state-sessions.json"
 # Rust parts (the approval card, the chat pane) read the relay's files under the account's
 # passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
 # run never writes there (the card then says "approval not found").
