@@ -171,8 +171,6 @@ fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -
         .into_any_element()
 }
 
-/// Root `options` holding only `toast_position`, defaulting to `corner`: for
-/// window tests that click where upstream puts the stack.
 /// Root `options` holding only `toast_max`, defaulting to `max`.
 #[cfg(test)]
 pub(super) fn max_option(max: &str) -> Value {
@@ -181,6 +179,8 @@ pub(super) fn max_option(max: &str) -> Value {
     ] } })
 }
 
+/// Root `options` holding only `toast_position`, defaulting to `corner`: for
+/// window tests that click where upstream puts the stack.
 #[cfg(test)]
 pub(super) fn corner_option() -> Value {
     json!({ (OPTION): { "kind": "choice", "label": "Toasts", "default": CORNER, "choices": [
