@@ -129,7 +129,9 @@
     const items = [];
     for (const li of el.children) {
       if (li.tagName.toUpperCase() !== "LI") continue;
-      // Items outside a selection still count, so a selected item keeps the page's number.
+      // A hidden item takes no number on the page; one outside a selection
+      // still counts, so a selected item keeps the page's number.
+      if (hidden(li)) continue;
       const number = n++;
       if (skipped(li)) continue;
       const mark = ordered ? `${number}. ` : "- ";
