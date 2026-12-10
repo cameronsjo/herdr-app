@@ -1,6 +1,7 @@
 //! FORK(astrolabe-session): Tool call rows and their diff and output previews.
 
 use super::*;
+use super::rows::{StepState, step_body, step_mark, step_row, tool_title};
 
 impl SessionView {
     pub(super) fn render_tool_call_block(&self, ix: usize, row_key: &str, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -16,9 +17,7 @@ impl SessionView {
     pub(super) fn render_tool_node(&self, ix: usize, row_key: &str, node: &ToolCallNode, cx: &mut Context<Self>) -> AnyElement {
         let fg = crate::settings::color("foreground");
         let dim = crate::settings::color("dim");
-        let surface = crate::settings::color("surface");
         let border = crate::settings::color("border");
-        let blocked = crate::settings::color("blocked");
         let done = crate::settings::color("done");
 
         let default_open = node.is_error || node.approval_id.is_some() || node.diff.is_some();
@@ -26,90 +25,64 @@ impl SessionView {
         let open = self.store.is_row_open(row_key, default_open, has_active_nested);
         let key_owned = row_key.to_owned();
 
-        let status_color = if node.is_error {
-            blocked
-        } else if node.complete {
-            done
-        } else {
-            dim
-        };
-        let status_mark = if node.is_error {
-            "✗"
-        } else if node.complete {
-            "✓"
-        } else {
-            "…"
-        };
-        let target = node.target_summary().unwrap_or_default();
+        let state = StepState::of(node.complete, node.is_error);
+        let (icon, title) = tool_title(&node.name, &node.target_summary().unwrap_or_default());
 
-        let mut card = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(8.))
-            .bg(surface)
-            .border_1()
-            .border_color(if node.is_error { blocked } else { border })
-            .child(
-                div()
-                    .id(ElementId::Name(format!("as-tool-{row_key}").into()))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.toggle_row(&key_owned, default_open, has_active_nested);
-                        if ix < this.rendered_row_count {
-                            this.list_state.splice(ix..ix + 1, 1);
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().text_size(px(11.5)).text_color(status_color).child(status_mark))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(fg).child(SharedString::from(vis(&node.name))))
-                    .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(vis(&target))))
-                    .when_some(node.diff.as_ref(), |d, diff| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(10.5))
-                                .text_color(dim)
-                                .child(SharedString::from(format!("+{} / -{}", diff.added, diff.removed))),
-                        )
-                    })
-                    .when_some(node.duration_ms, |d, ms| {
-                        d.child(div().flex_none().text_size(px(10.5)).text_color(dim).child(SharedString::from(format!("{ms}ms"))))
-                    })
-                    .child(div().flex_none().text_size(px(11.)).text_color(dim).child(if open { "▾" } else { "▸" })),
-            );
+        let mut card = div().w_full().flex().flex_col().child(
+            step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, icon, title.into(), state)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.toggle_row(&key_owned, default_open, has_active_nested);
+                    if ix < this.rendered_row_count {
+                        this.list_state.splice(ix..ix + 1, 1);
+                    }
+                    cx.notify();
+                }))
+                .when_some(node.diff.as_ref(), |d, diff| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(done)
+                            .child(SharedString::from(format!("+{} −{}", diff.added, diff.removed))),
+                    )
+                })
+                .when_some(node.duration_ms.filter(|ms| *ms >= 1000), |d, ms| {
+                    d.child(div().flex_none().text_size(px(11.)).text_color(dim).child(SharedString::from(format!("{}s", ms / 1000))))
+                })
+                .child(step_mark(state)),
+        );
+        let mut body = step_body();
+        let mut has_body = false;
 
         // Single approval path: embed `astrolabe_card::render_card(id)` directly.
         // NEVER draw a second Allow button here!
         if let Some(approval_id) = &node.approval_id {
             if node.approval_status.is_none() {
-                card = card.child(crate::fork::astrolabe_card::render_card(approval_id));
+                body = body.child(crate::fork::astrolabe_card::render_card(approval_id));
+                has_body = true;
             } else if let Some(status) = &node.approval_status {
-                card = card.child(
+                body = body.child(
                     div()
                         .text_size(px(11.))
                         .text_color(dim)
-                        .child(SharedString::from(format!("Approval: {status}"))),
+                        .child(SharedString::from(format!("Approval: {}", vis(status)))),
                 );
+                has_body = true;
             }
         }
 
         if open {
             if let Some(diff) = &node.diff {
-                card = card.child(render_diff_preview(diff, true));
+                body = body.child(render_diff_preview(diff, true));
+                has_body = true;
             }
             if !node.progress.is_empty() && !node.complete {
-                card = card.child(render_output_box(&node.progress, false));
+                body = body.child(render_output_box(&node.progress, false));
+                has_body = true;
             }
             if !node.output.is_empty() {
-                card = card.child(render_output_box(&node.output, node.is_error));
+                body = body.child(render_output_box(&node.output, node.is_error));
+                has_body = true;
             }
             if !node.child_blocks.is_empty() {
                 let mut sub = div()
@@ -142,8 +115,12 @@ impl SessionView {
                         _ => {}
                     }
                 }
-                card = card.child(sub);
+                body = body.child(sub);
+                has_body = true;
             }
+        }
+        if has_body {
+            card = card.child(body);
         }
 
         card.into_any_element()
