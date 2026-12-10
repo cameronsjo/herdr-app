@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects } from "./tree.js";
+import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects, relayChats } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -290,6 +290,34 @@ export default class Agents extends View {
     // Idle: a ring; done: a dot.
     if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
+  }
+
+  // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
+  // its status mark, its project, its topic and harness. A click opens or focuses its Chat pane.
+  chats(t, all, sp) {
+    const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
+    if (!list.length) return [];
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(11).font_medium()
+      .child(div().text_color(t.dim).child("Chats"))
+      .child(div().text_color(t.dim).child(String(list.length)));
+    const row = (chat) => h_flex()
+      .id(`chat-row-${chat.id}`)
+      .px(8)
+      .h(30)
+      .flex_none()
+      .rounded(8)
+      .items_center()
+      .gap(9)
+      .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
+      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
+        const c = chat.click;
+        run(c.command, c.args);
+      }))
+      .when(Boolean(chat.where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))
+      .child(div().flex_1().min_w(0).truncate().text_color(chat.status === "idle" ? t.muted : t.foreground).child(chat.title))
+      .when(Boolean(chat.harness), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(chat.harness)))
+      .child(this.status(t, { status: chat.status, address: `chat-${chat.id}` }));
+    return [header, ...list.map(row)];
   }
 
   // Keeps `space.colors` as sheet-side's spaces list did (tree.js assignColors).
@@ -654,6 +682,7 @@ export default class Agents extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
+    if (!collapsed) rows.push(...this.chats(t, all, sp)); // FORK(astrolabe-sessions): the relay's live sessions
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
     const note = collapsed ? null : offlineNote(trouble); // FORK(astrolabe-trouble): one note while a machine is offline
     if (note) rows.push(div().id("offline-note").mt(8).mx(2).p(8).flex_none().rounded(4).border_1().border_color(t.border).text_size(12).line_height("18px").text_color(t.muted).child(note));
