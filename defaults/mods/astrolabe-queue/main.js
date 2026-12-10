@@ -15,6 +15,10 @@ import {
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
 
+// Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
+// which keeps a floor so it never squeezes to nothing.
+// The floors sum to about 490 px with padding and gaps: a half-width pane.
+const COL = { title: 140, state: 180, stateMin: 80, hand: 280, handMin: 120 };
 const ABSOLUTE = /^\//;
 const HARNESSES = ["claude", "pi", "codex"];
 
@@ -152,10 +156,10 @@ export default class Queue extends View {
   cells(t, id, task, state, hand) {
     return h_flex().id(id).gap(12).px(14).py(10).items_center().border_b(1).border_color(t.border)
       .child(div().w(90).flex_none().font_family("monospace").text_size(12).child(task.id))
-      .child(div().flex_1().min_w(0).truncate().child(task.title))
-      .child(div().w(180).flex_none().truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
+      .child(div().flex_1().min_w(COL.title).truncate().child(task.title))
+      .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
         .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
-      .child(h_flex().w(280).flex_none().gap(6).items_center().overflow_hidden().children(hand));
+      .child(h_flex().w(COL.hand).min_w(COL.handMin).flex_shrink(1).flex_wrap().gap(6).items_center().overflow_hidden().children(hand));
   }
 
   row(t, task, all) {
@@ -198,8 +202,8 @@ export default class Queue extends View {
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
       .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(6).text_size(12).text_color(t.blocked).child(this.error)))
       .child(h_flex().id("queue-cols").gap(12).px(14).py(10).border_b(1).border_color(t.border).text_size(12).text_color(t.dim)
-        .child(div().w(90).flex_none().child("Task")).child(div().flex_1().child("Title"))
-        .child(div().w(180).flex_none().child("State")).child(div().w(280).flex_none().child("Hand to")))
+        .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
+        .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
       .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
         .when(this.dropped > 0, (el) => el.child(div().px(14).py(8).text_size(12).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
