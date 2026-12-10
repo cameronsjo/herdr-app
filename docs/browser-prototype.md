@@ -204,8 +204,9 @@ section (`cmd-=`, `cmd--`, `cmd-0` zoom the page that has the keyboard) they
 are about 350 lines of Rust outside tests (about 165 more in tests), 169 of
 them in `src/browser/emulate.rs`.
 
-`browser.markdown` copies the page as markdown (CAM-2836): the bar's
-markdown button, `cmd-shift-m`, or the palette, on WebKit. A small converter
+`browser.markdown` turns the page into markdown (CAM-2836), on WebKit: the
+bar's markdown button opens a menu (copy, open in the Doc pane, save to the
+clips folder), `cmd-shift-m` copies, and the palette runs any of them. A small converter
 (`src/browser/markdown.js`) runs in the isolated world: scope `main` (the
 default) keeps the article and drops the page's frame, `page` keeps
 everything visible, `selection` the selection. Front matter carries the

@@ -114,6 +114,8 @@ pub struct Update {
     pub open_tab: Option<String>,
     /// Text for the clipboard: a page converted by `browser.markdown`.
     pub copy: Option<String>,
+    /// A markdown file `browser.markdown` saved, to open in the Doc pane beside the page.
+    pub open_doc: Option<String>,
 }
 
 /// The theme colors a browser block's placeholder uses.
