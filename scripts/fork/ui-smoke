@@ -162,6 +162,7 @@ sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-by-project - click 181 65
+step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
 setup pane.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8

@@ -1469,6 +1469,19 @@ test("home: a card lists its project's agents and chats as sidebar rows, needs y
   expect(beta.actions.map((a: any) => a.label)).toEqual(["Diff", "Terminal"]);
 });
 
+test("home: a labeled terminal flipped to the chat view keeps its chat row", () => {
+  const args = (panes: any[]) => ({
+    projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents: [], panes,
+    chats: [{ id: "c4", live: true, space: "s1", state: "blocked", topic: "flipped" }],
+    terminals: [{ labels: { "astrolabe.session": "c4" } }], homeDir: HOME, now: 1,
+  });
+  // Still a terminal: its agent row stands for it.
+  expect(H.cards(args([]))[0].rows).toEqual([]);
+  // Flipped (session.flip): the host's agent list leaves the mod pane out, so the chat row shows.
+  const [row] = H.cards(args([{ mod: "astrolabe-session", session: "c4", pane: "p9" }]))[0].rows;
+  expect([row.name, row.needs, row.click]).toEqual(["flipped", true, { command: "pane.focus", args: { pane: "p9" } }]);
+});
+
 test("home: a project with no space opens it, and the last session shows on its project's card", () => {
   const last = { name: "docs", program: "Codex", key: "codex", folder: "/h/beta", at: 1 };
   const [alpha, beta] = H.cards({ projects: [proj({}), proj({ position: 2, name: "beta", folder: "~/beta" })], spaces: [], agents: [], panes: [], chats: null, homeDir: HOME, now: 2, last });

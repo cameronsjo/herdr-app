@@ -80,7 +80,7 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
   const sp = Array.isArray(spaces) ? spaces : [];
   const ps = Array.isArray(panes) ? panes : [];
   const ag = Array.isArray(agents) ? agents : [];
-  // Sessions whose terminal carries the relay's label already show as that agent's row.
+  // Sessions whose terminal carries the relay's label show as that agent's row (while a terminal).
   const labeled = new Set((Array.isArray(terminals) ? terminals : []).map((t) => t?.labels?.["astrolabe.session"]).filter((v) => typeof v === "string").map((v) => v.trim()));
   const spaceOfTab = new Map();
   for (const s of sp) for (const t of s?.tabs ?? []) spaceOfTab.set(t.id, s);
@@ -113,8 +113,10 @@ export function cards({ projects, spaces, agents, panes, chats, terminals = [], 
       const status = CHAT_STATUS[c?.state];
       if (!c || typeof c.id !== "string" || !SESSION_ID.test(c.id) || c.id === "unattributed" || seen.has(c.id) || c.live !== true || !ids.has(c.space) || !status) continue;
       seen.add(c.id);
-      if (labeled.has(c.id)) continue; // its terminal already has an agent row
       const open = ps.find((x) => x?.mod === "astrolabe-session" && x?.session === c.id && typeof x.pane === "string");
+      // A labeled terminal already shows as an agent row, unless it is flipped to the chat
+      // view (session.flip), which the host's agent list leaves out.
+      if (labeled.has(c.id) && !open) continue;
       rows.push({
         key: `chat-${c.id}`,
         name: clip(c.topic, 60) || "New chat",

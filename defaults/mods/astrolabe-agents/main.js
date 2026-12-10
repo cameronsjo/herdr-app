@@ -320,6 +320,7 @@ export default class Agents extends View {
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
       .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
         const c = chat.click;
+        run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
         run(c.command, c.args);
       }))
       .when(Boolean(chat.where), (el) => el.child(div().flex_none().max_w(96).truncate().text_color(t.dim).child(`${chat.where} ·`)))

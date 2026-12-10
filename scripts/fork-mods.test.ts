@@ -3954,8 +3954,10 @@ test("astrolabe-agents: the Chats section draws after the projects; a row opens 
     scene.nodes.find((n) => n.id === id).handlers.on_click({ button: "left" }, { stop_propagation() {}, notify() {} });
     return scene.runs.slice(before);
   };
-  expect(click("chat-row-cc-open")).toEqual([["pane.focus", { pane: "pc" }]]);
-  expect(click("chat-row-cc-new")).toEqual([["tab.new", { mod: "astrolabe-session", props: { session: "cc-new" } }]]);
+  // Each click first lets the home view go (it may hold the very pane the row focuses).
+  const main = ["astrolabe-projects.main", {}];
+  expect(click("chat-row-cc-open")).toEqual([main, ["pane.focus", { pane: "pc" }]]);
+  expect(click("chat-row-cc-new")).toEqual([main, ["tab.new", { mod: "astrolabe-session", props: { session: "cc-new" } }]]);
   // Nothing on the rail; nothing with no relay sessions.
   expect((await busyScene(60)).nodes.some((n) => n.id === "relay-chats")).toBe(false);
   expect((await treeScene()).nodes.some((n) => n.id === "relay-chats")).toBe(false);
