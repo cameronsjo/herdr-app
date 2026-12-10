@@ -215,3 +215,65 @@ jobs:
       - name: Fail when the rules failed
         if: ${{ always() && steps.rules.outcome != 'success' }}
         run: exit 1
+
+  # FORK(auto-merge): Cameron's choice (2026-12-10). Cloud Claude sessions can't
+  # turn on auto-merge themselves, so this job does it for them: a claude/* PR
+  # that is open and not a draft gets auto-merge (a merge commit) once
+  # `sync-paths` has passed, and GitHub merges it when the required checks pass.
+  # A push to a claude/* PR that already has auto-merge on turns it back into a
+  # draft, which turns auto-merge off, so the session reviews the new head and
+  # marks it ready again. `needs: sync-paths`: a PR that touches protected paths
+  # fails that job first and gets nothing here.
+  #
+  # It acts with Cameron's fine-grained token from the master-only `auto-merge`
+  # environment, not the job token: a merge made under the job token pushes
+  # nothing that starts master's workflows (CI, the Mac build). Without the
+  # secret the step does nothing. Setup: docs/fork/auto-merge.md.
+  auto-merge:
+    needs: sync-paths
+    if: ${{ startsWith(github.event.pull_request.head.ref, 'claude/') && contains(fromJSON('["opened","reopened","ready_for_review","synchronize"]'), github.event.action) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: auto-merge
+    steps:
+      - name: Auto-merge a ready Claude PR, and draft it again on a later push
+        env:
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z ${GH_TOKEN:-} ]]; then
+            echo "::notice::AUTO_MERGE_TOKEN is not set in the auto-merge environment, so nothing is turned on (docs/fork/auto-merge.md)"
+            exit 0
+          fi
+          # Judged on the PR's live state; the event only says what happened.
+          live=$(gh api "repos/$REPO/pulls/$PR")
+          if [[ $(jq -r '.head.sha' <<<"$live") != "$EVENT_HEAD_SHA" ]]; then
+            echo "the PR's head moved since this event; the run for the new head decides"
+            exit 0
+          fi
+          if [[ $(jq -r '.state' <<<"$live") != open ]]; then echo "the PR is not open"; exit 0; fi
+          case $(jq -r '.head.ref' <<<"$live") in
+            claude/*) ;;
+            *) echo "not a claude/* branch: a person decides"; exit 0 ;;
+          esac
+          if [[ $(jq -r '.head.repo.full_name // ""' <<<"$live") != "$REPO" ]]; then echo "the head is in another repository"; exit 0; fi
+          draft=$(jq -r '.draft' <<<"$live")
+          auto=$(jq -r '.auto_merge != null' <<<"$live")
+          node=$(jq -r '.node_id' <<<"$live")
+          if [[ $ACTION == synchronize ]]; then
+            if [[ $auto == true ]]; then
+              gh api graphql -f query='mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { isDraft } } }' -f id="$node" >/dev/null
+              echo "a push while auto-merge was on: back to draft (auto-merge off) until the new head is reviewed and marked ready"
+            else
+              echo "a push with auto-merge off: nothing to undo"
+            fi
+            exit 0
+          fi
+          if [[ $draft != false ]]; then echo "a draft: auto-merge waits for ready for review"; exit 0; fi
+          if [[ $auto == true ]]; then echo "auto-merge is already on"; exit 0; fi
+          gh api graphql -f query='mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE}) { pullRequest { number } } }' -f id="$node" >/dev/null
+          echo "auto-merge on (merge commit): GitHub merges once the required checks pass"

@@ -310,3 +310,77 @@ test("the App's key is read only in the first step, and only from the master-onl
   expect(yml).toContain("if: ${{ always() && steps.rules.outcome != 'success' }}");
   expect(yml).not.toContain("cancelled()");
 });
+
+// FORK(auto-merge): the job that turns on auto-merge for a ready claude/* PR.
+type Am = { action?: string; ref?: string; draft?: boolean; auto?: boolean; state?: string; repo?: string; sha?: string; token?: string };
+function autoMerge(o: Am = {}) {
+  const d = mkdtempSync(join(tmpdir(), "fork-auto-merge-test-"));
+  try {
+    writeFileSync(join(d, "step.sh"), runBlock(4));
+    mkdirSync(join(d, "bin"));
+    const pr = JSON.stringify({
+      head: { sha: o.sha ?? HEAD, ref: o.ref ?? "claude/x", repo: { full_name: o.repo ?? "cameronsjo/herdr-app" } },
+      state: o.state ?? "open", draft: o.draft ?? false, node_id: "PR_node7",
+      auto_merge: o.auto ? { merge_method: "merge" } : null,
+    });
+    writeFileSync(join(d, "pr.json"), pr);
+    writeFileSync(join(d, "bin/gh"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${d}/gh.log"\ncase "$1 $2" in\n  "api repos/cameronsjo/herdr-app/pulls/7") cat "${d}/pr.json" ;;\n  "api graphql") echo '{}' ;;\n  *) exit 9 ;;\nesac\n`);
+    chmodSync(join(d, "bin/gh"), 0o755);
+    const r = spawnSync("bash", [join(d, "step.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${join(d, "bin")}:${process.env.PATH}`,
+        GH_TOKEN: o.token ?? "tok", REPO: "cameronsjo/herdr-app", PR: "7",
+        ACTION: o.action ?? "ready_for_review", EVENT_HEAD_SHA: HEAD,
+      },
+    });
+    const log = existsSync(join(d, "gh.log")) ? readFileSync(join(d, "gh.log"), "utf8") : "";
+    return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), log };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+
+test.skipIf(skip)("a ready claude/* PR gets auto-merge as a merge commit", () => {
+  for (const action of ["opened", "reopened", "ready_for_review"]) {
+    const r = autoMerge({ action });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("enablePullRequestAutoMerge");
+    expect(r.log).toContain("mergeMethod: MERGE");
+    expect(r.log).toContain("id=PR_node7");
+  }
+});
+
+test.skipIf(skip)("drafts, other branches, other repos, closed PRs, an old head, and PRs already on auto-merge are left alone", () => {
+  for (const o of [{ draft: true }, { ref: "fix/x" }, { repo: "someone/fork" }, { state: "closed" }, { sha: "b".repeat(40) }, { auto: true }] as Am[]) {
+    const r = autoMerge(o);
+    expect(r.code).toBe(0);
+    expect(r.log).not.toContain("graphql");
+  }
+});
+
+test.skipIf(skip)("a push while auto-merge is on turns the PR back into a draft; with it off, nothing happens", () => {
+  const on = autoMerge({ action: "synchronize", auto: true });
+  expect(on.code).toBe(0);
+  expect(on.log).toContain("convertPullRequestToDraft");
+  expect(on.log).not.toContain("enablePullRequestAutoMerge");
+  const off = autoMerge({ action: "synchronize", auto: false });
+  expect(off.code).toBe(0);
+  expect(off.log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("without the token it does nothing and calls nothing", () => {
+  const r = autoMerge({ token: "" });
+  expect(r.code).toBe(0);
+  expect(r.log).toBe("");
+  expect(r.out).toContain("AUTO_MERGE_TOKEN is not set");
+});
+
+test("auto-merge waits on sync-paths and reads its token only from the master-only environment", () => {
+  const job = yml.slice(yml.indexOf("\n  auto-merge:\n"));
+  expect(job).toContain("needs: sync-paths");
+  expect(job).toContain("environment: auto-merge");
+  expect(job).toContain("startsWith(github.event.pull_request.head.ref, 'claude/')");
+  expect(yml.match(/secrets\.AUTO_MERGE_TOKEN/g)?.length).toBe(1);
+  expect(yml.indexOf("secrets.AUTO_MERGE_TOKEN")).toBeGreaterThan(yml.indexOf("\n  auto-merge:\n"));
+  // The job token can't be the actor: a merge under it starts no workflows on master.
+  expect(job).not.toContain("github.token");
+});
