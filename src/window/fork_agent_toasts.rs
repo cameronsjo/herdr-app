@@ -94,6 +94,7 @@ impl AppWindow {
             self.post_desktop_notice(home, &notification, window, cx);
         }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.cap_toasts(window, cx); // FORK(toast-max)
     }
 
     /// FORK(harness-alerts): every tick, the programs' own notices (OSC 9,

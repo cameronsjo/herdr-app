@@ -5557,7 +5557,7 @@ impl AppWindow {
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         // FORK(toasts): the stack hangs from the top unless the layout keeps it in the corner.
-        let (stack, hung) = self.toast_stack(toasts, viewport, inset, shadow, gap);
+        let (stack, hung) = self.toast_stack(toasts, viewport, inset, shadow, gap, cx);
         windows.push(
             div().absolute().right(inset).bottom(inset)
                 .max_h((viewport.height - inset * 2.0).max(px(0.0)))
