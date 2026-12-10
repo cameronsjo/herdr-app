@@ -128,11 +128,14 @@
     let n = Number.parseInt(el.getAttribute("start") || "1", 10) || 1;
     const items = [];
     for (const li of el.children) {
-      if (li.tagName.toUpperCase() !== "LI" || skipped(li)) continue;
-      const mark = ordered ? `${n++}. ` : "- ";
+      if (li.tagName.toUpperCase() !== "LI") continue;
+      // Items outside a selection still count, so a selected item keeps the page's number.
+      const number = n++;
+      if (skipped(li)) continue;
+      const mark = ordered ? `${number}. ` : "- ";
       // A nested list sits right under its item's text, not a paragraph away.
       const body = blocks(li, depth + 1).trim().replace(/\n\n(?=- |\d+\. )/g, "\n");
-      if (!body) { if (ordered) n--; continue; } // touched by the selection, none of its text in it
+      if (!body && range) continue; // touched by the selection, none of its text in it
       items.push(indent(body, mark, " ".repeat(mark.length)));
     }
     return items.join("\n");
@@ -141,8 +144,9 @@
     const rows = [...el.querySelectorAll("tr")].filter((r) => r.closest("table") === el && !skipped(r));
     if (!rows.length) return "";
     const cells = rows.map((r) => [...r.children].filter((c) => /^T[HD]$/i.test(c.tagName))
-      .map((c) => clean(inline(c)).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|") || " "));
-    const width = Math.max(...cells.map((r) => r.length));
+      .map((c) => clean(inline(c)).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|") || " "))
+      .filter((r) => !range || r.some((c) => c.trim())); // a row the selection only touches
+    const width = Math.max(0, ...cells.map((r) => r.length));
     if (!width) return "";
     const line = (r) => "| " + Array.from({ length: width }, (_, i) => r[i] ?? " ").join(" | ") + " |";
     return [line(cells[0]), "| " + Array(width).fill("---").join(" | ") + " |", ...cells.slice(1).map(line)].join("\n");
