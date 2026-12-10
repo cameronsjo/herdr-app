@@ -84,12 +84,15 @@ function groupKey(g, statusOf, sinceOf, kidsOf = () => []) {
   const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
   return { rank, at };
 }
+// A tab with a pinned agent goes first, whatever its state (Cameron, 2026-12-09: a pin keeps a chat
+// on top of its project, not only of its tab).
 export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
-  const key = new Map(groups.map((g, i) => [g, { ...groupKey(g, statusOf, sinceOf, kidsOf), i }]));
+  const pinnedIn = (g) => (g.members.some((a) => a.pinned === true) ? 1 : 0);
+  const key = new Map(groups.map((g, i) => [g, { ...groupKey(g, statusOf, sinceOf, kidsOf), pin: pinnedIn(g), i }]));
   return groups.sort((x, y) => {
     const a = key.get(x);
     const b = key.get(y);
-    return b.rank - a.rank || b.at - a.at || a.i - b.i;
+    return b.pin - a.pin || b.rank - a.rank || b.at - a.at || a.i - b.i;
   });
 }
 
@@ -97,14 +100,20 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
 // Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
 // counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
-// pulled together under its first. Empty sections are left out.
+// pulled together under its first. Pinned agents (Cameron, 2026-12-09) leave their tab's section for a
+// Pinned section on top, in tree order: a tab keeps its pinned agents there and the rest in its state's
+// section. Empty sections are left out.
 // → [{ status, label, items: [{ project, group }] }]
-export const SECTIONS = [["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
+export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
 export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   const items = [];
+  const pinned = [];
   for (const project of Array.isArray(tree) ? tree : []) {
-    for (const group of project.groups) {
+    for (const whole of project.groups) {
+      const pins = whole.members.filter((a) => a.pinned === true);
+      if (pins.length) pinned.push({ project, group: { ...whole, members: pins } });
+      const group = pins.length ? { ...whole, members: whole.members.filter((a) => a.pinned !== true) } : whole;
       if (!group.members.length) continue;
       const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
       items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
@@ -113,7 +122,7 @@ export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsO
   return SECTIONS.map(([status, label]) => ({
     status,
     label,
-    items: byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
+    items: status === "pinned" ? pinned : byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
   })).filter((sec) => sec.items.length > 0);
 }
 
