@@ -22,7 +22,7 @@
 
 import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS } from "./tokens.js";
@@ -104,19 +104,25 @@ function commandOf(text) {
     const h = handoffCommand(s.slice("handoff:".length));
     return h && { action: "handoff", ...h };
   }
+  // The home view (CAM-2799): "home" shows it and holds it until the person picks a pane or
+  // tab; "main" lets go and shows the tabs.
+  if (s === "home" || s === "main") return { action: s };
   if (!s.startsWith("start:")) return null;
   const c = startCommand(s.slice("start:".length));
   return c && { action: "start", ...c };
 }
 
-// The stack child the tabs call for: `main` once any space has a tab, `first-open`
-// after `noTabTicks` looks in a row with none, else null (wait).
-function wantedChild(anyTab, noTabTicks) {
-  if (anyTab) return "main";
+// The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
+// once any space has a tab, `first-open` after `noTabTicks` looks in a row with none, else
+// null (wait).
+function wantedChild(anyTab, noTabTicks, held = false) {
+  if (anyTab) return held ? "first-open" : "main";
   return noTabTicks >= 2 ? "first-open" : null;
 }
 
 const anyTab = (sp) => sp.some((s) => (s.tabs ?? []).length > 0);
+// Where the keyboard is, as one string: a change means the person picked a pane or tab.
+const focusKey = (f) => `${f?.space ?? ""}/${f?.tab ?? ""}/${f?.pane ?? ""}`;
 
 // The record shared state carries for one project (display only).
 function record(p, homeDir, exists) {
@@ -205,6 +211,7 @@ export default class Projects extends View {
     this.sent = null;
     this.started = Date.now();
     this.noTabTicks = 0;
+    this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
       for (;;) {
@@ -403,7 +410,12 @@ export default class Projects extends View {
     if (local && local.layout !== "ready") return;
     const tab = anyTab(spaces() ?? []);
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
-    const want = wantedChild(tab, this.noTabTicks);
+    // Launch lands on home (CAM-2799); it stays until the focused pane or tab changes (a click in
+    // the sidebar, a new tab) or a home button lets go.
+    const at = focusKey(focused());
+    if (this.held === undefined) this.held = at;
+    else if (this.held !== null && this.held !== at) this.held = null;
+    const want = wantedChild(tab, this.noTabTicks, this.held !== null);
     // Asked once per change of `active`: a layout whose stack lacks the child never takes it.
     const ask = `${stack.active}>${want}`;
     if (!want || stack.active === want) this.asked = null;
@@ -439,14 +451,16 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // astrolabe-projects.<command>: home, main, open:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
   // and capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
-    else if (c?.action === "open") this.openNamed(c.name);
+    else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
+    else if (c?.action === "home") this.held = focusKey(focused());
+    else if (c?.action === "main") this.held = null;
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
@@ -747,7 +761,8 @@ export default class Projects extends View {
         .cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
         .child(label);
-    const go = (c) => c && run(c.command, c.args ?? {});
+    // A row or button that goes somewhere also lets go of the home view, so the tabs show.
+    const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
     // The sidebar's status marks: a spinner while working, a dot when done, a ring when idle, gold when it needs you.
     const mark = (status) => {
       if (status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
@@ -979,10 +994,11 @@ async function planFound(start, plan) {
 
 // Opens a project by name through the background copy, which reads it from its own parse of the
 // file (as the sidebar's row does): never a folder from shared state.
-const openFromFile = (name) => run(`astrolabe-projects.open:${name}`, {});
+const openFromFile = (name) => run(`astrolabe-projects.open:${name}`, {}); // the open lets go of home
 
 // Shows `main` in the work-main stack, when the astrolabe layout shows first-open.
 function selectMain() {
+  run("astrolabe-projects.main", {}); // the background copy lets go of the home view
   const stack = astrolabeStack(layout());
   if (stack && stack.active === "first-open") run("layout.select", { stack: STACK, child: "main" });
 }

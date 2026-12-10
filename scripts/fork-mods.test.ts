@@ -3794,7 +3794,8 @@ test("astrolabe-agents: only the Needs you chip and the working spinner move in 
 // What run() is really called with, whatever spelling builds the name: every click and mouse-down
 // handler in the tree, fired, runs only show, select, focus, pin, peek, resize and the parked list.
 test("astrolabe-agents: every click in the tree runs only allowed commands", async () => {
-  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new"]);
+  // astrolabe-projects.main: a row's click lets go of the home view, which only shows the tabs (CAM-2799).
+  const allowed = new Set(["space.select", "tab.select", "pane.focus", "mod.open", "terminal.pin", "terminal.peek", "layout.resize", "session.flip", "tab.new", "astrolabe-projects.main"]);
   const seen = new Set<string>();
   for (const scene of [await busyScene(), await busyScene(60)]) {
     const cx = { stop_propagation() {}, notify() {} };
@@ -3842,7 +3843,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect(herdrNames(main).sort()).toEqual(["agents", "focused", "home", "keys", "layout", "layoutOptions", "machines", "openOverlay", "panes", "run", "setAgentOrder", "setShared", "shared", "spaces", "terminals", "theme", "window"].sort());
   // Every command-shaped string in main.js and tree.js is a command or key it may name.
   // app.palette: the search field opens the palette, as sheet-side's does (CAM-2608).
-  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new"];
+  // astrolabe-projects.main: lets go of the home view (CAM-2799).
+  const COMMANDS = ["pane.focus", "tab.select", "space.select", "terminal.pin", "terminal.peek", "layout.resize", "mod.open", "app.palette", "session.flip", "tab.new", "astrolabe-projects.main"];
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).

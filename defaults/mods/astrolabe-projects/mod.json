@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Projects" }
+{ "place": "none", "title": "Projects", "commands": [{ "command": "astrolabe-projects.home", "title": "Astrolabe: Home", "words": "projects start overview" }] }

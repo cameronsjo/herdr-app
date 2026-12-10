@@ -65,7 +65,10 @@ function searchInTree(win, collapsed) {
 
 const go = (node) => {
   const c = clickFor(node);
-  if (c) run(c.command, c.args);
+  if (!c) return;
+  // The home view lets go even when the row's pane already had focus (CAM-2799).
+  run("astrolabe-projects.main", {});
+  run(c.command, c.args);
 };
 
 // Drops what an agent puts before its title: a status glyph or spinner and the separator

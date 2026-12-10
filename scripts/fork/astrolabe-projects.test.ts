@@ -276,7 +276,7 @@ async function harness(over: Record<string, unknown> = {}) {
   const env: Record<string, unknown> = {
     ...P, ...F, ...H, ...C, svg: () => el, terminals: () => [],
     Background: { linear_gradient: () => ({}) }, PathBuilder: { fill: () => new Proxy({}, { get: (_t, k, r) => () => r }) },
-    agents: () => [],
+    agents: () => [], focused: () => null,
     appHome: () => "/h/app", home: () => "/h", checking: () => false,
     exec: async (_c: string, a: string[]) => ({ code: a?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" }), keys: () => [], layout: () => astro(),
     machines: () => [{ name: null, layout: "ready" }], nextCommand: () => { calls.push(["nextCommand"]); return new Promise(() => {}); },
@@ -318,7 +318,8 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   let lay: any = astro("main");
   let sp: any[] = [];
   let ms = [{ name: null, layout: "ready" }];
-  const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms });
+  let foc: any = null;
+  const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms, focused: () => foc });
   const v = h.background();
   // In the first two seconds after start: nothing.
   v.started = Date.now();
@@ -334,10 +335,27 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   lay = astro("first-open");
   v.stackTick();
   expect(h.calls.length).toBe(1);
-  // A tab: main at once.
+  // A tab while the launch's home view is held (CAM-2799): home stays.
   sp = [sp_("s1", "/x", ["t1"])];
   v.stackTick();
+  expect(h.calls.length).toBe(1);
+  // The person picks a pane: main at once, and it stays main.
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  v.stackTick();
   expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  lay = astro("main");
+  foc = { space: "s1", tab: "t1", pane: "p2" };
+  v.stackTick();
+  expect(h.calls.length).toBe(2);
+  // Home holds it again until the focus moves; main lets go.
+  await v.command("home");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "first-open" }]);
+  lay = astro("first-open");
+  await v.command("main");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  lay = astro("main");
   // Loading: nothing.
   const n = h.calls.length;
   ms = [{ name: null, layout: "loading" }];
