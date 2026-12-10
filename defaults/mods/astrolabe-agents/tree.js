@@ -166,6 +166,17 @@ export function looped(terminals) {
   return out;
 }
 
+// Helpers no row reaches (CAM-2593): live terminals with a parent, not listed by agents() (no
+// pane), that no listed agent's walk reached, because their parent chain loops or breaks (the
+// parent ended, or has no row either). `reached`: addresses drawn under a listed agent.
+// → the ones to draw at the top of their own little tree: each whose parent is not one of them,
+// and each in a loop (whose walk ends there). The rest draw under these.
+export function strayRoots(terminals, listed, reached, loops = new Set()) {
+  const stray = (Array.isArray(terminals) ? terminals : []).filter((t) => t?.state === "live" && typeof t.parent === "string" && t.parent !== "" && !listed.has(t.address) && !reached.has(t.address));
+  const ids = new Set(stray.map((t) => t.address));
+  return stray.filter((t) => loops.has(t.address) || !ids.has(t.parent));
+}
+
 // agent.next / agent.prev walk the tree: every agent, folded projects' included, in tree order.
 // `after(address)`: the listed agents that draw under that one (kept sub-agents, CAM-2577); each
 // comes right after its parent, not at the end of the walk (CAM-2593).

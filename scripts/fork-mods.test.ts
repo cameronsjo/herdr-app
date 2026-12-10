@@ -460,6 +460,8 @@ test("name-sync: a tick asks for a rename that never shows with a backoff", asyn
   const notes: unknown[] = [];
   const { NameSync } = await load("name-sync", ["NameSync"], {
     checking: () => false,
+    shared: () => null,
+    setShared: () => {},
     terminals: () => [core("t1", { topic: "Fix login" })],
     agents: () => [bot("t1", "c1")],
     spaces: () => [{ tabs: [{ id: "c1", name: "1", named: false }] }],
@@ -483,6 +485,8 @@ test("name-sync: the follow command renames the focused pinned tab at once", asy
   let loop: (() => Promise<void>) | undefined;
   const { NameSync } = await load("name-sync", ["NameSync"], {
     checking: () => false,
+    shared: () => null,
+    setShared: () => {},
     terminals: () => [core("t1")],
     agents: () => [bot("t1", "c1", { title: "Fix login" })],
     spaces: () => [{ tabs: [{ id: "c1", name: "auth work", named: true }] }],
@@ -514,6 +518,8 @@ test("name-sync: follow with no focused tab warns and keeps listening", async ()
   let loop: (() => Promise<void>) | undefined;
   const { NameSync } = await load("name-sync", ["NameSync"], {
     checking: () => false,
+    shared: () => null,
+    setShared: () => {},
     terminals: () => [core("t1")],
     agents: () => [bot("t1", "c1", { title: "Fix login" })],
     spaces: () => [{ tabs: [{ id: "c1", name: "auth work", named: true }] }],
@@ -854,6 +860,36 @@ test("name-sync: a tab called by its agent's program name gets the task's name",
   expect(looks({ ...world("Claude Code"), list: [bot("t1", "c1", { status: "done", title: "Prompt audit", program: { key: "codex", name: "Codex" } })] }, 2, { c1: { done: true } }).asked).toEqual([]);
 });
 
+test("name-sync: a tab renamed to its program's name after this mod named it keeps that name (CAM-2593)", async () => {
+  const { look, looks } = await loadTasks();
+  const world = (tab: string) =>
+    ({ list: [bot("t1", "c1", { status: "done", title: "Prompt audit across all skills" })], all: [core("t1")], tabs: tabsOf({ id: "c1", name: tab, named: true }) });
+  // This mod named it "Fix login"; the person renamed it "Claude Code": kept, never renamed.
+  const ours = { c1: { done: true, owner: "t1", name: "Fix login" } };
+  const kept = looks(world("Claude Code"), 3, ours);
+  expect(kept.asked).toEqual([]);
+  expect(kept.state).toEqual({ c1: { done: true, kept: "Claude Code" } });
+  // Renamed again to anything else: pinned as any other name is.
+  expect(look(world("auth"), kept.state)).toEqual({ renames: [], state: { c1: { done: true } } });
+  // No agent in the tab for a while (it restarts): the kept name stays.
+  // The machine lists another tab's terminal, so the tab is decidable with no agent in it.
+  const empty = look({ ...world("Claude Code"), list: [], all: [core("t2")], where: new Map([["t2", "c2"]]) }, kept.state);
+  expect(empty).toEqual({ renames: [], state: kept.state });
+  expect(looks(world("Claude Code"), 2, empty.state).asked).toEqual([]);
+  // name-sync.follow on a kept tab: its task names it again.
+  const { follow } = await loadTasks();
+  const tabs = tabsOf({ id: "c1", name: "Claude Code", named: true });
+  expect(looks(world("Claude Code"), 2, follow(kept.state, "c1", tabs)).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
+  // A name this mod asked for is not the person's.
+  expect(looks(world("Claude Code"), 2, { c1: { ...ours.c1, asked: "Claude Code" } }).asked).toEqual([{ id: "c1", name: "Prompt audit across all skills" }]);
+});
+
+test("name-sync: the kept list names only tabs still showing their kept name", async () => {
+  const { keptTabs } = await load("name-sync", ["keptTabs"]);
+  const tabs = new Map([["c1", { name: "Claude Code" }], ["c2", { name: "auth" }], ["c3", { name: "Codex" }]]);
+  expect(keptTabs({ c3: { done: true, kept: "Codex" }, c1: { done: true, kept: "Claude Code" }, c2: { done: true, kept: "Claude Code" }, c4: { done: true, kept: "x" }, c5: { done: true } }, tabs)).toEqual(["c1", "c3"]);
+});
+
 test("name-sync: a tab with a named terminal waits for that name", async () => {
   const { look } = await loadTasks();
   const list = [bot("t1", "c1")];
@@ -902,6 +938,8 @@ test("name-sync: a tick renames from a task and stores what it saw", async () =>
   let tab = { id: "c1", name: "1", named: false };
   const { NameSync } = await load("name-sync", ["NameSync"], {
     checking: () => false,
+    shared: () => null,
+    setShared: () => {},
     terminals: () => [core("t1", { topic: "Fix login" })],
     agents: () => [bot("t1", "c1")],
     spaces: () => [{ tabs: [tab] }],
@@ -2842,7 +2880,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
   status?: string; pinned?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
-async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[] } = {}) {
+async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
   const dir = new URL("../defaults/mods/astrolabe-agents/", import.meta.url);
   const source = (await inlineForkImports((await readFile(new URL("main.js", dir), "utf8")).replace(/\r\n/g, "\n"), dir))
@@ -2893,11 +2931,11 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     View: class {}, localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) },
     props: () => ({}), run: (command: string, args: unknown) => { runs.push([command, args]); return null; }, agents: () => list, terminals: () => terminals,
     focused: () => null, spaces: () => sp, theme: () => ({}),
-    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
+    shared: (k: string) => (k === "fork.outside-agents" ? opts.outside ?? [] : k === "astrolabe.trouble" ? opts.trouble :  k === "layout" ? "astrolabe" : k === "astrolabe.projects" ? opts.projects : k === "astrolabe.sessions" ? opts.sessions : written[k]),
     home: () => "/home/me",
     setShared: (k: string, v: unknown) => { written[k] = v; }, setAgentOrder: (o: string[]) => orders.push(o),
     openOverlay: (spec: unknown) => { overlays.push(spec); }, window: () => ({ platform: "linux" }), layout: () => ({ id: "sidebar", size: { px: opts.width ?? 268 }, terminal_menu: "astrolabe-menu" }),
-    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
+    panes: () => [...list.map((a) => ({ pane: a.pane, terminal: a.address })), ...(opts.chatPanes ?? []), ...(opts.extraPanes ?? [])], layoutOptions: () => ({}), machines: () => [{ name: null, layout: "ready" }],
     ScrollHandle: { new: () => ({ scroll_to_item() {} }) },
     approvalCard: element, div: element, image: element, svg: svgEl, h_flex: element, v_flex: element,
   };
@@ -3103,6 +3141,78 @@ test("astrolabe-agents: a parent loop draws each looped agent as its own row and
   ] });
   for (const id of ["ag-w8", "ag-w9", "ag-wA"]) expect(scene.ids).toContain(id);
   expect(scene.ids.filter((id: string) => /^sub-w[89A]$/.test(id))).toEqual([]);
+});
+
+// CAM-2593: a chain across projects, and helpers whose chain loops or breaks.
+test("astrolabe-agents: a worker in another project takes its helpers with it; its project's helper does not hang under the root", async () => {
+  const claude = { name: "Claude Code", key: "claude", agent: true };
+  // d1 (Work) started w4 in Other; w4 started a pane-less helper g1 and a worker w5 back in Work.
+  const scene = await treeScene({
+    folded: [],
+    workers: [{ address: "w4", space: "s2", tab: "tW4", parent: "d1" }, { address: "w5", space: "s1", tab: "tW5", parent: "w4" }],
+    helpers: [{ address: "g1", parent: "w4", state: "live", status: "error", name: "helper-g", program: claude }],
+  });
+  // g1 hangs under w4 in Other, once; w5 keeps its own row in Work (its parent is in another project).
+  expect(scene.ids.filter((id: string) => id === "sub-g1")).toEqual(["sub-g1"]);
+  const other = scene.ids.slice(scene.ids.indexOf("proj-s2"));
+  expect(other.slice(other.indexOf("ag-w4"), other.indexOf("ag-w4") + 2)).toEqual(["ag-w4", "sub-g1"]);
+  expect(scene.ids.slice(0, scene.ids.indexOf("proj-s2"))).toContain("ag-w5");
+  expect(scene.ids).not.toContain("sub-w5");
+});
+
+test("astrolabe-agents: a pane-less helper whose chain loops or breaks draws under the tree, blocked ones unfolded", async () => {
+  const claude = { name: "Claude Code", key: "claude", agent: true };
+  const h = (address: string, parent: string, status: string) => ({ address, parent, state: "live", status, name: `helper-${address}`, program: claude });
+  // g1: its parent ended (no such terminal). g2 hangs under g1. g3 and g4 are each other's parent.
+  const scene = await treeScene({ helpers: [h("g1", "gone", "working"), h("g2", "g1", "error"), h("g3", "g4", "working"), h("g4", "g3", "working")] });
+  const cx = { stop_propagation() {}, notify() {} };
+  // Folded: the header with the count of the rest, and the blocked g2 alone.
+  expect(scene.row("strays")).toContain("Helpers with no parent");
+  expect(scene.row("strays")).toContain("3");
+  expect(scene.ids.filter((id: string) => /^sub-g/.test(id))).toEqual(["sub-g2"]);
+  // Open: each root, then what hangs under it; a header click runs no command.
+  const runs = scene.runs.length;
+  scene.nodes.find((n) => n.id === "strays").handlers.on_click({}, cx);
+  expect(scene.runs.length).toBe(runs);
+  expect(scene.redraw().ids.filter((id: string) => /^sub-g/.test(id))).toEqual(["sub-g1", "sub-g2", "sub-g3", "sub-g4"]);
+  // A worker with its own pane under a stray keeps its own row in its tab, and draws nowhere else.
+  const paned = await treeScene({ folded: [], workers: [{ address: "w7", space: "s1", tab: "tW7", parent: "g1" }], helpers: [h("g1", "gone", "error")] });
+  paned.nodes.find((n) => n.id === "strays").handlers.on_click({}, cx);
+  const panedOpen = paned.redraw().ids;
+  expect(panedOpen).toContain("ag-w7");
+  expect(panedOpen).toContain("sub-g1");
+  expect(panedOpen).not.toContain("sub-w7");
+  // A crashed helper keeps its crash row in its tab and is no stray (it left agents(), its pane remains).
+  const crashed = await treeScene({
+    helpers: [{ ...h("g5", "gone", "error"), pane: "p-g5" }],
+    trouble: { crashed: { "p-g5": { pane: "p-g5", terminal: "g5", space: "s1", tab: "tB", name: "helper-g5" } } },
+    extraPanes: [{ pane: "p-g5", terminal: "g5", tab: "tB" }],
+  });
+  expect(crashed.ids).toContain("ag-g5");
+  expect(crashed.nodes.some((n) => n.id === "strays")).toBe(false);
+  // A helper some row reaches draws there, not here; with none left, no header.
+  const fine = await treeScene();
+  expect(fine.nodes.some((n) => n.id === "strays")).toBe(false);
+  // The rail draws no helper rows.
+  const rail = await treeScene({ width: 60, helpers: [h("g1", "gone", "error")] });
+  expect(rail.nodes.some((n) => n.id === "strays")).toBe(false);
+});
+
+test("astrolabe-agents tree.js: strayRoots finds the tops of helpers no row reaches", async () => {
+  const { strayRoots, looped } = await treeJs();
+  const t = (address: string, parent: string | null, state = "live") => ({ address, parent, state });
+  const all = [t("a1", null), t("k1", "a1"), t("s1", "gone"), t("s2", "s1"), t("l1", "l2"), t("l2", "l1"), t("l3", "l1"), t("e1", "gone", "finished"), t("p1", "z9"), t("z9", null)];
+  const roots = strayRoots(all, new Set(["a1"]), new Set(["k1"]), looped(all)).map((x: any) => x.address);
+  // s1 (broken), l1 and l2 (a loop), p1 (its parent has no row); s2 and l3 hang under those; e1 ended.
+  expect(roots).toEqual(["s1", "l1", "l2", "p1"]);
+  expect(strayRoots(null, new Set(), new Set())).toEqual([]);
+});
+
+test("astrolabe-agents: a tab named like its program on purpose reads that name (name-sync.kept)", async () => {
+  const { paneLabel } = await astrolabeAgents(["paneLabel"]);
+  const a = { address: "t1", title: "chief-of-staff", program: { key: "claude", name: "Claude Code" }, pane_name: null };
+  expect(paneLabel(a, { name: "Claude Code", named: true }, "", true)).toBe("chief-of-staff");
+  expect(paneLabel(a, { name: "Claude Code", named: true }, "", true, true)).toBe("Claude Code");
 });
 
 test("astrolabe-agents: an agent left in a worker's tab names its own pane, not the worker's tab", async () => {
@@ -3550,7 +3660,11 @@ test("needs-you: the jump has a palette entry and the same key in both key files
 const busyScene = (width?: number) => treeScene({
   width,
   outside: [{ id: "cm1", name: "cmux-agent", status: "blocked" }, { id: "cm2", name: "cmux-two", status: "working" }],
-  helpers: [{ address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } }],
+  helpers: [
+    { address: "h3", parent: "o2", state: "live", status: "blocked", name: "helper-c", program: { name: "Claude Code", key: "claude", agent: true } },
+    // A helper whose parent ended draws in the Helpers with no parent list, so its row's click is checked too.
+    { address: "g9", parent: "gone", state: "live", status: "error", name: "helper-g", program: { name: "Claude Code", key: "claude", agent: true } },
+  ],
   // FORK(astrolabe-sessions): one open in a Chat pane, one not, one blocked, one working.
   sessions: [
     { id: "cc-open", harness: "claude-code", space: "s1", mode: "ui", live: true, topic: "Open one", state: "idle", createdAtMs: 1 },
@@ -3642,9 +3756,10 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // astrolabe.projects: read only, for projects with no space yet (CAM-2610).
   // astrolabe.session: read only, to offer Flip/Open in Chat on relay-backed sessions.
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions"];
+  // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept"];
   for (const [f, src] of Object.entries({ main, tree })) {
-    for (const [, , c] of src.matchAll(/(["'`])([a-z]+\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
+    for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
   // run() takes a literal command or clickFor's result; the only `mod.open` is the parked list.
   // The one template: a project row's open, by the name the projects mod looks up itself (CAM-2610).

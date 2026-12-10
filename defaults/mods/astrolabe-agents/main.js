@@ -10,7 +10,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, window, layout, panes, layoutOptions, machines, keys, home } from "herdr";
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
-import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, markStatus, sharedNames, folderTail, spacelessProjects, relayChats } from "./tree.js";
+import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 
 function find(node, id) {
@@ -98,13 +98,14 @@ function liveTitle(l) {
 // The name someone gave the pane comes first. An agent alone in a named tab then reads the
 // tab's name, so the tab and its row agree (name-sync names it from the agent's first task).
 // A name of digits doesn't count: a row reads it as a tab number. Nor does the program's own name
-// ("Claude Code"): it names the harness, and the agent's title says what the session is.
+// ("Claude Code"): it names the harness, and the agent's title says what the session is. A tab
+// someone renamed to the program's name on purpose (`kept`: name-sync saw it, CAM-2593) does count.
 // Else the row names its own pane, so two agents sharing a tab read differently: the agent's
 // live title, else the tab's name.
 // named: a title the terminal carries as a label (`agent-title`, which herdr-threads sets for agents
 // like Antigravity that never retitle their terminal); it beats the bare title ("agy").
-function paneLabel(a, tab, named, alone) {
-  const harness = tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
+function paneLabel(a, tab, named, alone, kept = false) {
+  const harness = !kept && tab?.name?.toLowerCase() === a.program?.name?.toLowerCase();
   const shared = alone && tab?.named && !/^\d+$/.test(tab.name) && !harness ? tab.name : "";
   return clean(a.pane_name) || shared || named || liveTitle(a) || tab?.name || a.program?.name || "";
 }
@@ -135,6 +136,8 @@ export default class Agents extends View {
   init(_props, cx) {
     // Agents whose helpers someone unfolded; helpers fold into a count by default.
     this.opened = new Set();
+    // Whether the Helpers with no parent list shows all its helpers, not only blocked ones.
+    this.straysOpen = false;
     this.scroll = ScrollHandle.new();
     this.shownSpace = null;
     // Each agent's last state and when it changed (ms), kept across restarts.
@@ -229,14 +232,16 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = []) {
+  // keep(k): whether k draws under this tree; the walk doesn't go past one that doesn't, so a
+  // worker in another project takes its own helpers with it (CAM-2593).
+  tree(all, addr, lead = [], keep = () => true) {
     // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
-    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address));
+    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address) && keep(k));
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...this.tree(all, k.address, [...lead, last ? "" : "│"], keep),
       ];
     });
   }
@@ -345,12 +350,12 @@ export default class Agents extends View {
     // its own tab, when both are in one project and it isn't pinned (CAM-2577). Pinned, it stays
     // at the top of its tab; in another project, it stays in its tab, so a fold there hides nothing.
     const byAddress = new Map(list.map((a) => [a.address, a]));
-    const under = (a, s) => {
-      const own = byAddress.get(s.t.address);
+    const under = (a, k) => {
+      const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address).filter((s) => under(a, s))]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
@@ -367,6 +372,11 @@ export default class Agents extends View {
     const blockedKids = (a) => (kids.get(a.address) ?? []).filter((s) => kidStatus(s.t, this.listed) === "blocked");
     // An agent with a blocked helper stays in sight when its project folds, so the helper does too.
     const urgent = new Set(list.filter((a) => blockedKids(a).length > 0).map((a) => a.address));
+    // Helpers whose parent chain loops or breaks hang under no row: they draw under the tree (CAM-2593).
+    const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
+    // A crashed agent keeps its own row in its tab, so it is never a stray too.
+    const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -390,7 +400,10 @@ export default class Agents extends View {
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
-    const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1);
+    // Tabs named like their program on purpose (name-sync's list; display only, any mod can write it).
+    const keptRaw = shared("name-sync.kept");
+    const kept = new Set(Array.isArray(keptRaw) ? keptRaw.filter((x) => typeof x === "string") : []);
+    const label = (a) => paneLabel(a, tabs.get(a.tab), agentTitles.get(a.address), tabCounts.get(a.tab) === 1, kept.has(a.tab));
 
     // A helper with its own pane draws under its parent; a blocked one always keeps its own row;
     // the rest (no pane) fold into a count the chevron unfolds.
@@ -714,6 +727,37 @@ export default class Agents extends View {
           .child(div().size(12).flex_none().rounded(4).border(1.5).border_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
+    }
+    // Helpers with no parent to hang under: a header, the blocked ones, and a count the chevron unfolds.
+    if (strays.length) {
+      const subs = strays.flatMap((x) => x.subs);
+      const open = this.straysOpen === true;
+      const blocked = subs.filter((s) => kidStatus(s.t, this.listed) === "blocked");
+      const drawn = open ? subs : blocked;
+      const hidden = subs.length - drawn.length;
+      rows.push(h_flex()
+        .id("strays")
+        .px(8)
+        .pt(8)
+        .h(30)
+        .flex_none()
+        .gap(6)
+        .items_center()
+        .rounded(8)
+        .text_size(12)
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .tooltip(open ? "Fold these helpers" : "Helpers whose parent session is gone")
+        .on_click((_e, cx) => {
+          this.straysOpen = !open;
+          cx.notify();
+        })
+        .child(div().flex_1().min_w(0).truncate().child("Helpers with no parent"))
+        .when(hidden > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(String(hidden))))
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim)));
+      // Folded, a blocked helper draws without the tree lines of helpers that are not drawn.
+      rows.push(...drawn.map((s) => this.subRow(t, open ? s : { t: s.t, lines: [] }, shown, false)));
     }
     if (!collapsed) rows.push(...this.chats(t, all, sp)); // FORK(astrolabe-sessions): the relay's live sessions
     rows.push(...fork.outside(t, "tree", collapsed, shared("fork.outside-agents"), (a) => this.status(t, { status: a.status, reason: a.reason }))); // FORK(outside-agents)
