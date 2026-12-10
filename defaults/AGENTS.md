@@ -318,6 +318,7 @@ Properties any node can have:
   another pane cancels. Zoomed tabs and one-pane tabs don't drag. The grip appears
   on top-edge hover, regardless of the header's position or presence. Only the grip
   starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
+  A Chat (`astrolabe-session`) pane's entry also names its relay session as `session`. <!-- FORK(astrolabe-sessions) -->
 - `floating`: blocks over this node (below).
 - `window_drag: true`: dragging the node moves the window, a double-click
   maximizes it. A mod's own control inside opts out by stopping the press:
@@ -489,7 +490,9 @@ layout's look and a block can differ:
   or `artificer-light`, shipped files in `themes/` <!-- FORK(artificer) -->). `colors` overrides any theme color by name (see
   `theme()` below), for terminals and panels alike: overrides apply in
   both appearances, so name theme colors (`chrome`, `canvas`) rather than
-  writing hex when a layout should work light and dark.
+  writing hex when a layout should work light and dark. `terminal_bold`
+  (`#rrggbb`) draws bold text that has no color of its own in that color, like
+  Ghostty's `bold-color` set to a color (bold palette colors stay as they are); unset, bold keeps the terminal foreground <!-- FORK(bold-color) -->.
 - `themes/<name>.json`: `{ "background", "foreground", "selection",
   "cursor"?, "ansi": [16 colors], "colors"?: {...} }`, all `#rrggbb`; panel
   colors are derived from these, `colors` overrides them. Herdr ships
@@ -1302,8 +1305,11 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   - a tab with no named terminal takes a name once from the first task of the first agent in it: the terminal's `topic` label, else its `agent-title` label, else, for Claude Code that has worked, its terminal title (`agents()` `title`);
   - `topic` is the first non-blank line, trimmed, of the first user message (the Astrolabe relay's rule);
   - set it before the agent starts work: `hc label <terminal> "topic=$line"`. Never paste the line into command text;
-  - a second agent never renames, and a tab that has had a name gets no task name. `tab.rename` replaces any name;
-  - so a tab from the + agent menu, once named this way, keeps the name when the agent's title changes or it exits.
+  - a second agent never renames, and a tab that has had a name from anyone else gets no task name. `tab.rename` replaces any name;
+  - a tab showing its agent's own name follows that name: `/rename`, a new summary, or a new `agent-title` label;
+  - any harness can publish `hc label <terminal> agent-title=<name>` (Pi and Antigravity must: they don't retitle); Claude Code's title counts too;
+  - any other name (F2, `tab.rename`) pins the tab. `name-sync.follow` ("Name sync: Follow the agent's name") unpins the focused tab;
+  - a tab called only by its agent's program name ("Claude Code") counts as unnamed, unless someone renamed a tab this mod had named to it: that name stays.
 - Cost and limits read four more labels a harness's status line sets:
   `hc label <terminal> context_pct=42 cost_usd=3.10 limit_pct=72 limit_reset=<unix seconds>`
   (context window used, 0 to 100; the session's spend so far in dollars; the rate-limit window
@@ -1690,7 +1696,7 @@ All of it is in `herdr.d.ts`. In short:
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
-- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). The shown space is open; another folds to one row but keeps a row for each blocked or pinned agent in it. The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
+- The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked or pinned agent in it. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (a Pinned section, then the Agents view's Needs you, Done, Working and Idle sections, each tab under its most urgent agent's section and each project named once per section; a click folds a section, Idle starts folded; the view and folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
 - The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.

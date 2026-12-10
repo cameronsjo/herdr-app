@@ -24,20 +24,23 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 
 // The tree: `spaces` in their order (astrolabe-projects keeps them in the projects file's
 // order), each space's tabs in tab order, each tab's agents pinned first, then in `agents` order.
+// `opts.folded`: ids of spaces folded by hand; each project folds on its own. Without it, only
+// the shown space is open. `opts.sinceOf(agent)`: when its status last changed (ms); with it, a
+// project's tabs sort by their most urgent agent (sortGroups), not tab order.
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
 // `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
 // `away`: ids of tabs holding an agent that draws under its parent elsewhere (CAM-2577).
-// → [{ space, open, top, needs, kept, groups: [{ tab, shown, members, away }] }]
-//   open: the shown space; kept: a folded project's blocked and pinned agents;
+// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away }] }]
+//   open: unfolded; shown: the shown space; kept: a folded project's blocked and pinned agents;
 //   top: its most urgent status; needs: how many of its agents are blocked.
-export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) {
+export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null, kidsOf } = {}) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   const listed = Array.isArray(spaces) ? spaces : [];
   // An agent whose space isn't listed yet (a machine still loading) still gets a place: a
   // folded project of its own, after the listed ones.
   const known = new Set(listed.map((s) => s.id));
-  const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [] }));
+  const unknown = [...new Set(list.filter((a) => !known.has(a.space)).map((a) => a.space))].map((id) => ({ id, name: "", tabs: [], unlisted: true }));
   return [...listed, ...unknown].map((space) => {
     const mine = list.filter((a) => a.space === space.id);
     const groups = (space.tabs ?? []).map((tab) => {
@@ -53,17 +56,89 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set()) 
       if (group) group.members.push(a);
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
+    if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf, kidsOf);
     const members = groups.flatMap((g) => g.members);
     const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
     return {
       space,
-      open: space.active === true,
+      open: space.unlisted !== true && (folded instanceof Set ? !folded.has(space.id) : space.active === true),
+      shown: space.active === true,
       top,
       needs: members.filter((a) => needsYou(a, urgent)).length,
       kept: members.filter((a) => keptWhenFolded(a, urgent)),
       groups,
     };
   });
+}
+
+// A tab's place in its project, as the Agents view sorts its sections: Needs you, Done, Working,
+// Idle (a crashed agent sorts with Needs you), each by the newest status change among its agents of
+// that state; a tab with no agent goes last. Ties keep tab order. Sorts `groups` in place.
+const SORT_RANK = { ...RANK, crashed: RANK.blocked };
+// A tab's rank (its most urgent agent's) and the newest status change among its agents of that rank.
+// `kidsOf(agent)`: the sub-agents drawn under it (they left `agents`), whose states count for its tab.
+function groupKey(g, statusOf, sinceOf, kidsOf = () => []) {
+  const rankOf = (a) => SORT_RANK[statusOf(a)] ?? 0;
+  const all = g.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
+  const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
+  const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+  return { rank, at };
+}
+// A tab with a pinned agent goes first, whatever its state (Cameron, 2026-12-09: a pin keeps a chat
+// on top of its project, not only of its tab).
+export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
+  const pinnedIn = (g) => (g.members.some((a) => a.pinned === true) ? 1 : 0);
+  const key = new Map(groups.map((g, i) => [g, { ...groupKey(g, statusOf, sinceOf, kidsOf), pin: pinnedIn(g), i }]));
+  return groups.sort((x, y) => {
+    const a = key.get(x);
+    const b = key.get(y);
+    return b.pin - a.pin || b.rank - a.rank || b.at - a.at || a.i - b.i;
+  });
+}
+
+// The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
+// with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
+// Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
+// counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
+// pulled together under its first. Pinned agents (Cameron, 2026-12-09) leave their tab's section for a
+// Pinned section on top, in tree order: a tab keeps its pinned agents there and the rest in its state's
+// section. Empty sections are left out.
+// → [{ status, label, items: [{ project, group }] }]
+export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
+export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
+  const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  const items = [];
+  const pinned = [];
+  for (const project of Array.isArray(tree) ? tree : []) {
+    for (const whole of project.groups) {
+      const pins = whole.members.filter((a) => a.pinned === true);
+      if (pins.length) pinned.push({ project, group: { ...whole, members: pins } });
+      const group = pins.length ? { ...whole, members: whole.members.filter((a) => a.pinned !== true) } : whole;
+      if (!group.members.length) continue;
+      const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
+      items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
+    }
+  }
+  return SECTIONS.map(([status, label]) => ({
+    status,
+    label,
+    items: status === "pinned" ? pinned : byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
+  })).filter((sec) => sec.items.length > 0);
+}
+
+// A section's tabs, each project's together (it draws once, as a label): projects in the order of
+// their newest tab, and each project's tabs in the order they came.
+function byFirst(items) {
+  const order = [];
+  const of = new Map();
+  for (const x of items) {
+    if (!of.has(x.project)) {
+      of.set(x.project, []);
+      order.push(x.project);
+    }
+    of.get(x.project).push(x);
+  }
+  return order.flatMap((p) => of.get(p));
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
@@ -98,6 +173,17 @@ export function looped(terminals) {
     if (at === start) out.add(start);
   }
   return out;
+}
+
+// Helpers no row reaches (CAM-2593): live terminals with a parent, not listed by agents() (no
+// pane), that no listed agent's walk reached, because their parent chain loops or breaks (the
+// parent ended, or has no row either). `reached`: addresses drawn under a listed agent.
+// → the ones to draw at the top of their own little tree: each whose parent is not one of them,
+// and each in a loop (whose walk ends there). The rest draw under these.
+export function strayRoots(terminals, listed, reached, loops = new Set()) {
+  const stray = (Array.isArray(terminals) ? terminals : []).filter((t) => t?.state === "live" && typeof t.parent === "string" && t.parent !== "" && !listed.has(t.address) && !reached.has(t.address));
+  const ids = new Set(stray.map((t) => t.address));
+  return stray.filter((t) => loops.has(t.address) || !ids.has(t.parent));
 }
 
 // agent.next / agent.prev walk the tree: every agent, folded projects' included, in tree order.
@@ -256,4 +342,62 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
     .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
     .filter((p) => !has(p))
     .map((p) => ({ name: p.name }));
+}
+
+// FORK(astrolabe-sessions): the Chats section: the relay's live sessions, from shared
+// "astrolabe.sessions" (the needs-you background copy publishes state.json `sessions` there).
+// Any mod can write that key, so every field is checked again here and text is display only.
+// A session whose terminal carries its `astrolabe.session` label already has an agent row and is
+// left out. A click focuses the session's open Chat pane (`panes()` names its `session`, a
+// FORK(astrolabe-sessions) field the window adds), else opens one in a new tab
+// (chatActionFor's Open in Chat); a session in a terminal the app doesn't hold opens nothing.
+// Order: Needs you, Done, Working, Idle, newest first; at most CHATS_MAX rows.
+// → [{ id, title, status, harness, where, inTerminal, click }]
+export const CHATS_MAX = 12;
+const CHAT_STATUS = { starting: "working", working: "working", blocked: "blocked", done: "done", idle: "idle" };
+const HARNESS_NAMES = { "claude-code": "Claude Code", pi: "Pi" };
+// One line with no control, format (bidi, zero-width, tag) or filler characters, cut to `max`.
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\u00ad\u034f\u115f\u1160\u180e\u3164\uffa0\u2028\u2029\u{e0000}-\u{e007f}]/gu;
+export function chatText(v, max = 80) {
+  if (typeof v !== "string") return "";
+  const s = v.slice(0, max * 4).replace(UNSEEN, " ").replace(/\s+/g, " ").trim();
+  const chars = Array.from(s);
+  return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : s;
+}
+export function relayChats(sessions, panes, terminals, spaces) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  const labeled = new Set((Array.isArray(terminals) ? terminals : [])
+    .map((t) => t?.labels?.["astrolabe.session"])
+    .filter((v) => typeof v === "string")
+    .map((v) => v.trim()));
+  const ps = Array.isArray(panes) ? panes : [];
+  const names = new Map((Array.isArray(spaces) ? spaces : []).map((s) => [s?.id, s?.name]));
+  const seen = new Set();
+  const rows = [];
+  for (const s of list) {
+    const id = s?.id;
+    if (typeof id !== "string" || !SESSION_ID.test(id) || id === "unattributed" || seen.has(id)) continue;
+    seen.add(id);
+    if (s.live !== true || labeled.has(id)) continue;
+    const open = ps.find((p) => p?.mod === "astrolabe-session" && p?.session === id && typeof p.pane === "string" && p.pane);
+    const inTerminal = s.mode === "terminal";
+    const click = open
+      ? { command: "pane.focus", args: { pane: open.pane } }
+      : inTerminal ? null : { command: "tab.new", args: { mod: "astrolabe-session", props: { session: id } } };
+    const space = typeof s.space === "string" ? s.space : null;
+    rows.push({
+      id,
+      title: chatText(s.topic) || "New chat",
+      status: CHAT_STATUS[s.state] ?? "idle",
+      harness: HARNESS_NAMES[s.harness] ?? "",
+      where: chatText(space !== null && names.has(space) ? names.get(space) : "", 24),
+      inTerminal,
+      click,
+      at: Number.isFinite(s.createdAtMs) ? s.createdAtMs : 0,
+    });
+  }
+  return rows
+    .sort((a, b) => (RANK[b.status] ?? 0) - (RANK[a.status] ?? 0) || b.at - a.at)
+    .slice(0, CHATS_MAX)
+    .map(({ at, ...row }) => row);
 }

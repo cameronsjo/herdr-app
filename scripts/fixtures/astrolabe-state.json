@@ -1,0 +1,132 @@
+{
+  "version": 1,
+  "relayPid": 4242,
+  "port": 48110,
+  "pendingCount": 1,
+  "shownVersions": [2, 3],
+  "denyReason": true,
+  "needsYou": [
+    {
+      "id": "eg_1f00aa11bb22cc33dd",
+      "spaceId": "default",
+      "sessionId": "unattributed",
+      "sessionAttributed": false,
+      "claimedSessionId": "local",
+      "harness": "pi",
+      "kind": "egress",
+      "title": "Blocked: crates.io:443",
+      "detail": "cargo",
+      "options": [
+        { "id": "once", "label": "Allow once", "scope": "once" },
+        { "id": "deny", "label": "Deny" }
+      ],
+      "remainingAwakeMs": 3599000
+    }
+  ],
+  "forms": [
+    {
+      "id": "frm_7a8b9c0d1e2f",
+      "spaceId": "work",
+      "sessionId": "pi-1a2b3c4d",
+      "title": "Pick a branch",
+      "inputKind": "text"
+    }
+  ],
+  "sessions": {
+    "cc-2b3c4d5e": {
+      "harness": "claude-code",
+      "space": "work",
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/cc-2b3c4d5e" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "not_sandboxed"
+      },
+      "topic": "Bump the lockfile",
+      "state": "blocked",
+      "createdAtMs": 1764878000000
+    },
+    "cc-5e6f7a8b": {
+      "harness": "claude-code",
+      "space": null,
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/cc-5e6f7a8b" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "not_sandboxed"
+      },
+      "topic": "Fix the login test",
+      "state": "working",
+      "createdAtMs": 1764880000000
+    },
+    "pi-1a2b3c4d": {
+      "harness": "pi",
+      "space": "work",
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/pi-1a2b3c4d" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [
+          { "host": "registry.npmjs.org", "approvalId": "eg_2a00aa11bb22cc33dd", "grantedAtMs": 1764880000000 }
+        ],
+        "grantsKnown": true,
+        "unknownReason": null
+      },
+      "state": "idle",
+      "createdAtMs": 1764875000000
+    },
+    "pi-3c4d5e6f": {
+      "harness": "pi",
+      "space": "work",
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/pi-3c4d5e6f" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "sandbox_unconfirmed"
+      },
+      "state": "starting",
+      "createdAtMs": 1764876000000
+    },
+    "pi-7d8e9f0a": {
+      "harness": "pi",
+      "space": null,
+      "mode": "ui",
+      "live": true,
+      "pane": { "kind": "session_page", "path": "/session/pi-7d8e9f0a" },
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": true,
+        "unknownReason": null
+      },
+      "topic": "Summarize the changelog",
+      "state": "done",
+      "createdAtMs": 1764872000000
+    },
+    "pi-9f8e7d6c": {
+      "harness": "pi",
+      "space": null,
+      "mode": "terminal",
+      "live": false,
+      "pane": null,
+      "network": {
+        "posture": "unknown",
+        "sessionGrants": [],
+        "grantsKnown": false,
+        "unknownReason": "in_terminal"
+      },
+      "state": "exited",
+      "createdAtMs": 1764870000000
+    }
+  }
+}

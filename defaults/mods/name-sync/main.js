@@ -7,13 +7,18 @@
 // A tab someone renamed to anything else is left alone.
 //
 // A tab with no named terminal is named once, from the first task of the first
-// agent in it (Linear CAM-2382). The name is stored on the tab alone, and a
-// sidebar row for the only agent there reads it. Runs in the background, with no
-// block of its own (src/window/fork_mods.rs), and looks every two seconds:
-// background copies aren't redrawn when terminals change.
+// agent in it (Linear CAM-2382). While the tab still shows the name this mod gave
+// it, or its agent's own name, a later change of that name (`/rename`, a new
+// summary, a new `agent-title` label from any harness) renames it again (Linear
+// CAM-2729). A name anyone else gives the tab pins it: it stays until the tab
+// shows its agent's name again, or the person runs `name-sync.follow` ("Name
+// sync: Follow the agent's name" in the palette). The name is stored on the tab
+// alone, and a sidebar row for the only agent there reads it. Runs in the
+// background, with no block of its own (src/window/fork_mods.rs), and looks every
+// two seconds: background copies aren't redrawn when terminals change.
 
 import { View, div } from "gpui-kit";
-import { terminals, spaces, panes, agents, machines, run, notify, checking } from "herdr";
+import { terminals, spaces, panes, agents, machines, run, notify, checking, focused, nextCommand, shared, setShared } from "herdr";
 
 const EVERY = 2000;
 // Looks before a remote machine missing from machines() is taken to be removed.
@@ -145,6 +150,12 @@ function taskName(value) {
   return cut ? `${cut}…` : null;
 }
 
+// Harnesses whose terminal title is a task summary that a rename changes.
+// Antigravity never retitles its terminal (astrolabe-agents), so it publishes an agent-title label instead.
+const TITLE_APPS = new Set(["claude-code"]);
+// Titles those harnesses show before they have a task.
+const GENERIC_TITLES = new Set(["Claude Code"]);
+
 // The title, when it says what the agent is doing: not a program name, the
 // address, a path or user@host.
 function titleTask(agent) {
@@ -153,8 +164,20 @@ function titleTask(agent) {
   const path = /^[~/]|^[A-Za-z]:\\/.test((agent.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== agent.address && live !== agent.program?.name && !path && !live.includes("@")
     && live.toLowerCase() !== agent.program?.key && !/^claude(?:$|[\s-])/.test(live);
-  return telling && live !== "Claude Code" ? live : null;
+  return telling && !GENERIC_TITLES.has(live) ? live : null;
 }
+
+// What the agent calls its work now, for its tab to follow: its `agent-title`
+// label (any harness can publish one: `hc label <t> agent-title=<name>`), else
+// a telling title from a TITLE_APPS harness. Uncut; null for none.
+function liveTitle(agent, terminal) {
+  const label = terminal?.labels?.["agent-title"];
+  if (typeof label === "string" && taskName(label)) return label;
+  return agent && TITLE_APPS.has(agent.app) ? titleTask(agent) : null;
+}
+
+// Whether liveTitle came from the agent-title label: a name the agent chose, never an automatic summary.
+const labelled = (terminal) => typeof terminal?.labels?.["agent-title"] === "string" && taskName(terminal.labels["agent-title"]) !== null;
 
 // What the agent in `terminal` offers as its task, best first. `now`: usable at
 // once; a fallback waits a look, so a published task can overtake it.
@@ -164,15 +187,74 @@ function taskOf(agent, terminal, worked) {
   // Only Claude Code's title is a task summary, and only once it has had a task:
   // a resumed session still shows its last one while it waits.
   const label = taskName(terminal.labels?.["agent-title"]);
-  const name = label ?? (worked && agent.app === "claude-code" ? taskName(titleTask(agent)) : null);
+  const name = label ?? (worked && TITLE_APPS.has(agent.app) ? taskName(titleTask(agent)) : null);
   return name ? { name, now: false } : null;
+}
+
+// A named tab's record. `prev`: its record from the last look; `agent`: its
+// owner, or the first agent in it; `terminal`: that agent's terminals() entry.
+// {done: true}: someone else's name, pinned. {done, owner, name, title?,
+// asked?}: a name this tab follows, the owner's title when last looked at, and
+// a rename asked for and not shown yet. {follow: true}: the person asked it to
+// follow again (name-sync.follow). A rename to ask for goes in `renames`.
+function namedRecord(id, tab, prev, agent, terminal, renames) {
+  const raw = agent ? liveTitle(agent, terminal) : null;
+  const current = taskName(raw);
+  // Asked to follow: take the agent's name now. With none yet, wait for one.
+  if (prev?.follow) {
+    // Renamed by hand while waiting: the person changed their mind, pinned.
+    if (typeof prev.name === "string" && tab.name !== prev.name) return { done: true };
+    if (!current) return prev;
+    const asked = current !== tab.name ? current : null;
+    if (asked) renames.push({ id, name: asked });
+    return { done: true, owner: agent.address, name: tab.name, title: raw, ...(asked && { asked }) };
+  }
+  // A tab already showing what its agent calls its work follows it from here,
+  // whoever named it: following changes nothing the person sees until the
+  // agent's name changes. That also picks up tabs older builds recorded {done: true}.
+  const adopt = () => (current && current === tab.name ? { done: true, owner: agent.address, name: tab.name, title: raw } : { done: true });
+  if (!prev?.done) {
+    // The look after a rename was asked for: ours when the tab shows what the
+    // owner's task gives now.
+    const task = prev?.owner && agent?.address === prev.owner ? taskOf(agent, terminal, true) : null;
+    if (task?.name !== tab.name) return adopt();
+    return { done: true, owner: agent.address, name: tab.name, ...(raw && { title: raw }) };
+  }
+  // Pinned (someone else's name), or from a build that kept no name.
+  if (typeof prev.name !== "string") return adopt();
+  const shown = tab.name === prev.asked ? prev.asked : tab.name === prev.name ? prev.name : null;
+  // Renamed by anyone else: pinned from now on.
+  if (shown === null) return adopt();
+  const title = agent?.address === prev.owner ? raw : null;
+  let want = typeof prev.asked === "string" && shown !== prev.asked ? prev.asked : null;
+  let seen = prev.title;
+  if (title && title !== prev.title) {
+    // A first summary after a topic named the tab is only recorded: the topic
+    // stays until the title changes from one summary to another. A label is the
+    // agent's own choice, so even its first value renames.
+    if (prev.title || labelled(terminal)) want = taskName(title) ?? want;
+    seen = title;
+  }
+  if (want === shown) want = null;
+  // Recorded as shown only once the tab shows it: run() doesn't report a failed rename.
+  if (want) renames.push({ id, name: want });
+  return { done: true, owner: prev.owner, name: shown, ...(seen && { title: seen }), ...(want && { asked: want }) };
+}
+
+// Whether a tab this mod named (its record holds the name it showed) now shows
+// another name that this mod didn't ask for: the person's own.
+const renamedBack = (prev, tab) => prev?.done === true && typeof prev.name === "string" && tab.name !== prev.name && tab.name !== prev.asked;
+
+// The tabs kept named like their program (renamedBack), still showing that name.
+function keptTabs(records, tabs) {
+  return Object.entries(records).filter(([id, r]) => typeof r?.kept === "string" && tabs.get(id)?.name === r.kept).map(([id]) => id).sort();
 }
 
 // Names tabs from the first task of the first agent in each. `all`: terminals();
 // `list`: agents(); `tabs`: id -> TabInfo; `where`: terminal address -> tab id,
 // in pane order; `hosts`: machines(); `settled`: long enough running that a
-// machine missing from `hosts` has been removed; `last`: tab id -> {done: true}
-// or {owner, worked?, held?}.
+// machine missing from `hosts` has been removed; `last`: tab id -> a named
+// tab's record (namedRecord) or {owner, worked?, held?}.
 function taskPlan(all, list, tabs, where, hosts, settled, last) {
   const ready = new Set(hosts.filter((h) => h.layout === "ready").map((h) => h.name ?? ""));
   const known = new Set(hosts.map((h) => h.name ?? ""));
@@ -196,23 +278,40 @@ function taskPlan(all, list, tabs, where, hosts, settled, last) {
     if (tabs.has(id) || !closed) state[id] = record;
   }
   for (const [id, tab] of tabs) {
-    if (tab.named) {
-      state[id] = { done: true };
-      continue;
-    }
     const prev = last[id];
     // agents() keeps old entries for a machine whose terminals aren't listed:
     // decide nothing there. A named terminal's tab is plan()'s to name.
     const machine = machineOf(id);
-    if (prev?.done || !ready.has(machine) || !listed.has(machine) || named.has(id)) continue;
+    const decidable = ready.has(machine) && listed.has(machine) && !named.has(id);
     const here = inTab.get(id) ?? [];
     const agent = here.find((a) => a.address === prev?.owner) ?? here[0];
+    // A tab called by its agent's program name ("Claude Code", as the + agent
+    // menu named tabs before upstream's #1447) says nothing: a task names it.
+    // A kept name stays while the tab shows it, also while no agent is in the tab.
+    if (tab.named && typeof prev?.kept === "string" && prev.kept === tab.name) {
+      state[id] = prev;
+      continue;
+    }
+    const programNamed = tab.named && agent !== undefined && typeof agent.program?.name === "string" && tab.name.toLowerCase() === agent.program.name.toLowerCase();
+    // Unless someone named it so on purpose: this mod had named the tab, and now it
+    // shows the program's name, which this mod never asks for. Kept from then on, and
+    // the sidebar reads it as a name (shared "name-sync.kept", CAM-2593).
+    if (programNamed && decidable && renamedBack(prev, tab)) {
+      state[id] = { done: true, kept: tab.name };
+      continue;
+    }
+    const placeholder = programNamed;
+    if (tab.named && !placeholder) {
+      state[id] = decidable ? namedRecord(id, tab, prev, agent, agent && terminal.get(agent.address), renames) : prev?.done ? prev : { done: true };
+      continue;
+    }
+    if ((prev?.done && !placeholder) || !decidable) continue;
     if (!agent) {
       delete state[id];
       continue;
     }
     // A new owner starts over.
-    const record = agent.address === prev?.owner ? prev : {};
+    const record = !prev?.done && agent.address === prev?.owner ? prev : {};
     // Latched: a finish the person watched goes straight back to idle.
     const worked = record.worked || (agent.app === "claude-code" && agent.status !== "idle");
     const task = taskOf(agent, terminal.get(agent.address), worked);
@@ -269,6 +368,18 @@ function due(renames, tries, look, present = null) {
   return { now, gaveUp, tries: kept };
 }
 
+// The records after the person asks the tab `tab` to follow its agent's name
+// again: a pinned tab, or one already following. Unknown tab: unchanged.
+function follow(records, tab, tabs) {
+  if (typeof tab !== "string" || !tabs.has(tab)) return records;
+  // A tab nobody named: forget its record, so its agent's task names it.
+  if (!tabs.get(tab).named) {
+    const { [tab]: _, ...rest } = records;
+    return rest;
+  }
+  return { ...records, [tab]: { done: true, follow: true, name: tabs.get(tab).name } };
+}
+
 export default class NameSync extends View {
   init(_props, cx) {
     if (checking()) return;
@@ -287,6 +398,32 @@ export default class NameSync extends View {
     this.tries = new Map();
     cx.timer.every(EVERY, () => this.tick());
     this.tick();
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await nextCommand();
+        // One bad command must not end the loop: later ones would go nowhere.
+        try {
+          if (String(command).split(":")[0] !== "follow") {
+            notify({ title: "name-sync", body: `Unknown command ${JSON.stringify(command)}: use follow.`, level: "error" });
+            continue;
+          }
+          const tabs = new Map(spaces().flatMap((s) => s.tabs ?? []).map((c) => [c.id, c]));
+          const tab = focused()?.tab;
+          if (!tab || !tabs.has(tab)) {
+            notify({ title: "name-sync", body: "No tab is focused to follow its agent's name.", level: "warning" });
+            continue;
+          }
+          this.tasks = follow(this.tasks, tab, tabs);
+          // A rename given up on earlier is asked for again: the person asked for it.
+          this.tries = new Map([...this.tries].filter(([k]) => !k.startsWith(`${tab}\n`)));
+          this.tick();
+          // Still waiting after a look: say why, so alt-F2 never does nothing silently.
+          if (this.tasks[tab]?.follow) notify({ title: "name-sync", body: "This tab will follow its agent's name once the agent publishes one (Claude Code's title, or an agent-title label). A tab holding a named terminal follows that terminal's name instead.", level: "info" });
+        } catch (e) {
+          notify({ title: "name-sync", body: `Following the tab's agent failed: ${e?.message ?? e}`, level: "error" });
+        }
+      }
+    });
   }
 
   tick() {
@@ -304,6 +441,9 @@ export default class NameSync extends View {
       this.last = seen;
       localStorage.setItem("names", JSON.stringify(seen));
     }
+    // Display only: any mod can write a shared key, and a wrong list changes a sidebar label.
+    const kept = keptTabs(tasks.state, tabs);
+    if (JSON.stringify(kept) !== JSON.stringify(shared("name-sync.kept") ?? [])) setShared("name-sync.kept", kept);
     if (JSON.stringify(tasks.state) === JSON.stringify(this.tasks)) return;
     this.tasks = tasks.state;
     localStorage.setItem("tasks", JSON.stringify(tasks.state));

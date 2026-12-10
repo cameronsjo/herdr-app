@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+# FORK(ui-smoke): a long-running stand-in for an agent. scripts/fork/ui-smoke copies it as
+# `claude`, `codex` and `pi`; it runs under python3, which defaults/programs.json lists as an
+# interpreter, so herdr-core names the terminal by this script's name. A first word that starts
+# with "@" is the status it reports over OSC 7501 (`@working`, `@blocked:kind=permission`,
+# `@done`, `@idle`), so the sidebar shows it as an agent in that state. It prints a few lines
+# and waits.
+import os, sys, time
+APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
+args = sys.argv[1:]
+state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
+task = " ".join(args) or "a fixture task"
+if state:
+    app = APPS.get(os.path.basename(sys.argv[0]), "claude-code")
+    first, _, rest = state.partition(":")
+    sys.stdout.write(f"\033]7501;state={first}:app={app}{':' + rest if rest else ''}\033\\")
+print(f"ui-smoke stand-in: working on {task}")
+print("  - read 3 files")
+print("  - ran the tests")
+sys.stdout.flush()
+time.sleep(3600)

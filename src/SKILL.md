@@ -294,7 +294,11 @@ Never stop a server or session you didn't start.
   menu included), the first agent's first task names the tab, once: its `topic` label, which is
   the first non-blank line of the first user message, trimmed (the rule the Astrolabe relay uses);
   else its `agent-title` label; else, for Claude Code that has worked, its terminal title
-  (`agents()` `title`). A launcher or prompt
+  (`agents()` `title`). A tab showing its agent's own name follows it: a new `agent-title` label
+  (any harness; Pi and Antigravity publish one, since they don't retitle) or a new Claude Code
+  title (`/rename`, a new summary after an earlier one) renames it again. Any other name pins the
+  tab; `name-sync.follow` (palette: "Name sync: Follow the agent's name") unpins the focused tab.
+  A tab called only by its agent's program name ("Claude Code") counts as unnamed. A launcher or prompt
   hook sets `topic` before the agent starts work: `hc label <terminal> "topic=$line"`. The line is
   the person's text: hold it in a variable (a hook reads it from its input) or pass it as one argv
   item, and never paste it into command text, where a quote in it lets the shell run the rest.
