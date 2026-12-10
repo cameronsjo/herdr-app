@@ -3,6 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, agents, theme, run, window, keys, shared } from "herdr";
+import { TEXT, RADIUS } from "./tokens.js";
 
 // FORK(astrolabe-net): the same table is sheet-pane/fork.js's netLabel: change both.
 function formatNetworkPosture(posture, allowCount = 0) {
@@ -60,7 +61,7 @@ export default class AstrolabeStatus extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .text_size(11.8)
+      .text_size(TEXT.meta)
       .text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), (el) => el.child(label("branch", space.branch)))
@@ -69,7 +70,7 @@ export default class AstrolabeStatus extends View {
           .id("astrolabe-net-pill")
           .px(7)
           .py(1)
-          .rounded(4)
+          .rounded(RADIUS.control)
           // Unknown is outlined, never Off's fill (CAM-2397).
           .when(net.tone === "unknown", (el) => el.border_1().border_color(t.border))
           .when(net.tone !== "unknown", (el) => el.bg(t.surface))
@@ -81,7 +82,7 @@ export default class AstrolabeStatus extends View {
         h_flex()
           .gap(6)
           .items_center()
-          .child(div().size(6).rounded(3).bg(t.dim))
+          .child(div().size(6).rounded(RADIUS.pill).bg(t.dim))
           .child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
           .when(pendingCount > 0, (el) =>
             el.child(div().text_color(t.blocked).child(`· ${pendingCount} ${pendingCount === 1 ? "needs" : "need"} you`)),

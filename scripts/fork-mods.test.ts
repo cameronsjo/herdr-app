@@ -3,10 +3,11 @@
 // FORK(move): move-pane's tab ranking and its park, move and rollback steps.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { inlineTokens } from "./fork/astrolabe-tokens-inline.ts";
 
 // `env`: stand-ins for the herdr imports a function under test calls (exec, spaces, ...).
 async function load(name: string, names: string[], env: Record<string, unknown> = {}) {
-  const source = (await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL(`../defaults/mods/${name}/main.js`, import.meta.url), "utf8"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   return new Function("View", "div", ...Object.keys(env), `${source}; return { ${names.join(", ")} };`)(class {}, () => ({}), ...Object.values(env));
 }
@@ -3971,7 +3972,7 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
   };
   let current: unknown = null;
   // load() passes a bare `div` stand-in; render needs the element chain.
-  const source = (await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n")
+  const source = inlineTokens((await readFile(new URL("../defaults/mods/astrolabe-menu/main.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n"))
     .replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const Menu = new Function("View", "div", ...Object.keys(env), `${source}; return Menu;`)(class {}, element, ...Object.values(env));
   // Rows stack: a node with a height is that tall; else its children, plus its own padding and margins.
@@ -5357,7 +5358,7 @@ test("astrolabe-doc: a click on a local markdown path splits a Doc pane beside i
 // The Doc pane's state: opening another doc drops the editor and goes back to Read.
 test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops the editor", async () => {
   const doc = await docModule();
-  const source = (await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
     exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
