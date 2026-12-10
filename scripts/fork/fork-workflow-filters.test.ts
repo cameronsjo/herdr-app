@@ -178,6 +178,7 @@ for (const [label, entries] of [
   ["README.md", ["README.md"]],
   [".claude/settings.json", [".claude/settings.json"]],
   [".github/workflows/ci.yml", [".github/workflows/ci.yml"]],
+  ["astrolabe/crates/astrolabe-relay/src/main.rs", ["astrolabe/crates/astrolabe-relay/src/main.rs"]],
   ["rename docs/a.md -> docs/b.md", [{ filename: "docs/b.md", previous_filename: "docs/a.md" }]],
   ["298 renamed src files", Array.from({ length: 298 }, (_, i) => ({ filename: `src/b-${i}.rs`, previous_filename: `src/a-${i}.rs` }))],
 ] as [string, FileEntry[]][]) {
@@ -198,6 +199,7 @@ for (const [label, entries, opts] of [
   [".github/workflows/fork-sync-paths.yml", [".github/workflows/fork-sync-paths.yml"], undefined],
   [".github/workflows/fork-mac-build.yml", [".github/workflows/fork-mac-build.yml"], undefined],
   [".github/workflows/fork-browser.yml", [".github/workflows/fork-browser.yml"], undefined],
+  ["astrolabe/tests/fixtures/state-sessions.json", ["astrolabe/tests/fixtures/state-sessions.json"], undefined],
   ["rename defaults/mods/decisions/main.js -> docs/foo.md", [{ filename: "docs/foo.md", previous_filename: "defaults/mods/decisions/main.js" }], undefined],
   ["rename scripts/fork/old.ts -> docs/old.md", [{ filename: "docs/old.md", previous_filename: "scripts/fork/old.ts" }], undefined],
   ["mixed src + defaults", ["src/main.rs", "defaults/mods/decisions/main.js"], undefined],

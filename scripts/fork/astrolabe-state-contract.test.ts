@@ -1,16 +1,14 @@
 // FORK(astrolabe-sessions): the relay's state.json contract, read by the mods that draw it.
-// scripts/fixtures/astrolabe-state.json is a byte copy of the relay's own fixture
-// (cameronsjo/astrolabe tests/fixtures/state-sessions.json), which the relay's Rust types
-// round-trip and which shows every session state and harness. Never edit the copy here: change
-// it in astrolabe and copy it over. astrolabe's CI job `state-contract` fails while the two
-// differ, so a contract change merges here first, then in astrolabe.
+// astrolabe/tests/fixtures/state-sessions.json is the relay's own fixture, which the relay's
+// Rust types round-trip and which shows every session state and harness. A contract change
+// edits it, the relay, and the mods that read it in one PR.
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as tree from "../../defaults/mods/astrolabe-agents/tree.js";
 import * as asks from "../../defaults/mods/astrolabe-asks/rows.js";
 
 const here = (p: string) => new URL(`../../${p}`, import.meta.url);
-const raw = await readFile(here("scripts/fixtures/astrolabe-state.json"), "utf8");
+const raw = await readFile(here("astrolabe/tests/fixtures/state-sessions.json"), "utf8");
 const fixture = JSON.parse(raw);
 
 // A mod's main.js with its imports dropped, so its pure functions load without the app.
