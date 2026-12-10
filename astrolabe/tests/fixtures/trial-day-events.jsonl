@@ -1,0 +1,8 @@
+{"seq":1,"tsMs":1796200000000,"sessionId":"cc-1","event":{"type":"approval.resolved","id":"apr_old","decision":"allow","resolvedBy":"operator","sessionId":"cc-1","harness":"claude-code","peerPid":10762}}
+{"seq":2,"tsMs":1796300000000,"sessionId":"cc-1","event":{"type":"session.state","sessionId":"cc-1","harness":"claude-code","mode":"ui","status":"idle","cwd":"/tmp","threadChild":false}}
+{"seq":3,"tsMs":1796300001000,"sessionId":"cc-1","event":{"type":"approval.resolved","id":"apr_1","decision":"allow","resolvedBy":"operator","sessionId":"cc-1","harness":"claude-code","peerPid":10762}}
+{"seq":4,"tsMs":1796300002000,"sessionId":"cc-1","event":{"type":"approval.resolved","id":"apr_2","decision":"deny","resolvedBy":"operator","sessionId":"cc-1","harness":"claude-code","peerPid":10762}}
+{"seq":5,"tsMs":1796300003000,"sessionId":"pi-1","event":{"type":"approval.resolved","id":"apr_3","decision":"deny","resolvedBy":"timeout","sessionId":"pi-1","harness":"pi"}}
+{"seq":6,"tsMs":1796300004000,"sessionId":"pi-1","event":{"type":"approval.resolved","id":"apr_4","decision":"deny","resolvedBy":"child_exit","sessionId":"pi-1","harness":"pi"}}
+{"seq":7,"tsMs":1796300005000,"sessionId":"cc-2","event":{"type":"approval.resolved","id":"apr_5","decision":"deny","resolvedBy":"write_failed","sessionId":"cc-2","harness":"claude-code","peerPid":10762}}
+{"seq":8,"tsMs":1796300006000,"sessionId":"cc-1","event":{"type":"approval.refused","id":"apr_6","reason":"shown_mismatch","field":"detail","peerPid":10762}}

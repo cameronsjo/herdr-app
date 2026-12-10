@@ -1,0 +1,2 @@
+{"type":"extension_ui_request","id":"0af0c5c3-db34-4a81-b158-600f4e7c5027","method":"confirm","title":"Delete branch?","message":"git branch -D feat","timeout":60000}
+{"type":"extension_ui_request","id":"2cfade33-1d40-4f6b-b5cf-8cbb562c7992","method":"confirm","title":"Second confirm","message":"deny me"}

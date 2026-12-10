@@ -188,6 +188,14 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
 
+## Astrolabe relay in `astrolabe/` (`FORK(astrolabe)`)
+
+The relay (`astrolabe-relay`, `astrolabe-ctl`, `astrolabe-hook`, `astrolabe-protocol`, the web chat page) moved here from its own repo as a snapshot of that repo's `main` at `a1695a5` (2026-12-10). Its history stays in the old repo. Nothing upstream owns changed: `astrolabe/` is a new folder with its own Cargo workspace, which the root workspace neither lists nor sees, so syncs never touch it.
+
+- Left out of the snapshot: the old repo's planning notes and its CI. Changed on the way in: the relay's default web page folder is now `web/dist` beside the source it was built from (`ASTROLABE_WEB_DIR` still overrides it), and test fixtures use neutral home paths and space names.
+- CI: `.github/workflows/fork-astrolabe.yml` runs the relay's tests, clippy and the release feature check on hosted `macos-15`, and checks that `scripts/fixtures/astrolabe-state.json` is a byte copy of `astrolabe/tests/fixtures/state-sessions.json`. On a PR its `astrolabe` job always reports, so it can be a required check; a push to master runs it only when relay files change. `fork-browser.yml` treats `astrolabe/` as skip-safe: the app does not build it.
+- Next (not in this change): the app uses `astrolabe-protocol` in place of its mirror in `src/fork/astrolabe_session/protocol.rs`, one fixture file instead of two, and the signed release carries the relay binary.
+
 ## Bold text color (`FORK(bold-color)`)
 
 - `src/fork/bold.rs`: the theme color `terminal_bold` (in a theme file's `colors` or settings.json's `colors`) draws bold text with no color of its own in that color, like Ghostty's `bold-color` set to a color. Unlike Ghostty's, bold palette colors (`SGR 1;31`) don't shift to the bright half of the palette. Unset or not `#rrggbb`, bold keeps the terminal foreground. Held in a thread-local, not on `vt::Theme`, so the upstream struct isn't widened (`CLAUDE.md` rule 4).

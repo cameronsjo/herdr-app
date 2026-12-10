@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/astrolabe-protocol",
+    "crates/astrolabe-relay",
+    "crates/astrolabe-ctl",
+    "crates/astrolabe-hook",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+astrolabe-protocol = { path = "crates/astrolabe-protocol" }
+axum = { version = "0.8", features = ["ws"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
