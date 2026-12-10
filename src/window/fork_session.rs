@@ -256,7 +256,12 @@ impl AppWindow {
                                 }});
                                 this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                             }
-                            (_, None) => this.command_error("session.start", &msg, window, cx),
+                            (_, None) => this.command_error(
+                                "session.start",
+                                &crate::fork::astrolabe_card::visible(&msg, false),
+                                window,
+                                cx,
+                            ),
                         }
                     }
                 }

@@ -40,7 +40,7 @@ impl SessionView {
                 );
             }
             ConnectionState::Error(e) => {
-                box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(e.clone())));
+                box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(crate::fork::astrolabe_card::visible(e, false))));
             }
             _ => {}
         }
