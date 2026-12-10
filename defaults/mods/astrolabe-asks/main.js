@@ -25,6 +25,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -265,22 +266,22 @@ export default class Asks extends View {
     // The row's words beyond the count: an approval times out as a deny, so it is named.
     const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n > 0 ? "partly read" : "";
     const ink = t.accent_foreground ?? t.background;
-    const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(7).rounded(9).flex().items_center().bg(t.accent).text_color(ink).text_size(12).font_semibold().child(String(n)));
+    const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(7).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
 
     if (narrow) {
       const tip = `Needs you: ${n}${why ? `, ${why}` : known && n === 0 ? ", all clear" : ""}`;
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
-        div().id("asks-rail").size(22).rounded(6).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? t.accent : t.raised).text_color(n > 0 ? ink : t.dim).text_size(12).font_semibold()
+        div().id("asks-rail").size(22).rounded(RADIUS.control).flex().items_center().justify_center().cursor_pointer()
+          .bg(n > 0 ? t.accent : t.raised).text_color(n > 0 ? ink : t.dim).text_size(TEXT.meta).font_semibold()
           .tooltip(tip)
           .on_click(() => togglePanel())
           .child(known || n > 0 ? String(n) : "?"),
       );
     }
 
-    const dot = (on) => div().size(8).rounded(4).flex_none().bg(on ? t.accent : t.border);
-    const row = h_flex().id("asks-row").h(34).px(10).rounded(9).items_center().gap(9).cursor_pointer()
-      .text_size(13)
+    const dot = (on) => div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border);
+    const row = h_flex().id("asks-row").h(34).px(10).rounded(RADIUS.card).items_center().gap(9).cursor_pointer()
+      .text_size(TEXT.body)
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => togglePanel());
     let styled;
@@ -292,17 +293,17 @@ export default class Asks extends View {
       styled = row.bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
         .child(dot(n > 0))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(words));
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(words));
       if (n > 0) styled = pill(styled);
     } else if (!known) {
       // No full read: never "all clear".
       styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(why ? `· ${why}` : data && relay.read ? "· could not read" : "· reading…"));
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.muted).child(why ? `· ${why}` : data && relay.read ? "· could not read" : "· reading…"));
     } else {
       styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
         .child(div().flex_none().font_medium().text_color(t.muted).child("Needs you"))
-        .child(div().flex_1().text_size(12).text_color(t.muted).child("· all clear"));
+        .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child("· all clear"));
     }
     return v_flex().size_full().bg(t.chrome).px(8).pb(8).justify_end().child(styled);
   }
@@ -386,18 +387,18 @@ export default class Asks extends View {
       this.select(next.open.name, cx);
     };
     const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16).border_r_1().border_color(t.border)
-      .child(div().font_family(mono).text_size(20).font_bold().mb(8).child(`Scripts · ${list.length}`))
+      .child(div().text_size(TEXT.title).font_semibold().mb(8).child(`Scripts · ${list.length}`))
       .child(v_flex().id("script-rows").flex_1().min_h(0).gap(4).overflow_y_scrollbar()
         .children(list.map((r) => {
           const on = r.open.name === this.sel;
-          return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(8).cursor_pointer()
+          return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(RADIUS.card).cursor_pointer()
             .bg(on ? t.selected ?? t.hover : t.popover).when(on, (el) => el.border_l(3).border_color(t.accent))
             .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
             .on_click((_e, cx) => this.select(r.open.name, cx))
             .child(div().font_family(mono).truncate().child(r.title))
-            .when(Boolean(r.detail), (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(r.detail)));
+            .when(Boolean(r.detail), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.detail)));
         })))
-      .child(h_flex().flex_none().gap(12).pt(8).text_size(11).text_color(t.dim).child("J K  move").child("Esc  close"));
+      .child(h_flex().flex_none().gap(12).pt(8).text_size(TEXT.meta).text_color(t.dim).child("J K  move").child("Esc  close"));
 
     const body = v_flex().id("script-detail").flex_1().min_w(0).min_h(0).gap(12).pl(24);
     if (!v) {
@@ -407,22 +408,22 @@ export default class Asks extends View {
       const canSkip = Boolean(skipArgv(v)) && !this.busy;
       body
         .child(h_flex().items_center().gap(8)
-          .child(div().flex_1().min_w(0).font_family(mono).text_size(20).font_bold().truncate().child(v.title))
+          .child(div().flex_1().min_w(0).text_size(TEXT.title).font_semibold().truncate().child(v.title))
           .child(this.button(t, "script-close", "Close", () => this.closePanel())))
-        .child(div().text_size(12).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
+        .child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
         // What finishing looks like, in one line: the ask is done once the script is run or skipped.
         .when(v.pending, (el) => el.child(div().id("script-next").text_color(t.foreground).child("To finish: read it, then run it in the desk, or skip it.")))
-        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(8).border_1()
+        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).border_1()
           .border_color(v.hash === "matches" ? t.border : t.ansi1 ?? t.border)
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
             v.hash === "matches" ? "Hash matches the one recorded when it was queued"
               : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
               : "The hash could not be checked."))
-          .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(11).text_color(t.dim).child(`sha256 ${v.sha}`)))
+          .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
           .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
-        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(8).bg(t.canvas).text_size(13).overflow_y_scrollbar().child(v.note)))
-        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(8).border_1().border_color(t.border).bg(t.canvas)
-          .font_family(mono).text_size(12).overflow_y_scrollbar()
+        .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
+        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.canvas)
+          .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
             .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
             .child(div().flex_1().min_w(0).child(l.t || " "))))
@@ -448,17 +449,17 @@ export default class Asks extends View {
             })
             : this.quiet(t, "script-ask", "Ask its agent about it", "The agent that staged it isn't open here, or it is waiting on a prompt."))
           .child(div().flex_1()))
-        .when(v.pending, (el) => el.child(div().text_size(12).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
-        .when(Boolean(this.said), (el) => el.child(div().text_size(12).text_color(t.muted).child(this.said)))
-        .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(8).border_1().border_color(t.border)
-          .font_family(mono).text_size(12).overflow_y_scrollbar()
-          .child(div().text_size(11).text_color(t.dim).mb(4).child("OUTPUT"))
+        .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
+        .when(Boolean(this.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(this.said)))
+        .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).border_1().border_color(t.border)
+          .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
+          .child(div().text_size(TEXT.meta).text_color(t.dim).mb(4).child("OUTPUT"))
           .child(div().child(v.output))));
     }
 
     return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).h(PANEL_H).p(24)
-      .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
-      .text_size(13).text_color(t.foreground)
+      .bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+      .text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       // Keys move and close only. No key skips, focuses or runs anything.
       .on_key_down((e, cx) => {
@@ -472,8 +473,8 @@ export default class Asks extends View {
 
   // A disabled button: drawn, not clickable, with why in its tooltip.
   quiet(t, id, label, why) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.border)
-      .text_color(t.dim).text_size(12).font_medium().tooltip(why).child(label);
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+      .text_color(t.dim).text_size(TEXT.meta).font_medium().tooltip(why).child(label);
   }
 
   // The dock is a layout block, not an overlay: a row's verb leaves it where it is.
@@ -497,11 +498,11 @@ export default class Asks extends View {
 
     const frame = docked
       ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(10)
-        .bg(t.background).border_1().border_color(t.border).rounded(9).text_size(13).text_color(t.foreground)
+        .bg(t.background).border_1().border_color(t.border).rounded(RADIUS.card).text_size(TEXT.body).text_color(t.foreground)
       // The popup fits its body, so the panel is as tall as its rows, up to PANEL_H.
       : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).px(22).py(20).gap(10)
-        .bg(t.canvas).border_1().border_color(t.border).rounded(9).shadow_md()
-        .text_size(13).text_color(t.foreground)
+        .bg(t.canvas).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+        .text_size(TEXT.body).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
     const close = this.quietButton(t, "asks-close", "Close", () => this.closePanel());
@@ -509,8 +510,8 @@ export default class Asks extends View {
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
     // "Needs you  4 things · oldest 12 min": the one count, the same as the sidebar row's.
     const header = (line) => h_flex().flex_none().items_center().gap(10)
-      .child(div().flex_none().text_size(18).font_semibold().child("Needs you"))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(line))
+      .child(div().flex_none().text_size(TEXT.title).font_semibold().child("Needs you"))
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
 
     if (n === 0 && lines.length === 0 && known && relay.read) {
@@ -518,9 +519,9 @@ export default class Asks extends View {
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
           .child(this.mascot(t, mono))
-          .child(div().text_size(18).font_semibold().text_color(t.accent).child("All clear."))
-          .child(div().text_size(13).text_color(t.muted).child("Nothing is waiting on you."))
-          .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.muted).child(note)))));
+          .child(div().text_size(TEXT.title).font_semibold().text_color(t.accent).child("All clear."))
+          .child(div().text_size(TEXT.body).text_color(t.muted).child("Nothing is waiting on you."))
+          .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(TEXT.meta).text_color(t.muted).child(note)))));
     }
 
     // Only chips that narrow the list: none with nothing in it, and no row of chips at all
@@ -534,7 +535,7 @@ export default class Asks extends View {
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
-    const section = (text) => div().flex_none().mt(6).text_size(12).text_color(t.muted).child(text);
+    const section = (text) => div().flex_none().mt(6).text_size(TEXT.meta).text_color(t.muted).child(text);
 
     return placed(frame
       .child(header(inboxLine(n, [...waiting, ...rows])))
@@ -543,7 +544,7 @@ export default class Asks extends View {
       .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
       .when(n > 0 && (lines.length > 0 || chips.length > 0), (el) => el.child(section("Waiting on you")))
       .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
-      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.muted).child("Reading the relay's approvals…")))
+      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
       .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(8).flex_wrap().children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
@@ -553,10 +554,10 @@ export default class Asks extends View {
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().px(14).py(10).gap(12).items_center().rounded(9).border_1().border_dashed().border_color(t.border)
-            .child(div().flex_1().text_size(12).text_color(t.muted).child(moreLine(hidden)))
+          h_flex().id("asks-more").flex_none().px(14).py(10).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.border)
+            .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
             .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
-      .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.muted).child(note))));
+      .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
   }
 
   // The relay's part of the list: each approval as the app's own card, named by id and nothing
@@ -581,23 +582,23 @@ export default class Asks extends View {
 
   // The verb on a row and every other main action: gold outline, 12/500, radius 6.
   button(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.accent)
-      .text_color(t.accent).text_size(12).font_medium().cursor_pointer()
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.accent)
+      .text_color(t.accent).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
   // A secondary action (Close, See result, Show all): a quiet outline.
   quietButton(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.border)
-      .text_color(t.muted).text_size(12).font_medium().cursor_pointer()
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+      .text_color(t.muted).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
   chipEl(t, c, n) {
     const on = this.chip === c.id;
-    return div().id(`asks-chip-${c.id}`).flex_none().px(11).py(3).rounded(999).border_1().cursor_pointer()
+    return div().id(`asks-chip-${c.id}`).flex_none().px(11).py(3).rounded(RADIUS.pill).border_1().cursor_pointer()
       .border_color(on ? t.accent : t.border).bg(on ? t.selected ?? t.hover : t.surface)
-      .text_size(12).text_color(on ? t.foreground : t.muted)
+      .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
       .child(`${c.label} ${n}`);
@@ -610,12 +611,12 @@ export default class Asks extends View {
   rowEl(t, r, docked = false, verb = null) {
     const act = verb ?? this.rowAction(r);
     const words = v_flex().flex_1().min_w(0).gap(2)
-      .when(docked, (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(r.label)))
+      .when(docked, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
-      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(r.detail)));
+      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().px(14).py(10).rounded(9).bg(t.surface)
-      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(12).text_color(t.dim).truncate().child(r.label)))
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().px(14).py(10).rounded(RADIUS.card).bg(t.surface)
+      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
   }
@@ -644,14 +645,14 @@ export default class Asks extends View {
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
     return v_flex().flex_none().gap(6).px(14).py(10).rounded_r(9).bg(t.surface).border_l(2).border_color(t.accent)
       .child(h_flex().items_center().gap(8)
-        .child(div().flex_1().text_size(12).text_color(t.muted).child(label))
-        .child(div().id("asks-read").text_size(12).text_color(t.accent).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
+        .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
+        .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.accent).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
       .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(10).items_center()
-        .child(div().size(8).rounded(4).flex_none().bg(dotColor[l.status] ?? t.border))
+        .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(dotColor[l.status] ?? t.border))
         .child(h_flex().flex_1().min_w(0).gap(6)
           .child(div().flex_none().font_medium().child(l.name))
           .child(div().min_w(0).truncate().text_color(t.muted).child(l.text))
-          .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(l.wait))))
+          .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(l.wait))))
         .when(Boolean(l.pane) && Boolean(l.go), (el) => el.child(this.quietButton(t, `asks-go-${l.address}`, l.go, () => {
           this.closePanel();
           // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
@@ -661,7 +662,7 @@ export default class Asks extends View {
 
   mascot(t, mono) {
     const layer = (lines, color) => v_flex().children(lines.map((s, i) => div().id(`sp-${color}-${i}`).h(26).whitespace_nowrap().text_color(color).child(s.replace(/ /g, " "))));
-    return div().relative().font_family(mono).text_size(20).line_height(26)
+    return div().relative().font_family(mono).text_size(TEXT.title).line_height(26)
       .child(layer(MASCOT_BODY, t.accent))
       .child(div().absolute().top_0().left_0().child(layer(MASCOT_SCARF, t.ansi5)));
   }

@@ -25,6 +25,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -589,8 +590,8 @@ export default class Projects extends View {
   renderHandoff(t) {
     const a = (agents() ?? []).find((x) => x.address === this.terminal);
     const who = a ? agentName(a, spaces() ?? []) : this.terminal || "this agent";
-    const line = (text, color, size = 12) => div().text_size(size).text_color(color).child(text);
-    const head = line(`Hand ${who} to another agent`, t.foreground, 14);
+    const line = (text, color, size = TEXT.meta) => div().text_size(size).text_color(color).child(text);
+    const head = line(`Hand ${who} to another agent`, t.foreground, TEXT.body);
     const frame = (...kids) =>
       v_flex()
         .id("handoff")
@@ -611,11 +612,11 @@ export default class Projects extends View {
         })
         .children([head, ...kids]);
     this.shown = null;
-    if (this.problem) return frame(div().id("handoff-problem").text_size(12).text_color(t.blocked).child(this.problem));
+    if (this.problem) return frame(div().id("handoff-problem").text_size(TEXT.meta).text_color(t.blocked).child(this.problem));
     if (!this.cover) return frame(line("Checking folders…", t.dim));
     const { start, projects } = this.cover;
     if (!projects.length) {
-      return frame(div().id("handoff-none").text_size(12).text_color(t.blocked).child(`No project includes ${clip(start, 200)}. To hand off here, add an entry to ${clip(`${appHome().replace(/[\\/]+$/, "")}/${DIR}/${FILE}`, 200)} whose "folder" is ${clip(start, 200)}, then pick Hand again.`));
+      return frame(div().id("handoff-none").text_size(TEXT.meta).text_color(t.blocked).child(`No project includes ${clip(start, 200)}. To hand off here, add an entry to ${clip(`${appHome().replace(/[\\/]+$/, "")}/${DIR}/${FILE}`, 200)} whose "folder" is ${clip(start, 200)}, then pick Hand again.`));
     }
     const labels = (terminals() ?? []).find((x) => x.address === this.terminal)?.labels ?? {};
     const plan = planPath(this.input.value());
@@ -628,23 +629,23 @@ export default class Projects extends View {
         .id(`handoff-row-${i}`)
         .px(10)
         .py(6)
-        .rounded(7)
+        .rounded(RADIUS.card)
         .cursor_pointer()
         .when(i === this.sel, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => this.pick(i))
         .child(line(`Start ${HARNESSES[p.harness].label} in ${clip(p.name, 40)} · ${modeWords(p)}${model}`, t.foreground))
-        .child(line(`in ${clip(start, 200)}`, t.dim, 11.5));
+        .child(line(`in ${clip(start, 200)}`, t.dim, TEXT.meta));
     });
     // The message comes first, so it is always whole on screen; the project rows scroll.
     return frame(
       line("The new agent is told:", t.foreground),
-      div().id("handoff-message").text_size(12).text_color(t.muted).child(message),
+      div().id("handoff-message").text_size(TEXT.meta).text_color(t.muted).child(message),
       line("Plan file", t.foreground),
-      Input.new(this.input).h(30).text_size(12),
-      line(plan.error ?? `Path inside ${clip(start, 200)}, for example docs/plans/<file>.md (optional)`, plan.error ? t.blocked : t.dim, 11.5),
+      Input.new(this.input).h(30).text_size(TEXT.meta),
+      line(plan.error ?? `Path inside ${clip(start, 200)}, for example docs/plans/<file>.md (optional)`, plan.error ? t.blocked : t.dim, TEXT.meta),
       v_flex().id("handoff-rows").flex_1().min_h(0).overflow_y_scroll().gap(2).children(rows),
-      line(`${who} keeps running in the same folder, so both agents can change the same files. Close ${who} once the new agent has read its task.`, t.dim, 11.5),
+      line(`${who} keeps running in the same folder, so both agents can change the same files. Close ${who} once the new agent has read its task.`, t.dim, TEXT.meta),
     );
   }
 
@@ -715,7 +716,7 @@ export default class Projects extends View {
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const last = parseLast(JSON.stringify(shared(LAST) ?? null));
-    const line = (text, color, size = 12) => div().text_size(size).text_color(color).truncate().child(text);
+    const line = (text, color, size = TEXT.meta) => div().text_size(size).text_color(color).truncate().child(text);
     const mono = "JetBrains Mono";
     // One project: its color dot and name on top, where it lives below (Linear CAM-2612, screen 2).
     const pane = (id, onClick, enabled) =>
@@ -725,7 +726,7 @@ export default class Projects extends View {
         .min_w(0)
         .p(16)
         .justify_between()
-        .rounded(8)
+        .rounded(RADIUS.card)
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
@@ -736,8 +737,8 @@ export default class Projects extends View {
         .gap(8)
         .items_center()
         .min_w(0)
-        .child(div().size(9).rounded(3).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
-        .child(div().text_size(14).font_weight(600).text_color(t.foreground).truncate().child(p.name ? clip(p.name, 40) : `Project ${p.position}`));
+        .child(div().size(9).rounded(RADIUS.mark).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
+        .child(div().text_size(TEXT.body).font_weight(600).text_color(t.foreground).truncate().child(p.name ? clip(p.name, 40) : `Project ${p.position}`));
     const project = (p) => {
       const el = pane(`project-${p.position}`, () => this.open(p), p.openable).child(named(p));
       if (!p.name || (!p.openable && p.exists !== false)) return el.child(line(clip(p.reason, 160), t.blocked));
@@ -746,7 +747,7 @@ export default class Projects extends View {
     };
     const other = pane("project-other", () => void this.other(), true)
       .border_dashed()
-      .child(div().text_size(14).font_weight(600).text_color(t.foreground).child("Other…"))
+      .child(div().text_size(TEXT.body).font_weight(600).text_color(t.foreground).child("Other…"))
       .child(line("Any folder", t.dim));
     const cells = [...projects.map(project), other];
     const rows = [];
@@ -764,7 +765,7 @@ export default class Projects extends View {
       .w(16 * 12.1)
       .h(5 * 26)
       .font_family(mono)
-      .text_size(20)
+      .text_size(TEXT.title)
       .line_height("26px")
       .child(art(MASCOT.body, t.accent, true))
       .child(art(MASCOT.snore, t.muted, false))
@@ -777,7 +778,7 @@ export default class Projects extends View {
       .overflow_hidden()
       // `window` here is herdr's `window()` import; the painter is the global one.
       .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, NIGHT, t.canvas)).absolute().top(0).left(0).size_full())
-      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(size).bg(t.foreground).opacity(o)))
+      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(RADIUS.pill).bg(t.foreground).opacity(o)))
       .child(
         h_flex()
           .absolute()
@@ -787,7 +788,7 @@ export default class Projects extends View {
           .px(64)
           .items_end()
           .justify_between()
-          .child(div().id("first-open-wordmark").pb(48).font_family(mono).font_weight(700).text_size(64).line_height("70px").text_color(t.accent).child("astrolabe."))
+          .child(div().id("first-open-wordmark").pb(48).font_family(mono).font_weight(700).text_size(TEXT.wordmark).line_height("70px").text_color(t.accent).child("astrolabe."))
           .child(mascot),
       );
     const lastRow = last?.name
@@ -798,10 +799,10 @@ export default class Projects extends View {
             .p(16)
             .gap(8)
             .items_center()
-            .rounded(8)
+            .rounded(RADIUS.card)
             .border_1()
             .border_color(t.border)
-            .child(div().size(14).rounded(4).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(9).font_weight(700).child(mark.letter))
+            .child(div().size(18).rounded(RADIUS.control).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(TEXT.meta).font_weight(700).child(mark.letter))
             .child(div().flex_none().font_weight(600).text_color(t.foreground).child(clip(last.name, 40)))
             .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, Date.now())].filter(Boolean).join(" · ")))
             .child(div().flex_1())
@@ -815,7 +816,7 @@ export default class Projects extends View {
       .size_full()
       .min_h(0)
       .bg(t.canvas)
-      .text_size(13)
+      .text_size(TEXT.body)
       .child(band)
       .child(
         v_flex()
@@ -829,8 +830,8 @@ export default class Projects extends View {
           .child(
             v_flex()
               .gap(8)
-              .child(div().id("first-open-heading").text_size(11).font_weight(500).text_color(t.muted).child("PROJECTS"))
-              .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(12).text_color(t.blocked).child(clip(data.message, 400))))
+              .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.muted).child("PROJECTS"))
+              .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(clip(data.message, 400))))
               .child(v_flex().gap(16).children(rows)),
           )
           .child(div().flex_1())

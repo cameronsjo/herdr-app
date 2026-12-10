@@ -13,6 +13,7 @@ import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs,
 } from "./doc.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 const LIMIT = 400000;
 const ABSOLUTE = /^\//;
@@ -308,7 +309,7 @@ export default class Doc extends View {
   }
 
   button(t, id, text, primary, enabled, onClick) {
-    return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(4).border_1().text_size(13).font_medium()
+    return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
       .border_color(primary ? t.solid : t.accent).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.accent)
       .when(!enabled, (el) => el.opacity(0.45))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)))
@@ -318,20 +319,20 @@ export default class Doc extends View {
   header(t) {
     const agent = agentOf(agents(), this.agent);
     const where = [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
-    return h_flex().id("doc-head").h(32).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
+    return h_flex().id("doc-head").h(32).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
       .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history[this.history.length - 1]; if (prev) this.open(prev, cx, false, true); })))
       .child(div().flex_none().truncate().max_w(320).text_color(t.foreground).child(this.file ? this.path() : "Docs"))
       .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
       .when(Boolean(this.file) && this.text !== null, (el) => el.children(MODES.map((m) => m === this.mode
-        ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(4).bg(t.selected).text_color(t.foreground).child(m)
+        ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)))));
   }
 
   nav(t) {
     const heads = this.heads ?? [];
     const top = Math.min(...heads.map((h) => h.level), 6);
-    return v_flex().id("doc-outline").w(190).flex_none().h_full().border_r(1).border_color(t.border).p(14).gap(8).text_size(12).overflow_y_scrollbar()
+    return v_flex().id("doc-outline").w(190).flex_none().h_full().border_r(1).border_color(t.border).p(14).gap(8).text_size(TEXT.meta).overflow_y_scrollbar()
       .child(div().text_color(t.dim).child("Outline"))
       .children(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
         .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")])
@@ -354,26 +355,26 @@ export default class Doc extends View {
     const label = agent ? `Comment to ${agent.name}` : "No agent tied to this doc";
     return h_flex().id("doc-foot").flex_none().gap(10).items_end().pt(12).mx(32).mb(16).border_t(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(div().text_size(12).text_color(t.dim).truncate()
+        .child(div().text_size(TEXT.meta).text_color(t.dim).truncate()
           .child(this.selection ? `${label} · on "${this.selection.text.replace(/\s+/g, " ").slice(0, 60)}"` : label))
-        .child(h_flex().h(36).px(10).items_center().rounded(8).border_1().border_color(t.input).bg(t.surface)
-          .child(Input.new(this.comment).flex_1().text_size(13).text_color(t.foreground))))
+        .child(h_flex().h(36).px(10).items_center().rounded(RADIUS.card).border_1().border_color(t.input).bg(t.surface)
+          .child(Input.new(this.comment).flex_1().text_size(TEXT.body).text_color(t.foreground))))
       .when(plan && Boolean(agent), (el) => el.child(this.button(t, "doc-approve", "Approve plan", false, !refusal && !this.sending, (cx) => this.approve(cx))))
       .child(this.button(t, "doc-send", this.sending ? "Sending…" : "Send", true, Boolean(agent) && !refusal && !this.sending, (cx) => this.send(cx)));
   }
 
   picker(t) {
     const rows = this.recent;
-    return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(13).overflow_y_scrollbar()
-      .child(div().text_color(t.dim).text_size(12).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${tilde(this.folder, home())}, newest first` : `No markdown files in ${tilde(this.folder, home())}`))
-      .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(4).cursor_pointer()
+    return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(TEXT.body).overflow_y_scrollbar()
+      .child(div().text_color(t.dim).text_size(TEXT.meta).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${tilde(this.folder, home())}, newest first` : `No markdown files in ${tilde(this.folder, home())}`))
+      .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, false))
         .child(div().truncate().text_color(t.foreground).child(shown(f, this.folder)))));
   }
 
   render(_cx) {
     const t = theme();
-    const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.header(t));
+    const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
     if (!this.file) return root.child(this.error ? div().p(16).text_color(t.dim).child(this.error) : this.picker(t));
     if (this.text === null) return root.child(div().p(16).text_color(t.dim).child(this.error || "Loading…"));
     const editing = this.mode !== "Read" && this.editor;
@@ -385,7 +386,7 @@ export default class Doc extends View {
           .child(this.reader(t))
         : this.reader(t);
     return root
-      .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(12)
+      .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
       .child(h_flex().flex_1().min_h(0).child(this.nav(t))
         .child(v_flex().flex_1().min_w(0).h_full().child(body).child(this.foot(t))));

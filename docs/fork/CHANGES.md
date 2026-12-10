@@ -524,6 +524,8 @@ Changed 2026-12-10 (Linear CAM-2797, `FORK(astrolabe-inbox)`): one attention inb
 - `astrolabe-needs-you.open` opens the Asks panel on a layout with the Asks row, and the needs-you pane elsewhere.
 - Pins: `scripts/fork/astrolabe-asks.test.ts` (the count equals the needs-you copy's `pendingCount` over the same state), `src/mods/render_tests/fork_asks.rs`.
 
+Added 2026-12-10 (Linear CAM-2798, `FORK(astrolabe-tokens)`): design tokens for Astrolabe mods. `tokens.js` holds the text sizes (title 18, body 13, meta 12, mono 12; display 32 and wordmark 64 for brand art only) and corner radii (mark 2 for the small project and agent squares, control 6, card 9, pill). Mods can't import across folders, so each drawing `astrolabe-*` mod carries a byte-for-byte copy. `scripts/fork/astrolabe-tokens.test.ts` holds the copies equal and fails when a migrated mod names a size or radius that isn't a token. First batch: asks, capture, doc, menu, needs-you, projects, status, toast, trouble. Sizes under 13 px rise to the 12 px floor; a dot's radius is a pill. Asks' and Capture's mono headings became the shared title style. Tests that strip a mod's imports put the token values back through `scripts/fork/astrolabe-tokens-inline.ts`. Left for after open PRs merge: agents, cost, diff, queue, tabs.
+
 ### Relay sessions in the sidebar (`FORK(astrolabe-sessions)`)
 
 Added 2026-12-10: the astrolabe sidebar's "Chats" section lists the relay's live sessions, after the projects (or the state view's sections) and before Elsewhere. It follows the needs-you copy's reads of `state.json` (on a folder change, and at least every 10 s).
