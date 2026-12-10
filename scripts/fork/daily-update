@@ -486,11 +486,13 @@ update_relay() {
     fi
     xattr -c "$relay_dir/$b.next" 2>/dev/null || true
   done
+  # Every backup is staged before any .prev changes, so a failed copy leaves
+  # the old .prev files as they were.
   for b in $relay_bins; do
     [[ -e "$relay_dir/$b" ]] || fresh="$fresh $b"
     if [[ -e "$relay_dir/$b" ]] && ! cmp -s "$relay_dir/$b" "$relay_dir/$b.next"; then
-      if ! { cp -p "$relay_dir/$b" "$relay_dir/$b.prev.next" && mv -f "$relay_dir/$b.prev.next" "$relay_dir/$b.prev"; }; then
-        say "${sha:0:8}: could not keep the old $b as $b.prev; the relay is unchanged"
+      if ! cp -p "$relay_dir/$b" "$relay_dir/$b.prev.next"; then
+        say "${sha:0:8}: could not copy the old $b aside; the relay is unchanged"
         for m in $relay_bins; do rm -f "$relay_dir/$m.next" "$relay_dir/$m.prev.next"; done
         rm -rf "$dir"; return 0
       fi
@@ -500,7 +502,10 @@ update_relay() {
   # A relay started in the meantime still runs its old program (a rename
   # never changes a running file); it picks the new one up at its next start.
   for b in $relay_bins; do
-    if mv -f "$relay_dir/$b.next" "$relay_dir/$b"; then moved="$moved $b"; continue; fi
+    case " $backed " in
+      *" $b "*) mv -f "$relay_dir/$b.prev.next" "$relay_dir/$b.prev" && mv -f "$relay_dir/$b.next" "$relay_dir/$b" && { moved="$moved $b"; continue; } ;;
+      *) mv -f "$relay_dir/$b.next" "$relay_dir/$b" && { moved="$moved $b"; continue; } ;;
+    esac
     say "${sha:0:8}: could not move $b into $relay_dir; putting the old relay back"
     # Only what this run backed up goes back; a program that was the same
     # stayed the same, and one that was not there before is removed.
@@ -510,7 +515,7 @@ update_relay() {
         *) case " $fresh " in *" $m "*) rm -f "$relay_dir/$m" ;; esac ;;
       esac
     done
-    for m in $relay_bins; do rm -f "$relay_dir/$m.next"; done
+    for m in $relay_bins; do rm -f "$relay_dir/$m.next" "$relay_dir/$m.prev.next"; done
     notify "The Astrolabe relay from ${sha:0:8} did not install; see $log"
     rm -rf "$dir"; return 0
   done

@@ -402,8 +402,12 @@ jobs:
             dist/daily-update
       # Its own attestation, so the one above never depends on relay;
       # daily-update looks attestations up by the file's digest either way.
+      # It too may fail without holding the app: Publish then leaves the
+      # tarball out (daily-update refuses an unattested one anyway).
       - name: Attest where the relay was built
+        id: relay-attest
         if: env.RELAY_TARBALL == '1'
+        continue-on-error: true
         uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
         with:
           subject-path: dist/astrolabe-macos-aarch64.tar.gz
@@ -411,6 +415,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.sign.outputs.signed }}
+          RELAY_ATTESTED: ${{ steps.relay-attest.outcome }}
         run: |
           tag="browser-$GITHUB_SHA"
           if [ "$SIGNED" = true ]; then
@@ -419,11 +424,11 @@ jobs:
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi
           files=(dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256 dist/daily-update)
-          if [ -n "${RELAY_TARBALL:-}" ]; then
+          if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then
             files+=(dist/astrolabe-macos-aarch64.tar.gz dist/astrolabe-macos-aarch64.tar.gz.sha256)
             notes="$notes astrolabe-macos-aarch64.tar.gz: the Astrolabe relay (astrolabe-relay, astrolabe-ctl, astrolabe-hook) built from this commit, attested; daily-update installs it into ~/.local/bin."
           else
-            echo "::warning::no relay files: the relay job did not pass"
+            echo "::warning::no relay files: the relay job, its checks or its attestation did not pass"
           fi
           if [ -n "${CORE_VERSION:-}" ]; then
             files+=(dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256

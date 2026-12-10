@@ -95,7 +95,8 @@ test("fork-mac-build.yml releases the app when only the relay build fails", () =
   expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);
   expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n        continue-on-error: true\n");
   expect(publish).toContain("        if: needs.relay.result == 'success'\n        continue-on-error: true\n        with:\n          name: astrolabe-macos-aarch64\n");
-  expect(publish).toContain("      - name: Attest where the relay was built\n        if: env.RELAY_TARBALL == '1'\n");
+  expect(publish).toContain("      - name: Attest where the relay was built\n        id: relay-attest\n        if: env.RELAY_TARBALL == '1'\n        continue-on-error: true\n");
+  expect(publish).toContain('if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then');
 });
 
 test("fork-mac-build.yml ships the relay built with the toolchain fork-astrolabe.yml tests", () => {
