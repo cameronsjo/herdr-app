@@ -515,6 +515,17 @@ impl AppWindow {
         if let Some(text) = u.copy {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
+        // A saved page opens in the Doc pane beside its browser (CAM-2836).
+        if let Some(file) = u.open_doc {
+            let mut args = json!({ "direction": "right", "mod": "astrolabe-doc", "props": { "file": file } });
+            if let Some(pane) = &pane {
+                args["pane"] = json!(pane);
+            }
+            let r = self.run_as("pane.split", args, true, window, cx);
+            if let Some(e) = r.get("error") {
+                tracing::warn!("browser {}: couldn't open the saved page in the Doc pane: {e}", crate::browser::log_safe(&u.browser));
+            }
+        }
         if let Some((title, body, error)) = u.notice {
             let level = if error { "error" } else { "info" };
             let spec = json!({ "kind": "toast", "notification": { "title": title, "body": body, "level": level } });

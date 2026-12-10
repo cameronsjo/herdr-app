@@ -46,6 +46,9 @@ pub struct BrowserPrefs {
     pub block_trackers: bool,
     /// On WebKit (macOS 15.4+), unpacked WebExtensions loaded on the person profile only.
     pub extensions: Vec<ExtensionEntry>,
+    /// Where `browser.markdown` saves pages (`to: "file"` or `"doc"`); `~/` is the
+    /// account's home. None: `~/Documents/Clips`.
+    pub clips_folder: Option<String>,
 }
 
 impl Default for BrowserPrefs {
@@ -56,6 +59,7 @@ impl Default for BrowserPrefs {
             persistent_agent_profile: true,
             block_trackers: true,
             extensions: Vec::new(),
+            clips_folder: None,
         }
     }
 }
@@ -90,6 +94,8 @@ mod tests {
         assert!(p.persistent_agent_profile);
         assert!(p.block_trackers);
         assert!(p.extensions.is_empty());
+        assert_eq!(p.clips_folder, None);
+        assert_eq!(parse(r#"{ "browser": { "clips_folder": "~/Vault/Clips" } }"#).clips_folder.as_deref(), Some("~/Vault/Clips"));
     }
 
     #[test]

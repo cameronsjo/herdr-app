@@ -362,13 +362,14 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-Copy a browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". A toast says how many words. The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips) or "doc" (that file, opened in the Doc pane beside the page). A toast says how many words. The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `browser` | no |
 | `scope` | no |
+| `to` | no |
 
 ## `browser.agent_access`
 

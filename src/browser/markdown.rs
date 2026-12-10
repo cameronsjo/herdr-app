@@ -4,6 +4,8 @@
 //! matter's address is Herdr's own record of the page, never the page's word.
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
+use std::path::{Path, PathBuf};
+
 use serde_json::Value;
 
 /// The converter, an arrow function taking the scope.
@@ -44,6 +46,91 @@ impl Scope {
     }
 }
 
+/// Where a converted page goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The clipboard.
+    Copy,
+    /// A new file in the clips folder.
+    File,
+    /// A new file in the clips folder, opened in the Doc pane.
+    Doc,
+}
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Copy => "copy",
+            Target::File => "file",
+            Target::Doc => "doc",
+        }
+    }
+
+    /// `to` from a command's args; missing means `copy`.
+    pub fn from_args(args: &Value) -> Result<Target, String> {
+        match args.get("to") {
+            None | Some(Value::Null) => Ok(Target::Copy),
+            Some(Value::String(s)) => match s.as_str() {
+                "copy" => Ok(Target::Copy),
+                "file" => Ok(Target::File),
+                "doc" => Ok(Target::Doc),
+                other => Err(format!("browser.markdown: to {other:?} is not \"copy\", \"file\" or \"doc\"")),
+            },
+            Some(_) => Err("browser.markdown: to must be \"copy\", \"file\" or \"doc\"".to_owned()),
+        }
+    }
+}
+
+/// The clips folder: the setting (`~/` is `home`), else `~/Documents/Clips`.
+/// A relative setting is refused: there is no folder it would be relative to.
+pub fn clips_folder(setting: Option<&str>, home: &Path) -> Result<PathBuf, String> {
+    match setting.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(home.join("Documents").join("Clips")),
+        Some("~") => Ok(home.to_path_buf()),
+        Some(s) if s.starts_with("~/") => Ok(home.join(&s[2..])),
+        Some(s) if Path::new(s).is_absolute() => Ok(PathBuf::from(s)),
+        Some(s) => Err(format!("browser.clips_folder {s:?} is not an absolute path or ~/…")),
+    }
+}
+
+/// A file name from a page title: lowercase words joined by `-`, at most 80
+/// characters, never empty, never hidden, never a path.
+pub fn file_stem(title: &str) -> String {
+    let mut out = String::new();
+    for ch in title.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= 80 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() { "page".to_owned() } else { out.to_owned() }
+}
+
+/// Writes `text` to a new file in `dir` named after `title`, never over
+/// another file: `name.md`, `name-2.md`, … Makes `dir` first.
+pub fn save(dir: &Path, title: &str, text: &str) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make the clips folder {}: {e}", dir.display()))?;
+    let stem = file_stem(title);
+    for n in 1..1000 {
+        let path = dir.join(if n == 1 { format!("{stem}.md") } else { format!("{stem}-{n}.md") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut f) => {
+                f.write_all(text.as_bytes()).map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("couldn't write {}: {e}", path.display())),
+        }
+    }
+    Err(format!("{stem}.md and 998 numbered copies already exist in {}", dir.display()))
+}
+
 /// The script body the engine runs (WebKit's `callAsyncJavaScript`): it
 /// answers a JSON string, as the engine's other isolated-world calls do.
 pub fn script(scope: Scope) -> String {
@@ -53,10 +140,12 @@ pub fn script(scope: Scope) -> String {
     )
 }
 
-/// A converted page, ready for the clipboard.
+/// A converted page, ready for the clipboard or a file.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Converted {
     pub text: String,
+    /// The page title, one plain line (may be empty): the file's name.
+    pub title: String,
     pub words: usize,
     pub truncated: bool,
 }
@@ -86,7 +175,7 @@ pub fn document(answer: Result<Value, String>, url: &str) -> Result<Converted, S
     // Nothing to say: no front matter at all.
     let front = if front == "---\n" { String::new() } else { front + "---\n\n" };
     let truncated = v.get("truncated").and_then(Value::as_bool).unwrap_or(false);
-    Ok(Converted { words: body.split_whitespace().count(), text: front + body.trim() + "\n", truncated })
+    Ok(Converted { words: body.split_whitespace().count(), text: front + body.trim() + "\n", title, truncated })
 }
 
 /// One line of plain text: control and invisible characters dropped, so a
@@ -181,8 +270,49 @@ mod tests {
     }
 
     #[test]
+    fn target_defaults_to_copy() {
+        assert_eq!(Target::from_args(&json!({})), Ok(Target::Copy));
+        assert_eq!(Target::from_args(&json!({ "to": "doc" })), Ok(Target::Doc));
+        assert_eq!(Target::from_args(&json!({ "to": "file" })), Ok(Target::File));
+        assert!(Target::from_args(&json!({ "to": "mail" })).is_err());
+    }
+
+    #[test]
+    fn the_clips_folder_is_absolute() {
+        let home = Path::new("/Users/me");
+        assert_eq!(clips_folder(None, home), Ok(PathBuf::from("/Users/me/Documents/Clips")));
+        assert_eq!(clips_folder(Some("  "), home), Ok(PathBuf::from("/Users/me/Documents/Clips")));
+        assert_eq!(clips_folder(Some("~/Vault/Clips"), home), Ok(PathBuf::from("/Users/me/Vault/Clips")));
+        assert_eq!(clips_folder(Some("/tmp/c"), home), Ok(PathBuf::from("/tmp/c")));
+        assert!(clips_folder(Some("Clips"), home).is_err());
+    }
+
+    #[test]
+    fn file_stems_are_plain() {
+        assert_eq!(file_stem("Tuning Postgres for small boxes"), "tuning-postgres-for-small-boxes");
+        assert_eq!(file_stem("../../etc/passwd"), "etc-passwd");
+        assert_eq!(file_stem(".hidden"), "hidden");
+        assert_eq!(file_stem("  ¿?  "), "page");
+        assert_eq!(file_stem("Café — Ünïcode"), "café-ünïcode");
+        assert!(file_stem(&"a".repeat(500)).chars().count() <= 80);
+    }
+
+    #[test]
+    fn save_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("herdr-clips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let a = save(&dir, "Same title", "one").unwrap();
+        let b = save(&dir, "Same title", "two").unwrap();
+        assert_eq!(a.file_name().unwrap(), "same-title.md");
+        assert_eq!(b.file_name().unwrap(), "same-title-2.md");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_note_counts_words() {
-        let c = Converted { text: String::new(), words: 1240, truncated: false };
+        let c = Converted { text: String::new(), title: String::new(), words: 1240, truncated: false };
         assert_eq!(copied_note(&c), "1240 words");
         assert_eq!(copied_note(&Converted { words: 1, ..c }), "1 word");
     }

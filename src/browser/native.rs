@@ -43,13 +43,15 @@ pub struct Browsers {
     error: Option<String>,
     /// The browser a native agent-access dialog is open for.
     asking: Option<String>,
+    /// Where each browser's running `browser.markdown` goes (the answer comes later).
+    markdown_to: std::collections::HashMap<String, super::markdown::Target>,
 }
 
 impl Browsers {
     pub fn new() -> Self {
         let (tx, rx) = async_channel::unbounded();
         engine::set_events(tx);
-        Browsers { registry: Registry::default(), events: Some(rx), wanted: None, holder: None, error: None, asking: None }
+        Browsers { registry: Registry::default(), events: Some(rx), wanted: None, holder: None, error: None, asking: None, markdown_to: Default::default() }
     }
 
     pub fn events(&mut self) -> Option<async_channel::Receiver<Event>> {
@@ -86,16 +88,35 @@ impl Browsers {
             Event::ExtensionsChanged => Update::default(),
             // The address in the front matter is Herdr's record of the page.
             Event::Markdown { browser, answer } => {
+                use super::markdown::{self, Target};
+                let to = self.markdown_to.remove(&browser).unwrap_or(Target::Copy);
                 let url = self.registry.get(&browser).map(|e| e.page.url.clone()).unwrap_or_default();
-                match super::markdown::document(answer, &url) {
-                    Ok(c) => {
+                let done = markdown::document(answer, &url).and_then(|c| match to {
+                    Target::Copy => Ok((c, None)),
+                    Target::File | Target::Doc => {
+                        let home = crate::fork::astrolabe::account_home()?;
+                        let dir = markdown::clips_folder(super::prefs::get().clips_folder.as_deref(), &home)?;
+                        let path = markdown::save(&dir, &c.title, &c.text)?;
+                        Ok((c, Some(path)))
+                    }
+                });
+                match done {
+                    Ok((c, None)) => {
                         tracing::info!("browser: {} copied as markdown ({} words)", super::log_safe(&browser), c.words);
-                        let note = super::markdown::copied_note(&c);
+                        let note = markdown::copied_note(&c);
                         Update { browser, notice: Some(("Copied as markdown".to_owned(), note, false)), copy: Some(c.text), ..Update::default() }
+                    }
+                    Ok((c, Some(path))) => {
+                        tracing::info!("browser: {} saved as markdown ({} words)", super::log_safe(&browser), c.words);
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let note = format!("{name} · {}", markdown::copied_note(&c));
+                        let open_doc = (to == Target::Doc).then(|| path.to_string_lossy().into_owned());
+                        Update { browser, notice: Some(("Saved to clips".to_owned(), note, false)), open_doc, ..Update::default() }
                     }
                     Err(e) => {
                         tracing::warn!("browser: {} markdown failed: {}", super::log_safe(&browser), super::log_escaped(&e));
-                        Update { browser, notice: Some(("Couldn't copy as markdown".to_owned(), e, true)), ..Update::default() }
+                        let title = if to == Target::Copy { "Couldn't copy as markdown" } else { "Couldn't save as markdown" };
+                        Update { browser, notice: Some((title.to_owned(), e, true)), ..Update::default() }
                     }
                 }
             }
@@ -206,8 +227,10 @@ impl Browsers {
             // The answer comes later as `Event::Markdown`: the clipboard and a toast.
             "browser.markdown" => {
                 let scope = super::markdown::Scope::from_args(args)?;
+                let to = super::markdown::Target::from_args(args)?;
                 engine::markdown(browser, scope)?;
-                Ok(json!({ "browser": browser, "scope": scope.name(), "started": true }))
+                self.markdown_to.insert(browser.to_owned(), to);
+                Ok(json!({ "browser": browser, "scope": scope.name(), "to": to.name(), "started": true }))
             }
             other => Err(format!("{other} is not a browser command")),
         }

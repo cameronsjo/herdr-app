@@ -2339,7 +2339,8 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
     if (f !== "trouble.js") expect(src).not.toContain("astrolabe-trouble.");
     // The only overlay is the move dialog.
     const overlays = [...src.matchAll(/\bopenOverlay\(([^)]*)/g)].map((m) => m[1]);
-    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"move-pane"/);
+    // CAM-2836: and the bar's markdown menu.
+    for (const o of overlays) expect(o).toMatch(/^\{\s*mod:\s*"(move-pane|browser-markdown)"/);
   }
   // The one key trouble.js sends is Escape, to the pane's own terminal: never Enter, never a letter.
   expect([...files["trouble.js"].matchAll(/run\("terminal\.send_key",\s*(\{[^}]*\})/g)].map((m) => m[1])).toEqual(["{ keys: \"escape\", terminal: p.terminal }"]);
@@ -5753,4 +5754,18 @@ test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones
   expect(closesEarly({ level: "info", timeout: 12000 })).toBe(false);
   const layout = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
   expect(layout.toast).toBe("astrolabe-toast");
+});
+
+// FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
+// browser it was opened for, with one of the three parts and three destinations.
+test("browser-markdown: the menu runs only browser.markdown on its own browser", async () => {
+  const src = await readFile(new URL("../defaults/mods/browser-markdown/main.js", import.meta.url), "utf8");
+  const herdr = [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"herdr"/g)].flatMap((m) => m[1].split(",").map((n) => n.trim()).filter(Boolean));
+  expect(herdr.sort()).toEqual(["closeOverlay", "props", "run", "theme"]);
+  for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(c).toBe("browser.markdown");
+  expect([...src.matchAll(/\brun\(\s*([^\s,)]+)/g)].map((m) => m[1])).toEqual(["name"]);
+  const mod = new Function("View", src.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/export default class (\w+)/, "class $1").replace(/^export /gm, "") + "; return { SCOPES, ACTIONS, choice };")(class {});
+  expect(mod.SCOPES.map((s: string[]) => s[0])).toEqual(["main", "page", "selection"]);
+  expect(mod.ACTIONS.map((a: string[]) => a[0])).toEqual(["copy", "doc", "file"]);
+  expect(mod.choice("b3", "page", "doc")).toEqual(["browser.markdown", { browser: "b3", scope: "page", to: "doc" }]);
 });
