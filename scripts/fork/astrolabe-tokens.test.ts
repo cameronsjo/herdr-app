@@ -8,10 +8,11 @@ import { TEXT, RADIUS } from "../../defaults/mods/astrolabe-asks/tokens.js";
 const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The mods moved onto the tokens so far. Every astrolabe-* mod joins as it moves.
-const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble"];
+const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs"];
 
 // Files that are byte-for-byte copies of another mod's file, checked by that file's own test.
-const COPIES = new Set(["cost.js", "tokens.js"]);
+// astrolabe-agents/fork.js is agents/fork.js byte for byte, and the main layout draws that one.
+const COPIES = new Set(["cost.js", "tokens.js", "astrolabe-agents/fork.js"]);
 
 test("tokens: the set is the design's, and every copy is the same bytes", async () => {
   expect(TEXT).toEqual({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
@@ -27,7 +28,7 @@ test("tokens: the set is the design's, and every copy is the same bytes", async 
 test("tokens: a migrated mod draws text sizes and radii only from the tokens", async () => {
   const bad: string[] = [];
   for (const m of MIGRATED) {
-    const files = (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && !COPIES.has(f));
+    const files = (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && !COPIES.has(f) && !COPIES.has(`${m}/${f}`));
     let uses = false;
     for (const f of files) {
       const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
