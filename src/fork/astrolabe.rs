@@ -50,6 +50,8 @@ pub fn split_hint(text: &str) -> (&str, Option<&str>) {
 pub const RELAY_PROTOCOL: u32 = 1;
 
 /// The oldest relay protocol a Chat works with. A relay from before the hello has none.
+/// Only the chat pane's hello checks it: `operator.sock` answers are not compared to it,
+/// so approvals keep working with an older relay that still reads their lines.
 pub const MIN_RELAY_PROTOCOL: u32 = 1;
 
 /// What to do when the app and the relay don't match (astrolabe `version_mismatch` hint).
@@ -85,6 +87,7 @@ fn with_protocol(line: &str) -> String {
 
 /// Whether `reply` is a relay from before the hello refusing a line it can't read: it
 /// carries no `protocol`, and such a relay words every unreadable line "invalid request".
+/// A line this app got wrong reads the same way there; only such an old relay says it.
 #[cfg(unix)]
 fn older_relay_refused(reply: &Value) -> bool {
     reply.get("protocol").is_none()

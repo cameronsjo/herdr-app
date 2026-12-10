@@ -2478,14 +2478,20 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
 
 /// An `operator.sock` request line and the app protocol it names (CAM-2821): a top-level
 /// `protocol` number next to `op`, 0 when absent (an app from before the hello).
+/// The request is parsed straight from the line, as before the hello: serde ignores the
+/// extra key and still refuses duplicate keys.
 pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_json::Error> {
-    let mut value: serde_json::Value = serde_json::from_str(line)?;
-    let protocol = value
-        .as_object_mut()
-        .and_then(|o| o.remove("protocol"))
-        .and_then(|p| p.as_u64())
+    let req: OperatorRequest = serde_json::from_str(line)?;
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(default)]
+        protocol: serde_json::Value,
+    }
+    let protocol = serde_json::from_str::<Version>(line)
+        .ok()
+        .and_then(|v| v.protocol.as_u64())
         .map_or(0, |p| u32::try_from(p).unwrap_or(u32::MAX));
-    Ok((protocol, serde_json::from_value(value)?))
+    Ok((protocol, req))
 }
 
 /// One `operator.sock` request from a peer identified at connect time.

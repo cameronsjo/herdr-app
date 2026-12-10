@@ -139,6 +139,10 @@ impl SessionClient {
     pub fn send(&self, req: SessionSocketRequest) -> bool {
         let is_send = matches!(req, SessionSocketRequest::Send { .. });
         let mut guard = self.stream_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The reader has stopped for good (a version mismatch): nothing would write it.
+        if guard.shutdown {
+            return false;
+        }
         // A Stop or cancel-queued Interrupt discards every message not yet written,
         // also when made online: the writer may be stuck on a dying socket.
         if matches!(
@@ -638,6 +642,8 @@ mod tests {
             }
         };
         let again = server.join().unwrap();
+        let typed = SessionSocketRequest::Send { session_id: "s-v".into(), text: "hi".into(), behavior: None, client_id: None };
+        assert!(!client.send(typed), "a message typed after a mismatch is refused, not queued");
         drop(client);
         for h in handles {
             h.join().unwrap();
