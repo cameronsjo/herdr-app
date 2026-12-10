@@ -156,7 +156,7 @@ export default class Queue extends View {
 
   cells(t, id, task, state, hand) {
     return h_flex().id(id).gap(12).px(14).py(10).items_center().border_b(1).border_color(t.border)
-      .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.meta).child(task.id))
+      .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.mono).child(task.id))
       .child(div().flex_1().min_w(COL.title).truncate().child(task.title))
       .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
         .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
