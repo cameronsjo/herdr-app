@@ -124,7 +124,8 @@ export function workingMark(t) {
 // someone named the tab (a tab is named from its first task, CAM-2382), else its branch. Null
 // when none is set, and on other layouts: the header then names it as upstream does. Shells,
 // browsers and mod panes keep upstream's name.
-// A mod pane's header otherwise shows the mod's id ("astrolabe-doc"). Same words as each mod.json title.
+// A mod pane's header otherwise shows the mod's id ("astrolabe-doc"). The words of the tab-row chips
+// (astrolabe-tabs/toggles.js), except the queue, which reads as its mod.json title.
 const MOD_TITLES = { "astrolabe-doc": "Doc", "astrolabe-diff": "Diff", "astrolabe-queue": "Work queue", files: "Files" };
 
 export function sessionName(p, shown = layout(), all = terminals, list = spaces) {
