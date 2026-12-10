@@ -15,7 +15,7 @@ const COPIES = new Set(["cost.js", "tokens.js"]);
 
 test("tokens: the set is the design's, and every copy is the same bytes", async () => {
   expect(TEXT).toEqual({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
-  expect(RADIUS).toEqual({ control: 6, card: 9, pill: 999 });
+  expect(RADIUS).toEqual({ mark: 2, control: 6, card: 9, pill: 999 });
   const canonical = await readFile(new URL("astrolabe-asks/tokens.js", mods), "utf8");
   const astro = (await readdir(mods)).filter((d) => d.startsWith("astrolabe-"));
   for (const m of astro) {

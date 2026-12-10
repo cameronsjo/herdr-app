@@ -737,7 +737,7 @@ export default class Projects extends View {
         .gap(8)
         .items_center()
         .min_w(0)
-        .child(div().size(9).rounded(RADIUS.control).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
+        .child(div().size(9).rounded(RADIUS.mark).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
         .child(div().text_size(TEXT.body).font_weight(600).text_color(t.foreground).truncate().child(p.name ? clip(p.name, 40) : `Project ${p.position}`));
     const project = (p) => {
       const el = pane(`project-${p.position}`, () => this.open(p), p.openable).child(named(p));

@@ -12,6 +12,7 @@
 // Two display sizes, for brand art only: the first-open wordmark and big numbers.
 export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
 
-// Corner radii (px): controls (buttons, inputs, small marks), cards (rows, panels, popups),
-// and pills (chips, counts, dots).
-export const RADIUS = Object.freeze({ control: 6, card: 9, pill: 999 });
+// Corner radii (px): marks (the small colored squares for projects and agents, so they stay
+// squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
+// counts, dots).
+export const RADIUS = Object.freeze({ mark: 2, control: 6, card: 9, pill: 999 });
