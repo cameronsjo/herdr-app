@@ -397,7 +397,7 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; depth: 1 under its project, 2 under its tab's group row.
+    // and gold edge; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
@@ -492,6 +492,8 @@ export default class Agents extends View {
         ? h_flex().size(small ? 14 : 18).flex_none().rounded(small ? 4 : 5).bg(m.strong ?? fill).items_center().justify_center().text_size(small ? 9 : 10.5).font_bold().text_color("#ffffff").child(m.letter)
         : div().size(small ? 8 : 12).flex_none().rounded(small ? 3 : 4).bg(fill).opacity(small || p.shown ? 1 : 0.75);
     };
+    // A project's menu (sheet-side's), from its row and from its State view label.
+    const spaceMenu = (p) => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } });
     const agentsIn = (p) => p.groups.reduce((n, g) => n + g.members.length, 0);
     const projectRow = (p) => h_flex()
       .id(`proj-${p.space.id}`)
@@ -512,7 +514,7 @@ export default class Agents extends View {
         }
         go({ kind: "project", id: p.space.id });
       })
-      .on_mouse_down("right", () => openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }))
+      .on_mouse_down("right", () => spaceMenu(p))
       .child(mark(p))
       .child(div().flex_1().min_w(0).truncate().font_medium().text_color(p.shown ? t.foreground : t.muted).child(p.space.name || ""))
       .when(twins.has(p.space.name) && Boolean(folderTail(p.space.folder)), (el) => el.child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.dim).child(folderTail(p.space.folder))))
@@ -571,13 +573,15 @@ export default class Agents extends View {
       // (its state's mark, name, count, chevron; a click folds it). Under it each project once, as a
       // small label, then that project's tabs: a lone agent's row, or the tab's name with its agents.
       // Projects keep the order of their newest tab, so the section's sort still reads top down.
+      // Runs of one project's tabs (stateSections already pulls them together), so what draws is
+      // always the walk's order, whatever that sort does.
       const byProject = (items) => {
-        const out = new Map();
+        const out = [];
         for (const x of items) {
-          if (!out.has(x.project.space.id)) out.set(x.project.space.id, { project: x.project, groups: [] });
-          out.get(x.project.space.id).groups.push(x.group);
+          if (out.at(-1)?.project !== x.project) out.push({ project: x.project, groups: [] });
+          out.at(-1).groups.push(x.group);
         }
-        return [...out.values()];
+        return out;
       };
       const projectLabel = (status, p) => h_flex()
         .id(`in-${status}-${p.space.id}`)
@@ -592,6 +596,7 @@ export default class Agents extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "project", id: p.space.id }))
+        .on_mouse_down("right", () => spaceMenu(p))
         .child(mark(p, true))
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(whereOf(p)));
       rows = [];

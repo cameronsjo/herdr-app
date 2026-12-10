@@ -3000,9 +3000,11 @@ test("astrolabe-agents: the header switches to the state view, whose sections fo
   // Levels: the label one in, a lone agent and a tab's row two, a tab's agents three.
   const ml = (id: string) => at(again.nodes, id)?.css.ml ?? 0;
   expect(["sec-blocked", "in-blocked-s1", "ag-d1", "grp-tO", "ag-o1"].map(ml)).toEqual([0, 12, 24, 24, 36]);
-  // A label shows its project.
+  // A click on a label shows its project; a right-click opens the project's menu, as its row does.
   at(again.nodes, "in-blocked-s2").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)?.[0]).toBe("space.select");
+  at(again.nodes, "in-blocked-s2").handlers.on_mouse_down({}, cx);
+  expect(scene.overlays.at(-1)).toMatchObject({ mod: "sheet-side", props: { menu: "space", space: "s2" } });
   // The keys walk the sections in order, the folded one included.
   expect(scene.orders.at(-1)).toEqual(["d1", "o1", "o2", "c1", "x1", "p1"]);
   // Idle unfolds on a click and stays that way; Working folds and hides its unpinned agents.
