@@ -77,6 +77,9 @@ jobs:
       # and the sandbox rebuilds every dependency.
       - name: Build
         run: cargo build --locked
+      - name: Note the sources the cache was built from
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-sources record
       - name: Save build cache
         if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -143,18 +146,23 @@ jobs:
   # and keeps one comment on the PR that shows them. Runs no code from the PR.
   post:
     needs: shots
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.shots.result != 'skipped' && needs.shots.result != 'cancelled'
+    # Fork and Dependabot PRs get a read-only token: their shots stay in the artifact.
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && needs.shots.result != 'skipped' && needs.shots.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
     steps:
+      # No artifact when the run failed before its first shot: the shots job's red is the news.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: download
+        continue-on-error: true
         with:
           name: ui-smoke
           path: ${{ runner.temp }}/in
       - name: Push the shots and comment
+        if: steps.download.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -172,6 +180,7 @@ jobs:
           files=()
           for f in "$in"/*.png; do
             name=$(basename "$f")
+            [[ -f $f && ! -L $f ]] || { echo "skipped $name: not a plain file"; continue; }
             [[ $name =~ ^[0-9]{2}-[a-z0-9-]{1,40}\.png$ ]] || { echo "skipped $name: bad name"; continue; }
             [[ $(head -c 8 "$f" | od -An -tx1 | tr -d ' \n') == 89504e470d0a1a0a ]] || { echo "skipped $name: not a PNG"; continue; }
             (( $(stat -c %s "$f") < 5000000 )) || { echo "skipped $name: too big"; continue; }
@@ -184,7 +193,10 @@ jobs:
           git init -q
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
+          # The token goes in a header for this repo's commands only, never in the remote URL.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          git remote add origin "https://github.com/${REPO}.git"
           if git fetch -q --depth 1 origin ui-shots; then
             git checkout -q -B ui-shots FETCH_HEAD
           else
@@ -196,12 +208,17 @@ jobs:
           mkdir -p "pr-$PR"
           for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done
           git add -A "pr-$PR"
-          git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
+          # A re-run of the same head can draw the same bytes: nothing new to commit.
+          git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"
+          # Another PR's run may push first: replay this one commit on top and retry.
+          pushed=false
           for i in 1 2 3; do
-            git push -q origin ui-shots && break
-            git fetch -q --depth 1 origin ui-shots && git rebase -q FETCH_HEAD || true
+            if git push -q origin ui-shots; then pushed=true; break; fi
             sleep $((i * 5))
+            git fetch -q --depth 1 origin ui-shots || continue
+            git rebase -q FETCH_HEAD || { git rebase --abort; git reset -q --hard FETCH_HEAD; rm -rf "pr-$PR"; mkdir -p "pr-$PR"; for name in "${files[@]}"; do cp "$in/$name" "pr-$PR/$name"; done; git add -A "pr-$PR"; git diff --cached --quiet || git commit -q -m "ui-smoke shots for #$PR at ${HEAD_SHA:0:12}"; }
           done
+          $pushed || { echo "::error::could not push the shots to ui-shots"; exit 1; }
           commit=$(git rev-parse HEAD)
 
           status="PASS"; [[ $RESULT == success ]] || status="FAIL"

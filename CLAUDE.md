@@ -41,4 +41,4 @@ Run `scripts/fork/sync-upstream`; it is resumable, so re-run it after resolving 
 
 ## Seeing the app
 
-Every PR gets a `fork-ui-smoke` comment with screenshots of the real app driven through scripted steps (`docs/fork/ui-smoke.md`). Read it before calling a UI change done. A new screen or flow adds a `step` to `scripts/fork/ui-smoke`.
+Every same-repo PR gets a `fork-ui-smoke` comment with screenshots of the real app driven through scripted steps (`docs/fork/ui-smoke.md`). Read it before calling a UI change done. A new screen or flow adds a `step` to `scripts/fork/ui-smoke`.

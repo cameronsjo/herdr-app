@@ -12,15 +12,17 @@ the app to see a change.
    `scripts/fork/ui-smoke`.
 2. `post` (write token, runs no PR code) keeps PNGs that are really PNGs, puts
    them on the `ui-shots` branch under `pr-<n>/`, and edits one PR comment
-   (marked `<!-- fork-ui-smoke -->`) to show them. Fork PRs get no comment;
-   their shots are in the run's `ui-smoke` artifact.
+   (marked `<!-- fork-ui-smoke -->`) to show them. Fork and Dependabot PRs
+   get no comment (their token is read-only); their shots are in the run's
+   `ui-smoke` artifact. `ui-shots` keeps every run's commit, so old comments
+   still show their images; it grows by about 3 MB a run.
 
 `scripts/fork/ui-smoke` starts the app in the headless sandbox
 (`scripts/sandbox`: Weston + Xwayland) with fixture state, runs each step
 through `herdr-app do`, and saves `herdr-app shot` after it. A step fails when
 its command fails or `herdr-app status` lists an error (a mod, layout,
 settings or keys error). The run's summary has the step table; the artifact
-also holds `app.log`, `ls.json` and `status.json`.
+also holds `app.log`, `weston.log`, `ls.json` and `status.json`.
 
 ## Fixtures
 
@@ -42,7 +44,8 @@ setup tab.new '{"name":"x"}'       # a command with no shot of its own
 close_overlays                     # dismiss what the step opened
 ```
 
-Step names are `[a-z0-9-]`; the post job drops other names. Keep fixture data
+Step names are 1-40 characters of `[a-z0-9-]` and at most 99 steps; the post
+job drops other names. Keep fixture data
 generic: this repo is public.
 
 ## Not covered
@@ -55,7 +58,11 @@ generic: this repo is public.
 
 ## Running it yourself
 
-On Linux with `weston`, `xwayland` and `hc` on PATH: `scripts/fork/ui-smoke`
-writes to `target/ui-smoke`. Cloud agent sessions can't build the app (the
+On Linux with `weston`, `xwayland`, `python3`, `uv` and `hc` on PATH:
+`scripts/fork/ui-smoke` writes to `target/ui-smoke` (or the folder you name;
+it deletes only its own files there). The Rust parts (approval card, chat
+pane) read the relay's files under your real home, not the sandbox's, so a
+local run shows your real relay state there; CI writes the fixture to the
+runner's home instead. Cloud agent sessions can't build the app (the
 proxy blocks ghostty's Zig dependencies), so they push and read the PR
 comment instead.

@@ -24,12 +24,27 @@ bin=${HERDR_APP_BIN:-$repo/target/debug/herdr-app}
 # How long a step gets to draw before its shot (seconds).
 settle=${UI_SMOKE_SETTLE:-2}
 
-app() { HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX "$bin" "$@"; }
+# The same environment scripts/sandbox gives the window, so `do`, `shot` and `status` reach it.
+app() {
+  env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET -u HC_SCOPE \
+    HERDR_APP_HOME=$root/home HC_SESSION=herdr-app-$HERDR_APP_SANDBOX XDG_STATE_HOME=$root/state "$bin" "$@"
+}
+
+# On any exit: keep the logs, then stop the sandbox (it deletes $root).
+finish() {
+  cp "$root/app.log" "$out/app.log" 2>/dev/null || true
+  cp "$root/weston.log" "$out/weston.log" 2>/dev/null || true
+  rm -f "$out/.do.out" "$out/.shot.err"
+  "$sandbox" down >/dev/null 2>&1 || true
+}
 
 # ---- fixture state, written before the window starts --------------------------
 "$sandbox" down >/dev/null 2>&1 || true
-rm -rf "$out"
-mkdir -p "$out" "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
+# Only this script's own outputs go: out-dir may be any folder the caller names.
+mkdir -p "$out"
+rm -f "$out"/[0-9][0-9]-*.png "$out"/{steps.tsv,app.log,weston.log,ls.json,status.json}
+trap finish EXIT
+mkdir -p "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 # The sandbox puts $root/bin first on the window's PATH.
 cp "$fixtures/forgectl" "$root/bin/"
@@ -39,11 +54,12 @@ python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" "$repo/sc
 # Rust parts (the approval card, the chat pane) read the relay's files under the account's
 # passwd home, not $HOME. CI's runner is throwaway, so the fixture goes there too; a local
 # run never writes there (the card then says "approval not found").
-if [[ ${CI:-} == true ]]; then
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
   account=$(getent passwd "$(id -un)" | cut -d: -f6)
-  if [[ -n $account && ! -e $account/.local/state/astrolabe/state.json ]]; then
+  target=$account/.local/state/astrolabe/state.json
+  if [[ -n $account && ! -e $target && ! -L $target ]]; then
     mkdir -p "$account/.local/state/astrolabe"
-    cp "$user/.local/state/astrolabe/state.json" "$account/.local/state/astrolabe/state.json"
+    cp "$user/.local/state/astrolabe/state.json" "$target"
   fi
 fi
 # The first-run welcome is upstream's screen and would cover every shot.
@@ -71,7 +87,7 @@ shot() {
   local file=$1
   if ! app shot "$file" >/dev/null 2>"$out/.shot.err"; then
     echo "herdr-app shot failed ($(cat "$out/.shot.err")); falling back to an X grab" >&2
-    import -display "$(cat "$root/display")" -window root "$file"
+    import -display "$(cat "$root/display")" -window Herdr "$file"
   fi
 }
 
@@ -127,9 +143,6 @@ close_overlays
 
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true
-cp "$root/app.log" "$out/app.log" 2>/dev/null || true
-rm -f "$out/.do.out" "$out/.shot.err"
-"$sandbox" down >/dev/null 2>&1 || true
 
 echo "ui-smoke: $n steps, $failed with problems; shots in $out"
 ((failed == 0))
