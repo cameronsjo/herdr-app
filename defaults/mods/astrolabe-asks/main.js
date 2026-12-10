@@ -23,7 +23,7 @@ import { View, div } from "gpui-kit";
 import { approvalCard } from "herdr-native";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
-import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount } from "./rows.js";
+import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
 
 const ASKS = "astrolabe.asks";
@@ -122,6 +122,8 @@ function openRow(row) {
   if (o.kind === "pr") { const split = prPane(o, panes(), spaces()); if (split) run("pane.split", split); else run("browser.open", { url: o.url, place: "tab" }); }
   else if (o.kind === "pane") run("pane.focus", { pane: o.pane });
   else if (o.kind === "script") openScript(o.name);
+  // A desk ask or held launches: the desk dashboard, in a new tab on this computer.
+  else if (o.kind === "desk") { const args = deskTab(spaces()); if (args) run("tab.new", args); }
 }
 
 // The script detail, in the panel's place.
@@ -183,12 +185,13 @@ export default class Asks extends View {
     this.polling = true;
     const was = shared(ASKS);
     // A failed poll keeps the rows it last read and says why; it never empties the list.
-    const failed = (failure) => ({ at: Date.now(), raw: Array.isArray(was?.raw) ? was.raw : [], sources: null, failure });
+    // `count`: the rows the panel lists, which the needs-you copy adds to the one count (CAM-2797).
+    const failed = (failure) => { const raw = Array.isArray(was?.raw) ? was.raw : []; return { at: Date.now(), raw, count: asksFrom(raw).length, sources: null, failure }; };
     let next;
     try {
       const r = await exec("forgectl", ["attention", "list", "--json"], { timeout: FORGECTL_TIMEOUT_MS });
       const parsed = r.code === 0 ? parseAttention(r.stdout) : null;
-      next = parsed ? { at: Date.now(), raw: parsed.raw, sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
+      next = parsed ? { at: Date.now(), raw: parsed.raw, count: asksFrom(parsed.raw).length, sources: parsed.sources, failure: null } : failed(r.code === 0 ? "its answer could not be read" : `it exited ${r.code}`);
     } catch {
       next = failed("forgectl is not installed or did not answer");
     } finally {
@@ -234,62 +237,71 @@ export default class Asks extends View {
     return this.row(t);
   }
 
-  // The sidebar's Asks row: "Asks" and the count, "· N changes while away" after an
-  // absence, "· all clear" with nothing waiting. On the rail, the count alone.
-  row(t) {
+  // Everything the inbox lists, read once per draw: the relay's approvals and forms, the waiting
+  // agents the needs-you copy counted, and forgectl's rows. `n` is the one count (CAM-2797).
+  inbox() {
     const data = shared(ASKS);
+    const state = shared(RELAY);
+    const relay = relayAsks(state);
+    const waiting = waitingRows(state, spaces());
+    const rows = asksFrom(data?.raw);
+    return { data, relay, waiting, rows, n: inboxCount(relay, waiting, rows) };
+  }
+
+  // The sidebar's Needs you row (CAM-2797): a dot, "Needs you" and the one count; "· N changes
+  // while away" after an absence; "· all clear" with nothing waiting. On the rail, the count alone.
+  row(t) {
     const recap = shared(RECAP);
-    // The relay's approvals and forms count too, and a relay file that won't parse is never
-    // "all clear" (CAM-2541).
-    const relay = relayAsks(shared(RELAY));
-    const urgent = relay.approvals.length > 0 || relay.unreadable;
-    const n = asksFrom(data?.raw).length + relayCount(relay);
-    // Before the relay's file is first read, nothing may say "all clear" either.
+    const { data, relay, n } = this.inbox();
+    // Before the relay's file is first read, or while it won't parse, nothing says "all clear".
     const known = complete(data) && relay.read && !relay.unreadable;
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
     const changes = fresh && Array.isArray(recap.lines) ? recap.lines.length : 0;
     const side = find(layout(), "sidebar");
     const narrow = (side?.size?.px ?? Infinity) < 160;
     const open = Boolean(panelOpen(shared(OPEN)));
-    // An approval times out as a deny: while one waits, the count takes the blocked color.
-    const fill = urgent ? t.blocked : t.ansi4;
-    const count = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(4).flex().items_center().bg(fill).text_color(t.accent_foreground ?? t.background).text_size(11).font_semibold().child(String(n)));
+    const apr = relay.approvals.length;
+    // The row's words beyond the count: an approval times out as a deny, so it is named.
+    const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n > 0 ? "partly read" : "";
+    const ink = t.accent_foreground ?? t.background;
+    const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(7).rounded(9).flex().items_center().bg(t.accent).text_color(ink).text_size(12).font_semibold().child(String(n)));
 
     if (narrow) {
-      const tip = relay.unreadable ? `Asks: ${n}, relay state unreadable` : relay.approvals.length > 0 ? `Asks: ${n}, ${relay.approvals.length} ${relay.approvals.length === 1 ? "approval" : "approvals"} waiting` : known ? (n > 0 ? `Asks: ${n}` : "Asks: all clear") : n > 0 ? `Asks: ${n} (partly read)` : data ? "Asks: could not read" : "Asks: reading…";
+      const tip = `Needs you: ${n}${why ? `, ${why}` : known && n === 0 ? ", all clear" : ""}`;
       return h_flex().size_full().bg(t.chrome).items_center().justify_center().child(
         div().id("asks-rail").size(22).rounded(6).flex().items_center().justify_center().cursor_pointer()
-          .bg(n > 0 ? fill : t.raised).text_color(n > 0 ? t.accent_foreground ?? t.background : t.dim).text_size(11).font_semibold()
+          .bg(n > 0 ? t.accent : t.raised).text_color(n > 0 ? ink : t.dim).text_size(12).font_semibold()
           .tooltip(tip)
           .on_click(() => togglePanel())
           .child(known || n > 0 ? String(n) : "?"),
       );
     }
 
-    const row = h_flex().id("asks-row").h(30).px(8).rounded(4).items_center().gap(8).cursor_pointer()
+    const dot = (on) => div().size(8).rounded(4).flex_none().bg(on ? t.accent : t.border);
+    const row = h_flex().id("asks-row").h(34).px(10).rounded(9).items_center().gap(9).cursor_pointer()
       .text_size(13)
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => togglePanel());
     let styled;
-    // While approvals wait, or the relay's file won't read, the row says so in words.
-    const apr = relay.approvals.length;
-    const relayWords = relay.unreadable ? "· relay state unreadable" : apr > 0 ? `· ${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : "";
-    if (changes > 0 && !urgent) {
-      styled = count(row.bg(t.selected ?? t.hover).border_1().border_color(t.accent)
-        .child(div().font_medium().text_color(t.foreground).child("Asks"))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.ansi11 ?? t.accent).child(`· ${changes} ${changes === 1 ? "change" : "changes"} while away`)));
-    } else if (n > 0 || !known) {
-      // Rows read before a failed poll still count; with none and no full read, the row says
-      // it could not read rather than "all clear".
-      const base = row.bg(open ? t.selected ?? t.hover : t.hover).child(div().font_medium().text_color(t.foreground).child("Asks"));
-      const why = relayWords || (!relay.read ? "· reading…" : !known ? "· partly read" : "");
-      styled = n > 0
-        ? count(base.child(div().flex_1().min_w(0).truncate().text_color(urgent ? t.blocked : t.dim).child(why)))
-        : base.child(div().flex_1().text_color(t.dim).child(data && relay.read ? "· could not read" : "· reading…"));
+    if (n > 0 || changes > 0) {
+      // Something waits, or changed while away: the mock's gold-edged row with the count.
+      // An approval or an unreadable relay file outranks the away note: either may time out as a deny.
+      const urgent = apr > 0 || relay.unreadable;
+      const words = changes > 0 && !urgent ? `· ${changes} ${changes === 1 ? "change" : "changes"} while away` : why ? `· ${why}` : "";
+      styled = row.bg(open ? t.selected ?? t.hover : t.accent + "14").border_1().border_color(t.accent + "40")
+        .child(dot(n > 0))
+        .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(words));
+      if (n > 0) styled = pill(styled);
+    } else if (!known) {
+      // No full read: never "all clear".
+      styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
+        .child(div().flex_none().font_medium().text_color(t.foreground).child("Needs you"))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(why ? `· ${why}` : data && relay.read ? "· could not read" : "· reading…"));
     } else {
-      styled = row.when(open, (el) => el.bg(t.hover))
-        .child(div().font_medium().text_color(t.muted).child("Asks"))
-        .child(div().flex_1().text_color(t.dim).child("· all clear"));
+      styled = row.when(open, (el) => el.bg(t.hover)).child(dot(false))
+        .child(div().flex_none().font_medium().text_color(t.muted).child("Needs you"))
+        .child(div().flex_1().text_size(12).text_color(t.muted).child("· all clear"));
     }
     return v_flex().size_full().bg(t.chrome).px(8).pb(8).justify_end().child(styled);
   }
@@ -459,167 +471,180 @@ export default class Asks extends View {
 
   // A disabled button: drawn, not clickable, with why in its tooltip.
   quiet(t, id, label, why) {
-    return h_flex().id(id).flex_none().h(32).px(16).rounded(4).items_center().border_1().border_color(t.border)
-      .text_color(t.dim).text_size(13).tooltip(why).child(label);
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.border)
+      .text_color(t.dim).text_size(12).font_medium().tooltip(why).child(label);
   }
 
-  // The dock is a layout block, not an overlay: a row's Open leaves it where it is.
+  // The dock is a layout block, not an overlay: a row's verb leaves it where it is.
   closePanel() {
     if (this.role === "dock") return;
     closeOverlay(props().overlay);
     setShared(OPEN, { closedAt: Date.now() });
   }
 
-  // `docked`: drawn as the dock, filling its block with no Close (the layout option hides it).
+  // The one attention inbox (CAM-2797). `docked`: drawn as the dock, filling its block with no
+  // Close (the layout option hides it).
   panel(t, docked = false) {
-    const data = shared(ASKS);
     const recap = shared(RECAP);
-    const rows = asksFrom(data?.raw);
+    const { data, relay, waiting, rows, n } = this.inbox();
     // A recap past its age is not drawn, even before the background copy drops it.
     const fresh = recap && Date.now() - Number(recap.backAt) < RECAP_TTL_MS;
     const lines = fresh && Array.isArray(recap.lines) ? recap.lines.map(recapLine) : [];
     const known = complete(data);
     const notes = data ? sourceNotes(data.sources, data.failure) : [];
-    // The relay's approvals and forms (CAM-2541): above every other row, never filtered by a
-    // chip and never folded into "N more", since an unseen approval times out as a deny.
-    const relay = relayAsks(shared(RELAY));
-    const waiting = relayCount(relay);
     const mono = settings()?.font ?? "JetBrains Mono";
 
     const frame = docked
-      ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(8)
-        .bg(t.background).border_1().border_color(t.border).rounded(11).text_size(13).text_color(t.foreground)
+      ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(10)
+        .bg(t.background).border_1().border_color(t.border).rounded(9).text_size(13).text_color(t.foreground)
       // The popup fits its body, so the panel is as tall as its rows, up to PANEL_H.
-      : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).p(24).gap(8)
-        .bg(t.popover).border_1().border_color(t.border).rounded(12).shadow_md()
+      : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).px(22).py(20).gap(10)
+        .bg(t.canvas).border_1().border_color(t.border).rounded(9).shadow_md()
         .text_size(13).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
-    const close = this.button(t, "asks-close", "Close", () => this.closePanel());
+    const close = this.quietButton(t, "asks-close", "Close", () => this.closePanel());
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
-    const header = (title) => h_flex().items_center().gap(8).child(title).child(div().flex_1()).when(!docked, (el) => el.child(close));
+    // "Needs you  4 things · oldest 12 min": the one count, the same as the sidebar row's.
+    const header = (line) => h_flex().flex_none().items_center().gap(10)
+      .child(div().flex_none().text_size(18).font_semibold().child("Needs you"))
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(line))
+      .when(!docked, (el) => el.child(close));
 
-    if (rows.length === 0 && lines.length === 0 && known && relay.read && waiting === 0) {
+    if (n === 0 && lines.length === 0 && known && relay.read) {
       return placed(frame.gap(16)
-        .child(header(this.eyebrow(t, "Asks · 0")))
+        .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
           .child(this.mascot(t, mono))
-          .child(div().font_family(mono).text_size(docked ? 32 : 48).font_bold().text_color(t.accent).child("all clear."))
-          .child(div().text_size(14).text_color(t.muted).child("Nothing is waiting on you."))
-          .children(notes.map((n, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.dim).child(n)))));
+          .child(div().text_size(18).font_semibold().text_color(t.accent).child("All clear."))
+          .child(div().text_size(13).text_color(t.muted).child("Nothing is waiting on you."))
+          .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(12).text_color(t.muted).child(note)))));
     }
 
     // Only chips that narrow the list: none with nothing in it, and no row of chips at all
-    // when every chip would show the same rows as All.
-    const chips = chipsShown(chipCounts(rows, waiting));
+    // when every chip would show the same rows as All. The relay's items and the waiting
+    // agents are listed above every chip's rows, so All counts them.
+    const above = relayCount(relay) + waiting.length;
+    const chips = chipsShown(chipCounts(rows, above));
     if (!chips.some((c) => c.id === this.chip)) this.chip = "all";
     const shown = filterRows(rows, this.chip);
     // With the recap above them, one row fewer fits before "N more".
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
+    const section = (text) => div().flex_none().mt(6).text_size(12).text_color(t.muted).child(text);
 
     return placed(frame
-      .child(header(div().font_family(mono).text_size(20).font_bold().child(`Asks · ${rows.length + waiting}`)))
+      .child(header(inboxLine(n, [...waiting, ...rows])))
       // The dock can be short: there the recap scrolls with the list, after the relay's approvals,
       // so a long recap can't squeeze an approval out of sight (an unseen approval times out as a deny).
-      .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
-      .when(rows.length === 0 && !(known && (!relay.read || relay.unreadable)), (el) => el.child(div().flex_none().text_color(t.muted).child(known ? "Nothing else is waiting on you." : data ? "The asks could not be read." : "Reading the asks…")))
-      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.dim).child("Reading the relay's approvals…")))
-      .when(chips.length > 0, (el) => el.child(h_flex().gap(8).flex_wrap().mb(8).children(chips.map((c) => this.chipEl(t, c, c.n)))))
+      .when(!docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
+      .when(n > 0 && (lines.length > 0 || chips.length > 0), (el) => el.child(section("Waiting on you")))
+      .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
+      .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(12).text_color(t.muted).child("Reading the relay's approvals…")))
+      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(8).flex_wrap().children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
-      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).gap(8).overflow_y_scrollbar()
-        .children(this.relayEls(t, relay))
-        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)).when(rows.length > 0, (el) => el.child(this.eyebrow(t, "Waiting on you"))))
+      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).gap(10).overflow_y_scrollbar()
+        .children(this.relayEls(t, relay, docked))
+        .children(waiting.map((r) => this.rowEl(t, r, docked)))
+        .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().p(16).gap(16).items_center().rounded(8).border_1().border_dashed().border_color(t.border)
-            .child(div().flex_1().text_color(t.dim).child(moreLine(hidden)))
-            .child(div().id("asks-show").text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.ansi11 ?? t.accent)).active((s) => s.bg("#0000001f"))
-              .on_click((_e, cx) => { this.all = true; cx.notify(); }).child("Show")))))
-      .children(notes.map((n, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.dim).child(n))));
+          h_flex().id("asks-more").flex_none().px(14).py(10).gap(12).items_center().rounded(9).border_1().border_dashed().border_color(t.border)
+            .child(div().flex_1().text_size(12).text_color(t.muted).child(moreLine(hidden)))
+            .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
+      .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(12).text_color(t.muted).child(note))));
   }
 
   // The relay's part of the list: each approval as the app's own card, named by id and nothing
-  // else; each form as a row whose Open asks the background needs-you copy to open the relay's
+  // else; each form as a row whose Fill in asks the background needs-you copy to open the relay's
   // page for that session (it checks the session against the file it read); a line when the
   // relay's file won't parse.
-  relayEls(t, relay) {
+  relayEls(t, relay, docked) {
     const out = [];
-    if (relay.approvals.length > 0) {
-      out.push(div().id("asks-approvals").flex_none().child(this.eyebrow(t, `Approvals · ${relay.approvals.length}`)));
-      for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().child(approvalCard(a.id)));
-    }
+    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().child(approvalCard(a.id)));
     for (const f of relay.forms) {
-      out.push(h_flex().id(`asks-form-${f.id}`).flex_none().gap(16).items_center().pl(16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
-        .child(div().w(96).flex_none().font_semibold().child("Form"))
-        .child(div().flex_1().min_w(0).truncate().child(f.title))
-        .when(Boolean(f.session), (el) => el.child(this.button(t, `asks-form-open-${f.id}`, "Fill in", () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); }))));
+      const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
+      out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
     }
     if (relay.unreadable) out.push(div().id("asks-relay-unreadable").flex_none().text_color(t.blocked).child("The relay's state file could not be read, so an approval may be waiting that is not listed here."));
     return out;
   }
 
-  eyebrow(t, text) {
-    return div().text_size(11).font_medium().text_color(t.muted).child(text.toUpperCase());
+  // The verb on a row and every other main action: gold outline, 12/500, radius 6.
+  button(t, id, label, click) {
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.accent)
+      .text_color(t.accent).text_size(12).font_medium().cursor_pointer()
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
-  button(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(32).px(16).rounded(4).items_center().border_1().border_color(t.accent)
-      .text_color(t.accent).text_size(13).font_medium().cursor_pointer()
+  // A secondary action (Close, See result, Show all): a quiet outline.
+  quietButton(t, id, label, click) {
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(6).items_center().border_1().border_color(t.border)
+      .text_color(t.muted).text_size(12).font_medium().cursor_pointer()
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
   chipEl(t, c, n) {
     const on = this.chip === c.id;
-    return div().id(`asks-chip-${c.id}`).px(12).py(4).rounded(999).border_1().cursor_pointer()
-      .border_color(on ? t.accent : t.input ?? t.border).bg(on ? t.selected ?? t.hover : t.popover)
+    return div().id(`asks-chip-${c.id}`).flex_none().px(11).py(3).rounded(999).border_1().cursor_pointer()
+      .border_color(on ? t.accent : t.border).bg(on ? t.selected ?? t.hover : t.surface)
       .text_size(12).text_color(on ? t.foreground : t.muted)
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
       .child(`${c.label} ${n}`);
   }
 
-  // `docked`: the narrow dock stacks the label, the title and the detail, so the title (a PR's
-  // repo, say) keeps its width instead of truncating beside a fixed label.
-  rowEl(t, r, docked = false) {
-    const words = docked
-      ? v_flex().flex_1().min_w(0).gap(2)
-        .child(div().font_semibold().truncate().child(r.label))
-        .child(div().min_w(0).whitespace_normal().child(r.title))
-        .when(Boolean(r.detail), (el) => el.child(div().truncate().text_color(t.dim).child(r.detail)))
-      : null;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(docked ? 8 : 16).items_center().pl(docked ? 12 : 16).pr(8).py(8).rounded(8).border_1().border_color(t.border).bg(t.surface)
-      .when(docked, (el) => el.child(words))
-      // The title over the detail, each cut short with an ellipsis: a long detail (a script's
-      // note, say) never runs under the Open button.
-      .when(!docked, (el) => el.child(div().w(80).flex_none().font_semibold().truncate().child(r.label))
-        .child(v_flex().flex_1().min_w(0).gap(2).child(div().min_w(0).truncate().child(r.title))
-          .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(r.detail)))))
-      .when(Boolean(r.open), (el) => el.child(this.button(t, `asks-open-${r.key}`, rowVerb(r), () => { this.closePanel(); openRow(r); })));
+  // One row of the inbox (the mock's card): the kind, the ask as a title over who asked and
+  // where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
+  // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
+  // `docked`: the narrow dock stacks the kind over the words, so the title keeps its width.
+  rowEl(t, r, docked = false, verb = null) {
+    const act = verb ?? this.rowAction(r);
+    const words = v_flex().flex_1().min_w(0).gap(2)
+      .when(docked, (el) => el.child(div().text_size(12).text_color(t.muted).truncate().child(r.label)))
+      .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
+      .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(12).text_color(t.muted).child(r.detail)));
+    const id = `asks-open-${r.key}`;
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().px(14).py(10).rounded(9).bg(t.surface)
+      .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(12).text_color(t.muted).truncate().child(r.label)))
+      .child(words)
+      .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
   }
 
+  // A forgectl row's or a waiting agent's verb, and what it does.
+  rowAction(r) {
+    const label = rowVerb(r);
+    if (r?.open?.kind === "desk" && !deskTab(spaces())) return { label, why: "Open a space on this computer first: the desk runs here." };
+    if (r?.open?.kind === "pane") {
+      // Only a pane an agent is still waiting in: the count may be a tick old.
+      return { label, click: () => { this.closePanel(); if (agents().some((a) => a.pane === r.open.pane)) run("pane.focus", { pane: r.open.pane }); } };
+    }
+    return { label, click: () => { this.closePanel(); openRow(r); } };
+  }
+
+  // Since you left: a gold-edged card above the list; each line has its own verb.
   recap(t, recap, lines) {
-    const label = awayLabel(recap.leftAt, recap.backAt);
-    return v_flex().flex_none().gap(4).p(16).my(8).rounded(8).bg(t.canvas).border_l(3).border_color(t.accent)
-      .child(h_flex().items_center().gap(8).mb(4)
-        .child(div().flex_1().text_size(11).font_medium().text_color(t.muted).child(label.toUpperCase()))
+    const spend = spendShown(recap.spend);
+    const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
+    const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
+    return v_flex().flex_none().gap(6).px(14).py(10).rounded_r(9).bg(t.surface).border_l(2).border_color(t.accent)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().text_size(12).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(12).text_color(t.accent).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
-      .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(8).items_center()
-        .child(div().size(18).rounded(4).flex_none().flex().items_center().justify_center()
-          .bg(l.mark.color ? t[l.mark.color] ?? t.raised : t.raised).text_color(l.mark.color ? t.accent_foreground ?? t.background : t.foreground)
-          .text_size(10).font_bold().child(l.mark.letter))
-        .child(div().w(80).flex_none().font_semibold().truncate().child(l.name))
-        .child(h_flex().flex_1().min_w(0).gap(4).child(div().min_w(0).truncate().child(l.text)).when(Boolean(l.wait), (el) => el.child(div().flex_none().text_color(t.dim).child(l.wait))))
-        .when(Boolean(l.pane), (el) => el.child(div().id(`asks-go-${l.address}`).text_color(t.accent).cursor_pointer()
-          .on_click(() => {
-            this.closePanel();
-            // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
-            if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
-          }).child(l.go)))))
-      .when(spendShown(recap.spend) !== null, (el) => el.child(div().mt(4).text_size(12).text_color(t.dim).child(`Spent while away: $${spendShown(recap.spend).toFixed(2)}`)));
+      .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(10).items_center()
+        .child(div().size(8).rounded(4).flex_none().bg(dotColor[l.status] ?? t.border))
+        .child(h_flex().flex_1().min_w(0).gap(6)
+          .child(div().flex_none().font_medium().child(l.name))
+          .child(div().min_w(0).truncate().text_color(t.muted).child(l.text))
+          .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(12).text_color(t.muted).child(l.wait))))
+        .when(Boolean(l.pane) && Boolean(l.go), (el) => el.child(this.quietButton(t, `asks-go-${l.address}`, l.go, () => {
+          this.closePanel();
+          // Only a pane an agent is in now: a pane named in an old recap may be gone or reused.
+          if (agents().some((a) => a.pane === l.pane)) run("pane.focus", { pane: l.pane });
+        })))));
   }
 
   mascot(t, mono) {

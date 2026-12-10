@@ -2,9 +2,11 @@
 // scripts/astrolabe-asks.test.ts runs every function here on plain fixtures. main.js polls
 // `forgectl attention list --json`, keeps what parseAttention returns, and draws it.
 //
-// The panel holds asks that belong to no one agent: ready PRs, Factory orders and staged
-// scripts. An agent's own ask stays on its sidebar row and pane header, so a blocked worker
-// row from forgectl is left out here.
+// The panel is the one attention inbox (Linear CAM-2797): the relay's approvals and forms, the
+// agents waiting on a prompt (as the background needs-you copy counted them), ready PRs, staged
+// scripts and desk asks. Its count is inboxCount, and the needs-you copy's pendingCount, which
+// the tab bar, the Dock badge and the sidebar draw, is the same sum over the same lists.
+// forgectl's own blocked-worker rows are left out: the agents list already names those.
 
 // What a row of each forgectl kind becomes. `group` picks the filter chip; "other" rows
 // (an open desk ask, a stuck drain) list under All only.
@@ -107,7 +109,7 @@ export function sourceNotes(sources, failure, now = Date.now()) {
 
 // One forgectl row as a panel row, or null when it doesn't belong here or is malformed.
 // → { key, kind, group, label, title, detail, at, open }
-//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "pane", pane } | null
+//   open: { kind: "pr", url, repo, n } | { kind: "script", name } | { kind: "pane", pane } | { kind: "desk" }
 export function toAsk(row) {
   if (!row || typeof row !== "object") return null;
   const group = KINDS[row.kind];
@@ -120,21 +122,23 @@ export function toAsk(row) {
     // The repository is always named: a sweep entry is a claim any session can write, so the
     // person sees which repository the link goes to before opening it.
     const by = clean(row.worker, 40);
-    return { ...base, label: `PR ${pr.n}`, title: `Review marked clean · ${pr.owner}/${pr.repo}`, detail: by ? `from ${by}` : "", open: { kind: "pr", url: pr.url, repo: `${pr.owner}/${pr.repo}`, n: pr.n } };
+    return { ...base, label: "Pull request", title: `#${pr.n} review is clean`, detail: `${pr.owner}/${pr.repo}${by ? ` · from ${by}` : ""}`, open: { kind: "pr", url: pr.url, repo: `${pr.owner}/${pr.repo}`, n: pr.n } };
   }
   if (row.kind === "desk") {
     if (!DESK_NAME.test(String(row.tag ?? ""))) return null;
     const from = clean(row.worker, 40);
-    return { ...base, label: "Script", title: scriptName(row.tag), detail: from ? `from ${from}` : clean(row.text, 80), worker: from, open: { kind: "script", name: row.tag } };
+    return { ...base, label: "Script", title: scriptName(row.tag), detail: `${from ? `from ${from}` : clean(row.text, 80) || "staged"} · runs in the desk`, worker: from, open: { kind: "script", name: row.tag } };
   }
-  // An ask has nowhere to open here: forgectl names no pane for one, and its text is
-  // whatever the asker wrote, so it never moves focus (a focused permission prompt takes the
-  // next Enter).
+  // A desk ask is answered in the desk dashboard: its text is whatever the asker wrote, and
+  // forgectl's pane for it is the asker's claim, so it never moves focus (a focused permission
+  // prompt takes the next Enter). The row opens the desk, as a staged script's does.
   if (row.kind === "ask") {
-    return { ...base, label: "Ask", title: clean(row.text, 120) || "An ask", detail: clean(row.bucket, 12), open: null };
+    const bucket = clean(row.bucket, 12);
+    return { ...base, label: "Question", title: clean(row.text, 120) || "An ask", detail: `${bucket ? `${bucket} · ` : ""}answer in the desk`, open: { kind: "desk" } };
   }
-  // drain: forgectl's text is fixed, so nothing a process wrote reaches it.
-  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "", open: null };
+  // drain: forgectl's text is fixed, so nothing a process wrote reaches it. Held launches are
+  // released from the desk too.
+  return { ...base, label: "Workers", title: clean(row.text, 120) || "Worker launches are held", detail: "release them in the desk", open: { kind: "desk" } };
 }
 
 // forgectl's stdout as { raw, sources }, or null when it isn't the JSON forgectl prints.
@@ -203,10 +207,16 @@ export function chipsShown(counts) {
   return [{ ...CHIPS[0], n: all }, ...rest];
 }
 
-// The verb on a row's button: what the click leads to, not just "Open".
+// The verb on a row's button: the outcome the click leads to, never a bare "Open". Every row
+// has one (CAM-2797).
+const PANE_VERBS = { permission: "Review", auth: "Sign in", error: "Go to" };
 export function rowVerb(row) {
-  const kind = row?.open?.kind;
-  return kind === "pr" || kind === "script" ? "Review" : "Go to";
+  const o = row?.open;
+  if (o?.kind === "pr") return "Review diff";
+  if (o?.kind === "script") return "Read and run";
+  if (o?.kind === "desk") return row?.kind === "drain" ? "Open the desk" : "Answer";
+  if (o?.kind === "pane") return PANE_VERBS[row?.reason] ?? "Answer";
+  return "Go to";
 }
 
 // The desk dashboard in a new terminal tab: where a staged script is run, by the person, in a
@@ -258,7 +268,7 @@ const ASKED = { permission: "Asked to run a command.", question: "Asked you a qu
 export function askedFor(a) {
   if (a?.reason === "attention") {
     const own = clean(a.attention, 70);
-    if (own) return own.endsWith(".") ? own : `${own}.`;
+    if (own) return /[.?!]$/.test(own) ? own : `${own}.`;
   }
   return ASKED[a?.reason] ?? "Asked for you.";
 }
@@ -467,4 +477,54 @@ export function relayAsks(state) {
 // that won't parse (something may be waiting in it).
 export function relayCount(relay) {
   return (relay?.approvals?.length ?? 0) + (relay?.forms?.length ?? 0) + (relay?.unreadable ? 1 : 0);
+}
+
+// ── Agents waiting on a prompt (Linear CAM-2797) ─────────────────────────────
+// The agents the background needs-you copy counted as waiting (blocked, with no relay approval
+// for the same session), from shared "astrolabe.state" `waitingAgents`. Listed from what was
+// counted, not from agents() again, so the list and the count are one set. Any mod can write
+// shared state: every field is checked and cleaned here.
+// → [{ key, kind: "agent", group: "agent", reason, label, title, detail, at, open: { kind: "pane", pane } }]
+const WAITING_MAX = 64;
+const REASON_LABELS = { permission: "Permission", question: "Question", auth: "Sign in", error: "Error" };
+export function waitingRows(state, spaceList = [], now = Date.now()) {
+  const list = Array.isArray(state?.waitingAgents) ? state.waitingAgents : [];
+  const names = new Map((Array.isArray(spaceList) ? spaceList : []).filter((s) => typeof s?.id === "string").map((s) => [s.id, clean(s.name, 40)]));
+  const rows = [];
+  const seen = new Set();
+  for (const a of list) {
+    if (rows.length >= WAITING_MAX) break;
+    if (!a || typeof a !== "object" || !PANE.test(String(a.pane ?? "")) || seen.has(a.pane)) continue;
+    seen.add(a.pane);
+    const reason = typeof a.reason === "string" && Object.hasOwn(REASON_LABELS, a.reason) ? a.reason : a.reason === "attention" ? "attention" : "";
+    const at = Number.isFinite(a.since) && a.since > 0 && a.since <= now ? a.since : null;
+    const where = [clean(a.name, 40) || "agent", names.get(a.space) || "", at ? ageLabel(now - at) : ""].filter(Boolean).join(" · ");
+    rows.push({ key: `agent-${a.pane}`, kind: "agent", group: "agent", reason, label: REASON_LABELS[reason] ?? "Question", title: askedFor({ reason, attention: a.attention }), detail: where, at, open: { kind: "pane", pane: a.pane } });
+  }
+  return rows;
+}
+
+// How long an ask has waited, in a row's detail or the heading: "4 min", "2 h", "today" past
+// half a day.
+export function ageLabel(ms) {
+  const m = Math.max(0, Math.floor((Number(ms) || 0) / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 12 ? `${h} h` : "today";
+}
+
+// The one count (CAM-2797): every approval, form, waiting agent and forgectl row the inbox
+// lists, plus one for a relay file that won't parse (something may be waiting in it). The
+// needs-you copy's pendingCount is the same sum, so every surface shows this number.
+export function inboxCount(relay, waiting, rows) {
+  return relayCount(relay) + (Array.isArray(waiting) ? waiting.length : 0) + (Array.isArray(rows) ? rows.length : 0);
+}
+
+// The heading's words after "Needs you": "4 things · oldest 12 min". Only rows with a time
+// count toward "oldest" (the relay gives none for an approval).
+export function inboxLine(n, timed, now = Date.now()) {
+  const count = `${n} ${n === 1 ? "thing" : "things"}`;
+  const ats = (Array.isArray(timed) ? timed : []).map((r) => r?.at).filter((at) => Number.isFinite(at) && at <= now);
+  return ats.length > 0 ? `${count} · oldest ${ageLabel(now - Math.min(...ats))}` : count;
 }

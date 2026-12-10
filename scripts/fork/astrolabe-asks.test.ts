@@ -23,8 +23,8 @@ const answer = (rows: unknown[], sources = { desk: "ok", asks: "ok", herdr: "ok"
 test("astrolabe-asks: a ready PR opens its pull request, built only from a well-formed tag", () => {
   const a = R.toAsk(pr(212, { worker: "auth-fix" }));
   // The repository is always named: a sweep entry is a claim any session can write.
-  expect(a).toMatchObject({ group: "pr", label: "PR 212", title: "Review marked clean · cameronsjo/herdr-app", detail: "from auth-fix", open: { kind: "pr", url: "https://github.com/cameronsjo/herdr-app/pull/212", repo: "cameronsjo/herdr-app", n: 212 } });
-  expect(R.toAsk(pr(208))?.detail).toBe("");
+  expect(a).toMatchObject({ group: "pr", label: "Pull request", title: "#212 review is clean", detail: "cameronsjo/herdr-app · from auth-fix", open: { kind: "pr", url: "https://github.com/cameronsjo/herdr-app/pull/212", repo: "cameronsjo/herdr-app", n: 212 } });
+  expect(R.toAsk(pr(208))?.detail).toBe("cameronsjo/herdr-app");
   for (const tag of ["cameronsjo/herdr-app#0", "cameronsjo/../x#1", "cameronsjo/..#1", "a b/c#1", "cameronsjo/herdr-app#1/../../x", "-x/y#1", "https://evil/x#1", "x/y#1?a=b", "x/y#12345678901"]) {
     expect(R.toAsk(pr(1, { tag }))).toBeNull();
   }
@@ -33,20 +33,23 @@ test("astrolabe-asks: a ready PR opens its pull request, built only from a well-
 
 test("astrolabe-asks: a staged script names its file, who staged it, and opens as a script", () => {
   const a = R.toAsk(desk(17, { worker: "docs-pass" }));
-  expect(a).toMatchObject({ group: "script", label: "Script", title: "rotate-token.sh", detail: "from docs-pass", open: { kind: "script", name: "17-rotate-token.sh" } });
+  expect(a).toMatchObject({ group: "script", label: "Script", title: "rotate-token.sh", detail: "from docs-pass · runs in the desk", open: { kind: "script", name: "17-rotate-token.sh" } });
   // No worker: the note says what it does.
-  expect(R.toAsk(desk(3))?.detail).toBe("Rotate the token");
+  expect(R.toAsk(desk(3))?.detail).toBe("Rotate the token · runs in the desk");
   // A name that is not a desk item name gives no row.
   expect(R.toAsk(desk(1, { tag: "../../etc/passwd" }))).toBeNull();
   expect(R.toAsk(desk(1, { tag: "17-a b.sh" }))).toBeNull();
 });
 
-test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only", () => {
+test("astrolabe-asks: a blocked worker stays on its agent's row; asks and a held drain list under All only and open the desk", () => {
   expect(R.toAsk({ key: key(5), kind: "worker", tag: "prompt", text: "blocked", at: "2026-12-06T09:00:00Z" })).toBeNull();
   // An ask never moves focus, even if a pane is named: its text is the asker's.
   const ask = R.toAsk({ key: key(6), kind: "ask", tag: "ask-1a2b3c4d", text: "Approve the deploy key", bucket: "now", pane: "p3", at: "2026-12-06T09:00:00Z" });
-  expect(ask).toMatchObject({ group: "other", label: "Ask", title: "Approve the deploy key", detail: "now", open: null });
-  expect(R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" })).toMatchObject({ group: "other", open: null });
+  expect(ask).toMatchObject({ group: "other", label: "Question", title: "Approve the deploy key", detail: "now · answer in the desk", open: { kind: "desk" } });
+  expect(R.rowVerb(ask)).toBe("Answer");
+  const drain = R.toAsk({ key: key(8), kind: "drain", tag: "slots-hold", text: "worker launches are held" });
+  expect(drain).toMatchObject({ group: "other", open: { kind: "desk" } });
+  expect(R.rowVerb(drain)).toBe("Open the desk");
   // Unknown kinds and bad keys give no row.
   expect(R.toAsk({ key: key(9), kind: "factory" })).toBeNull();
   expect(R.toAsk({ ...pr(1), key: "not-a-key" })).toBeNull();
@@ -56,7 +59,7 @@ test("astrolabe-asks: forgectl's answer parses to rows, one per key, and anythin
   const parsed = R.parseAttention(answer([pr(212), pr(212), desk(17), { junk: true }]));
   // Shared state keeps forgectl's own rows; every reader derives panel rows from them.
   expect(parsed?.raw.length).toBe(3);
-  expect(R.asksFrom(parsed!.raw).map((r) => r.label)).toEqual(["PR 212", "Script"]);
+  expect(R.asksFrom(parsed!.raw).map((r) => r.label)).toEqual(["Pull request", "Script"]);
   // A forged panel row in shared state is not a forgectl row: no link comes out of it.
   expect(R.asksFrom([{ key: key(1), kind: "pr", tag: "x", open: { kind: "url", url: "https://evil.example" } }])).toEqual([]);
   expect(R.asksFrom(undefined)).toEqual([]);
@@ -70,10 +73,13 @@ test("astrolabe-asks: every chip counts the rows it shows, and the button's coun
   const rows = R.asksFrom(R.parseAttention(answer([pr(1), pr(2), desk(3), desk(4), desk(5), { key: key(6), kind: "ask", text: "x" }]))!.raw);
   expect(R.chipCounts(rows)).toEqual({ all: 6, pr: 2, factory: 0, script: 3 });
   for (const c of R.CHIPS) expect(R.filterRows(rows, c.id).length).toBe(R.chipCounts(rows)[c.id]);
-  // Buttons name where they lead.
-  expect(R.rowVerb({ open: { kind: "script" } })).toBe("Review");
-  expect(R.rowVerb({ open: { kind: "pr" } })).toBe("Review");
-  expect(R.rowVerb({ open: { kind: "pane" } })).toBe("Go to");
+  // Buttons name the outcome, never a bare "Open" (CAM-2797), and every row has one.
+  expect(R.rowVerb({ open: { kind: "script" } })).toBe("Read and run");
+  expect(R.rowVerb({ open: { kind: "pr" } })).toBe("Review diff");
+  expect(R.rowVerb({ open: { kind: "pane" } })).toBe("Answer");
+  expect(R.rowVerb({ open: { kind: "pane" }, reason: "permission" })).toBe("Review");
+  expect(R.rowVerb({ open: { kind: "pane" }, reason: "auth" })).toBe("Sign in");
+  for (const r of rows) expect(r.open).not.toBeNull();
   // The desk tab is a fixed argv, with nothing from an item in it.
   expect(R.DESK_TAB).toEqual({ name: "Desk", argv: ["forgectl", "desk"] });
   // The desk tab opens on this computer: the active space if local, else the first local one.
@@ -389,4 +395,67 @@ test("a PR row opens the Diff pane beside a terminal in a folder named like its 
   expect(R.prPane({ ...open, n: "7" }, panes, spaces)).toBeNull();
   expect(R.prPane({ kind: "url", url: open.url }, panes, spaces)).toBeNull();
   expect(R.prPane(open, null, null)).toBeNull();
+});
+
+// FORK(astrolabe-inbox): one attention inbox (Linear CAM-2797). The waiting agents come from
+// what the needs-you copy counted, and the needs-you copy's pendingCount is the Asks panel's
+// count: the tab bar, the Dock badge, the sidebar row and the panel heading show one number.
+test("astrolabe-asks: waiting agents list as rows with a verb, cleaned, from what was counted", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const state = {
+    waitingAgents: [
+      { pane: "p1", name: "Release notes", reason: "attention", attention: "Which branch should the release cut from?", since: now - 12 * 60000, space: "s2" },
+      { pane: "p2", name: "Bump‮ the lockfile", reason: "permission", since: now - 3 * 3600000, space: "gone" },
+      { pane: "p1", name: "a duplicate pane" },
+      { pane: "bad pane", name: "x" }, null, "x",
+    ],
+  };
+  const rows = R.waitingRows(state, [{ id: "s2", name: "beta" }], now);
+  expect(rows.map((r) => [r.label, r.title, r.detail, R.rowVerb(r)])).toEqual([
+    ["Question", "Which branch should the release cut from?", "Release notes · beta · 12 min", "Answer"],
+    ["Permission", "Asked to run a command.", "Bump the lockfile · 3 h", "Review"],
+  ]);
+  expect(rows[0].open).toEqual({ kind: "pane", pane: "p1" });
+  expect(R.waitingRows(undefined)).toEqual([]);
+  // The heading: the one count and the oldest timed ask.
+  expect(R.inboxLine(4, rows, now)).toBe("4 things · oldest 3 h");
+  expect(R.inboxLine(1, [], now)).toBe("1 thing");
+  expect(R.ageLabel(30 * 1000)).toBe("just now");
+  expect(R.ageLabel(13 * 3600000)).toBe("today");
+});
+
+test("astrolabe-asks: the inbox count is the needs-you copy's pendingCount over the same state", async () => {
+  const relayState = {
+    needsYou: [{ id: "apr_1", kind: "egress", sessionId: "ses_1" }, { id: "apr_1", kind: "egress", sessionId: "ses_9" }, { id: "apr_2", kind: "tool" }],
+    forms: [{ id: "frm_1", sessionId: "ses_2", title: "Pick a branch" }],
+  };
+  const herdrAgents = [
+    { address: "t1", pane: "p1", status: "blocked", reason: "question", since: 1, title: "Release notes" },
+    { address: "t2", pane: "p2", status: "working" },
+    // Blocked behind a relay approval it already has: counted once, as the approval.
+    { address: "t3", pane: "p3", status: "blocked", sessionId: "ses_1" },
+  ];
+  const tree = { id: "root", children: [{ id: "asks", content: { mod: "astrolabe-asks" } }] };
+  const raw = JSON.parse(answer([pr(1), desk(2), { key: key(3), kind: "ask", text: "x" }])).rows;
+  const published: Record<string, any> = {};
+  const { NeedsYou } = await load("astrolabe-needs-you", ["NeedsYou"], {
+    agents: () => herdrAgents, layout: () => tree, shared: (k: string) => (k === "astrolabe.asks" ? { raw, count: R.asksFrom(raw).length } : undefined),
+    setShared: (k: string, v: unknown) => { published[k] = v; }, setBadge: () => null, notify: () => null, props: () => ({ background: true }),
+  });
+  const c = new NeedsYou();
+  c.role = "background";
+  c.raw = JSON.stringify(relayState);
+  c.snapshot = relayState;
+  c.publish();
+  const state = published["astrolabe.state"];
+  const n = R.inboxCount(R.relayAsks(state), R.waitingRows(state, []), R.asksFrom(raw));
+  expect(state.pendingCount).toBe(n);
+  // Two approvals, one form, one waiting agent, three forgectl rows.
+  expect(n).toBe(7);
+  expect(state.waitingAgents.map((a: any) => a.pane)).toEqual(["p1"]);
+  // Off the astrolabe layout the needs-you pane is the list, with no forgectl rows in it.
+  tree.children = [];
+  c.published = null;
+  c.publish();
+  expect(published["astrolabe.state"].pendingCount).toBe(4);
 });
