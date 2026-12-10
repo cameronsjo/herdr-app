@@ -892,5 +892,10 @@ async fn a_prompt_racing_shutdown_spawns_nothing() {
         "a child was spawned after shutdown"
     );
     assert_eq!(rt.lock().unwrap().active_count(), 0);
+    // The row the prompt marked starting is set back, not left starting after shutdown.
+    assert_eq!(
+        state.lock().unwrap().sessions.get("cc-1").map(|s| s.state),
+        Some(SessionState::Exited)
+    );
     let _ = fs::remove_dir_all(&dir);
 }
