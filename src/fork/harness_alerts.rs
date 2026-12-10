@@ -9,22 +9,34 @@ use std::sync::Mutex;
 /// Notices waiting for the window, across all terminals; older ones go first.
 const MAX_WAITING: usize = 64;
 
-static WAITING: Mutex<Vec<(String, HarnessNote)>> = Mutex::new(Vec::new());
+/// The queue itself, apart from the global so tests own one.
+#[derive(Default)]
+struct Waiting(Vec<(String, HarnessNote)>);
+
+impl Waiting {
+    fn push(&mut self, address: &str, notes: Vec<HarnessNote>) {
+        self.0.extend(notes.into_iter().map(|n| (address.to_owned(), n)));
+        let over = self.0.len().saturating_sub(MAX_WAITING);
+        self.0.drain(..over);
+    }
+
+    fn drain(&mut self) -> Vec<(String, HarnessNote)> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+static WAITING: Mutex<Waiting> = Mutex::new(Waiting(Vec::new()));
 
 /// Queues the notices of the terminal at `address`.
 pub fn push(address: &str, notes: Vec<HarnessNote>) {
-    if notes.is_empty() {
-        return;
+    if !notes.is_empty() {
+        WAITING.lock().unwrap_or_else(|e| e.into_inner()).push(address, notes);
     }
-    let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
-    waiting.extend(notes.into_iter().map(|n| (address.to_owned(), n)));
-    let over = waiting.len().saturating_sub(MAX_WAITING);
-    waiting.drain(..over);
 }
 
 /// Every queued notice, oldest first, with its terminal's address.
 pub fn drain() -> Vec<(String, HarnessNote)> {
-    std::mem::take(&mut *WAITING.lock().unwrap_or_else(|e| e.into_inner()))
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).drain()
 }
 
 /// The line a toast shows for a notice: its title and body, joined.
@@ -53,14 +65,14 @@ mod tests {
 
     #[test]
     fn the_queue_keeps_order_and_a_bound() {
-        drain();
-        push("t1", vec![note("", "a")]);
-        push("t2", vec![]);
-        push("t2", vec![note("", "b")]);
-        assert_eq!(drain(), [("t1".to_owned(), note("", "a")), ("t2".to_owned(), note("", "b"))]);
-        push("t1", (0..MAX_WAITING + 3).map(|i| note("", &i.to_string())).collect());
-        let got = drain();
+        let mut q = Waiting::default();
+        q.push("t1", vec![note("", "a")]);
+        q.push("t2", vec![note("", "b")]);
+        assert_eq!(q.drain(), [("t1".to_owned(), note("", "a")), ("t2".to_owned(), note("", "b"))]);
+        q.push("t1", (0..MAX_WAITING + 3).map(|i| note("", &i.to_string())).collect());
+        let got = q.drain();
         assert_eq!(got.len(), MAX_WAITING);
         assert_eq!(got[0].1.body, "3");
+        assert!(q.drain().is_empty());
     }
 }

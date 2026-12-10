@@ -113,11 +113,16 @@ export default class Fixture extends View {
     };
     view.update_in(cx, |this, window, cx| {
         this.listed_once = true;
-        crate::fork::harness_alerts::push("t1", vec![note("Claude needs your permission")]);
+        this.model.agents.insert("t1".into(), crate::model::Agent { app: Some("claude".into()), ..Default::default() });
+        crate::fork::harness_alerts::push("shell", vec![note("A plain shell's notice")]);
+        crate::fork::harness_alerts::push("t1", vec![note("an older notice"), note("Claude needs your permission")]);
         this.fork_harness_tick(window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(body(&view, cx), json!("Claude needs your permission"), "a notice alone opens the agent's toast");
+    assert_eq!(body(&view, cx), json!("Claude needs your permission"), "a notice alone opens the agent's toast, with the latest notice");
+    view.read_with(cx, |this, _| {
+        assert!(!this.overlays.iter().any(|o| o.id == super::fork_agent_toasts::agent_toast_id("shell")), "a terminal that isn't an agent gets no toast");
+    });
     view.update_in(cx, |this, window, cx| {
         this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build" }), window, cx);
     });
@@ -132,5 +137,11 @@ export default class Fixture extends View {
     view.read_with(cx, |this, _| {
         let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
         assert_eq!(props["title"], "claude needs you", "the card stays the app's alert");
+        assert_eq!(props["timeout"], 8000, "a notice gets the needs-you time");
     });
+    view.update_in(cx, |this, window, cx| {
+        this.open_agent_toast("t1", crate::model::Alert::Done, json!({ "title": "claude finished", "body": "alpha / build" }), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(body(&view, cx), json!("alpha / build"), "finishing drops the old notice");
 }

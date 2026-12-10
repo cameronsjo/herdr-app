@@ -59,7 +59,9 @@ impl AppWindow {
         if notification.get("place").is_none() {
             notification["place"] = notification.get("body").cloned().unwrap_or(Value::Null);
         }
-        if notification.get("harness").is_none()
+        // A finished agent's earlier notice ("Allow Bash?") is no longer news.
+        if alert == model::Alert::Blocked
+            && notification.get("harness").is_none()
             && let Some(h) = up.as_ref().and_then(|p| p.get("harness")).filter(|h| h.is_string())
         {
             notification["harness"] = h.clone();
@@ -70,8 +72,9 @@ impl AppWindow {
 
     /// FORK(harness-alerts): every tick, the programs' own notices (OSC 9,
     /// OSC 777), each folded into its agent's toast: the toast up gets the
-    /// notice as its second line, else one opens for the agent. Never a
-    /// second card, and none for an agent the person is looking at.
+    /// notice as its second line (and 8 s again), else one opens for the
+    /// agent. Never a second card, none for an agent the person is looking
+    /// at, and none for a terminal that isn't an agent.
     pub(super) fn fork_harness_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let notes = crate::fork::harness_alerts::drain();
         // Notices from before the first listing are old news (as alerts are).
@@ -79,17 +82,26 @@ impl AppWindow {
             return;
         }
         let visible: HashSet<String> = self.visible_addresses().into_iter().collect();
+        // Only agents' notices (a plain shell's go nowhere), and only the
+        // latest per agent: one toast rebuild each.
+        let mut latest: Vec<(String, String, String)> = Vec::new();
         for (addr, note) in notes {
-            if self.window_active && visible.contains(&addr) {
+            let agent = self.model.agents.get(&addr).is_some_and(|a| a.app.is_some());
+            if !agent || (self.window_active && visible.contains(&addr)) {
                 continue;
             }
             let home = self.root_agent(&addr);
-            let line = crate::fork::harness_alerts::line(&note);
+            latest.retain(|(h, _, _)| *h != home);
+            latest.push((home, addr, crate::fork::harness_alerts::line(&note)));
+        }
+        for (home, addr, line) in latest {
             let notification = match self.agent_toast_up(&home) {
                 Some(mut p) => {
                     if let Some(o) = p.as_object_mut() {
-                        o.remove("overlay");
-                        o.remove("fitHeight");
+                        // `timeout` too: a notice gets the "needs you" time again.
+                        for key in ["overlay", "fitHeight", "timeout"] {
+                            o.remove(key);
+                        }
                     }
                     p["harness"] = json!(line);
                     p
