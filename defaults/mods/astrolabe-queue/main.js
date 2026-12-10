@@ -14,6 +14,7 @@ import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -130,7 +131,7 @@ export default class Queue extends View {
   }
 
   button(t, id, text, enabled, onClick, tip) {
-    return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(4).border_1().border_color(t.border).text_size(12).font_medium()
+    return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).font_medium()
       .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => onClick(cx)))
       .child(text);
@@ -138,7 +139,7 @@ export default class Queue extends View {
 
   chip(t, state, n) {
     const on = this.only === state;
-    return div().id(`queue-chip-${state}`).flex_none().px(10).py(5).rounded(999).border_1().text_size(12).cursor_pointer()
+    return div().id(`queue-chip-${state}`).flex_none().px(10).py(5).rounded(RADIUS.pill).border_1().text_size(TEXT.meta).cursor_pointer()
       .border_color(on ? t.accent : t.border).when(on, (el) => el.bg(t.selected)).text_color(t.foreground)
       .on_click((_e, cx) => { this.only = on ? null : state; cx.notify(); })
       .child(`${STATE_LABEL[state]} ${n}`);
@@ -147,15 +148,15 @@ export default class Queue extends View {
   header(t) {
     const n = counts(this.tasks ?? []);
     const where = this.config ? `Tracker on this Mac: ${this.config.tracker}${this.project ? ` · project ${this.project}` : ""}` : "";
-    return h_flex().id("queue-head").h(44).flex_none().px(16).gap(8).items_center().text_size(12).font_medium()
-      .child(div().flex_none().text_size(14).child("Work queue"))
+    return h_flex().id("queue-head").h(44).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
+      .child(div().flex_none().text_size(TEXT.body).child("Work queue"))
       .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
       .when(this.tasks !== null, (el) => el.children(STATES.map((s) => this.chip(t, s, n[s]))));
   }
 
   cells(t, id, task, state, hand) {
     return h_flex().id(id).gap(12).px(14).py(10).items_center().border_b(1).border_color(t.border)
-      .child(div().w(90).flex_none().font_family("monospace").text_size(12).child(task.id))
+      .child(div().w(90).flex_none().font_family("monospace").text_size(TEXT.meta).child(task.id))
       .child(div().flex_1().min_w(COL.title).truncate().child(task.title))
       .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).truncate().when(state.tone === "need", (el) => el.text_color(t.blocked).font_semibold())
         .when(state.tone === "work", (el) => el.text_color(t.accent)).child(state.text))
@@ -193,19 +194,19 @@ export default class Queue extends View {
 
   render(_cx) {
     const t = theme();
-    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13).child(this.header(t));
+    const root = v_flex().id("astrolabe-queue").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
     if (this.tasks === null) return root.child(this.empty(t));
     const all = agents();
     const rows = ordered(this.tasks, this.only);
     return root
-      .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(6).text_size(12)
+      .when(Boolean(this.status), (el) => el.child(div().id("queue-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
-      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(6).text_size(12).text_color(t.blocked).child(this.error)))
-      .child(h_flex().id("queue-cols").gap(12).px(14).py(10).border_b(1).border_color(t.border).text_size(12).text_color(t.dim)
+      .when(Boolean(this.error), (el) => el.child(div().id("queue-stale").flex_none().px(16).py(6).text_size(TEXT.meta).text_color(t.blocked).child(this.error)))
+      .child(h_flex().id("queue-cols").gap(12).px(14).py(10).border_b(1).border_color(t.border).text_size(TEXT.meta).text_color(t.dim)
         .child(div().w(90).flex_none().child("Task")).child(div().flex_1().min_w(COL.title).child("Title"))
         .child(div().w(COL.state).min_w(COL.stateMin).flex_shrink(1).child("State")).child(div().w(COL.hand).min_w(COL.handMin).flex_shrink(1).child("Hand to")))
       .child(v_flex().id("queue-rows").flex_1().min_h(0).overflow_y_scrollbar()
         .children(rows.length ? rows.map((task) => this.row(t, task, all)) : [div().p(16).text_color(t.dim).child(this.only ? `Nothing ${STATE_LABEL[this.only].toLowerCase()}.` : "No tasks for this project.")])
-        .when(this.dropped > 0, (el) => el.child(div().px(14).py(8).text_size(12).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
+        .when(this.dropped > 0, (el) => el.child(div().px(14).py(8).text_size(TEXT.meta).text_color(t.dim).child(`${this.dropped} task${this.dropped === 1 ? "" : "s"} skipped: no id or a state this pane doesn't show.`))));
   }
 }

@@ -14,6 +14,7 @@ import {
   DASH, LEDGER_KEY, LINE_KEY, PACE_WARN, WINDOW_MS, advance, clock, contextOf, dailyLine, money, pace, paceStep, percent,
   runsOutAt, sameLedger, sessionToday, spentToday, spentYesterday,
 } from "./cost.js";
+import { TEXT, RADIUS } from "./tokens.js";
 
 export const PANE_NAME = "Cost and limits";
 // Spend and pace move slowly; the background copy is never drawn, so it polls.
@@ -149,18 +150,18 @@ export default class Cost extends View {
     const track = (id, pct, color, h = 10) => div().id(id).w_full().h(h).rounded(h / 2).bg(t.raised)
       .when(pct !== null, (el) => el.child(div().h(h).rounded(h / 2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`)));
     // A tile never gets narrower than its words: in a narrow pane the tiles wrap to rows.
-    const tile = (id, label, big, note, bar) => v_flex().id(id).flex_1().flex_basis(TILE_MIN).min_w(TILE_MIN).p(16).gap(8).rounded(8).border(1).border_color(t.border)
+    const tile = (id, label, big, note, bar) => v_flex().id(id).flex_1().flex_basis(TILE_MIN).min_w(TILE_MIN).p(16).gap(8).rounded(RADIUS.card).border(1).border_color(t.border)
       .child(div().text_color(t.dim).child(label))
-      .child(div().id(`${id}-big`).text_size(30).font_semibold().child(big))
+      .child(div().id(`${id}-big`).text_size(TEXT.display).font_semibold().child(big))
       .child(note)
       .child(bar);
-    const note = (text) => div().text_size(12).text_color(t.dim).child(text);
+    const note = (text) => div().text_size(TEXT.meta).text_color(t.dim).child(text);
 
     const linePct = line !== null && spend !== null ? (spend / line) * 100 : null;
     const spendTile = tile("cost-spend", "Spend today", money(spend),
-      h_flex().gap(6).items_center().flex_wrap().text_size(12).text_color(t.dim)
+      h_flex().gap(6).items_center().flex_wrap().text_size(TEXT.meta).text_color(t.dim)
         .child("Daily line $")
-        .child(Input.new(this.line).w(64).h(22).px(6).rounded(4).border(1).border_color(t.input).focus((s) => s.border_color(t.ring)).bg(t.background).text_color(t.foreground))
+        .child(Input.new(this.line).w(64).h(22).px(6).rounded(RADIUS.control).border(1).border_color(t.input).focus((s) => s.border_color(t.ring)).bg(t.background).text_color(t.foreground))
         .child(yesterday === null ? "" : `Yesterday ${money(yesterday)}.`),
       track("cost-spend-bar", linePct, warn(linePct)));
     const harness = limit?.terminal?.program?.name;
@@ -174,7 +175,7 @@ export default class Cost extends View {
     const grid = (el) => el.px(14).py(10).gap(14).items_center().border_b(1).border_color(t.border);
     // Cells give way before the Context bar does: each may shrink to half its width, cut with an ellipsis.
     const cell = (w, child) => div().w(w).min_w(w / 2).flex_shrink(1).truncate().child(child);
-    const head = grid(h_flex().id("cost-head").border_t(1).text_size(12).text_color(t.dim))
+    const head = grid(h_flex().id("cost-head").border_t(1).text_size(TEXT.meta).text_color(t.dim))
       .child(cell(140, "Session")).child(cell(110, "Harness")).child(div().flex_1().min_w(60).truncate().child("Context used")).child(cell(90, "Today")).child(cell(90, "Helpers"));
     const row = (r) => grid(h_flex().id(`cost-row-${r.address}`))
       .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.accent)
@@ -187,7 +188,7 @@ export default class Cost extends View {
       .child(cell(90, money(r.spend)))
       .child(cell(90, String(r.helpers)));
 
-    return v_flex().id("cost-pane").size_full().bg(t.background).text_size(13).text_color(t.foreground).overflow_y_scrollbar()
+    return v_flex().id("cost-pane").size_full().bg(t.background).text_size(TEXT.body).text_color(t.foreground).overflow_y_scrollbar()
       .child(h_flex().id("cost-tiles").flex_wrap().gap(12).p(14).child(spendTile).child(paceTile).child(contextTile))
       .child(head)
       .children(rows.map(row))
