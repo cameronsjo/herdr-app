@@ -201,7 +201,7 @@ export default class Capture extends View {
     const t = theme();
     const a = this.agent();
     const from = a ? agentLabel(a) : "";
-    const key = (k) => div().font_family(MONO).text_size(TEXT.meta).px(6).py(1).border_1().border_color(t.border).rounded(RADIUS.control).child(k);
+    const key = (k) => div().font_family(MONO).text_size(TEXT.mono).px(6).py(1).border_1().border_color(t.border).rounded(RADIUS.control).child(k);
     const hand = this.target();
     const chip = (d) => {
       const on = this.dest === d.id;

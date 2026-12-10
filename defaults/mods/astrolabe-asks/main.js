@@ -419,11 +419,11 @@ export default class Asks extends View {
             v.hash === "matches" ? "Hash matches the one recorded when it was queued"
               : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
               : "The hash could not be checked."))
-          .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.meta).text_color(t.dim).child(`sha256 ${v.sha}`)))
+          .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
           .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
         .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
         .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.canvas)
-          .font_family(mono).text_size(TEXT.meta).overflow_y_scrollbar()
+          .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
             .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
             .child(div().flex_1().min_w(0).child(l.t || " "))))
@@ -452,7 +452,7 @@ export default class Asks extends View {
         .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(this.said)))
         .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).border_1().border_color(t.border)
-          .font_family(mono).text_size(TEXT.meta).overflow_y_scrollbar()
+          .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .child(div().text_size(TEXT.meta).text_color(t.dim).mb(4).child("OUTPUT"))
           .child(div().child(v.output))));
     }

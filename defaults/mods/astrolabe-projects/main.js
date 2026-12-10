@@ -802,7 +802,7 @@ export default class Projects extends View {
             .rounded(RADIUS.card)
             .border_1()
             .border_color(t.border)
-            .child(div().size(14).rounded(RADIUS.control).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(TEXT.meta).font_weight(700).child(mark.letter))
+            .child(div().size(18).rounded(RADIUS.control).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(TEXT.meta).font_weight(700).child(mark.letter))
             .child(div().flex_none().font_weight(600).text_color(t.foreground).child(clip(last.name, 40)))
             .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, Date.now())].filter(Boolean).join(" · ")))
             .child(div().flex_1())

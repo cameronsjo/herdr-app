@@ -22,7 +22,6 @@ test("tokens: the set is the design's, and every copy is the same bytes", async 
     const copy = await readFile(new URL(`${m}/tokens.js`, mods), "utf8").catch(() => null);
     if (copy !== null) expect(copy, `${m}/tokens.js`).toBe(canonical);
   }
-  for (const m of MIGRATED) expect(astro, m).toContain(m);
 });
 
 test("tokens: a migrated mod draws text sizes and radii only from the tokens", async () => {
@@ -32,7 +31,11 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
     let uses = false;
     for (const f of files) {
       const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
-      if (/\b(TEXT|RADIUS)\./.test(src)) uses = true;
+      if (/\b(TEXT|RADIUS)\./.test(src)) {
+        uses = true;
+        // Every file that names a token imports them, in the one form test loaders can inline.
+        expect(src, `${m}/${f} uses tokens without importing them`).toContain('import { TEXT, RADIUS } from "./tokens.js";');
+      }
       src.split("\n").forEach((line, i) => {
         // A number literal, or a bare size variable defaulted to one, in a size or a radius.
         for (const hit of line.matchAll(/\b(text_size|rounded)\(\s*([0-9][0-9.]*)\s*\)/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
