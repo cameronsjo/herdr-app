@@ -547,8 +547,10 @@ impl ThreadStore {
                 SessionSocketFrame::Ack { .. } => {
                     self.last_error = None;
                 }
-                SessionSocketFrame::Error { op, error } => {
-                    self.last_error = Some(format!("{op}: {error}"));
+                SessionSocketFrame::Error { op, error, hint, .. } => {
+                    let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
+                    let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
+                    self.last_error = Some(crate::fork::astrolabe::with_hint(what, hint));
                 }
             }
         }
@@ -1462,6 +1464,27 @@ mod tests {
         // A repeated end (seq 0 skips the dedupe) adds nothing.
         store.apply_frame(end(0));
         assert_eq!(store.timeline_len(), 2);
+    }
+
+    #[test]
+    fn a_relay_error_carries_its_next_step() {
+        let mut store = ThreadStore::new("s1");
+        let frame: SessionSocketFrame = serde_json::from_value(serde_json::json!({
+            "frame": "error", "op": "send", "error": "the relay is stopping; send the message again",
+            "code": "stopping", "hint": "Try again in a few seconds."
+        }))
+        .unwrap();
+        store.apply_frame(frame);
+        let shown = store.last_error.clone().unwrap();
+        assert_eq!(
+            crate::fork::astrolabe::split_hint(&shown),
+            ("Not sent: the relay is stopping; send the message again", Some("Try again in a few seconds."))
+        );
+        // An older relay sends neither field: the error alone.
+        let old: SessionSocketFrame =
+            serde_json::from_value(serde_json::json!({"frame": "error", "op": "handoff", "error": "unknown session"})).unwrap();
+        store.apply_frame(old);
+        assert_eq!(store.last_error.as_deref(), Some("handoff: unknown session"));
     }
 
     #[test]

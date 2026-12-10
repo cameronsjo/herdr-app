@@ -45,7 +45,7 @@ impl SessionView {
             _ => {}
         }
         if let Some(err) = &self.store.last_error {
-            box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(err.clone())));
+            box_el = box_el.child(crate::fork::astrolabe_card::error_lines(err));
         }
 
         // One status line while the agent runs: what it is doing, and Stop.

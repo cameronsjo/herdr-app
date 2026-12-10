@@ -17,6 +17,32 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
 
+/// Starts the line under a relay error that says what to do next. The relay sends that
+/// step as `hint` beside `error` (astrolabe `ErrorCode::hint`); an older relay sends none.
+pub const HINT_PREFIX: &str = "Next: ";
+
+/// The relay's `hint` in `reply`, when it sent a non-blank one.
+pub fn hint_of(reply: &Value) -> Option<&str> {
+    reply.get("hint").and_then(Value::as_str).map(str::trim).filter(|h| !h.is_empty())
+}
+
+/// `error` with the relay's next step on a second line, when there is one. Text that
+/// carries a hint this way is split again for drawing by [`split_hint`].
+pub fn with_hint(error: String, hint: Option<&str>) -> String {
+    match hint {
+        Some(hint) => format!("{error}\n{HINT_PREFIX}{hint}"),
+        None => error,
+    }
+}
+
+/// Splits [`with_hint`] text into the error and the hint (without its prefix).
+pub fn split_hint(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(&format!("\n{HINT_PREFIX}")) {
+        Some((error, hint)) => (error, Some(hint)),
+        None => (text, None),
+    }
+}
+
 /// Longest approval or option id the relay is sent.
 const ID_MAX: usize = 128;
 
@@ -469,7 +495,7 @@ pub fn parse_start_response(reply: &Value) -> Result<StartedSession, String> {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("the Astrolabe relay refused session_new");
-        return Err(msg.to_owned());
+        return Err(with_hint(msg.to_owned(), hint_of(reply)));
     }
     let data = reply
         .get("data")
@@ -842,6 +868,8 @@ mod tests {
         // Also accept snake_case `session_id` and surface relay errors.
         let snake = parse_start_response(&serde_json::json!({"ok": true, "data": {"session_id": "pi-7"}})).unwrap();
         assert_eq!(snake.session_id, "pi-7");
+        let hinted = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed", "code": "start_refused", "hint": "Pick a folder."})).unwrap_err();
+        assert_eq!(split_hint(&hinted), ("folder not allowed", Some("Pick a folder.")));
         let refused = parse_start_response(&serde_json::json!({"ok": false, "error": "folder not allowed"})).unwrap_err();
         assert_eq!(refused, "folder not allowed");
     }
