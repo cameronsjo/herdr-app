@@ -156,7 +156,7 @@ step first-open-dark app.theme '{"name":"artificer-dark"}'                    # 
 step agent-working space.new "{\"name\":\"alpha\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"login fix\"]}"
 setup tab.rename '{"name":"login fix"}'                                        # a bare tab reads "1"
 step two-agents-one-tab pane.split "{\"direction\":\"right\",\"argv\":[\"pi\",\"@blocked:kind=permission\",\"rate limit\"]}"  # 16
-setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"argv\":[\"codex\",\"@done\",\"release notes\"]}"
+setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"codex\",\"@done\",\"release notes\"]}"  # unseen finish: done
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
