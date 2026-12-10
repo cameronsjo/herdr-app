@@ -336,6 +336,8 @@ impl Live {
     }
 
     fn state_json(&self) -> Value {
+        // The relay writes state.json on its own thread: wait for the last change to land.
+        assert!(relay::flush_writes(&self.state, Duration::from_secs(5)));
         serde_json::from_str(&fs::read_to_string(self.dir.join("state.json")).unwrap()).unwrap()
     }
 
