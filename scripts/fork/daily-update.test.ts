@@ -182,6 +182,82 @@ test.skipIf(skip)("checkout mode holds a build that fails stapler for another re
   expect(readFileSync(join(home, "notified.log"), "utf8")).toContain("did not pass its notarization check");
 });
 
+// A new build while Herdr Browser runs: lsof reports it until osascript asks it
+// to quit (STUB_NO_QUIT: it never does); ioreg reports STUB_IDLE seconds of no
+// input (unset: ioreg fails); open logs what it would open.
+function runningApp(idle?: number) {
+  const daily = builtAndWaiting();
+  stub("lsof", `[ ! -e "$HOME/quit" ] && echo 4242 || exit 1`);
+  stub("osascript", `echo "$*" >> "$HOME/notified.log"
+case " $* " in *" to quit "*) [ -n "\${STUB_NO_QUIT:-}" ] || touch "$HOME/quit" ;; esac`);
+  stub("open", `echo "open $*" >> "$HOME/open.log"`);
+  stub("ioreg", idle === undefined ? "exit 1" : `printf '    | |   "HIDIdleTime" = %s\\n' ${idle * 1_000_000_000}`);
+  return daily;
+}
+const readOr = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
+
+test.skipIf(skip)("an idle Mac restarts a running Herdr Browser to install the new build", () => {
+  const daily = runningApp(600);
+  const r = checkWith({});
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("has been idle 600s, so it restarts to install it");
+  expect(readFileSync(join(state, "installed"), "utf8").trim()).toBe(gatedSha);
+  expect(existsSync(join(daily, "Contents/MacOS/herdr"))).toBe(true);
+  expect(readOr(join(home, "notified.log"))).toContain("ignoring application responses");
+  expect(readOr(join(home, "open.log")).trim()).toBe(`open ${daily}`);
+});
+
+test.skipIf(skip)("a Mac in use leaves the running app alone and notifies once", () => {
+  const daily = runningApp(30);
+  const r = checkWith({});
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("so it waits (in use: idle 30s of the 300s it waits for)");
+  expect(existsSync(daily)).toBe(false);
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(readOr(join(home, "open.log"))).toBe("");
+  const notified = readOr(join(home, "notified.log"));
+  expect(notified).not.toContain(" to quit ");
+  expect(notified).toContain("installs once the Mac is idle 5 min");
+  checkWith({});
+  expect(readOr(join(home, "notified.log"))).toBe(notified);
+});
+
+test.skipIf(skip)("HERDR_DAILY_IDLE sets how long it waits", () => {
+  runningApp(30);
+  const r = checkWith({ HERDR_DAILY_IDLE: "20" });
+  expect(r.out).toContain("has been idle 30s, so it restarts");
+  expect(readFileSync(join(state, "installed"), "utf8").trim()).toBe(gatedSha);
+});
+
+test.skipIf(skip)("an unreadable idle time never counts as idle", () => {
+  const daily = runningApp();
+  const r = checkWith({});
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("so it waits (could not read the idle time)");
+  expect(r.out).not.toContain("check failed");
+  expect(existsSync(daily)).toBe(false);
+});
+
+test.skipIf(skip)("the no-auto-apply file keeps the old wait-for-a-quit behaviour", () => {
+  const daily = runningApp(600);
+  writeFileSync(join(state, "no-auto-apply"), "");
+  const r = checkWith({});
+  expect(r.out).toContain("auto-apply is off");
+  expect(existsSync(daily)).toBe(false);
+  expect(readOr(join(home, "open.log"))).toBe("");
+});
+
+test.skipIf(skip)("an app that does not quit is left running and nothing is installed", () => {
+  const daily = runningApp(600);
+  const r = checkWith({ STUB_NO_QUIT: "1", HERDR_DAILY_QUIT_WAIT: "1" });
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("did not quit within 1s (a dialog may be open); the next check tries again");
+  expect(r.out).not.toContain("check failed");
+  expect(existsSync(daily)).toBe(false);
+  expect(existsSync(join(state, "installed"))).toBe(false);
+  expect(readOr(join(home, "open.log"))).toBe("");
+});
+
 // browser-daily on (what `daily-update apply` runs) under DRY_RUN: it checks the
 // source bundle and prints what it would do, so nothing is copied or opened.
 function browserDailyOn(env: Record<string, string>) {

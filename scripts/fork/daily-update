@@ -10,8 +10,13 @@
 #                          release and no build running for it, or a download that
 #                          fails a check: build it here instead, in its own worktree
 #                          (on AC power). Herdr Browser not running: install it in
-#                          place. Running: leave it ready and notify once; nothing
-#                          is quit or restarted.
+#                          place. Running: once the Mac has had no keyboard or
+#                          mouse input for 5 minutes (HERDR_DAILY_IDLE seconds),
+#                          quit it, install, and open it again (terminals keep
+#                          running in herdr-core); until then, notify once.
+#                          `touch ~/.local/share/herdr-fork/no-auto-apply` makes
+#                          it wait for you to quit instead. Download-only mode
+#                          never restarts it.
 #   daily-update apply     put the built one in use now: quits Herdr and opens
 #                          it (scripts/browser-daily on; terminals keep running);
 #                          download-only: quits Herdr Browser, runs `check`,
@@ -767,13 +772,65 @@ cmd_check() {
   fi
   if [[ "$(state_of "$installed_file")" == "$sha" ]]; then return 0; fi
   if running "$daily"; then
-    say "${sha:0:8} built; Herdr Browser is running, so it waits"
+    if auto_apply_ready; then
+      say "${sha:0:8} built; Herdr Browser is running and the Mac has been idle ${idle_secs}s, so it restarts to install it"
+      restart_and_install "$sha"
+      return 0
+    fi
+    say "${sha:0:8} built; Herdr Browser is running, so it waits ($apply_wait_why)"
     if [[ "$(state_of "$notified_file")" != "$sha" ]]; then
-      notify "Build ${sha:0:8} is ready. To use it: bash $self apply (reopens Herdr; terminals keep running)"
+      notify "Build ${sha:0:8} is ready. It installs once the Mac is idle $(describe_interval "$idle_min"), or now with: bash $self apply (reopens Herdr; terminals keep running)"
       printf '%s\n' "$sha" > "$notified_file"
     fi
   else
     install_bundle "$sha"
+  fi
+}
+
+# Checkout mode's unattended restart. Restarting Herdr Browser costs little
+# (terminals and agents live in herdr-core), so a check installs a new build
+# into a running app too, once nobody has touched the keyboard or mouse for
+# idle_min seconds. An idle time it cannot read never counts as idle.
+# `touch $auto_apply_off` turns this off (the old behaviour: wait for a quit).
+idle_min=${HERDR_DAILY_IDLE:-300}
+[[ $idle_min =~ ^[0-9]{1,7}$ ]] || idle_min=300
+idle_min=$(( 10#$idle_min ))
+auto_apply_off="$state_dir/no-auto-apply"
+idle_secs=
+apply_wait_why=
+# Seconds since the last keyboard or mouse input (IOHIDSystem's HIDIdleTime,
+# in nanoseconds), or "" when unknown. Ends in `|| true`: under /bin/bash 3.2
+# a failing command inside $(...) runs the ERR trap in that subshell.
+hid_idle_secs() {
+  ioreg -c IOHIDSystem -d 4 2>/dev/null | awk '/"HIDIdleTime" = [0-9]+/ { print int($NF / 1000000000); exit }' || true
+}
+auto_apply_ready() {
+  if [[ -e $auto_apply_off ]]; then apply_wait_why="auto-apply is off: $auto_apply_off exists"; return 1; fi
+  idle_secs=$(hid_idle_secs)
+  if ! [[ $idle_secs =~ ^[0-9]+$ ]]; then apply_wait_why="could not read the idle time"; return 1; fi
+  if (( idle_secs < idle_min )); then
+    apply_wait_why="in use: idle ${idle_secs}s of the ${idle_min}s it waits for"; return 1
+  fi
+}
+# Quit Herdr Browser as a person would (AppleScript, by bundle path), wait for
+# it to go, install, and open it again whatever the install did. When it does
+# not quit in time, nothing is installed and the next check tries again.
+restart_and_install() {
+  local sha=$1 waited=0
+  [[ $quit_wait =~ ^[0-9]{1,3}$ ]] || quit_wait=30
+  osascript -e 'on run argv' -e 'ignoring application responses' -e 'tell application (item 1 of argv) to quit' \
+    -e 'end ignoring' -e 'end run' "$daily" >/dev/null 2>&1 ||
+    say "the quit request failed; waiting for it to quit anyway"
+  while running "$daily" && (( waited < 10#$quit_wait )); do sleep 1; waited=$((waited + 1)); done
+  if running "$daily"; then
+    say "${sha:0:8}: Herdr Browser did not quit within ${quit_wait}s (a dialog may be open); the next check tries again"
+    return 0
+  fi
+  install_bundle "$sha" || say "${sha:0:8}: install failed; reopening the app that was there"
+  if [[ -d $daily ]]; then
+    open "$daily" || say "could not open $daily again; open it yourself"
+  else
+    say "no Herdr Browser at $daily to open"
   fi
 }
 
@@ -853,6 +910,8 @@ cmd_status() {
     echo "staged script:  $(cat "$staged_dir/sha" 2>/dev/null || echo none)"
   else
     echo "build worktree: $build"
+    if [[ -e $auto_apply_off ]]; then echo "auto-apply:     off ($auto_apply_off exists)"
+    else echo "auto-apply:     on: restarts Herdr Browser for a new build after $(describe_interval "$idle_min") idle (now idle $(hid_idle_secs)s)"; fi
   fi
   echo "built:          $(cat "$built_file" 2>/dev/null || echo none)"
   echo "installed:      $(cat "$installed_file" 2>/dev/null || echo none) ($daily)"
@@ -1022,5 +1081,5 @@ case "${1:-}" in
   adopt) cmd_adopt "${2:-}" ;;
   verify) cmd_verify "${2:-}" "${3:-}" ;;
   uninstall) cmd_uninstall ;;
-  *) sed -n '2,35p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
