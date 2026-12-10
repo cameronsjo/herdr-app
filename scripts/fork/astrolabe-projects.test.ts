@@ -5,6 +5,8 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
+import * as H from "../../defaults/mods/astrolabe-projects/home.js";
+import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
@@ -272,7 +274,7 @@ async function harness(over: Record<string, unknown> = {}) {
   const writes: any[] = [];
   const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
   const env: Record<string, unknown> = {
-    ...P, ...F,
+    ...P, ...F, ...H, ...C, svg: () => el, terminals: () => [],
     Background: { linear_gradient: () => ({}) }, PathBuilder: { fill: () => new Proxy({}, { get: (_t, k, r) => () => r }) },
     agents: () => [],
     appHome: () => "/h/app", home: () => "/h", checking: () => false,
@@ -1363,4 +1365,82 @@ test("projects: the longest folder still fits a start and a hand-off, and a malf
   await v.command("start:app:nothex");
   expect(runCalls(h.calls)).toEqual([]);
   expect(notes(h.calls).join(" ")).toContain("not one the palette sends");
+});
+
+// ---- the home view (CAM-2799) ----
+
+const HOME = "/h";
+const proj = (o: any) => ({ position: 1, name: "alpha", folder: "~/alpha", shownFolder: "~/alpha", machine: null, openable: true, startable: true, exists: true, harness: "claude", mode: "plan", model: null, grant: "0badf00d", ...o });
+const space = (id: string, folder: string, tabs: string[]) => ({ id, folder, machine: null, tabs: tabs.map((t) => ({ id: t })) });
+
+test("home: the top line counts what needs you and hides spend and limit when nothing reports them", () => {
+  expect([H.greeting(8), H.greeting(13), H.greeting(19)]).toEqual(["Good morning.", "Good afternoon.", "Good evening."]);
+  expect([H.needsWords(0), H.needsWords(1), H.needsWords(2), H.needsWords(-3), H.needsWords("4" as any)]).toEqual(["Nothing needs you.", "1 thing needs you.", "2 things need you.", "Nothing needs you.", "Nothing needs you."]);
+  expect(H.stats([{}, {}, {}, {}], 6.4, 61.6)).toEqual({ agents: "4 agents", spend: "$6.40", limit: "62%" });
+  expect(H.stats([{}], null, null)).toEqual({ agents: "1 agent", spend: null, limit: null });
+});
+
+test("home: a card lists its project's agents and chats as sidebar rows, needs you first, with Review", () => {
+  const now = 10_000_000;
+  const cards = H.cards({
+    projects: [proj({}), proj({ position: 2, name: "beta", folder: "~/beta", startable: false, grant: null })],
+    spaces: [space("s1", "/h/alpha", ["t1", "t2"]), space("s2", "/h/beta", ["t3"])],
+    agents: [
+      { address: "a1", pane: "p1", tab: "t1", status: "working", since: now - 14 * 60e3, pane_name: "login fix" },
+      { address: "a2", pane: "p2", tab: "t2", status: "blocked", since: now - 60e3, tab_name: "rate limit", reason: "permission" },
+      { address: "a3", pane: "p3", tab: "t1", status: "done", since: now - 3 * 60e3, tab_name: "release notes" },
+      { address: "a4", pane: "p4", tab: "t3", status: "idle", since: now - 40 * 60e3, tab_name: "api docs" },
+    ],
+    panes: [],
+    chats: [
+      { id: "c1", live: true, space: "s1", state: "blocked", topic: "Bump the lockfile", createdAtMs: 5 },
+      { id: "c2", live: true, space: "s2", state: "working", topic: "Summarize the changelog", createdAtMs: 6 },
+      { id: "c3", live: false, space: "s1", state: "working", topic: "gone" },
+      { id: "c4", live: true, space: "s1", state: "working", topic: "has a terminal" },
+    ],
+    terminals: [{ labels: { "astrolabe.session": "c4" } }],
+    homeDir: HOME, now,
+    spendOf: (a: string) => (a === "a1" ? 0.92 : null),
+  });
+  const [alpha, beta] = cards;
+  expect(alpha.rows.map((r: any) => [r.name, r.why, r.status, r.needs, r.meta])).toEqual([
+    ["rate limit", "Approval", "blocked", true, ""],
+    ["Bump the lockfile", "Chat", "blocked", true, ""],
+    ["release notes", "", "done", false, "done 3m ago"],
+    ["login fix", "", "working", false, "14m · $0.92"],
+  ]);
+  // Review runs the row's click: the agent's pane, or the chat opened in a tab.
+  expect(alpha.rows[0].click).toEqual({ command: "pane.focus", args: { pane: "p2" } });
+  expect(alpha.rows[1].click).toEqual({ command: "tab.new", args: { mod: "astrolabe-session", props: { session: "c1" } } });
+  expect(beta.rows.map((r: any) => [r.name, r.status, r.meta])).toEqual([["Summarize the changelog", "working", ""], ["api docs", "idle", "idle 40m"]]);
+  // Buttons: New agent only where the project can start; Diff and Terminal in its space.
+  expect(alpha.actions.map((a: any) => a.label)).toEqual(["New agent", "Diff", "Terminal"]);
+  expect(alpha.actions[0].run.command).toBe(`astrolabe-projects.start:alpha:0badf00d:${P.shownField(proj({}))}`);
+  expect(alpha.actions[2].run).toEqual({ command: "tab.new", args: { space: "s1", folder: "/h/alpha" } });
+  expect(beta.actions.map((a: any) => a.label)).toEqual(["Diff", "Terminal"]);
+});
+
+test("home: a project with no space opens it, and the last session shows on its project's card", () => {
+  const last = { name: "docs", program: "Codex", key: "codex", folder: "/h/beta", at: 1 };
+  const [alpha, beta] = H.cards({ projects: [proj({}), proj({ position: 2, name: "beta", folder: "~/beta" })], spaces: [], agents: [], panes: [], chats: null, homeDir: HOME, now: 2, last });
+  expect(alpha.last).toBeNull();
+  expect(beta.last).toEqual(last);
+  expect(beta.actions.map((a: any) => [a.id, a.run === null])).toEqual([["new", false], ["resume", true], ["diff", true], ["terminal", true]]);
+});
+
+test("home: shared state that isn't a session or an agent row shows nothing", () => {
+  const [alpha] = H.cards({
+    projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])],
+    agents: [{ address: "x", tab: "t1", status: "weird" }, { address: "y", tab: "nope", status: "working" }],
+    panes: [], chats: [{ id: "bad id!", live: true, space: "s1", state: "working" }, { id: "ok", live: true, space: "s1", state: "odd" }, null],
+    homeDir: HOME, now: 1,
+  });
+  expect(alpha.rows).toEqual([]);
+  expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
+});
+
+test("home: at most ROWS_MAX rows, the rest counted", () => {
+  const agents = Array.from({ length: H.ROWS_MAX + 2 }, (_, i) => ({ address: `a${i}`, pane: `p${i}`, tab: "t1", status: "idle", since: i, tab_name: `n${i}` }));
+  const [alpha] = H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents, panes: [], chats: [], homeDir: HOME, now: 100 });
+  expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
 });

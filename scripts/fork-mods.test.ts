@@ -5697,9 +5697,9 @@ test("astrolabe-trouble: the mod types nothing into a terminal, starts only a ch
 });
 
 // FORK(astrolabe): CAM-2392's states and motion pass. Motion is opacity, size and position only, and
-// the one thing that loops is the Needs you chip's breath. The one spinner is the sidebar's working
-// mark (Cameron, 2026-12-08).
-test("astrolabe motion: one spinner (the sidebar's working mark), no frames; the only loop is the Needs you breath", async () => {
+// the one thing that loops is the Needs you chip's breath. The spinners are the sidebar's working
+// mark (Cameron, 2026-12-08) and the same mark on the home view's rows.
+test("astrolabe motion: spinners only as the sidebar's working mark, no frames; the only loop is the Needs you breath", async () => {
   const { readdir } = await import("node:fs/promises");
   const root = new URL("../defaults/mods/", import.meta.url);
   const mods = (await readdir(root)).filter((m) => m.startsWith("astrolabe-"));
@@ -5708,7 +5708,8 @@ test("astrolabe motion: one spinner (the sidebar's working mark), no frames; the
     for (const file of (await readdir(new URL(`${mod}/`, root))).filter((f) => f.endsWith(".js"))) {
       const src = await readFile(new URL(`${mod}/${file}`, root), "utf8");
       expect(src, `${mod}/${file}`).not.toMatch(/\.frames\(/);
-      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(`${mod}/${file}: ${m[1]}`).toBe("astrolabe-agents/main.js: 900");
+      // The home view's rows are sidebar rows, so a working one spins the same (CAM-2799).
+      for (const m of src.matchAll(/\.spin\(([^)]*)\)/g)) expect(["astrolabe-agents/main.js: 900", "astrolabe-projects/main.js: 900"]).toContain(`${mod}/${file}: ${m[1]}`);
       for (const m of src.matchAll(/\.(loop|transition|spring)\("(\w+)"/g)) {
         expect(["opacity", "width", "height", "left", "top"], `${mod}/${file}: ${m[0]}`).toContain(m[2]);
       }
