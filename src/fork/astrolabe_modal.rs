@@ -573,6 +573,7 @@ fn panel(shown: &Rc<Card>) -> impl IntoElement {
         .relative()
         .child(canvas(|_, _, _| {}, |bounds, (), window, _| panel_painted(bounds, window)).absolute().top_0().left_0().size_full())
         .child(top)
+        .when_some(card::question(shown), |el, q| el.child(card::question_heading(q)))
         .child(card::title(shown))
         .child(detail_box(shown))
         // Where it runs and what the agent last said (CAM-2611): display only.

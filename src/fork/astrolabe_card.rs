@@ -782,6 +782,38 @@ pub(super) fn title(card: &Card) -> gpui::Div {
         .child(SharedString::from(visible(&card.title, false)))
 }
 
+/// The review window's heading: what the person is being asked, as a question
+/// (the design's "Allow this command?"). The relay's own title stays under it.
+/// A Pi confirm or select already asks its own question, so it gets none.
+pub(super) fn question(card: &Card) -> Option<&'static str> {
+    let command = || {
+        serde_json::from_str::<Value>(card.detail.trim())
+            .ok()
+            .and_then(|v| v.get("command").map(Value::is_string))
+            .unwrap_or(false)
+    };
+    match card.kind.as_str() {
+        KIND_PI_CONFIRM | KIND_PI_SELECT => None,
+        "terminal_approval" => Some("Allow this command?"),
+        "tool" if command() => Some("Allow this command?"),
+        "tool" => Some("Allow this tool call?"),
+        "egress" => Some("Allow this connection?"),
+        "url_open" => Some("Open this link?"),
+        "factory" => Some("Start this order?"),
+        _ => Some("Allow this?"),
+    }
+}
+
+/// The question heading, larger than the relay's title under it.
+pub(super) fn question_heading(text: &'static str) -> gpui::Div {
+    div()
+        .w_full()
+        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(crate::settings::color("foreground"))
+        .child(SharedString::from(text))
+}
+
 /// The keys of a Claude tool input that say what the call touches, the one
 /// that can do the most first: a command outranks a URL, which outranks a path.
 const PREVIEW_KEYS: [&str; 8] = ["command", "url", "file_path", "notebook_path", "path", "pattern", "query", "description"];
@@ -978,6 +1010,19 @@ pub(super) mod tests {
     /// The preview as (marks, text).
     fn pv(detail: &str) -> Option<(Option<String>, String)> {
         preview(&card_with(detail)).map(|p| (p.marks, p.text))
+    }
+
+    #[test]
+    fn question_asks_by_kind() {
+        let with = |kind: &str, detail: &str| Card { kind: kind.into(), ..card_with(detail) };
+        assert_eq!(question(&with("tool", r#"{"command":"rm -rf dist"}"#)), Some("Allow this command?"));
+        assert_eq!(question(&with("tool", r#"{"file_path":"a.rs"}"#)), Some("Allow this tool call?"));
+        assert_eq!(question(&with("tool", "not json")), Some("Allow this tool call?"));
+        assert_eq!(question(&with("egress", "cargo")), Some("Allow this connection?"));
+        assert_eq!(question(&with("terminal_approval", "ls")), Some("Allow this command?"));
+        assert_eq!(question(&with(KIND_PI_CONFIRM, "x")), None);
+        assert_eq!(question(&with(KIND_PI_SELECT, "x")), None);
+        assert_eq!(question(&with("something_new", "x")), Some("Allow this?"));
     }
 
     fn marked(marks: &str, text: &str) -> Option<(Option<String>, String)> {
