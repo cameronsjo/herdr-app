@@ -17,9 +17,15 @@ const CORNER: &str = "corner";
 /// (`1`, `3` or `5`; missing: no cap, as upstream).
 const MAX_OPTION: &str = "toast_max";
 
-/// Agents whose "needs you" card made room for a newer one: they are still in
-/// Needs you, and the stack says how many ("+2 more in Needs you").
-static CROWDED: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Per window (by entity id): agents whose "needs you" card made room for a
+/// newer one. They are still in Needs you, and the stack says how many
+/// ("+2 more in Needs you"). A fork-side table, so the window struct stays upstream's.
+static CROWDED: std::sync::Mutex<std::collections::BTreeMap<gpui::EntityId, std::collections::BTreeSet<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+fn crowded() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<gpui::EntityId, std::collections::BTreeSet<String>>> {
+    CROWDED.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The cap a `toast_max` value sets: a whole number from 1, given as a number
 /// or a string (choice values are strings).
@@ -77,7 +83,8 @@ fn over(panes: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
 impl AppWindow {
     /// The toast stack, and where it goes: `(Some(stack), None)` keeps it in
     /// the corner column, `(None, Some(element))` hangs it (see [`hang`]).
-    /// Nothing is read unless a toast is up.
+    /// Nothing is read unless a toast is up; the "+N more" line shows only
+    /// under cards, so it goes when the last card does.
     pub(super) fn toast_stack(&self, toasts: Vec<OverlaySlot>, viewport: Size<Pixels>, inset: Pixels, shadow: Pixels, gap: Pixels, cx: &mut Context<Self>) -> (Option<Stateful<Div>>, Option<AnyElement>) {
         if toasts.is_empty() {
             return (None, None);
@@ -89,10 +96,13 @@ impl AppWindow {
             .flex().flex_col().map(|d| if at.is_some() { d.items_center() } else { d.items_end() }).gap(gap)
             .children(toasts.into_iter().rev())
             // FORK(toast-max): the "needs you" cards that made room for newer ones.
-            .children(more_line(self.crowded_count()).map(|line| {
-                div().id("toast-more").flex_none().px(settings::z(8.0)).py(settings::z(2.0)).rounded_md().cursor_pointer()
+            .children(more_line(self.crowded_count(cx)).map(|line| {
+                div().id("toast-more").occlude().flex_none().px(settings::z(8.0)).py(settings::z(2.0)).rounded_md().cursor_pointer()
                     .text_size(settings::z(12.0)).text_color(c("dim")).hover(|s| s.text_color(c("foreground")))
-                    .on_click(cx.listener(|this, _, w, cx| this.run("astrolabe-needs-you.open", json!({}), w, cx)))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        crowded().remove(&cx.entity_id()); // seen: the list shows them all
+                        this.run("astrolabe-needs-you.open", json!({}), w, cx);
+                    }))
                     .child(line)
             }));
         match at {
@@ -106,28 +116,34 @@ impl AppWindow {
     /// way is counted under the stack while its agent still needs you.
     pub(super) fn cap_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
-        let Some(max) = max_toasts(options.get(MAX_OPTION)) else { return };
+        let Some(max) = max_toasts(options.get(MAX_OPTION)) else {
+            crowded().remove(&cx.entity_id());
+            return;
+        };
         let toasts: Vec<String> = self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).map(|o| o.id.clone()).collect();
         for id in toasts.iter().take(toasts.len().saturating_sub(max)) {
             let needs = self.copies.get(&format!("overlay:{id}")).is_some_and(|c| c.inst.props["kind"] == "needs");
             if let Some(home) = id.strip_prefix("agent-toast:").filter(|_| needs) {
-                CROWDED.lock().unwrap_or_else(|e| e.into_inner()).insert(home.to_owned());
+                crowded().entry(cx.entity_id()).or_default().insert(home.to_owned());
             }
             self.close_overlay(id, window, cx);
         }
     }
 
     /// How many crowded-out agents still need the person and have no card up.
-    fn crowded_count(&self) -> usize {
-        let mut crowded = CROWDED.lock().unwrap_or_else(|e| e.into_inner());
-        // An agent leaves the count once it stops needing you, or once its own
-        // card is back up (a card that later times out on its own was seen).
-        crowded.retain(|home| {
-            let blocked = self.model.agents.get(home).is_some_and(|a| a.word.as_deref() == Some("blocked"));
+    /// An agent leaves the count once nothing under it needs you (its card
+    /// names the top agent, the wait may be a sub-agent's), or once its own
+    /// card is back up (a card that later times out on its own was seen).
+    pub(super) fn crowded_count(&self, cx: &Context<Self>) -> usize {
+        let mut all = crowded();
+        let Some(homes) = all.get_mut(&cx.entity_id()) else { return 0 };
+        homes.retain(|home| {
+            let blocked = self.model.agents.iter()
+                .any(|(addr, a)| a.word.as_deref() == Some("blocked") && self.root_agent(addr) == *home);
             let shown = self.overlays.iter().any(|o| o.id.strip_prefix("agent-toast:") == Some(home.as_str()));
             blocked && !shown
         });
-        crowded.len()
+        homes.len()
     }
 
     fn toast_hang(&self, viewport: Size<Pixels>, inset: Pixels) -> Option<Hang> {
@@ -157,6 +173,14 @@ fn hung(stack: Stateful<Div>, at: Hang, viewport: Size<Pixels>, inset: Pixels) -
 
 /// Root `options` holding only `toast_position`, defaulting to `corner`: for
 /// window tests that click where upstream puts the stack.
+/// Root `options` holding only `toast_max`, defaulting to `max`.
+#[cfg(test)]
+pub(super) fn max_option(max: &str) -> Value {
+    json!({ (MAX_OPTION): { "kind": "choice", "label": "At most on screen", "default": max, "choices": [
+        { "value": "1", "label": "1" }, { "value": "3", "label": "3" }
+    ] } })
+}
+
 #[cfg(test)]
 pub(super) fn corner_option() -> Value {
     json!({ (OPTION): { "kind": "choice", "label": "Toasts", "default": CORNER, "choices": [
