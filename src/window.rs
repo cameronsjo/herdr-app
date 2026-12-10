@@ -8,6 +8,7 @@ use crate::hc::Core;
 mod corners;
 mod floats;
 mod fork_arrange; // FORK(arrange): arranging a tab's panes side by side
+mod fork_agent_toasts; // FORK(agent-toasts): one toast per agent
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own
@@ -2658,7 +2659,7 @@ impl AppWindow {
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.open_agent_toast(&home, alert, notification, window, cx); // FORK(agent-toasts): one toast per agent, replaced by its next alert
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal

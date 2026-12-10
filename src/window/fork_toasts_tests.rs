@@ -47,3 +47,39 @@ export default class Fixture extends View {
     cx.run_until_parked();
     assert!(!open(&view, cx), "the click at the top center reached the toast");
 }
+
+// FORK(agent-toasts): an agent's next alert replaces its toast (`fork_agent_toasts.rs`).
+#[test]
+fn an_agent_keeps_one_toast() {
+    in_own_process("one_agent_toast");
+}
+
+#[gpui::test]
+fn one_agent_toast(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    if !running_alone("one_agent_toast") {
+        return;
+    }
+    let fixture = r#"import { View, div } from "gpui-kit";
+export default class Fixture extends View {
+  render() { return div().size_full(); }
+}
+"#;
+    let layout = json!({ "id": "root", "type": "row", "toast": "layer-fixture", "children": [] });
+    let (view, cx) = open_window(cx, "layer-fixture", fixture, layout);
+    view.update_in(cx, |this, window, cx| {
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you" }), window, cx);
+        this.open_agent_toast("t1", crate::model::Alert::Done, json!({ "title": "claude finished" }), window, cx);
+        this.open_agent_toast("t2", crate::model::Alert::Blocked, json!({ "title": "codex needs you" }), window, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |this, _| {
+        let agent = |home: &str| this.overlays.iter().filter(|o| o.id == super::fork_agent_toasts::agent_toast_id(home)).count();
+        assert_eq!(agent("t1"), 1, "the second alert replaced the first");
+        assert_eq!(agent("t2"), 1, "another agent has its own toast");
+        let slot = format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"));
+        let props = &this.copies[&slot].inst.props;
+        assert_eq!(props["title"], "claude finished", "the newest alert shows");
+        assert_eq!(props["timeout"], 4000, "a finished toast stays 4 s");
+    });
+}
