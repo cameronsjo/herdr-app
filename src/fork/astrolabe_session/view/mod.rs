@@ -89,6 +89,8 @@ pub struct SessionView {
     copied_block: Option<u64>,
     /// The composer chip whose menu is open.
     open_menu: Option<composer::ChipMenu>,
+    /// Which sent message the composer is showing from history (0 = newest), if any.
+    recall_ix: Option<usize>,
     /// Monotonic id counter for staged attachments.
     next_attachment_id: u64,
     /// Retained foreground event-drain task; cancels deterministically on drop.
@@ -180,6 +182,7 @@ impl SessionView {
             attachments: Vec::new(),
             copied_block: None,
             open_menu: None,
+            recall_ix: None,
             next_attachment_id: 1,
             _drain_task: drain_task,
         }
@@ -519,6 +522,15 @@ impl Render for SessionView {
         div()
             .id(ElementId::Name(format!("astrolabe-session-{}", self.store.session_id).into()))
             .track_focus(&self.focus_handle)
+            // Esc closes an open chip menu wherever focus sits in the pane (a chip click can
+            // leave focus on the pane root, outside the composer's own key handler).
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && this.open_menu.is_some() {
+                    this.open_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
