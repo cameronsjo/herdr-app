@@ -5,10 +5,7 @@ use astrolabe_protocol::{
 use serde_json::{Value, json};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -516,24 +513,7 @@ pub fn state_bytes(snapshot: &StateSnapshot) -> std::io::Result<Vec<u8>> {
 
 /// Atomically writes already-serialized `state.json` bytes with mode `0600`.
 pub fn write_state_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    crate::writer::write_atomic(path, bytes)
 }
 
 #[cfg(test)]

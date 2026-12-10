@@ -6,6 +6,7 @@
 use crate::adapters::is_session_file_ready_for_handoff;
 use crate::lease::{LeaseHolder, LeaseTable, SessionKey};
 use crate::phase::{Observed, next_state};
+use crate::writer::FileWriter;
 use astrolabe_protocol::{HarnessKind, SessionMode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,7 +14,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How far a session got (`astrolabe_protocol::SessionPhase`, which `state.json` shows too).
@@ -205,12 +205,9 @@ fn set_aside(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 pub struct SessionManager {
     sessions: HashMap<String, TrackedSession>,
     pub leases: LeaseTable,
-    /// Where the registry is saved. `None` keeps it in memory only: unit tests, and a relay
-    /// whose registry file it could not read or set aside.
-    path: Option<PathBuf>,
-    /// The last save failed: the file is behind memory until a save succeeds. The relay's
-    /// write-retry tick saves again while this is set ([`Self::save_pending`]).
-    unsaved: AtomicBool,
+    /// Writes the registry on its own thread. `None` keeps it in memory only: unit tests, and
+    /// a relay whose registry file it could not read or set aside.
+    writer: Option<FileWriter>,
 }
 
 impl SessionManager {
@@ -231,19 +228,19 @@ impl SessionManager {
         path: PathBuf,
         set_aside: impl FnOnce(&Path, &[u8]) -> std::io::Result<PathBuf>,
     ) -> Self {
-        let mut mgr = Self {
-            path: Some(path.clone()),
-            ..Self::default()
-        };
+        let mut mgr = Self::default();
+        let mut persistent = true;
         let bytes = match fs::read(&path) {
             Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return mgr,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                mgr.writer = Some(FileWriter::start(path, "session registry"));
+                return mgr;
+            }
             Err(e) => {
                 eprintln!(
                     "[astrolabe-relay] session registry unreadable; running read-only, the file is left as it is. Path: {}, Error: {e}",
                     path.display()
                 );
-                mgr.path = None;
                 return mgr;
             }
         };
@@ -255,7 +252,6 @@ impl SessionManager {
                 "[astrolabe-relay] session registry has a version this build does not know; running read-only, the file is left as it is. Path: {}, Version: {v}, Known: {REGISTRY_VERSION}",
                 path.display()
             );
-            mgr.path = None;
             return mgr;
         }
         let (sessions, problem) = match parse_registry(&bytes) {
@@ -283,7 +279,7 @@ impl SessionManager {
                         "[astrolabe-relay] session registry partly unreadable and could not be set aside; running read-only, the file is left as it is. Path: {}, Error: {e}, Problem: {problem}",
                         path.display()
                     );
-                    mgr.path = None;
+                    persistent = false;
                 }
             }
         }
@@ -291,37 +287,34 @@ impl SessionManager {
             s.state = next_state(s.state, Observed::Restored);
             mgr.sessions.insert(s.session_id.clone(), s);
         }
+        if persistent {
+            mgr.writer = Some(FileWriter::start(path, "session registry"));
+        }
         mgr
     }
 
     /// False when this relay will never write the registry file (see [`Self::load`]).
     pub fn is_persistent(&self) -> bool {
-        self.path.is_some()
+        self.writer.is_some()
     }
 
-    /// Writes the registry (mode 0600, atomic rename). Failures are logged, never fatal: the
-    /// file stays behind memory, and the relay's write-retry tick saves again until one works.
-    /// Only the first failure in a row and the recovery are logged.
+    /// Queues the registry for its writer thread (mode 0600, atomic rename), so no fsync runs
+    /// under the relay's state lock. A failed write is logged, never fatal, and tried again
+    /// every second until it works or a newer save replaces it.
     pub fn save(&self) {
-        let Some(path) = &self.path else { return };
-        match write_registry(path, &self.list()) {
-            Ok(()) => {
-                if self.unsaved.swap(false, Ordering::SeqCst) {
-                    eprintln!(
-                        "[astrolabe-relay] session registry saved after an earlier failure. Path: {}",
-                        path.display()
-                    );
-                }
-            }
-            Err(e) => {
-                if !self.unsaved.swap(true, Ordering::SeqCst) {
-                    eprintln!(
-                        "[astrolabe-relay] session registry write failed; retrying every second. Path: {}, Error: {e}",
-                        path.display()
-                    );
-                }
-            }
+        let Some(writer) = &self.writer else { return };
+        match registry_bytes(&self.list()) {
+            Ok(bytes) => writer.post(bytes),
+            Err(e) => eprintln!(
+                "[astrolabe-relay] session registry not saved: could not serialize it. Path: {}, Error: {e}",
+                writer.path().display()
+            ),
         }
+    }
+
+    /// The registry's writer, if it has one (for waiting on it without the state lock).
+    pub fn writer(&self) -> Option<&FileWriter> {
+        self.writer.as_ref()
     }
 
     /// Drops a record without saving: lets a test put memory back to an earlier state.
@@ -330,12 +323,15 @@ impl SessionManager {
         self.sessions.remove(session_id);
     }
 
-    /// Saves again if the last save failed. True while the file is still behind memory.
+    /// Waits up to `timeout` for the last save to reach disk. True once it has, or when the
+    /// registry is in memory only.
+    pub fn flush(&self, timeout: std::time::Duration) -> bool {
+        self.writer.as_ref().is_none_or(|w| w.flush(timeout))
+    }
+
+    /// True while the file is behind memory (a save not yet written, or failing).
     pub fn save_pending(&self) -> bool {
-        if self.unsaved.load(Ordering::SeqCst) {
-            self.save();
-        }
-        self.unsaved.load(Ordering::SeqCst)
+        self.writer.as_ref().is_some_and(FileWriter::is_behind)
     }
 
     /// Adds or replaces a session, keyed by its id. Saves the registry.
@@ -562,37 +558,18 @@ pub fn topic_from_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(TOPIC_MAX_CHARS).collect())
 }
 
-fn write_registry(path: &Path, sessions: &[TrackedSession]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let file = RegistryFile {
+fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(&RegistryFile {
         version: REGISTRY_VERSION,
         sessions: sessions.to_vec(),
-    };
-    let bytes = serde_json::to_vec_pretty(&file)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let written = f
-        .write_all(&bytes)
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::Duration;
 
     #[test]
     fn a_failed_save_is_retried_until_it_works() {
@@ -605,10 +582,12 @@ mod tests {
         // A file where the registry's folder should be: every save fails until it is gone.
         fs::write(&blocker, b"").unwrap();
         mgr.register(TrackedSession::new("cc-1", HarnessKind::ClaudeCode, "/w".into()));
+        assert!(!mgr.flush(Duration::from_millis(300)), "the save cannot land yet");
         assert!(!path.exists());
         assert!(mgr.save_pending(), "the failed save is still pending");
 
         fs::remove_file(&blocker).unwrap();
+        assert!(mgr.flush(Duration::from_secs(5)), "the writer's retry lands");
         assert!(!mgr.save_pending(), "a retry that works clears it");
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("cc-1"), "{saved}");
@@ -703,6 +682,7 @@ mod tests {
 
         // The next save rewrites the file without the old field.
         mgr.observe("cc-1", Observed::Reported(SessionState::Idle));
+        assert!(mgr.flush(Duration::from_secs(5)));
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"cc-1\"") && saved.contains("\"pi-2\""));
         assert!(
@@ -766,6 +746,7 @@ mod tests {
                     ..Default::default()
                 },
             );
+            assert!(mgr.flush(Duration::from_secs(5)));
         }
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -899,6 +880,7 @@ mod tests {
         assert_eq!(set_asides(&dir), vec![original.to_string()]);
 
         mgr.observe("cc-1", Observed::Reported(SessionState::Working));
+        assert!(mgr.flush(Duration::from_secs(5)));
         let saved = fs::read_to_string(&path).unwrap();
         assert!(saved.contains("\"cc-1\"") && !saved.contains("\"pi-2\""));
         let _ = fs::remove_dir_all(&dir);

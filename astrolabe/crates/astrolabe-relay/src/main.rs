@@ -1,5 +1,5 @@
 use astrolabe_relay::http::{HttpState, build_router};
-use astrolabe_relay::relay;
+use astrolabe_relay::{relay, writer};
 use std::fs::{self, File, OpenOptions};
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
@@ -67,6 +67,28 @@ fn acquire_single_instance_lock(dir: &Path) -> std::io::Result<Option<File>> {
 /// How long a stopping relay waits for its tasks to stop before it exits anyway. Well under
 /// [`LOCK_WAIT`], so a new relay waiting for the lock still gets it.
 const TASKS_WAIT: Duration = Duration::from_secs(3);
+
+/// Stops the state file writers when dropped (bounded by [`WRITERS_WAIT`]).
+struct CloseWritersOnDrop(Vec<writer::FileWriter>);
+
+impl Drop for CloseWritersOnDrop {
+    // Blocks this thread up to WRITERS_WAIT; it runs only on the way out.
+    fn drop(&mut self) {
+        if !writer::close_all(&self.0, WRITERS_WAIT) {
+            // Keep `relay.lock` held: a writer still running could land over a new relay's
+            // files once the lock goes.
+            eprintln!(
+                "[astrolabe-relay] a state file writer did not stop within {} s; exiting with the lock held",
+                WRITERS_WAIT.as_secs()
+            );
+            std::process::exit(1);
+        }
+    }
+}
+
+/// How long exit waits for the state file writer threads to stop before exiting with
+/// `relay.lock` still held.
+const WRITERS_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a new relay waits for a stopping one to let go of `relay.lock`. A stopping relay
 /// waits up to 2.5 s for its children; 10 s leaves room for a busy machine.
@@ -236,6 +258,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         euid,
     ))?;
     let state = handles.state;
+    // Declared after `_instance_lock`, so it drops first: an early return below stops the
+    // state file writers before the lock goes.
+    let writers = relay::state_writers(&state);
+    let _close_writers = CloseWritersOnDrop(writers.clone());
     let mut shutdown_rx = handles.shutdown_rx;
     let conns = handles.conns;
     {
@@ -430,11 +456,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conns.finish().await;
     })
     .await;
-    if finished.is_err() {
+    // The state file writers run on their own threads: stop them too, so no write lands
+    // over a new relay's files once the lock is gone (CAM-2820).
+    let closing = writers.clone();
+    let writers_closed = finished.is_ok()
+        && tokio::task::spawn_blocking(move || writer::close_all(&closing, WRITERS_WAIT))
+            .await
+            .unwrap_or(false);
+    if finished.is_ok() && !writers_closed {
         eprintln!(
-            "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
-            TASKS_WAIT.as_secs()
+            "[astrolabe-relay] a state file writer did not stop within {} s; exiting anyway",
+            WRITERS_WAIT.as_secs()
         );
+    }
+    if finished.is_err() || !writers_closed {
+        if finished.is_err() {
+            eprintln!(
+                "[astrolabe-relay] a task did not stop within {} s; exiting anyway",
+                TASKS_WAIT.as_secs()
+            );
+        }
         // Exit the process here, with the lock still held: returning would let go of
         // `relay.lock` while the stuck task's thread lives on, and dropping the runtime
         // waits for that thread.

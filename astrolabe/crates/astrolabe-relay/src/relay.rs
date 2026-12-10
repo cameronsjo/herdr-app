@@ -6,7 +6,6 @@
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
     check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with, state_bytes,
-    write_state_bytes,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
@@ -19,6 +18,7 @@ use crate::runtime::{
     FrameGate, HarnessBins, QueuedLine, RuntimeNotice, SessionRuntime, SessionWriter, SpawnPlan,
 };
 use crate::session_sock;
+use crate::writer::{FileWriter, write_atomic};
 use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
@@ -116,17 +116,16 @@ pub struct RelayState {
     pub egress_request_deadline: Duration,
     /// Session grants the relay delivered, per child life. In memory only.
     pub network: NetworkLedger,
-    /// The last snapshot written to `state.json`, countdowns zeroed. A write that would change
-    /// only countdowns is skipped: the file's countdown is stale between writes anyway, and
-    /// every write fsyncs under the state lock.
+    /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
+    /// would change only countdowns is skipped: the file's countdown is stale between writes
+    /// anyway.
     last_state: Option<StateSnapshot>,
-    /// The last `state.json` write failed: the file is behind memory until one succeeds. The
-    /// write-retry tick writes again while this is set.
-    state_unsaved: bool,
+    /// Writes `state.json` on its own thread, so no fsync runs under the state lock; it
+    /// retries a failed write every second (CAM-2820).
+    pub state_writer: FileWriter,
     pub blocked_pids: Arc<Mutex<HashSet<u32>>>,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub last_activity: Instant,
-    pub state_path: PathBuf,
     pub session_sock_path: Option<PathBuf>,
     pub port: u16,
     pub approver_policy: ApproverPolicy,
@@ -232,51 +231,53 @@ impl RelayState {
         snap
     }
 
+    /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
         let snap = self.build_snapshot();
         let key = without_countdowns(snap.clone());
         if self.last_state.as_ref() == Some(&key) {
-            // Memory went back to what the file already holds: nothing is behind any more.
-            if std::mem::take(&mut self.state_unsaved) {
-                eprintln!(
-                    "[astrolabe-relay] state.json matches memory again after an earlier failure. Path: {}",
-                    self.state_path.display()
-                );
-            }
             return;
         }
-        let written =
-            state_bytes(&snap).and_then(|bytes| write_state_bytes(&self.state_path, &bytes));
-        match written {
-            Ok(()) => {
+        match state_bytes(&snap) {
+            Ok(bytes) => {
+                self.state_writer.post(bytes);
                 self.last_state = Some(key);
-                if std::mem::take(&mut self.state_unsaved) {
-                    eprintln!(
-                        "[astrolabe-relay] state.json written after an earlier failure. Path: {}",
-                        self.state_path.display()
-                    );
-                }
             }
-            Err(e) => {
-                if !std::mem::replace(&mut self.state_unsaved, true) {
-                    eprintln!(
-                        "[astrolabe-relay] state.json write failed; retrying every second. Path: {}, Error: {e}",
-                        self.state_path.display()
-                    );
-                }
-            }
+            Err(e) => eprintln!(
+                "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
+                self.state_writer.path().display()
+            ),
         }
     }
 
-    /// Writes `state.json` and the session registry again where the last write failed. True
-    /// while either file is still behind memory.
-    fn retry_failed_writes(&mut self) -> bool {
-        let registry_behind = self.sessions.save_pending();
-        if self.state_unsaved {
-            self.write_state_file();
-        }
-        registry_behind || self.state_unsaved
+    /// True while `state.json` or the session registry is behind memory (a write waiting,
+    /// in progress, or failing and being retried).
+    pub fn writes_behind(&self) -> bool {
+        self.sessions.save_pending() || self.state_writer.is_behind()
     }
+}
+
+/// The `state.json` and registry writers, for stopping them without the state lock
+/// ([`crate::writer::close_all`]) before letting go of `relay.lock`.
+pub fn state_writers(state: &SharedRelay) -> Vec<FileWriter> {
+    let st = lock(state);
+    std::iter::once(st.state_writer.clone())
+        .chain(st.sessions.writer().cloned())
+        .collect()
+}
+
+/// Waits up to `timeout` for `state.json` and the session registry to reach disk, without
+/// holding the state lock. True once both have.
+pub fn flush_writes(state: &SharedRelay, timeout: Duration) -> bool {
+    let (state_writer, registry) = {
+        let st = lock(state);
+        (st.state_writer.clone(), st.sessions.writer().cloned())
+    };
+    let deadline = Instant::now() + timeout;
+    let state_done = state_writer.flush(timeout);
+    let registry_done =
+        registry.is_none_or(|w| w.flush(deadline.saturating_duration_since(Instant::now())));
+    state_done && registry_done
 }
 
 /// `snap` with every item's countdown zeroed: the part of `state.json` a write must change.
@@ -379,7 +380,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
-        state_unsaved: false,
+        state_writer: FileWriter::start(config.state_dir.join("state.json"), "state.json"),
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
         egress_waiters: HashMap::new(),
@@ -388,7 +389,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         blocked_pids,
         shutdown_tx: Some(shutdown_tx),
         last_activity: Instant::now(),
-        state_path: config.state_dir.join("state.json"),
         session_sock_path,
         port: config.port,
         approver_policy: config.approver_policy,
@@ -403,17 +403,20 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
     }));
-    {
+    // The first write is direct (nothing else holds the state yet), so a relay that cannot
+    // write `state.json` at all fails to start.
+    let (first_path, first_bytes) = {
         let mut st = lock(&state);
         let snap = st.build_snapshot();
-        write_state_bytes(&st.state_path, &state_bytes(&snap)?)?;
+        let bytes = state_bytes(&snap)?;
         st.last_state = Some(without_countdowns(snap));
-    }
+        (st.state_writer.path().to_path_buf(), bytes)
+    };
+    write_atomic(&first_path, &first_bytes)?;
 
     let conns = ConnTasks::default();
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
-        tokio::spawn(run_write_retry(Arc::clone(&state))),
     ];
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
@@ -434,20 +437,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         tasks,
         conns,
     })
-}
-
-/// How often a failed `state.json` or `sessions.json` write is tried again.
-const WRITE_RETRY: Duration = Duration::from_secs(1);
-
-/// Retries failed state writes. Without it a file whose write failed (disk full, a transient
-/// I/O error) stays stale until the next change happens to write it, and the app shows that.
-async fn run_write_retry(state: SharedRelay) {
-    let mut tick = tokio::time::interval(WRITE_RETRY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        lock(&state).retry_failed_writes();
-    }
 }
 
 async fn run_session_sock_loop(
@@ -1450,19 +1439,22 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
             let _ = std::fs::remove_file(path);
         }
     }
-    // The retry task is aborted right after this returns: give a failed last write (the one
-    // that says nothing is live) a few more tries here, bounded.
-    for _ in 0..SHUTDOWN_WRITE_TRIES {
-        if !lock(state).retry_failed_writes() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
+    // the writer threads retry a failed one meanwhile.
+    let flushing = Arc::clone(state);
+    let flushed = tokio::task::spawn_blocking(move || flush_writes(&flushing, SHUTDOWN_FLUSH))
+        .await
+        .unwrap_or(false);
+    if !flushed {
+        eprintln!(
+            "[astrolabe-relay] shutdown: state.json or sessions.json still not written after {SHUTDOWN_FLUSH:?}"
+        );
     }
     killed
 }
 
-/// Extra tries for writes still failing at shutdown, 200 ms apart.
-const SHUTDOWN_WRITE_TRIES: usize = 5;
+/// How long shutdown waits for the last state writes to reach disk.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------------------
 // Session commands (HTTP/WS -> runtime)
@@ -3159,34 +3151,27 @@ mod tests {
         let path = blocker.join("state.json");
         {
             let mut st = lock(&handles.state);
-            st.state_path = path.clone();
+            st.state_writer = FileWriter::start(path.clone(), "state.json");
             st.sessions.register(TrackedSession::new(
                 "cc-1",
                 astrolabe_protocol::HarnessKind::ClaudeCode,
                 dir.clone(),
             ));
             st.write_state_file();
-            assert!(st.retry_failed_writes(), "the failed write is still pending");
         }
+        assert!(
+            !flush_writes(&handles.state, Duration::from_millis(300)),
+            "the write cannot land yet"
+        );
+        assert!(lock(&handles.state).writes_behind(), "the failed write is still pending");
         assert!(!path.exists());
 
-        // Memory going back to what the file holds clears the flag without a write.
-        {
-            let mut st = lock(&handles.state);
-            st.sessions.forget_for_test("cc-1");
-            st.write_state_file();
-            assert!(!st.retry_failed_writes(), "the file already matches memory");
-            st.sessions.register(TrackedSession::new(
-                "cc-1",
-                astrolabe_protocol::HarnessKind::ClaudeCode,
-                dir.clone(),
-            ));
-            st.write_state_file();
-            assert!(st.retry_failed_writes(), "failing again");
-        }
-
         std::fs::remove_file(&blocker).unwrap();
-        assert!(!lock(&handles.state).retry_failed_writes(), "a retry that works clears it");
+        assert!(
+            flush_writes(&handles.state, Duration::from_secs(5)),
+            "the writer's retry lands once the folder can exist"
+        );
+        assert!(!lock(&handles.state).writes_behind(), "a retry that works clears it");
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("cc-1"), "{written}");
         for task in handles.tasks {
