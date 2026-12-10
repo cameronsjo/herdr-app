@@ -19,3 +19,13 @@ export function updateLine(t, version, open) {
       .on_click(open)
       .child("What's new"));
 }
+
+// The rail's form: a small accent dot whose tooltip says the line, so a collapsed sidebar still
+// shows that an update landed (the frame's pill stays off either way).
+export function updateDot(t, version, open) {
+  return h_flex().id("update-dot").h(28).flex_none().items_center().justify_center().cursor_pointer()
+    .tooltip(`Updated to ${version} · What's new`)
+    .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+    .on_click(open)
+    .child(div().size(6).rounded(RADIUS.pill).bg(t.accent));
+}

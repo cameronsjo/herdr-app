@@ -13,7 +13,7 @@ import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, 
 import { buildTree, stateSections, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
 import { TEXT, RADIUS } from "./tokens.js";
-import { updateLine } from "./update.js"; // FORK(update-line)
+import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -790,7 +790,11 @@ export default class Agents extends View {
     }
 
     const parked = collapsed ? 0 : parkedCount(all, panes());
-    const updated = collapsed ? null : updatedVersion(shared("fork.updated"), layoutOptions()); // FORK(update-line)
+    const updated = updatedVersion(shared("fork.updated"), layoutOptions()); // FORK(update-line)
+    const openNotes = () => {
+      run("app.whats_new");
+      setShared("fork.updated", null);
+    };
 
     const search = searchInTree(window(), collapsed);
     // As sheet-side's field: the hint shows only where the sidebar has room for it.
@@ -883,10 +887,7 @@ export default class Agents extends View {
           .child(div().flex_1().child("Parked"))
           .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
       ))
-      .when(Boolean(updated), (el) => el.child(updateLine(t, updated, () => {
-        run("app.whats_new");
-        setShared("fork.updated", null);
-      })))
+      .when(Boolean(updated), (el) => el.child(collapsed ? updateDot(t, updated, openNotes) : updateLine(t, updated, openNotes)))
       .when(collapsed, (el) =>
         el.child(
           h_flex()
