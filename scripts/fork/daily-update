@@ -835,7 +835,7 @@ restart_and_install() {
     return 0
   fi
   # Only a quit that happened uses up this build's one restart.
-  printf '%s\n' "$sha" > "$restarted_file"
+  printf '%s\n' "$sha" > "$restarted_file" || say "could not record the restart in $restarted_file"
   if ! install_bundle "$sha"; then
     say "${sha:0:8}: install failed; reopening the app that was there"
     notify "Build ${sha:0:8} did not install; see $log"
