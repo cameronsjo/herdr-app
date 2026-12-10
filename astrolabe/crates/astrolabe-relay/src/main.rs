@@ -72,8 +72,17 @@ const TASKS_WAIT: Duration = Duration::from_secs(3);
 struct CloseWritersOnDrop(Vec<writer::FileWriter>);
 
 impl Drop for CloseWritersOnDrop {
+    // Blocks this thread up to WRITERS_WAIT; it runs only on the way out.
     fn drop(&mut self) {
-        writer::close_all(&self.0, WRITERS_WAIT);
+        if !writer::close_all(&self.0, WRITERS_WAIT) {
+            // Keep `relay.lock` held: a writer still running could land over a new relay's
+            // files once the lock goes.
+            eprintln!(
+                "[astrolabe-relay] a state file writer did not stop within {} s; exiting with the lock held",
+                WRITERS_WAIT.as_secs()
+            );
+            std::process::exit(1);
+        }
     }
 }
 
