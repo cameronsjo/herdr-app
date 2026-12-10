@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Projects", "commands": [{ "command": "astrolabe-projects.home", "title": "Astrolabe: Home", "words": "projects start overview" }] }
+{ "place": "none", "title": "Projects", "commands": [{ "command": "astrolabe-projects.home", "title": "Astrolabe: Home", "words": "projects start overview" }, { "command": "astrolabe-projects.main", "title": "Astrolabe: Show tabs", "words": "leave home back" }] }

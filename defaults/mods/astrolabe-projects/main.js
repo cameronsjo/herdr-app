@@ -121,6 +121,9 @@ function wantedChild(anyTab, noTabTicks, held = false) {
 }
 
 const anyTab = (sp) => sp.some((s) => (s.tabs ?? []).length > 0);
+// `held` set by the Home command: hold at the next focus seen (the palette that sent it may
+// still have the keyboard).
+const HOLD_NEXT = "next";
 // Where the keyboard is, as one string: a change means the person picked a pane or tab.
 const focusKey = (f) => `${f?.space ?? ""}/${f?.tab ?? ""}/${f?.pane ?? ""}`;
 
@@ -404,6 +407,8 @@ export default class Projects extends View {
     const stack = astrolabeStack(layout());
     if (!stack || Date.now() - this.started < START_MS) {
       this.noTabTicks = 0;
+      // Home is where launch lands: a window that starts on another layout never holds it.
+      if (!stack && Date.now() - this.started >= START_MS && this.held === undefined) this.held = null;
       return;
     }
     const local = (machines() ?? []).find((m) => m.name == null);
@@ -412,9 +417,13 @@ export default class Projects extends View {
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
     // Launch lands on home (CAM-2799); it stays until the focused pane or tab changes (a click in
     // the sidebar, a new tab) or a home button lets go.
-    const at = focusKey(focused());
-    if (this.held === undefined) this.held = at;
-    else if (this.held !== null && this.held !== at) this.held = null;
+    // No focus yet (a restart, an overlay open): wait for one rather than hold an empty one.
+    const f = focused();
+    const at = f && (f.tab || f.pane) ? focusKey(f) : null;
+    if (at !== null) {
+      if (this.held === undefined || this.held === HOLD_NEXT) this.held = at;
+      else if (this.held !== null && this.held !== at) this.held = null;
+    }
     const want = wantedChild(tab, this.noTabTicks, this.held !== null);
     // Asked once per change of `active`: a layout whose stack lacks the child never takes it.
     const ask = `${stack.active}>${want}`;
@@ -459,8 +468,8 @@ export default class Projects extends View {
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
     else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
-    else if (c?.action === "home") this.held = focusKey(focused());
-    else if (c?.action === "main") this.held = null;
+    else if (c?.action === "home") { this.held = HOLD_NEXT; this.asked = null; }
+    else if (c?.action === "main") { this.held = null; this.asked = null; }
     else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }

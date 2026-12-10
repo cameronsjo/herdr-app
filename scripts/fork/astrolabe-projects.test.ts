@@ -318,7 +318,7 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   let lay: any = astro("main");
   let sp: any[] = [];
   let ms = [{ name: null, layout: "ready" }];
-  let foc: any = null;
+  let foc: any = { space: "s0", tab: "t0", pane: "p0" };
   const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms, focused: () => foc });
   const v = h.background();
   // In the first two seconds after start: nothing.
@@ -1466,4 +1466,37 @@ test("home: at most ROWS_MAX rows, the rest counted", () => {
   const agents = Array.from({ length: H.ROWS_MAX + 2 }, (_, i) => ({ address: `a${i}`, pane: `p${i}`, tab: "t1", status: "idle", since: i, tab_name: `n${i}` }));
   const [alpha] = H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents, panes: [], chats: [], homeDir: HOME, now: 100 });
   expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
+});
+
+test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
+  let lay: any = astro("main", "menu");
+  let foc: any = null;
+  const sp = [sp_("s1", "/x", ["t1"])];
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
+  const v = h.background();
+  // Started on another layout: never held, so switching to astrolabe later shows the tabs.
+  v.stackTick();
+  expect(v.held).toBeNull();
+  lay = astro("first-open");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  // A fresh launch on astrolabe with no focus yet: holds (home shows) and takes the first focus.
+  const w = h.background();
+  lay = astro("main");
+  w.stackTick();
+  expect(w.held).toBeUndefined();
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  w.stackTick();
+  expect(w.held).toBe("s1/t1/p1");
+  // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
+  await w.command("main");
+  foc = null;
+  await w.command("home");
+  w.stackTick();
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  w.stackTick();
+  expect(w.held).toBe("s1/t1/p1");
+  // Opening a project lets go.
+  await w.command("open:app");
+  expect(w.held).toBeNull();
 });
