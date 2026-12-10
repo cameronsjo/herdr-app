@@ -29,6 +29,8 @@ impl AppWindow {
         if self.overlays.iter().any(|o| o.id == id) {
             self.remove_overlay(&id, window, cx);
         }
+        // A set timeout also turns off astrolabe-toast's own 3.6 s close, so no
+        // timer from the replaced card can close this one (same overlay id).
         if notification.get("timeout").is_none() {
             notification["timeout"] = json!(agent_toast_ms(alert));
         }
