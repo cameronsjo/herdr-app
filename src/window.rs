@@ -9,6 +9,7 @@ mod corners;
 mod floats;
 mod fork_arrange; // FORK(arrange): arranging a tab's panes side by side
 mod fork_agent_toasts; // FORK(agent-toasts): one toast per agent
+mod fork_desktop_notices; // FORK(desktop-notices): agents that need you, as system notices
 mod fork_attention; // FORK(attention): the attention queue's part of the window
 mod fork_browser; // FORK(browser): the browser pane's part of the window
 mod fork_mods; // FORK(background-mods): fork mods with no block of their own

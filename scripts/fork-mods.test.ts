@@ -2028,13 +2028,17 @@ test("astrolabe layout sits on the one-row frame", async () => {
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
   const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
-  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "pane_gaps", "space_marks", "toast_position", "update_line"].sort());
+  expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_position", "update_line"].sort());
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
   // The window reads toast_position itself (src/window/fork_toasts.rs): no node changes, top center by default.
   expect(doc.options.toast_position).toMatchObject({ kind: "choice", default: "top" });
   expect(doc.options.toast_position.choices.map((c: { value: string }) => c.value)).toEqual(["top", "pane", "corner"]);
   expect(doc.options.toast_position.set).toBeUndefined();
+  // The window reads desktop_notices itself (src/window/fork_desktop_notices.rs): only in the background by default.
+  expect(doc.options.desktop_notices).toMatchObject({ kind: "choice", default: "background" });
+  expect(doc.options.desktop_notices.choices.map((c: { value: string }) => c.value)).toEqual(["background", "always", "never"]);
+  expect(doc.options.desktop_notices.set).toBeUndefined();
   for (const k of chips) {
     expect(doc.options[k]).toMatchObject({ kind: "switch", default: true });
     expect(doc.options[k].set).toBeUndefined();
@@ -5780,6 +5784,15 @@ test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones
   expect(closesEarly({ level: "info", timeout: 12000 })).toBe(false);
   const layout = JSON.parse(await readFile(new URL("../defaults/layouts/astrolabe.json", import.meta.url), "utf8"));
   expect(layout.toast).toBe("astrolabe-toast");
+});
+
+// FORK(toast-look): an agent's toast colors by what happened (src/window/fork_agent_toasts.rs sets `kind`).
+test("astrolabe toast: needing you is the accent, finishing is done, other toasts keep their level", async () => {
+  const { dotColor } = await load("astrolabe-toast", ["dotColor"]);
+  expect(dotColor({ kind: "needs", level: "error" })).toBe("accent");
+  expect(dotColor({ kind: "finished", level: "info" })).toBe("done");
+  expect(dotColor({ level: "error" })).toBe("blocked");
+  expect(dotColor({})).toBe("accent");
 });
 
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the

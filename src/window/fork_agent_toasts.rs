@@ -33,6 +33,22 @@ pub(super) fn agent_toast_body(harness: Option<&str>, place: Option<&str>) -> Va
     }
 }
 
+/// The card's words for an alert: its kind (the toast mod's dot), its
+/// title and its button.
+pub(super) fn agent_toast_card(who: &str, alert: model::Alert) -> (&'static str, String, &'static str) {
+    match alert {
+        model::Alert::Blocked => ("needs", format!("{who} needs you"), "Review"),
+        model::Alert::Done => ("finished", format!("{who} finished"), "Go to"),
+    }
+}
+
+/// The chip naming the agent's program ("claude", "codex"), or none when
+/// Herdr doesn't ship it.
+pub(super) fn agent_toast_source(app: Option<&str>) -> Option<String> {
+    let name = crate::programs::agent_name(app);
+    (name != "other" && name != "unknown").then_some(name)
+}
+
 impl AppWindow {
     /// The props of the toast up for the agent at `home`, if one is.
     fn agent_toast_up(&self, home: &str) -> Option<Value> {
@@ -67,6 +83,16 @@ impl AppWindow {
             notification["harness"] = h.clone();
         }
         notification["body"] = agent_toast_body(notification["harness"].as_str(), notification["place"].as_str());
+        // FORK(toast-look): the card the design draws: "<task> needs you", the program as a chip, a button.
+        let (kind, title, verb) = agent_toast_card(&self.agent_toast_who(home), alert);
+        notification["kind"] = json!(kind);
+        notification["title"] = json!(title);
+        notification["verb"] = json!(verb);
+        notification["source"] = json!(agent_toast_source(self.agent_toast_app(home).as_deref()));
+        // FORK(desktop-notices): needing the person (or a program's notice) also goes to the system.
+        if alert == model::Alert::Blocked {
+            self.post_desktop_notice(home, &notification, window, cx);
+        }
         self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
     }
 
@@ -104,6 +130,7 @@ impl AppWindow {
                             o.remove(key);
                         }
                     }
+                    // Its title follows: a notice makes it a "needs you" card.
                     p["harness"] = json!(line);
                     p
                 }
@@ -114,6 +141,28 @@ impl AppWindow {
             };
             self.open_agent_toast(&home, model::Alert::Blocked, notification, window, cx);
         }
+    }
+
+    /// Who a card names: the agent's tab when the tab has a name (its task),
+    /// else the agent's own name.
+    fn agent_toast_who(&self, home: &str) -> String {
+        self.model
+            .pane_of(home)
+            .and_then(|pane| self.model.tab_of(&pane))
+            .map(|c| c.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.agent_toast_name(home))
+    }
+
+    /// The agent's program as it reports it (`claude-code`), live or last known.
+    fn agent_toast_app(&self, home: &str) -> Option<String> {
+        self.live
+            .get(home)
+            .and_then(|r| r.pointer("/report/app"))
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.model.agents.get(home).and_then(|a| a.app.clone()))
     }
 
     /// The agent's name, as `alert` names it.
@@ -136,7 +185,7 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_toast_body, agent_toast_id, agent_toast_ms};
+    use super::{agent_toast_body, agent_toast_card, agent_toast_id, agent_toast_ms, agent_toast_source};
     use serde_json::json;
     use crate::model;
 
@@ -158,5 +207,18 @@ mod tests {
         assert_eq!(agent_toast_body(None, Some("alpha / build")), json!("alpha / build"));
         assert_eq!(agent_toast_body(Some("Approve"), Some("")), json!("Approve"));
         assert_eq!(agent_toast_body(None, None), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_card_says_what_happened_and_what_to_press() {
+        assert_eq!(agent_toast_card("Bump the lockfile", model::Alert::Blocked), ("needs", "Bump the lockfile needs you".to_owned(), "Review"));
+        assert_eq!(agent_toast_card("Release notes", model::Alert::Done), ("finished", "Release notes finished".to_owned(), "Go to"));
+    }
+
+    #[test]
+    fn the_chip_names_only_programs_herdr_ships() {
+        assert_eq!(agent_toast_source(Some("claude-code")).as_deref(), Some("claude"));
+        assert_eq!(agent_toast_source(None), None);
+        assert_eq!(agent_toast_source(Some("my-own-thing")), None);
     }
 }

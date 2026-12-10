@@ -79,7 +79,8 @@ export default class Fixture extends View {
         assert_eq!(agent("t2"), 1, "another agent has its own toast");
         let slot = format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"));
         let props = &this.copies[&slot].inst.props;
-        assert_eq!(props["title"], "claude finished", "the newest alert shows");
+        assert_eq!(props["title"], "An agent finished", "the newest alert shows, named by the window (no tab, no name here)");
+        assert_eq!((props["kind"].as_str(), props["verb"].as_str()), (Some("finished"), Some("Go to")), "the card's kind and button");
         assert_eq!(props["timeout"], 4000, "a finished toast stays 4 s");
     });
 }
@@ -125,7 +126,7 @@ export default class Fixture extends View {
         assert!(!this.overlays.iter().any(|o| o.id == super::fork_agent_toasts::agent_toast_id("shell")), "a terminal that isn't an agent gets no toast");
     });
     view.update_in(cx, |this, window, cx| {
-        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build" }), window, cx);
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build", "level": "error" }), window, cx);
     });
     cx.run_until_parked();
     assert_eq!(body(&view, cx), json!("Claude needs your permission · alpha / build"), "the app's alert keeps the notice");
@@ -137,7 +138,8 @@ export default class Fixture extends View {
     assert_eq!(body(&view, cx), json!("Allow Bash? · alpha / build"), "a newer notice takes the line; the place stays");
     view.read_with(cx, |this, _| {
         let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
-        assert_eq!(props["title"], "claude needs you", "the card stays the app's alert");
+        assert_eq!(props["title"], "An agent needs you", "the card stays the app's alert");
+        assert_eq!(props["source"], "claude", "the program as a chip, from the live report");
         assert_eq!(props["timeout"], 8000, "a notice gets the needs-you time");
     });
     view.update_in(cx, |this, window, cx| {
@@ -154,5 +156,6 @@ export default class Fixture extends View {
     view.read_with(cx, |this, _| {
         let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
         assert_eq!(props["timeout"], 8000, "a notice on a finished toast gets the needs-you time, not its 4 s");
+        assert_eq!(props["title"], "An agent needs you", "and no longer says finished");
     });
 }
