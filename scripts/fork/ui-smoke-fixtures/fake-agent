@@ -1,4 +1,12 @@
-#!/bin/sh
-# FORK(ui-smoke): a long-running stand-in for an agent, so tabs have live terminals.
-printf '%s\n' "ui-smoke: ${1:-agent} is working on a fixture task" "  - read 3 files" "  - ran the tests"
-exec sleep 3600
+#!/usr/bin/env python3
+# FORK(ui-smoke): a long-running stand-in for an agent. scripts/fork/ui-smoke copies it as
+# `claude`, `codex` and `pi`; it runs under python3, which defaults/programs.json lists as an
+# interpreter, so herdr-core names the terminal by this script's name and the sidebar lists
+# it as that agent. It prints a few lines and waits.
+import sys, time
+task = " ".join(sys.argv[1:]) or "a fixture task"
+print(f"ui-smoke stand-in: working on {task}")
+print("  - read 3 files")
+print("  - ran the tests")
+sys.stdout.flush()
+time.sleep(3600)

@@ -32,7 +32,8 @@ rm -rf "$out"
 mkdir -p "$out" "$root/bin" "$root/home/astrolabe" "$user/.local/state/astrolabe"
 for p in alpha beta; do mkdir -p "$user/Projects/$p"; done
 # The sandbox puts $root/bin first on the window's PATH.
-cp "$fixtures/forgectl" "$fixtures/fake-agent" "$root/bin/"
+cp "$fixtures/forgectl" "$root/bin/"
+for agent in claude codex pi; do cp "$fixtures/fake-agent" "$root/bin/$agent"; done
 # The relay state both repos test against (scripts/fixtures/astrolabe-state.json), when present.
 shared_state=$repo/scripts/fixtures/astrolabe-state.json
 python3 "$fixtures/state.py" "$user/.local/state/astrolabe/state.json" $([[ -f $shared_state ]] && printf '%s' "$shared_state")
@@ -105,11 +106,11 @@ close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || br
 
 step launch
 step astrolabe layout.switch '{"name":"astrolabe"}'
-step agent-tab space.new "{\"name\":\"alpha\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"login fix\"]}"
-setup tab.new "{\"name\":\"release notes\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"fake-agent\",\"release notes\"]}"
-setup space.new "{\"name\":\"beta\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"api docs\"]}"
+step agent-tab space.new "{\"name\":\"alpha\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"claude\",\"login fix\"]}"
+setup tab.new "{\"name\":\"release notes\",\"folder\":\"$user/Projects/alpha\",\"argv\":[\"codex\",\"release notes\"]}"
+setup space.new "{\"name\":\"beta\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"pi\",\"api docs\"]}"
 step two-spaces
-for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"fake-agent\",\"extra $i\"]}"; done
+for i in $(seq 1 12); do setup tab.new "{\"name\":\"extra tab $i\",\"folder\":\"$user/Projects/beta\",\"argv\":[\"claude\",\"extra $i\"]}"; done
 step tab-overflow
 # Pointer and keys go through the sandbox's XTest helper (window px, as in the shots).
 step sidebar-by-state - click 230 65

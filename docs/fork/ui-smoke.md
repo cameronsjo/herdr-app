@@ -29,7 +29,7 @@ also holds `app.log`, `ls.json` and `status.json`.
 | Relay state (`~/.local/state/astrolabe/state.json`) | `scripts/fixtures/astrolabe-state.json`, the relay's own test fixture. Time fields shift so the newest is five minutes old; the shape stays. Edit it in astrolabe, not here. |
 | Asks (`forgectl attention list`) | `scripts/fork/ui-smoke-fixtures/forgectl`, a stand-in on the window's PATH |
 | Projects | `<app home>/astrolabe/projects.json`, written by the script |
-| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, a script that prints and sleeps |
+| Agent tabs | `scripts/fork/ui-smoke-fixtures/fake-agent`, copied as `claude`, `codex` and `pi`: prints and sleeps. Not real agents, so no working or blocked states. |
 
 ## Adding a step
 
