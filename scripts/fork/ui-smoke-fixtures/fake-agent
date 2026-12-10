@@ -3,17 +3,27 @@
 # `claude`, `codex` and `pi`; it runs under python3, which defaults/programs.json lists as an
 # interpreter, so herdr-core names the terminal by this script's name. A first word that starts
 # with "@" is the status it reports over OSC 7501 (`@working`, `@blocked:kind=permission`,
-# `@done`, `@idle`), so the sidebar shows it as an agent in that state. It prints a few lines
-# and waits.
+# `@done`, `@idle`), so the sidebar shows it as an agent in that state (`@done` after 1.5 s
+# of work). It prints a few lines and waits.
 import os, sys, time
 APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
 args = sys.argv[1:]
 state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
 task = " ".join(args) or "a fixture task"
+def report(word, rest=""):
+    sys.stdout.write(f"\033]7501;state={word}:app={app}{':' + rest if rest else ''}\033\\")
+    sys.stdout.flush()
 if state:
     app = APPS.get(os.path.basename(sys.argv[0]), "claude-code")
     first, _, rest = state.partition(":")
-    sys.stdout.write(f"\033]7501;state={first}:app={app}{':' + rest if rest else ''}\033\\")
+    # The app shows "done" only for a finish nobody watched (src/model.rs `status`): a
+    # straight `done` reads as idle. So `@done` works first, in a tab nobody looks at
+    # (tab.new "focus": false). The app reads words about every 500 ms and keeps only
+    # the latest, so the work lasts three reads; ui-smoke waits for it before busy-day.
+    if first == "done":
+        report("working")
+        time.sleep(1.5)
+    report(first, rest)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
 print("  - ran the tests")
