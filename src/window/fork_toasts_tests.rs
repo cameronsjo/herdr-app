@@ -125,7 +125,7 @@ export default class Fixture extends View {
         assert!(!this.overlays.iter().any(|o| o.id == super::fork_agent_toasts::agent_toast_id("shell")), "a terminal that isn't an agent gets no toast");
     });
     view.update_in(cx, |this, window, cx| {
-        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build" }), window, cx);
+        this.open_agent_toast("t1", crate::model::Alert::Blocked, json!({ "title": "claude needs you", "body": "alpha / build", "level": "error" }), window, cx);
     });
     cx.run_until_parked();
     assert_eq!(body(&view, cx), json!("Claude needs your permission · alpha / build"), "the app's alert keeps the notice");
