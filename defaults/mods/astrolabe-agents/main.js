@@ -736,7 +736,7 @@ export default class Agents extends View {
           .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
-          .child(div().size(12).flex_none().rounded(RADIUS.control).border(1.5).border_color(t.dim))
+          .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
           .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(q.name)));
       }
     }
