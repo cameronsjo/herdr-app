@@ -13,7 +13,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
-import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, theme, watchFolder } from "herdr";
+import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, shared, theme, watchFolder } from "herdr";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -179,7 +179,8 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
 
   for (const item of relayItems ?? []) {
     if (!item || !itemId(item.id)) continue;
-    const key = `${item.sessionId ?? ""}::${item.kind ?? "tool"}::${item.id}`;
+    // By id alone, as Asks lists them (rows.js `relayAsks`), so both count the same set (CAM-2797).
+    const key = `relay::${item.id}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     out.push({
@@ -197,7 +198,7 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
 
   for (const form of forms ?? []) {
     if (!form || !itemId(form.id)) continue;
-    const key = `${form.sessionId ?? ""}::form::${form.id}`;
+    const key = `form::${form.id}`;
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     out.push({
@@ -232,10 +233,39 @@ function dedupeNeedsYou(relayItems, forms, herdrAgents) {
       address: agent.address ?? null,
       tab: agent.tab ?? null,
       remainingAwakeMs: 0,
+      // FORK(astrolabe-inbox): what the Asks panel's row for it draws (waitingAgents).
+      name: cleanLine(agent.pane_name || agent.tab_name || agent.title || agent.program?.name) || "agent",
+      reason: typeof agent.reason === "string" ? agent.reason : "",
+      attention: typeof agent.attention === "string" ? cleanLine(agent.attention).slice(0, 200) : "",
+      since: Number.isFinite(agent.since) ? agent.since : null,
     });
   }
 
   return out;
+}
+
+// FORK(astrolabe-inbox): whether this layout draws the Asks list (its row or its dock): there
+// the Asks panel is the one list (Linear CAM-2797).
+function asksShown(tree) {
+  const onLayout = (id) => find(tree, id)?.content?.mod === "astrolabe-asks";
+  return onLayout("asks") || onLayout("asks-dock");
+}
+
+// FORK(astrolabe-inbox): the forgectl rows the Asks panel lists, as the Asks background copy
+// counted them in shared "astrolabe.asks" `count`. Counted only where Asks is drawn; elsewhere
+// the needs-you pane is the list, and it has no forgectl rows.
+function asksCount(asks, tree) {
+  if (!asksShown(tree)) return 0;
+  const n = asks?.count;
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+// FORK(astrolabe-inbox): the waiting agents as published in "astrolabe.state" `waitingAgents`,
+// so the Asks panel lists the same agents this copy counted: every one, by pane or, with no
+// pane, by terminal address.
+function waitingAgents(items) {
+  return (items ?? []).filter((i) => i.source === "herdr-agent")
+    .map((i) => ({ pane: i.pane, address: i.address, name: i.name, reason: i.reason, attention: i.attention, since: i.since, space: i.spaceId }));
 }
 
 function badgeTextForCount(count) {
@@ -295,7 +325,8 @@ export default class NeedsYou extends View {
         for (;;) {
           const command = await nextCommand();
           const action = commandAction(command);
-          if (action === "open") this.openPane(cx);
+          // FORK(astrolabe-inbox): on a layout with the Asks row, its panel is the one list (CAM-2797).
+          if (action === "open") (asksShown(layout()) ? run("astrolabe-asks.show", {}) : this.openPane(cx));
           else if (action === "refresh") await this.reload();
           else if (action === "oldest-ask") this.jumpToOldest(cx);
           else if (action === "form") await this.openForm(commandSession(command));
@@ -372,11 +403,16 @@ export default class NeedsYou extends View {
     const unreadable = this.unreadable();
     const snap = this.current();
     const items = dedupeNeedsYou(snap?.needsYou, snap?.forms, agents());
-    const count = items.length + (unreadable ? 1 : 0);
-    if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable) return;
-    this.published = { count, raw: this.raw, unreadable };
+    // FORK(astrolabe-inbox): one count (CAM-2797): the relay's items, the waiting agents and,
+    // on the astrolabe layout, the Asks panel's forgectl rows. Asks draws the same sum.
+    const waiting = waitingAgents(items);
+    // The asks count is the Asks copy's last poll; this tick republishes it within 2 s.
+    const count = items.length + (unreadable ? 1 : 0) + asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, typeof layout === "function" ? layout() : null);
+    const waitKey = JSON.stringify(waiting);
+    if (this.published && this.published.count === count && this.published.raw === this.raw && this.published.unreadable === unreadable && this.published.waitKey === waitKey) return;
+    this.published = { count, raw: this.raw, unreadable, waitKey };
     const { sessions = [], ...rest } = snap ?? { version: 1, relayPid: 0, port: 48110 };
-    const merged = { ...rest, pendingCount: count, unreadable };
+    const merged = { ...rest, pendingCount: count, unreadable, waitingAgents: waiting };
     setShared("astrolabe.state", merged);
     setShared("astrolabe.sessions", sessions); // FORK(astrolabe-sessions): the sidebar's Chats
     // The sole macOS Dock badge owner, on every layout.
@@ -442,11 +478,14 @@ export default class NeedsYou extends View {
     // Forms are listed in Asks too.
     const relay = dedupeNeedsYou(this.current()?.needsYou, this.current()?.forms, []).length > 0 || this.unreadable();
     if (relay) {
-      if (find(layout(), "asks")?.content?.mod === "astrolabe-asks") return run("astrolabe-asks.show", {});
+      if (asksShown(layout())) return run("astrolabe-asks.show", {});
       return this.openPane(cx);
     }
     const target = oldestAsk(agents());
     const cmd = target ? buildFocusCommand({ pane: target.pane, address: target.address }) : null;
+    // FORK(astrolabe-inbox): no agent waits, but the count holds the Asks panel's rows: open it,
+    // so the jump never says "Nothing needs you" under a nonzero badge.
+    if (!cmd && asksCount(typeof shared === "function" ? shared("astrolabe.asks") : null, layout()) > 0) return run("astrolabe-asks.show", {});
     if (!cmd) return notify({ title: "Needs you", body: "Nothing needs you.", level: "info" });
     run(cmd.command, cmd.args);
   }

@@ -1238,9 +1238,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   folder, else makes one there; `open-folder.pick` asks for the folder first),
   `space-groups` (`space-groups.up` / `space-groups.down` move the shown space and its git
   worktree spaces as one block), `name-sync` (names tabs, see below), and
-  `astrolabe-needs-you` (`astrolabe-needs-you.open` opens Astrolabe's
-  needs-you queue in a pane beside the focused one, an `agents` copy with props
-  `{"view":"needs-you"}`; this copy owns the Dock badge and toasts each new relay approval; the
+  `astrolabe-needs-you` (`astrolabe-needs-you.open` opens the Asks panel on a layout with the
+  Asks row, else Astrolabe's needs-you queue in a pane beside the focused one, an `agents` copy
+  with props `{"view":"needs-you"}`; this copy owns the Dock badge, publishes the one attention
+  count as shared `astrolabe.state` `pendingCount`, and toasts each new relay approval; the
   astrolabe layout's Asks row and panel draw the relay's approvals and forms, a form's Open runs
   `astrolabe-needs-you.form:<session>`, and `astrolabe-asks.show` opens the panel without
   closing it; the main layout's Needs you panel,
@@ -1287,8 +1288,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   mode), once per crash; `astrolabe-trouble.dismiss:<pane>` forgets a crash, and
   `astrolabe-trouble.retry:<machine>` asks the cores again.
   `astrolabe-asks` (polls `forgectl attention list --json` while the astrolabe layout shows and
-  publishes the rows as shared `astrolabe.asks`; `astrolabe-asks.open` opens or closes the Asks
-  panel, the same as a click on the sidebar's Asks row; `astrolabe-asks.refresh` polls now; it
+  publishes the rows and their `count` as shared `astrolabe.asks`; `astrolabe-asks.open` opens
+  or closes the Asks panel, titled Needs you, the same as a click on the sidebar's Needs you row; `astrolabe-asks.refresh` polls now; it
   also keeps the Since you left recap in shared `astrolabe.recap`. Nothing in it runs or
   answers an item: a row opens the place where that happens. A script row opens the script
   detail, which reads the item with `forgectl desk status` and can Skip it on a click; it has

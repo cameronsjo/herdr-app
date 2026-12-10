@@ -17,33 +17,36 @@ const ROWS: &str = "setShared('astrolabe.asks', { at: 1, failure: null, \
 // The relay's file read, with nothing waiting (CAM-2541): only then may Asks say all clear.
 const NO_RELAY: &str = "setShared('astrolabe.state', { pendingCount: 0, unreadable: false, needsYou: [], forms: [] });";
 
-/// The panel: the count, the four chips with their counts, a row per ask with Open where
+/// The panel: the count, the chips that have rows (no Factory 0), a row per ask with Open where
 /// there is somewhere to go, and one quiet line per source that could not be read.
 #[gpui::test]
 fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, ROWS, astrolabe_layout);
-    for want in ["Asks · 3", "All 3", "PRs 1", "Factory 0", "Scripts 1", "PR 212", "Review marked clean · o/r", "from auth-fix", "rotate-token.sh", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read.", "Factory orders are not connected yet."] {
+    for want in ["Needs you", "3 things", "All 3", "PRs 1", "Scripts 1", "Pull request", "#212 review is clean", "o/r · from auth-fix", "Review diff", "rotate-token.sh", "Read and run", "asks-open-00000000000000d4", "Scripts are not listed: the desk could not be read."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(!tree.contains("asks-open-00000000000003f2"), "a held drain has nowhere to open: {tree}");
-    assert!(!tree.contains("all clear."), "{tree}");
+    assert!(!tree.contains("Factory 0") && !tree.contains("Factory orders"), "nothing unbuilt is drawn: {tree}");
+    // Every row has a verb (CAM-2797): held launches open the desk.
+    assert!(tree.contains("asks-open-00000000000003f2") && tree.contains("Open the desk"), "{tree}");
+    assert!(!tree.contains("All clear."), "{tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
 }
 
-/// Nothing waiting after a full read: the mascot and the all-clear words, and still the Factory's note.
+/// Nothing waiting after a full read: the mascot and the all-clear words, and no Factory note.
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
-    for want in ["ASKS · 0", "all clear.", "Nothing is waiting on you.", "Factory orders are not connected yet."] {
+    for want in ["Needs you", "nothing waiting", "All clear.", "Nothing is waiting on you."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    assert!(!tree.contains("Factory orders"), "{tree}");
     // forgectl not answering is not all clear.
     let failed = "setShared('astrolabe.asks', { at: 1, failure: 'forgectl is not installed or did not answer', sources: null, raw: [] });";
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, failed, astrolabe_layout);
-    assert!(!tree.contains("all clear.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
+    assert!(!tree.contains("All clear.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
 }
 
 /// After an absence the panel opens with Since you left above the rows.
@@ -54,10 +57,10 @@ fn the_panel_shows_since_you_left_after_an_absence(cx: &mut TestAppContext) {
         "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &recap, astrolabe_layout);
-    for want in ["SINCE YOU LEFT · 47 MIN", "Mark as read", "auth-fix", "Waiting 31 min.", "Review", "WAITING ON YOU"] {
+    for want in ["Since you left · 47 min", "Mark as read", "auth-fix", "Waiting 31 min.", "Review", "Waiting on you"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(tree.find("SINCE YOU LEFT") < tree.find("PR 212"), "the recap comes first: {tree}");
+    assert!(tree.find("Since you left") < tree.find("Pull request"), "the recap comes first: {tree}");
 }
 
 /// The dock (the layout's Asks panel option): the panel's list in its block, with no Close, since
@@ -67,22 +70,22 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, ROWS, astrolabe_layout);
     // The dock stacks a row's words, so the PR's whole title (with its repo) is drawn, not truncated.
-    for want in ["asks-dock", "Asks · 3", "All 3", "PR 212", "Review marked clean · o/r", "asks-open-00000000000000d4", ".whitespace_normal"] {
+    for want in ["asks-dock", "Needs you", "3 things", "All 3", "Pull request", "#212 review is clean", "asks-open-00000000000000d4", ".whitespace_normal"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("asks-close") && !tree.contains("\"asks-row\""), "{tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the dock only draws: {effects:?}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &empty, astrolabe_layout);
-    assert!(tree.contains("all clear.") && !tree.contains("asks-close"), "{tree}");
+    assert!(tree.contains("All clear.") && !tree.contains("asks-close"), "{tree}");
     // A recap scrolls inside the dock's list, after the relay's approvals, never above the list.
     let recap = format!(
         "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &recap, astrolabe_layout);
     let list = tree.find("\"asks-rows\"").unwrap_or_else(|| panic!("no list: {tree}"));
-    let since = tree.find("SINCE YOU LEFT").unwrap_or_else(|| panic!("no recap: {tree}"));
-    let row = tree.find("PR 212").unwrap_or_else(|| panic!("no row: {tree}"));
+    let since = tree.find("Since you left").unwrap_or_else(|| panic!("no recap: {tree}"));
+    let row = tree.find("Pull request").unwrap_or_else(|| panic!("no row: {tree}"));
     assert!(list < since && since < row, "{tree}");
 }
 
@@ -91,7 +94,7 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
 fn the_row_counts_the_asks(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, ROWS, astrolabe_layout);
-    assert!(row.contains("asks-row") && row.contains("\"Asks\"") && row.contains("\"3\""), "{row}");
+    assert!(row.contains("asks-row") && row.contains("\"Needs you\"") && row.contains("\"3\""), "{row}");
     // The desk could not be read: the count shows, and the row says the list is partial.
     assert!(row.contains("· partly read"), "{row}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, raw: [], sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, failure: null }}); {NO_RELAY}");
@@ -137,14 +140,14 @@ pub(super) fn desk_status(args: Option<Value>) -> Option<Value> {
 }
 
 /// The script detail: the list beside the script, the note, the numbered lines, the full
-/// hash, Skip, and no Run.
+/// hash, what finishing means, Open the desk, Skip, and no Run.
 #[gpui::test]
 fn the_script_detail_shows_the_script_and_its_hash_with_no_run(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let props = json!({ "overlay": "o2", "part": "script", "name": "17-rotate-token.sh" });
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", props, 268, ROWS, astrolabe_layout);
     let hash = format!("sha256 {}", "a".repeat(64));
-    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", hash.as_str(), "runs in your home folder", "script-skip", "Run it from the desk dashboard"] {
+    for want in ["Scripts · 1", "rotate-token.sh", "from docs-pass", "The token expires today", "set -e", "rotate-token", "Hash matches the one recorded when it was queued", hash.as_str(), "runs in your home folder", "script-skip", "To finish: read it, then run it in the desk, or skip it.", "script-desk", "Open the desk"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("\"Run\""), "no Run control: {tree}");
@@ -175,14 +178,30 @@ fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext
     cx.update(herdr_shell::init);
     let setup = format!("{ROWS} {RELAY}");
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
-    for want in ["Asks · 6", "APPROVALS · 2", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-form-open-frm_1", "PR 212"] {
+    for want in ["6 things", "All 6", "asks-apr-apr_1", "asks-apr-apr_2", "AstrolabeApproval", "asks-form-frm_1", "Confirm deploy", "asks-open-form-frm_1", "Fill in", "Pull request"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
-    assert!(tree.find("asks-apr-apr_1") < tree.find("PR 212"), "approvals come first: {tree}");
+    assert!(tree.find("asks-apr-apr_1") < tree.find("Pull request"), "approvals come first: {tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
-    assert!(!tree.contains("all clear.") && tree.contains("asks-apr-apr_1"), "{tree}");
+    assert!(!tree.contains("All clear.") && tree.contains("asks-apr-apr_1"), "{tree}");
+}
+
+/// FORK(astrolabe-inbox): an agent waiting on a prompt, as the needs-you copy counted it, is a
+/// row with its question, who asked and where, and Answer (CAM-2797). The count includes it.
+#[gpui::test]
+fn the_panel_lists_waiting_agents_with_a_verb(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let setup = format!("{ROWS} setShared('astrolabe.state', {{ pendingCount: 4, unreadable: false, needsYou: [], forms: [], \
+        waitingAgents: [{{ pane: 'p7', name: 'Release notes', reason: 'attention', attention: 'Which branch should the release cut from?', since: Date.now() - 600000 }}] }});");
+    let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &setup, astrolabe_layout);
+    for want in ["4 things · oldest", "asks-agent-0-p7", "Question", "Which branch should the release cut from?", "Release notes · 10 min", "asks-open-agent-0-p7", "Answer"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(tree.find("asks-agent-0-p7") < tree.find("Pull request"), "agents come before forgectl's rows: {tree}");
+    let (row, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "row" }), 268, &setup, astrolabe_layout);
+    assert!(row.contains("\"4\""), "the row shows the same count: {row}");
 }
 
 /// The row counts relay approvals and forms, and a relay file that won't parse is never
