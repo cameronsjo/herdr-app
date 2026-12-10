@@ -25,7 +25,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 
 - `defaults/keys.macos.json` (JSON): the `browser` key section (`cmd-=`, `cmd-+`, `cmd--`, `cmd-0`, `cmd-shift-c`, `cmd-f`, `cmd-p`).
 - `Cargo.lock`, `THIRD-PARTY-NOTICES`: regenerated (`cargo metadata`, `bun scripts/notices.ts`).
-- `Cargo.lock` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` until upstream's lock has it; drop this line then.
+- `Cargo.lock` and `THIRD-PARTY-NOTICES` (2026-12-10): `p521` 0.14.1, `ecdsa` 0.17.1, `elliptic-curve` 0.14.3, for RUSTSEC-2026-0662 (P-521 ECDSA nonce reuse on long prehashes; `cargo-deny` fails on 0.14.0). Pulled in by upstream's `llrt_crypto`, which backs the mod runtime's `crypto` module, so mod code can reach P-521 signing. After a sync takes upstream's lock, re-run `cargo update -p p521 --precise 0.14.1` and `just notices` until upstream's lock has it; drop this line then.
 - `docs/commands.md`: generated from `src/commands.rs` (`bun scripts/docs.ts`).
 - `defaults/layouts/main.json` (JSON): the `needs-you` child of `panel-body` (an `agents` block, props `{"view":"needs-you","bare":true}`), the Needs you panel.
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
