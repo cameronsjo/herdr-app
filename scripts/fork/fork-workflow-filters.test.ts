@@ -85,6 +85,17 @@ test("fork-mac-build.yml moves concurrency to build, sign, and publish jobs", ()
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-compile-${{ github.ref }}\n      cancel-in-progress: true");
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-sign-${{ github.ref }}\n      cancel-in-progress: false");
   expect(MAC_BUILD_YML).toContain("group: fork-mac-build-publish-${{ github.ref }}\n      cancel-in-progress: false");
+  expect(MAC_BUILD_YML).toContain("group: fork-mac-build-relay-${{ github.ref }}\n      cancel-in-progress: true");
+});
+
+test("fork-mac-build.yml releases the app when only the relay build fails", () => {
+  expect(MAC_BUILD_YML).toContain("  publish:\n    needs: [sign, relay]\n    # Runs when sign passed, whatever relay did (see relay).\n    if: ${{ !cancelled() && needs.sign.result == 'success' }}\n");
+  // Every relay step in publish is skipped when relay did not pass.
+  const publish = MAC_BUILD_YML.split("\n  publish:\n")[1];
+  expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);
+  expect(publish).toContain("        if: needs.relay.result == 'success'\n        with:\n          name: astrolabe-macos-aarch64\n");
+  expect(publish).toContain("      - name: Add the relay\n        if: needs.relay.result == 'success'\n");
+  expect(publish).toContain("      - name: Attest where the relay was built\n        if: env.RELAY_TARBALL == '1'\n");
 });
 
 test("fork-browser.yml wires changes output to browser-webkit without renaming the check", () => {
