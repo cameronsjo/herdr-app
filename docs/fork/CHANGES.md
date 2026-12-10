@@ -457,6 +457,7 @@ Added 2026-12-07 (Linear CAM-2388): the Work queue pane. The tab row's Queue tog
 - **Hand-off.** Claude, Pi and Codex (each button's hover and the status line say what the start may do, in the projects file's words: Pi has "no permission control") each run one `tab.new {name, space, folder, argv, task}` in the shown space and project folder, with the task as the first message. The tab is named "<id> <title>", so the in-progress row finds its agent. The argv equals `astrolabe-projects` `startArgv` for claude manual, codex workspace-write and pi (a test pins it), so a hand-off never starts in a mode the projects file refuses. "Write the spec first" starts Claude in plan mode. After the tab opens, the `start` command marks the task started, then the list reads again.
 - **Not built.** Factory has no pane (CAM-2364): its button shows only when `queue.json` names a `factory` command. The screen's Close link is not drawn: the Queue toggle closes the pane.
 - Seams: `src/mods/render_tests.rs`, the `mod fork_queue_pane` line.
+- **Narrow pane (2026-12-10).** The Title column keeps a 140 px floor; State and Hand to shrink to half their width first, and the hand-off buttons wrap. Before, the fixed columns (550 px) left the title no room in a half-width pane (`COL` in `astrolabe-queue/main.js`).
 
 Added 2026-12-07 (Linear CAM-2391): when something breaks, the astrolabe layout says what happened, what is safe and the next step (design screen 12).
 
