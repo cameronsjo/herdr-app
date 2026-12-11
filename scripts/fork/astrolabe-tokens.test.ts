@@ -89,4 +89,5 @@ test("tokens: riseSoon turns risen true after the first frame, or at once with n
 test("tokens: the test inliner binds the imported names, helpers included", () => {
   const src = inlineTokens('import { TEXT, rise } from "./tokens.js";\nreturn [TEXT.body, typeof rise, fade];\n');
   expect(new Function("fade", src)("mod's own")).toEqual([13, "function", "mod's own"]);
+  expect(() => inlineTokens('import { Nope } from "./tokens.js";\n')).toThrow("tokens.js exports no Nope");
 });

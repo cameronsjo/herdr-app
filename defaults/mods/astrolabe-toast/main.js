@@ -1,7 +1,7 @@
 // FORK(astrolabe): the astrolabe layout's notifications (its root's "toast").
 // A clone of the shipped toast mod (scripts/fork-mods.test.ts pins the source it
 // came from) plus the design's toast move (Linear CAM-2392): it fades in over
-// 200 ms and an info or success toast is gone after 3.6 s. Errors and warnings,
+// 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
 // card: one line, 36 px tall, 300 wide, slightly see-through, with a soft
