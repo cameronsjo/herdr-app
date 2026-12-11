@@ -230,7 +230,7 @@ Changed 2026-12-11 (polish pass, item 3): `tokens.js` gains the interaction stat
 
 ## The Needs you chip settles (`FORK(astrolabe)`)
 
-Changed 2026-12-11 (polish pass, item 4): the sidebar's Needs you chip and the rail's "!" breathe for three breaths (`BREATHE_FOR`, 9.6 s) after the agent's state changed, then hold still at full color; before, they breathed for as long as they showed. A one-second timer in `astrolabe-agents` re-renders once when the last breath ends (render can't start a timer). The 30 fps redraw `loop` costs now lasts those seconds only. Tests: `scripts/fork-mods.test.ts` ("astrolabe motion").
+Changed 2026-12-11 (polish pass, item 4): the sidebar's Needs you chip and the rail's "!" breathe for three breaths (`BREATHE_FOR`, 9.6 s) after the agent's state changed, then hold still at full color; before, they breathed for as long as they showed. A one-second timer in `astrolabe-agents` re-renders once as each chip's breath ends, within a second (render can't start a timer). The 30 fps redraw `loop` costs now lasts those seconds only. Tests: `scripts/fork-mods.test.ts` ("astrolabe motion").
 
 ## Session timeline (`FORK(session-timeline)`)
 

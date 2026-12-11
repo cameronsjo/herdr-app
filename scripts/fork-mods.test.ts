@@ -6096,13 +6096,15 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
   expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
   // Three breaths when a chip appears, then it holds still (polish pass, item 4).
   expect(BREATHE_FOR).toBe(9600);
-  const view = Object.assign(Object.create(Agents.prototype), { changed: {}, breathEnds: 0 });
+  const view = Object.assign(Object.create(Agents.prototype), { changed: {}, breaths: new Set() });
   const now = Date.now();
   expect(view.breathing({ address: "a", since: now - 1000 })).toBe(true);
-  expect(view.breathEnds).toBe(now - 1000 + 9600);
+  expect([...view.breaths]).toEqual([now - 1000 + 9600]);
   expect(view.breathing({ address: "b", since: now - 9601 })).toBe(false);
   expect(view.breathing({ address: "c", since: null })).toBe(false);
-  expect(view.breathEnds).toBe(now - 1000 + 9600);
+  // A second chip that started later keeps its own end, so the first still stops on time.
+  expect(view.breathing({ address: "d", since: now - 500 })).toBe(true);
+  expect([...view.breaths].sort()).toEqual([now - 1000 + 9600, now - 500 + 9600]);
 });
 
 test("astrolabe press: every hover on an astrolabe mod has a press state", async () => {

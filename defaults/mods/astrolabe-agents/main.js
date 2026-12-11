@@ -166,20 +166,26 @@ export default class Agents extends View {
     if (!this.sections || typeof this.sections !== "object" || Array.isArray(this.sections)) this.sections = { stale: true };
     try { this.tabsOpen = new Set(JSON.parse(localStorage.getItem("tabsOpen") ?? "[]").filter((x) => typeof x === "string")); } catch { this.tabsOpen = new Set(); }
     cx.timer.every(30000, (cx) => cx.notify());
-    // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: once the last
-    // breath ends, one more render stills it (render can't start a timer of its own).
-    this.breathEnds = 0;
-    cx.timer.every(1000, (cx) => { if (this.breathEnds && Date.now() >= this.breathEnds) { this.breathEnds = 0; cx.notify(); } });
+    // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: when any
+    // chip's breath ends, one more render stills it (render can't start a timer of its own).
+    this.breaths = new Set();
+    cx.timer.every(1000, (cx) => {
+      const now = Date.now();
+      let ended = false;
+      for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
+      if (ended) cx.notify();
+    });
   }
 
   // Whether this blocked agent's chip still breathes: for BREATHE_FOR after its state changed,
-  // never with Reduce motion. Notes when the breath ends, so the timer above stills it.
+  // never with Reduce motion. Notes when the breath ends, so the timer above stills it (a render
+  // side effect, as track's stamps are).
   breathing(a) {
     if (calm()) return false;
     const since = Number(a.since) || this.since(a);
     const ends = since ? since + BREATHE_FOR : 0;
     if (ends <= Date.now()) return false;
-    this.breathEnds = Math.max(this.breathEnds, ends);
+    this.breaths.add(ends);
     return true;
   }
 
@@ -316,10 +322,10 @@ export default class Agents extends View {
   }
 
   // One status per row. compact: a ! for blocked on the narrow rail. Working spins, as in the Agents
+  // view (Cameron asked for it back over the design's still dot, 2026-12-08); `spin` runs on the
   // host's spinner layer, as upstream's. A new Needs you chip breathes (BREATHE, CAM-2392) for
   // BREATHE_FOR, then holds: `loop` runs natively too, but the host redraws the view about 30 times
   // a second while a chip breathes.
-  // natively too, but the host redraws the view about 30 times a second while a chip is on screen.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
