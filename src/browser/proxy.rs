@@ -121,6 +121,9 @@ struct Hub {
     next_id: i64,
     /// Each browser's committed main-frame url (the proxy's URL gate).
     urls: HashMap<String, String>,
+    /// Last non-cancelled navigation load error per browser (cleared when an http/https page commits),
+    /// so agents get the actual TLS/network cause instead of "the page is at :".
+    load_errors: HashMap<String, String>,
     jobs: VecDeque<Job>,
     /// Connections whose thread still runs.
     serving: HashSet<u64>,
@@ -216,13 +219,27 @@ pub fn set_access(browser: &str, on: bool) {
 /// `browser` closed: its token and connection end. True when access was
 /// on or something was live (the caller logs the off).
 pub fn close(browser: &str) -> bool {
-    let was_on = hub().access_on.remove(browser);
+    let mut h = hub();
+    h.load_errors.remove(browser);
+    let was_on = h.access_on.remove(browser);
+    drop(h);
     revoke(browser) || was_on
 }
 
 /// The page's committed main-frame url changed (runtime.rs, `on_address_change`).
 pub fn set_url(browser: &str, url: &str) {
-    hub().urls.insert(browser.to_owned(), url.to_owned());
+    let mut h = hub();
+    if agent::allowed_url(url) && url != "about:blank" {
+        h.load_errors.remove(browser);
+    }
+    h.urls.insert(browser.to_owned(), url.to_owned());
+}
+
+/// Records the last non-cancelled load error for `browser` (e.g. untrusted TLS certificate),
+/// surfaced to agents when the pane stayed blank instead of blaming an empty URL scheme.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn set_load_error(browser: &str, reason: &str) {
+    hub().load_errors.insert(browser.to_owned(), reason.to_owned());
 }
 
 /// One DevTools message from `browser`'s page (main thread): to its agent,
@@ -552,9 +569,10 @@ fn from_agent(browser: &str, conn: u64, text: &str) -> Option<String> {
     let method = tracing::enabled!(tracing::Level::DEBUG).then(|| logged_method(text)).flatten();
     let mut h = hub();
     let url = h.urls.get(browser).cloned().unwrap_or_default();
+    let load_error = h.load_errors.get(browser).cloned();
     let mut next = h.next_id;
     let c = h.conns.get_mut(browser).filter(|c| c.id == conn)?;
-    let r = c.link.from_agent(text, &mut next, &url);
+    let r = c.link.from_agent_with_error(text, &mut next, &url, load_error.as_deref());
     h.next_id = next;
     match r {
         FromAgent::Forward { id, message } => {
