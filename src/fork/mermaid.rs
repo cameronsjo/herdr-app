@@ -169,6 +169,29 @@ fn style_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str
     values.into_iter().filter_map(|v| v.as_deref())
 }
 
+/// Label text the renderer writes without escaping: pie slices and quadrant chart text.
+/// Re-audit `render.rs` for unescaped text on any renderer version bump.
+fn raw_labels(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str> {
+    let q = &graph.quadrant;
+    let quadrant = [
+        &q.title,
+        &q.x_axis_left,
+        &q.x_axis_right,
+        &q.y_axis_bottom,
+        &q.y_axis_top,
+    ]
+    .into_iter()
+    .chain(q.quadrant_labels.iter())
+    .filter_map(|l| l.as_deref())
+    .chain(q.points.iter().map(|p| p.label.as_str()));
+    graph
+        .pie_slices
+        .iter()
+        .map(|s| s.label.as_str())
+        .chain(graph.pie_title.as_deref())
+        .chain(quadrant)
+}
+
 /// Every dash pattern the parser kept (`stroke-dasharray`).
 fn dash_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str> {
     let nodes = graph
@@ -235,6 +258,13 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
         // The renderer copies style values into SVG attributes unescaped, so a quote or bracket
         // in one writes markup. Checked on the parsed values, so the check reads exactly what
         // the parser kept, however the statement was spelled.
+        // Pie and quadrant labels reach the SVG unescaped (renderer 0.3.1): a `<` there writes
+        // markup the output check can't fully price, so it is refused at the source.
+        if raw_labels(graph).any(|l| l.contains('<')) {
+            return Err(
+                "a pie or quadrant label has a `<`, which this drawing can't show".to_owned(),
+            );
+        }
         if let Some(bad) = dash_values(graph).find(|v| !is_dasharray(v)) {
             return Err(format!(
                 "the dash pattern {:?} can't be drawn: use dashes of 1 or more",
@@ -696,7 +726,10 @@ mod tests {
         let colors = Colors::default();
         // Pie outside labels and quadrant axis labels reach the SVG unescaped.
         let quadrant = "quadrantChart\n  x-axis Low --> High\n  y-axis </tspan></text><style>*{opacity:.5;transform:scale(99)}</style><text><tspan> --> High\n  A: [0.3, 0.6]\n";
-        assert!(svg(quadrant, &colors).unwrap_err().contains("can't carry"));
+        assert!(svg(quadrant, &colors).unwrap_err().contains("label"));
+        let pie = "pie\n  \"A\" : 50\n  \"B\" : 50\n  \"</text><style>*{stroke&#58;red;stroke-dasharray&#58;.01}</style><text>\" : 5\n";
+        assert!(svg(pie, &colors).unwrap_err().contains("label"));
+        assert!(svg("pie\n  \"R&D\" : 50\n  \"Ops > Dev\" : 50\n", &colors).is_ok());
         let nested = "<svg><g opacity=\".5\"><g style=\"opacity:.5\"><rect/></g></g></svg>";
         assert!(check_markup(nested).unwrap_err().contains("see-through"));
         assert!(check_markup("<svg><g opacity=\".5\"><rect opacity=\".5\"/></g></svg>").is_ok());
