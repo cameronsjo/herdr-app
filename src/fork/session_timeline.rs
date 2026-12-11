@@ -15,6 +15,11 @@
 //! label, which the person's status-line script sets (Claude Code hands the
 //! status line `transcript_path`). Any process can set a label, so
 //! [`transcript_from_label`] takes only an absolute `.../projects/<folder>/<uuid>.jsonl`.
+//!
+//! Every string in a [`Timeline`] is display text from the transcript, which
+//! holds what the model and its tools wrote. Control and bidi characters are
+//! removed and links are `https://` only, but a reader still shows them as
+//! plain text, never as markup or a command.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,6 +30,8 @@ use serde_json::Value;
 
 /// Most of a row's text kept: the first line, cut to this many characters.
 const ASK_CHARS: usize = 240;
+/// Most characters of a folder path kept.
+const PATH_CHARS: usize = 1024;
 /// Most bytes one poll reads. A longer backlog takes several polls, so the
 /// first open of a big transcript doesn't stall its thread.
 const POLL_BYTES: u64 = 16 * 1024 * 1024;
@@ -33,7 +40,17 @@ const LINE_BYTES: usize = 32 * 1024 * 1024;
 /// Envelopes that mark a message from another session or agent, not the person.
 const PEER_OPENINGS: &[&str] = &["<hc ", "<hc>", "<relay", "<teammate-message", "<cross-session-message", "<agent-message"];
 /// Text Claude Code writes as a user row that nobody typed.
-const INJECTED: &[&str] = &["This session is being continued", "[Request interrupted", "Caveat: The messages below"];
+const INJECTED: &[&str] = &[
+    "This session is being continued",
+    "[Request interrupted",
+    "Caveat: The messages below",
+    "<system-reminder",
+    "<local-command-",
+    "<task-notification",
+    "<user-prompt-submit-hook",
+    "<bash-stdout",
+    "<bash-stderr",
+];
 
 /// The measured facts about a session.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -96,6 +113,8 @@ struct Pending {
     title: Option<String>,
     /// A tracker tool, whose result holds the new item's id or URL.
     tracker: bool,
+    /// The row the call was made under: a result can arrive after a newer row.
+    ask: Option<usize>,
 }
 
 /// Reads one transcript, a little more on each poll.
@@ -103,13 +122,39 @@ pub struct Reader {
     path: PathBuf,
     offset: u64,
     partial: Vec<u8>,
+    /// Inside a line too long to keep: drop bytes until its newline.
+    skipping: bool,
+    /// The file's first bytes, to notice it was replaced by one at least as long.
+    head: Vec<u8>,
+    /// More bytes were waiting than one poll reads.
+    behind: bool,
+    /// The timeline changed since the last poll.
+    dirty: bool,
     pending: HashMap<String, Pending>,
     timeline: Timeline,
 }
 
+/// How many first bytes identify a file across polls.
+const HEAD_BYTES: usize = 256;
+
 impl Reader {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, offset: 0, partial: Vec::new(), pending: HashMap::new(), timeline: Timeline::default() }
+        Self {
+            path,
+            offset: 0,
+            partial: Vec::new(),
+            skipping: false,
+            head: Vec::new(),
+            behind: false,
+            dirty: false,
+            pending: HashMap::new(),
+            timeline: Timeline::default(),
+        }
+    }
+
+    /// The last poll left bytes unread: poll again soon rather than waiting.
+    pub fn behind(&self) -> bool {
+        self.behind
     }
 
     pub fn path(&self) -> &Path {
@@ -121,9 +166,10 @@ impl Reader {
     }
 
     /// Reads what was written since the last poll. `Ok(true)` when the
-    /// timeline changed. A missing file is an empty timeline, not an error.
+    /// timeline changed. A missing file is an empty timeline, not an error;
+    /// anything but a regular file (a pipe would block the read) is an error.
     pub fn poll(&mut self) -> std::io::Result<bool> {
-        let mut file = match File::open(&self.path) {
+        let mut file = match open_regular(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let had = self.offset > 0;
@@ -133,19 +179,26 @@ impl Reader {
             Err(e) => return Err(e),
         };
         let len = file.metadata()?.len();
-        let mut changed = false;
-        if len < self.offset {
+        let mut head = Vec::new();
+        (&mut file).take(HEAD_BYTES as u64).read_to_end(&mut head)?;
+        // Shorter, or different first bytes: a new file at the same path.
+        let replaced = len < self.offset || !(head.starts_with(&self.head) || self.head.starts_with(&head));
+        if replaced {
             self.reset();
-            changed = true;
+            self.dirty = true;
         }
-        if len == self.offset {
-            return Ok(changed);
+        if self.head.len() < head.len() {
+            self.head = head;
         }
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut chunk = Vec::new();
-        file.take(POLL_BYTES).read_to_end(&mut chunk)?;
-        self.offset += chunk.len() as u64;
-        Ok(self.feed(&chunk) || changed)
+        if len > self.offset {
+            file.seek(SeekFrom::Start(self.offset))?;
+            let mut chunk = Vec::new();
+            file.take(POLL_BYTES).read_to_end(&mut chunk)?;
+            self.offset += chunk.len() as u64;
+            self.feed(&chunk);
+        }
+        self.behind = len > self.offset;
+        Ok(std::mem::take(&mut self.dirty))
     }
 
     fn reset(&mut self) {
@@ -154,12 +207,14 @@ impl Reader {
     }
 
     /// Parses whole lines from `bytes`, keeping a trailing part line for the next call.
-    fn feed(&mut self, bytes: &[u8]) -> bool {
-        let before = self.timeline.clone();
+    fn feed(&mut self, bytes: &[u8]) {
         let mut rest = bytes;
         while let Some(end) = rest.iter().position(|&b| b == b'\n') {
             let (line, tail) = rest.split_at(end);
             rest = &tail[1..];
+            if std::mem::take(&mut self.skipping) {
+                continue;
+            }
             if self.partial.is_empty() {
                 self.line(line);
             } else {
@@ -168,13 +223,16 @@ impl Reader {
                 self.line(&whole);
             }
         }
+        if self.skipping {
+            return;
+        }
         if self.partial.len() + rest.len() <= LINE_BYTES {
             self.partial.extend_from_slice(rest);
         } else {
             // Too long to keep: drop it, and the rest of that line when it arrives.
             self.partial.clear();
+            self.skipping = true;
         }
-        self.timeline != before
     }
 
     fn line(&mut self, line: &[u8]) {
@@ -194,20 +252,24 @@ impl Reader {
         if self.timeline.facts.cwd.is_none()
             && let Some(cwd) = row.get("cwd").and_then(Value::as_str)
         {
-            self.timeline.facts.cwd = Some(cwd.to_owned());
-            self.timeline.facts.branch = row.get("gitBranch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned);
+            self.timeline.facts.cwd = Some(clean(cwd, PATH_CHARS));
+            self.timeline.facts.branch = row.get("gitBranch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(|b| clean(b, ASK_CHARS));
+            self.dirty = true;
         }
         match row.get("type").and_then(Value::as_str) {
             Some("pr-link") => {
                 if let Some(url) = row.get("prUrl").and_then(Value::as_str)
+                    && github_url(url, MadeKind::PullRequest)
                     && !self.timeline.facts.prs.iter().any(|p| p == url)
                 {
                     self.timeline.facts.prs.push(url.to_owned());
+                    self.dirty = true;
                 }
             }
             Some("system") if row.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
                 self.timeline.facts.compactions += 1;
                 self.timeline.entries.push(Entry::Compacted { at_ms: at });
+                self.dirty = true;
             }
             Some("assistant") => self.assistant(&row),
             Some("user") => self.user(&row, at),
@@ -216,7 +278,7 @@ impl Reader {
                 let a = &row["attachment"];
                 if a["type"] == "queued_command"
                     && a["commandMode"] == "prompt"
-                    && let Some(text) = a.get("prompt").map(text_of)
+                    && let Some(text) = a.get("prompt").map(typed_text)
                 {
                     let origin = a.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
                     self.ask(&text, origin, a["isMeta"] == true, at);
@@ -227,6 +289,7 @@ impl Reader {
     }
 
     fn assistant(&mut self, row: &Value) {
+        let ask = self.timeline.entries.iter().rposition(|e| matches!(e, Entry::Ask(_)));
         let Some(parts) = row.pointer("/message/content").and_then(Value::as_array) else { return };
         for part in parts {
             if part["type"] != "tool_use" {
@@ -239,11 +302,11 @@ impl Reader {
                 if input.get("id").is_some_and(|v| !v.is_null()) {
                     continue;
                 }
-                Pending { kind: MadeKind::Issue, title: input["title"].as_str().map(str::to_owned), tracker: true }
+                Pending { kind: MadeKind::Issue, title: input["title"].as_str().map(|t| clean(t, ASK_CHARS)), tracker: true, ask }
             } else if name == "Bash" {
                 let Some(command) = input["command"].as_str() else { continue };
                 let Some(kind) = gh_create(command) else { continue };
-                Pending { kind, title: flag_title(command), tracker: false }
+                Pending { kind, title: flag_title(command), tracker: false, ask }
             } else {
                 continue;
             };
@@ -262,7 +325,7 @@ impl Reader {
             return;
         }
         let origin = row.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str);
-        self.ask(&text_of(content), origin, row["isMeta"] == true, at);
+        self.ask(&typed_text(content), origin, row["isMeta"] == true, at);
     }
 
     fn result(&mut self, part: &Value, stored: Option<&Value>) {
@@ -280,10 +343,11 @@ impl Reader {
         } else {
             output.lines().map(str::trim).filter(|l| github_url(l, pending.kind)).map(str::to_owned).collect()
         };
-        let Some(Entry::Ask(ask)) = self.timeline.entries.iter_mut().rev().find(|e| matches!(e, Entry::Ask(_))) else { return };
+        let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
         for reference in references {
             if !ask.made.iter().any(|m| m.reference == reference) {
                 ask.made.push(Made { kind: pending.kind, reference, title: pending.title.clone() });
+                self.dirty = true;
             }
         }
     }
@@ -296,7 +360,7 @@ impl Reader {
         let typed = match origin {
             Some("human") | Some("peer") => true,
             Some(_) => false,
-            None => !meta && (command.is_some() || peer || (!raw.starts_with('<') && !INJECTED.iter().any(|p| raw.starts_with(p)))),
+            None => !meta && (command.is_some() || peer || !injected(raw)),
         };
         if !typed || raw.is_empty() {
             return;
@@ -304,6 +368,7 @@ impl Reader {
         let text = command.unwrap_or_else(|| first_line(raw));
         self.timeline.facts.asks += 1;
         self.timeline.entries.push(Entry::Ask(Ask { at_ms: at, text, from_peer: peer, made: Vec::new() }));
+        self.dirty = true;
     }
 }
 
@@ -311,7 +376,7 @@ impl Reader {
 /// one: absolute, `.../projects/<folder>/<uuid>.jsonl`, with no `..`.
 pub fn transcript_from_label(label: &str) -> Option<PathBuf> {
     let path = Path::new(label.trim());
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return None;
     }
     let stem = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
@@ -326,6 +391,45 @@ pub fn transcript_from_label(label: &str) -> Option<PathBuf> {
 fn is_uuid(s: &str) -> bool {
     s.len() == 36
         && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// Opens `path` only when it is a regular file, without blocking on a pipe.
+fn open_regular(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// Text Claude Code put in a user row that nobody typed.
+fn injected(text: &str) -> bool {
+    INJECTED.iter().any(|p| text.starts_with(p))
+}
+
+/// What the sender wrote in a user row: a string, or the text blocks of a
+/// list, leaving out blocks Claude Code added (a reminder before the prompt).
+fn typed_text(content: &Value) -> String {
+    match content {
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| match p {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(_) if p["type"] == "text" => p["text"].as_str(),
+                _ => None,
+            })
+            .filter(|t| !injected(t.trim_start()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => text_of(other),
+    }
 }
 
 /// The text of a message's content: a string, or the text blocks of a list.
@@ -374,32 +478,59 @@ fn first_line(s: &str) -> String {
 }
 
 fn cut(s: &str) -> String {
-    match s.char_indices().nth(ASK_CHARS) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_owned(),
+    clean(s, ASK_CHARS)
+}
+
+/// `s` without control, format or bidi characters (terminal escapes, a
+/// right-to-left override), cut to `max` characters with an ellipsis.
+fn clean(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (n, c) in s.chars().filter(|c| !hidden(*c)).enumerate() {
+        if n == max {
+            out.push('…');
+            break;
+        }
+        out.push(c);
     }
+    out
+}
+
+fn hidden(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `gh pr create` or `gh issue create` run as a command (not quoted in a search).
+/// `gh -R o/r pr create` and `gh --repo=o/r issue create` count too.
 fn gh_create(command: &str) -> Option<MadeKind> {
     let words: Vec<&str> = command.split_whitespace().collect();
-    words.windows(3).find_map(|w| match w {
-        ["gh", "pr", "create"] => Some(MadeKind::PullRequest),
-        ["gh", "issue", "create"] => Some(MadeKind::Issue),
-        _ => None,
+    (0..words.len()).filter(|&i| words[i] == "gh").find_map(|i| {
+        let mut rest = &words[i + 1..];
+        while let [flag, tail @ ..] = rest {
+            rest = match *flag {
+                "-R" | "--repo" => tail.get(1..).unwrap_or(&[]),
+                f if f.starts_with("--repo=") => tail,
+                _ => break,
+            };
+        }
+        match rest {
+            ["pr", "create", ..] => Some(MadeKind::PullRequest),
+            ["issue", "create", ..] => Some(MadeKind::Issue),
+            _ => None,
+        }
     })
 }
 
 /// The `--title "…"` / `-t '…'` a gh command passed.
 fn flag_title(command: &str) -> Option<String> {
-    for flag in ["--title ", "--title=", "-t "] {
+    for flag in [" --title ", " --title=", " -t "] {
         let Some(at) = command.find(flag) else { continue };
         let rest = command[at + flag.len()..].trim_start();
-        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
         let body = &rest[1..];
-        let title = &body[..body.find(quote)?];
-        if !title.trim().is_empty() {
-            return Some(cut(title.trim()));
+        let Some(end) = body.find(quote) else { continue };
+        let title = body[..end].trim();
+        if !title.is_empty() {
+            return Some(cut(title));
         }
     }
     None
@@ -424,13 +555,20 @@ fn github_url(line: &str, kind: MadeKind) -> bool {
 /// The id (`ABC-123`) or URL a tracker tool's result names for the new item.
 fn tracker_ref(output: &str) -> Option<String> {
     let made: Value = serde_json::from_str(output.trim()).ok()?;
-    let id = made["identifier"].as_str().or(made["id"].as_str()).filter(|id| is_tracker_id(id));
-    id.or(made["url"].as_str()).map(str::to_owned)
+    let id = [&made["identifier"], &made["id"]].into_iter().filter_map(Value::as_str).find(|id| is_tracker_id(id));
+    let url = made["url"].as_str().filter(|u| u.starts_with("https://") && u.len() <= 2048 && !u.chars().any(hidden));
+    id.or(url).map(str::to_owned)
 }
 
+/// `TEAM-123`: a team key (an uppercase letter, then uppercase letters or digits) and a number.
 fn is_tracker_id(id: &str) -> bool {
     let Some((team, number)) = id.split_once('-') else { return false };
-    !team.is_empty() && team.bytes().all(|b| b.is_ascii_uppercase()) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    team.len() <= 10
+        && team.starts_with(|c: char| c.is_ascii_uppercase())
+        && team.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && !number.is_empty()
+        && number.len() <= 9
+        && number.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Milliseconds since the Unix epoch for `YYYY-MM-DDTHH:MM:SS[.fff]Z`, the
@@ -440,7 +578,7 @@ fn iso_ms(s: &str) -> Option<i64> {
     if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || *b.last()? != b'Z' {
         return None;
     }
-    let num = |r: std::ops::Range<usize>| -> Option<i64> { s.get(r)?.parse().ok() };
+    let num = |r: std::ops::Range<usize>| -> Option<i64> { s.get(r).filter(|d| d.bytes().all(|c| c.is_ascii_digit()))?.parse().ok() };
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
     let frac = &s[19..s.len() - 1];
@@ -451,7 +589,14 @@ fn iso_ms(s: &str) -> Option<i64> {
         None if frac.is_empty() => 0,
         _ => return None,
     };
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = match mo {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&mo) || !(1..=month_days).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return None;
     }
     // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
@@ -645,11 +790,98 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_block_before_the_prompt_is_left_out() {
+        let t = read(&[
+            json!({"type": "user", "message": {"content": [
+                {"type": "text", "text": "<system-reminder>ctx</system-reminder>"},
+                {"type": "text", "text": "the real prompt"},
+            ]}}),
+            user("<div> why is this broken", "2026-12-11T13:00:00Z"),
+            json!({"type": "user", "message": {"content": [{"type": "text", "text": "<system-reminder>only</system-reminder>"}]}}),
+        ]);
+        assert_eq!(asks(&t).iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["the real prompt", "<div> why is this broken"]);
+    }
+
+    #[test]
+    fn a_result_after_a_queued_prompt_stays_on_the_row_that_made_it() {
+        let t = read(&[
+            user("first", "2026-12-11T13:00:00Z"),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "gh -R o/r pr create --title 'One'"}}]}}),
+            json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": "queued"}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "https://github.com/o/r/pull/7"}]}}),
+        ]);
+        let a = asks(&t);
+        assert_eq!(a[0].made.len(), 1);
+        assert_eq!(a[0].made[0].title.as_deref(), Some("One"));
+        assert!(a[1].made.is_empty());
+    }
+
+    #[test]
+    fn gh_commands_and_titles() {
+        assert_eq!(gh_create("gh --repo=o/r issue create -t x"), Some(MadeKind::Issue));
+        assert_eq!(gh_create("cd a && gh --repo o/r pr create"), Some(MadeKind::PullRequest));
+        assert_eq!(gh_create("gh pr view 3"), None);
+        assert_eq!(flag_title("gh pr create --title foo --title=\"Bar\""), Some("Bar".into()));
+        assert_eq!(flag_title("gh pr create --fill-first"), None);
+    }
+
+    #[test]
+    fn tracker_ids_and_urls() {
+        assert_eq!(tracker_ref(r#"{"identifier": "T3-12"}"#), Some("T3-12".into()));
+        assert_eq!(tracker_ref(r#"{"identifier": "nope", "id": "CAM-4"}"#), Some("CAM-4".into()));
+        assert_eq!(tracker_ref(r#"{"id": "uuid", "url": "https://linear.app/x"}"#), Some("https://linear.app/x".into()));
+        assert_eq!(tracker_ref(r#"{"url": "javascript:alert(1)"}"#), None);
+        let t = read(&[json!({"type": "pr-link", "prUrl": "javascript:x"})]);
+        assert!(t.facts.prs.is_empty());
+    }
+
+    #[test]
+    fn control_and_bidi_characters_are_removed() {
+        let t = read(&[json!({"type": "user", "cwd": "/a\u{1b}]8;;x\u{7}", "message": {"content": "hi\u{1b}[2J\u{202e}evil"}})]);
+        assert_eq!(asks(&t)[0].text, "hi[2Jevil");
+        assert_eq!(t.facts.cwd.as_deref(), Some("/a]8;;x"));
+    }
+
+    #[test]
+    fn the_rest_of_a_dropped_line_is_skipped() {
+        let mut reader = Reader::new(PathBuf::new());
+        reader.feed(&vec![b'x'; LINE_BYTES + 1]);
+        reader.feed(format!("{}\n{}\n", user("tail", "2026-12-11T13:00:00Z"), user("next", "2026-12-11T13:01:00Z")).as_bytes());
+        assert_eq!(asks(&reader.timeline).iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["next"]);
+    }
+
+    #[test]
+    fn a_replaced_file_as_long_as_the_old_one_starts_over() {
+        let dir = std::env::temp_dir().join(format!("st-r-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, lines(&[user("old", "2026-12-11T13:00:00Z")])).unwrap();
+        let mut reader = Reader::new(path.clone());
+        assert!(reader.poll().unwrap());
+        std::fs::write(&path, lines(&[user("new one", "2026-12-11T15:00:00Z"), user("and more", "2026-12-11T15:01:00Z")])).unwrap();
+        assert!(reader.poll().unwrap());
+        assert_eq!(asks(reader.timeline()).iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["new one", "and more"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_without_blocking() {
+        let dir = std::env::temp_dir().join(format!("st-p-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.jsonl");
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(Reader::new(path).poll().is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn iso_times() {
         assert_eq!(iso_ms("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(iso_ms("2026-12-11T14:46:25.123Z"), Some(1_797_000_385_123));
         assert_eq!(iso_ms("2024-02-29T00:00:00.5Z"), Some(1_709_164_800_500));
-        for bad in ["", "2026-12-11 14:46:25Z", "2026-13-11T14:46:25Z", "2026-12-11T14:46:25+01:00", "2026-12-11T14:46:25.Z"] {
+        for bad in ["", "2026-12-11 14:46:25Z", "2026-13-11T14:46:25Z", "2026-12-11T14:46:25+01:00", "2026-12-11T14:46:25.Z", "2026-02-31T00:00:00Z", "+026-12-11T14:46:25Z"] {
             assert_eq!(iso_ms(bad), None, "{bad}");
         }
     }
