@@ -138,6 +138,7 @@ pub struct RelayState {
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
     approval_wake: Arc<Notify>,
+    pool_wake: Arc<Notify>,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
@@ -401,6 +402,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         default_cwd: config.default_cwd,
         allowed_roots: config.allowed_roots,
         approval_wake: Arc::new(Notify::new()),
+        pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
     }));
@@ -1471,31 +1473,31 @@ fn lock_runtime(runtime: &Mutex<SessionRuntime>) -> MutexGuard<'_, SessionRuntim
     }
 }
 
-/// How often the pool maintainer looks for an empty, expired, or dead warm process.
-const POOL_TICK: Duration = Duration::from_secs(1);
-
 /// Keeps one warm `pi --mode rpc` process ready: fills the pool at start and refills it
 /// after a handoff consumed it. A failed spawn, a dead process, or a failed switch backs the
 /// next attempt off (see `pool::refill_backoff`) rather than respawning every tick.
+/// Sleeps until the exact `WARM_IDLE_TTL` / `retry_at` deadline or a `pool_wake` notice
+/// instead of polling at 1 Hz when idle.
 async fn run_pool_maintainer(state: SharedRelay) {
-    let (runtime, cwd, blocked) = {
+    let (runtime, cwd, blocked, pool_wake) = {
         let st = lock(&state);
         (
             Arc::clone(&st.runtime),
             st.default_cwd.clone(),
             Arc::clone(&st.blocked_pids),
+            Arc::clone(&st.pool_wake),
         )
     };
     loop {
         let now = Instant::now();
-        let bin = {
+        let (bin, wake_delay) = {
             let mut rt = lock_runtime(&runtime);
             rt.pool_mut().sweep(now);
             if rt.pool().wants_refill(now) {
                 rt.pool_mut().begin_refill();
-                Some(rt.pi_bin())
+                (Some(rt.pi_bin()), None)
             } else {
-                None
+                (None, rt.pool().next_wake_delay(now))
             }
         };
         if let Some(bin) = bin {
@@ -1503,11 +1505,34 @@ async fn run_pool_maintainer(state: SharedRelay) {
             if let Ok(wp) = res.as_mut() {
                 wp.block_pid(&blocked);
             }
-            lock_runtime(&runtime)
-                .pool_mut()
-                .finish_refill(res, Instant::now());
+            let delay = {
+                let mut rt = lock_runtime(&runtime);
+                let after = Instant::now();
+                rt.pool_mut().finish_refill(res, after);
+                rt.pool().next_wake_delay(after)
+            };
+            match delay {
+                Some(d) if d.is_zero() => continue,
+                Some(d) => {
+                    tokio::select! {
+                        () = pool_wake.notified() => {}
+                        () = tokio::time::sleep(d) => {}
+                    }
+                }
+                None => pool_wake.notified().await,
+            }
+            continue;
         }
-        tokio::time::sleep(POOL_TICK).await;
+        match wake_delay {
+            Some(d) if d.is_zero() => continue,
+            Some(d) => {
+                tokio::select! {
+                    () = pool_wake.notified() => {}
+                    () = tokio::time::sleep(d) => {}
+                }
+            }
+            None => pool_wake.notified().await,
+        }
     }
 }
 
@@ -1610,6 +1635,7 @@ async fn spawn_plan_for(
             Ok(wp) => (path, wp),
             Err(reason) => {
                 drop(rt);
+                lock(state).pool_wake.notify_one();
                 plan.cold_reason = miss(reason);
                 return plan;
             }
@@ -1618,6 +1644,7 @@ async fn spawn_plan_for(
     match wp.switch_session(&path, crate::pool::SWITCH_TIMEOUT).await {
         Ok(()) => {
             lock_runtime(runtime).pool_mut().note_success();
+            lock(state).pool_wake.notify_one();
             plan.warm = Some(wp);
         }
         Err(reason) => {
@@ -1625,6 +1652,7 @@ async fn spawn_plan_for(
             lock_runtime(runtime)
                 .pool_mut()
                 .note_failure(Instant::now());
+            lock(state).pool_wake.notify_one();
             plan.cold_reason = miss(reason);
         }
     }
