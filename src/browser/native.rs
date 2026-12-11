@@ -566,8 +566,7 @@ impl Element for PageSlot {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let spot = if self.whole { Some(bounds) } else { super::element::spot(super::element::Kind::Browser, &self.id, bounds) }?;
-        let native = view::native(&self.id)?;
-        native.set_background(self.surface, cx);
+        let native = view::native_with_surface(&self.id, self.surface, cx)?;
         view::fit(&self.id, spot.size);
         let mut element = native.into_any_element();
         element.prepaint_as_root(spot.origin, spot.size.map(AvailableSpace::Definite), window, cx);

@@ -80,13 +80,13 @@ struct Hosted {
 }
 
 thread_local! {
-    /// This frame's reports: (kind, id) → every rect a `nativeView` element for it
+    /// This frame's reports: kind → id → every rect a `nativeView` element for it
     /// was laid out at, in order. Cleared by [`end_frame`].
-    static REPORTS: RefCell<HashMap<(Kind, String), Vec<Bounds<Pixels>>>> = RefCell::default();
-    /// The last report each block's frame took: (kind, id) → (offset from the
-    /// block's origin, size). Used on frames where the mod's paint was
-    /// reused.
-    static HELD: RefCell<HashMap<(Kind, String), (Point<Pixels>, Size<Pixels>)>> = RefCell::default();
+    static REPORTS: RefCell<HashMap<Kind, HashMap<String, Vec<Bounds<Pixels>>>>> = RefCell::default();
+    /// The last report each block's frame took: kind → id → (offset from the
+    /// block's origin, size). Used on frames where the mod's paint was reused
+    /// (queried with borrowed `&str` so steady-state frames do zero `String` allocations).
+    static HELD: RefCell<HashMap<Kind, HashMap<String, (Point<Pixels>, Size<Pixels>)>>> = RefCell::default();
 }
 
 /// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, the
@@ -146,7 +146,7 @@ fn report(kind: Kind, id: &str, bounds: Bounds<Pixels>) {
     if !super::AVAILABLE {
         return;
     }
-    REPORTS.with_borrow_mut(|r| r.entry((kind, id.to_owned())).or_default().push(bounds));
+    REPORTS.with_borrow_mut(|r| r.entry(kind).or_default().entry(id.to_owned()).or_default().push(bounds));
 }
 
 fn inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
@@ -169,8 +169,7 @@ fn inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
 /// non-empty report inside the block in the same frame wins over it.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn spot(kind: Kind, id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-    let key = (kind, id.to_owned());
-    let reports = REPORTS.with_borrow_mut(|r| r.remove(&key)).unwrap_or_default();
+    let reports = REPORTS.with_borrow_mut(|r| r.get_mut(&kind).and_then(|m| m.remove(id))).unwrap_or_default();
     // A report outside the block (another mod drawing the same id) is
     // ignored, not taken as "hide": the block's own mod, its paint reused
     // this frame, still holds the spot.
@@ -199,14 +198,23 @@ pub fn spot(kind: Kind, id: &str, block: Bounds<Pixels>) -> Option<Bounds<Pixels
         }
     }
     if let Some(b) = chosen {
-        HELD.with_borrow_mut(|h| h.insert(key, (b.origin - block.origin, b.size)));
+        HELD.with_borrow_mut(|h| h.entry(kind).or_default().insert(id.to_owned(), (b.origin - block.origin, b.size)));
         return Some(b);
     }
     if emptied {
-        HELD.with_borrow_mut(|h| h.remove(&key));
+        HELD.with_borrow_mut(|h| {
+            if let Some(m) = h.get_mut(&kind) {
+                m.remove(id);
+            }
+        });
         return None;
     }
-    HELD.with_borrow(|h| h.get(&key).map(|(offset, size)| Bounds { origin: block.origin + *offset, size: *size })).filter(|b| inside(b, &block))
+    HELD.with_borrow(|h| {
+        h.get(&kind)
+            .and_then(|m| m.get(id))
+            .map(|(offset, size)| Bounds { origin: block.origin + *offset, size: *size })
+    })
+    .filter(|b| inside(b, &block))
 }
 
 /// An empty rect (zero width or height) whose corner is inside `block`.
@@ -220,18 +228,26 @@ fn empty_inside(b: &Bounds<Pixels>, block: &Bounds<Pixels>) -> bool {
 /// mod's first report, not this one's last spot, for every kind.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn forget(id: &str) {
-    HELD.with_borrow_mut(|h| h.retain(|(_, held), _| held != id));
+    HELD.with_borrow_mut(|h| {
+        for m in h.values_mut() {
+            m.remove(id);
+        }
+    });
 }
 
 /// After a frame: reports no block took (an id nobody owns) go.
 #[cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 pub fn end_frame() {
-    REPORTS.with_borrow_mut(HashMap::clear);
+    REPORTS.with_borrow_mut(|r| {
+        for m in r.values_mut() {
+            m.clear();
+        }
+    });
 }
 
 #[cfg(test)]
 pub fn debug_held(kind: Kind, id: &str) -> Option<(Point<Pixels>, Size<Pixels>)> {
-    HELD.with_borrow(|h| h.get(&(kind, id.to_owned())).copied())
+    HELD.with_borrow(|h| h.get(&kind).and_then(|m| m.get(id)).copied())
 }
 
 #[cfg(test)]
@@ -250,7 +266,7 @@ mod tests {
 
     /// `report` without the AVAILABLE gate, so Linux tests run the logic.
     fn painted_as(kind: Kind, id: &str, b: Bounds<Pixels>) {
-        REPORTS.with_borrow_mut(|r| r.entry((kind, id.to_owned())).or_default().push(b));
+        REPORTS.with_borrow_mut(|r| r.entry(kind).or_default().entry(id.to_owned()).or_default().push(b));
     }
 
     fn painted(id: &str, b: Bounds<Pixels>) {
