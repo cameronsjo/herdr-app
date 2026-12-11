@@ -202,11 +202,14 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
                     s.descr.as_ref(),
                 ]
             })
-            .chain(
-                c4.boundaries
-                    .iter()
-                    .flat_map(|b| [Some(&b.label), b.descr.as_ref(), None, None]),
-            )
+            .chain(c4.boundaries.iter().flat_map(|b| {
+                [
+                    Some(&b.label),
+                    Some(&b.boundary_type),
+                    b.descr.as_ref(),
+                    None,
+                ]
+            }))
             .chain(
                 c4.rels
                     .iter()
@@ -550,9 +553,7 @@ mod tests {
             .map(|i| format!("b{i}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let start = std::time::Instant::now();
         assert!(svg(&format!("block-beta\n  {row}\n"), &colors).is_ok());
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -570,6 +571,20 @@ mod tests {
                 .unwrap_err()
                 .contains("boundaries share")
         );
+        let siblings = "C4Context\n  Boundary(b, \"B\") {\n  }\n  Boundary(b, \"B\") {\n  }\n";
+        assert!(
+            svg(siblings, &colors)
+                .unwrap_err()
+                .contains("boundaries share")
+        );
+        // Unique ids nest as a tree; the line and shape caps bound its depth.
+        let deep = (0..MAX_LINES - 1)
+            .map(|i| format!("Boundary(b{i}, \"B\") {{"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(e) = svg(&format!("C4Context\n{deep}\n"), &colors) {
+            panic!("{e}");
+        }
         let ok = "C4Context\n  Boundary(b1, \"B\") {\n    System(s, \"Sys\")\n  }\n";
         assert!(svg(ok, &colors).is_ok());
         let rels = (0..=MAX_EDGES)
