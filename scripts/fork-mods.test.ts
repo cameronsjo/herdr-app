@@ -2572,7 +2572,13 @@ test("astrolabe-timeline: the recap runs a throwaway copy of the session, from t
 
 test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches nothing", async () => {
   const { withoutImages } = await timelineModule();
-  expect(withoutImages("a ![chart](https://x.example/p?q=1) b <img src='https://x.example/i'> c [link](https://x.example)")).toBe("a chart b  c [link](https://x.example)");
+  expect(withoutImages("a ![chart](https://x.example/p) b <img src='https://x.example/i'> c [link](https://x.example)"))
+    .toBe("a !\\[chart](https://x.example/p) b &lt;img src='https://x.example/i'> c [link](https://x.example)");
+  for (const form of ["![![x](https://e/a)](https://e/b)", "![a][r]\n\n[r]: https://e/x", "![r]\n\n[r]: https://e/x", "![a [b] c](https://e/x)", "![a]<img>(https://e/x)", "!<img>[a](https://e/x)"]) {
+    const out = withoutImages(form);
+    expect(out, form).not.toMatch(/(^|[^\\])!\[/);
+    expect(out, form).not.toContain("<");
+  }
 });
 
 test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {

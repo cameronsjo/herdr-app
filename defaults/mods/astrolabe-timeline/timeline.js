@@ -91,10 +91,10 @@ export function parseConfig(text) {
 export const fillArgv = (argv, { transcript, session }) =>
   argv.map((a) => a.replaceAll("{transcript}", transcript).replaceAll("{session}", session));
 
-// The answer as saved for the Doc pane, with images reduced to their alt text: the pane loads
-// a remote image as soon as it shows, and the answer is model-written from the session.
-export const withoutImages = (text) =>
-  String(text ?? "").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<img\b[^>]*>/gi, "");
+// The answer as saved for the Doc pane, which loads a remote image as soon as it shows; the
+// answer is model-written from the session. Escaping every `<` and every `![` leaves no image
+// form at all (inline, reference, nested, HTML): they show as text or a plain link.
+export const withoutImages = (text) => String(text ?? "").replaceAll("<", "&lt;").replaceAll("![", "!\\[");
 
 // Markdown emphasis and code marks off, whitespace collapsed, cut to `max` characters.
 function plain(s, max) {
