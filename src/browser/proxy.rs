@@ -11,6 +11,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -75,6 +79,10 @@ struct Conn {
     /// The socket: shutting it ends the connection even while its thread
     /// is stuck writing to an agent that stopped reading.
     socket: TcpStream,
+    /// Non-blocking wakeup pipe so `serve()` sleeps in `poll(2)` with zero idle
+    /// wakeups and flushes outbound CDP replies immediately instead of waiting on a 15 ms read timeout.
+    #[cfg(unix)]
+    wake: Option<UnixStream>,
 }
 
 impl Conn {
@@ -84,7 +92,14 @@ impl Conn {
         if self.queued.fetch_add(bytes, Ordering::SeqCst) + bytes > MAX_QUEUED_BYTES {
             return false;
         }
-        self.out.try_send(text).is_ok()
+        if self.out.try_send(text).is_err() {
+            return false;
+        }
+        #[cfg(unix)]
+        if let Some(mut w) = self.wake.as_ref() {
+            let _ = w.write(&[1]);
+        }
+        true
     }
 }
 
@@ -379,10 +394,35 @@ fn serve(stream: TcpStream, port: u16, slot: Slot<'static>) {
         let id = h.next_conn;
         let (tx, rx) = mpsc::sync_channel(MAX_QUEUED);
         let queued = Arc::new(AtomicUsize::new(0));
-        h.conns.insert(browser.clone(), Conn { id, link: Link::default(), out: tx, queued: queued.clone(), socket });
+        #[cfg(unix)]
+        let (wake_r, wake_w) = match UnixStream::pair() {
+            Ok((r, w)) => {
+                let _ = r.set_nonblocking(true);
+                let _ = w.set_nonblocking(true);
+                (Some(r), Some(w))
+            }
+            Err(_) => (None, None),
+        };
+        h.conns.insert(browser.clone(), Conn {
+            id,
+            link: Link::default(),
+            out: tx,
+            queued: queued.clone(),
+            socket,
+            #[cfg(unix)]
+            wake: wake_w,
+        });
         h.serving.insert(id);
-        (browser, id, rx, queued)
+        #[cfg(unix)]
+        let conn_init = (browser, id, rx, queued, wake_r);
+        #[cfg(not(unix))]
+        let conn_init = (browser, id, rx, queued);
+        conn_init
     };
+    #[cfg(unix)]
+    let (browser, id, rx, queued, mut wake_r) = conn_init;
+    #[cfg(not(unix))]
+    let (browser, id, rx, queued) = conn_init;
     // Past the token check: the slot is free for the next connection.
     drop(slot);
     let mut ending = Ending { browser: browser.clone(), id, open: false };
@@ -390,6 +430,11 @@ fn serve(stream: TcpStream, port: u16, slot: Slot<'static>) {
     let config = WebSocketConfig::default().max_message_size(Some(agent::MAX_FRAME)).max_frame_size(Some(agent::MAX_FRAME));
     let Ok(mut ws) = tungstenite::accept_with_config(stream, Some(config)) else { return };
     ending.open = true;
+    #[cfg(unix)]
+    if wake_r.is_none() {
+        let _ = ws.get_mut().set_read_timeout(Some(Duration::from_millis(15)));
+    }
+    #[cfg(not(unix))]
     let _ = ws.get_mut().set_read_timeout(Some(Duration::from_millis(15)));
     tracing::info!("browser: an agent connected to {browser}", browser = super::log_safe(&browser));
     'conn: loop {
@@ -406,6 +451,52 @@ fn serve(stream: TcpStream, port: u16, slot: Slot<'static>) {
                 // The hub dropped this connection (revoke, replace, a full queue).
                 Err(mpsc::TryRecvError::Disconnected) => break 'conn,
             }
+        }
+        #[cfg(unix)]
+        if let Some(wr) = wake_r.as_mut() {
+            // Drain any ready/buffered WebSocket frames non-blockingly before sleeping in poll(2).
+            let _ = ws.get_mut().set_nonblocking(true);
+            let read_res = ws.read();
+            let _ = ws.get_mut().set_nonblocking(false);
+            let text = match read_res {
+                Ok(Message::Text(t)) => t.to_string(),
+                Ok(Message::Binary(b)) => match String::from_utf8(b.to_vec()) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                },
+                Ok(Message::Close(_)) => break,
+                Ok(_) => continue,
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    // Both OS socket buffer and tungstenite's internal read buffer are empty:
+                    // wait until either the agent sends bytes or `Conn::push` / drop signals `wake_r`.
+                    let mut fds = [
+                        libc::pollfd { fd: ws.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: wr.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                    ];
+                    // SAFETY: `fds` is a valid 2-element stack array of live file descriptors.
+                    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+                    if rc < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() == ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if fds[1].revents != 0 {
+                        use std::io::Read as _;
+                        let mut drain = [0u8; 64];
+                        while wr.read(&mut drain).unwrap_or(0) > 0 {}
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
+            if let Some(reply) = from_agent(&browser, id, &text)
+                && ws.send(Message::text(reply)).is_err()
+            {
+                break;
+            }
+            continue;
         }
         let text = match ws.read() {
             Ok(Message::Text(t)) => t.to_string(),
