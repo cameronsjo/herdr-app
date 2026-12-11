@@ -77,7 +77,7 @@ case $2 in
     [ -f "$FIX/rel/$tag/$pat" ] || exit 1
     mkdir -p "$out" && cp "$FIX/rel/$tag/$pat" "$out/" ;;
   create) mkdir -p "$FIX/rel/$3" "$FIX/api"
-    printf '{"id": 1, "draft": false}' > "$FIX/api/repos_${REPO.replace("/", "_")}_releases_tags_$3.json" ;;
+    printf '{"id": 1, "draft": false, "assets": [{"name": "latest.json"}]}' > "$FIX/api/repos_${REPO.replace("/", "_")}_releases_tags_$3.json" ;;
   upload) mkdir -p "$FIX/rel/$3" && cp "$4" "$FIX/rel/$3/" ;;
   *) exit 3 ;;
 esac
@@ -109,7 +109,7 @@ function ready(sha = SHA, n = 412, over: { runs?: unknown[]; prs?: unknown[]; dr
 }
 function holds(version: string, sha = C) {
   rel("app-latest", "latest.json", manifest(version, sha));
-  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false });
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [{ name: "latest.json" }] });
 }
 function run(env: Record<string, string> = {}) {
   const r = spawnSync("bash", [join(ROOT, "scripts/fork/app-latest")], {
@@ -128,6 +128,7 @@ beforeEach(() => {
   mkdirSync(join(dir, "api"));
   writeFileSync(join(dir, "bin/gh"), GH);
   chmodSync(join(dir, "bin/gh"), 0o755);
+  api(`repos/${REPO}/releases`, []);
 });
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -196,7 +197,7 @@ test.skipIf(skip)("the same version with another sha256 is an error", () => {
   master(SHA);
   ready();
   rel("app-latest", "latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "d".repeat(64) }));
-  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false });
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [{ name: "latest.json" }] });
   expect(run().code).toBe(1);
 });
 
@@ -217,4 +218,35 @@ test.skipIf(skip)("a bad manifest, tarball or attestation fails and moves nothin
     expect({ name, code: r.code }).toEqual({ name, code: 1 });
     expect(r.latest).toBeNull();
   }
+});
+
+test.skipIf(skip)("a latest.json it cannot read is an error, never 'holds nothing'", () => {
+  master(SHA);
+  ready();
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [{ name: "latest.json" }] });
+  const r = run();
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("could not read app-latest's latest.json");
+  expect(calls()).not.toContain("release upload");
+  rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_releases.json`));
+  rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_releases_tags_app-latest.json`));
+  expect(run().out).toContain("did not answer");
+});
+
+test.skipIf(skip)("a newest build that fails a check is skipped, an older one moves it, and the run still fails", () => {
+  master(B, SHA);
+  ready(B, 413);
+  rel(`browser-${B}`, "herdr-browser-webkit.tar.gz", "tampered\n");
+  ready(SHA, 412);
+  const r = run();
+  expect(r.code).toBe(1);
+  expect(r.latest.version).toBe("0.1.21-fork.000412");
+});
+
+test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN commits, 1 to 99", () => {
+  master(SHA);
+  ready();
+  expect(run({ HERDR_APP_LATEST_SCAN: "0" }).code).toBe(1);
+  expect(run({ HERDR_APP_LATEST_SCAN: "3" }).code).toBe(0);
+  expect(calls()).toContain("per_page=3");
 });

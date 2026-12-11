@@ -24,23 +24,35 @@
 #     fork-mac-build.yml on master built it from that commit.
 # Run by .github/workflows/fork-app-latest.yml. Needs GH_TOKEN (contents:
 # write, actions: read, attestations: read) and REPO (owner/name).
-# Exit: 0 moved, or nothing newer qualifies (says why per commit); 1 a
-# manifest or tarball failed a check, or a call failed, and nothing moved.
+# A commit whose manifest or tarball fails a check is an error (::error::)
+# and is skipped; an older one may still move the feed.
+# Exit: 0 moved, or nothing newer qualifies (says why per commit); 1 a call
+# failed, or a commit failed a check (even when an older one moved it).
 set -uo pipefail
 
 : "${REPO:?app-latest: REPO (owner/name) is not set}"
 scan=${HERDR_APP_LATEST_SCAN:-10}
-[[ $scan =~ ^[0-9]{1,2}$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
+[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
 required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml)
 latest_tag=app-latest
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bad=0
 
-# What app-latest holds now ("" before the first move).
+# What app-latest holds now: "" only when the release or its latest.json is
+# really missing (before the first move). A failed read is an error, never
+# "nothing", or the never-backwards check would be skipped.
 have=''
-if gh release download "$latest_tag" -R "$REPO" -p latest.json -D "$work/old" >/dev/null 2>&1; then
-  have=$(jq -r '.version // ""' "$work/old/latest.json")
+if assets=$(gh api "repos/$REPO/releases/tags/$latest_tag" --jq '.assets[].name' 2>/dev/null); then
+  if [[ $'\n'$assets$'\n' == *$'\nlatest.json\n'* ]]; then
+    gh release download "$latest_tag" -R "$REPO" -p latest.json -D "$work/old" >/dev/null 2>&1 &&
+      have=$(jq -r '.version // ""' "$work/old/latest.json") && [[ -n $have ]] ||
+      { echo "app-latest: could not read $latest_tag's latest.json" >&2; exit 1; }
+  fi
+elif gh api "repos/$REPO/releases?per_page=1" --jq length >/dev/null 2>&1; then
+  : # the API answers and there is no app-latest release yet
+else
+  echo "app-latest: the GitHub API did not answer" >&2; exit 1
 fi
 echo "app-latest: holds ${have:-nothing yet}"
 
@@ -122,7 +134,7 @@ for sha in $shas; do
   fi
   gh release upload "$latest_tag" "$work/latest.json" -R "$REPO" --clobber || { echo "app-latest: upload failed" >&2; exit 1; }
   echo "app-latest: now $version (${sha:0:8})"
-  exit 0
+  exit "$bad"
 done
 echo "app-latest: nothing newer qualifies"
 exit "$bad"

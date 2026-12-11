@@ -288,7 +288,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/fork/daily-update
-            Cargo.toml
+            /Cargo.toml
       - name: Add the updater script
         run: |
           set -euo pipefail
@@ -363,11 +363,11 @@ jobs:
           # fork-app-latest.yml copies it to app-latest once CI passed.
           if [ "$SIGNED" = true ]; then
             url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/herdr-browser-webkit.tar.gz"
-            jq -n --arg v "$VERSION" --arg u "$url" --arg s "$TAR_SHA" \
+            jq -n --arg v "$want" --arg u "$url" --arg s "$TAR_SHA" \
               '{version: $v, targets: {"macos-aarch64": {url: $u, sha256: $s}}}' > dist/app-latest.json
             cat dist/app-latest.json
             files+=(dist/app-latest.json)
-            notes="$notes $VERSION; herdr-browser-webkit.tar.gz and app-latest.json are for the app's built-in updater."
+            notes="$notes $want; herdr-browser-webkit.tar.gz and app-latest.json are for the app's built-in updater."
           fi
           if [ -n "${CORE_VERSION:-}" ]; then
             files+=(dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256
@@ -378,11 +378,12 @@ jobs:
           fi
           if draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then
-              # Only when it holds this run's tarball: a release someone else
-              # made under this tag would otherwise pass as this build.
-              got=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p herdr-browser-webkit.tar.gz.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
-              if [ "$SIGNED" = true ] && [ "$got" != "$TAR_SHA" ]; then
-                echo "::error::$tag is already published with tarball sha256 '${got:-none}', not this run's $TAR_SHA"; exit 1
+              # Only when this run (an earlier attempt of it re-signs, so the
+              # tarball differs) made it: a release someone else made under
+              # this tag would otherwise pass as this build.
+              got=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p app-latest.json -O - 2>/dev/null | jq -r '.version // ""' || true)
+              if [ "$SIGNED" = true ] && [ "$got" != "$want" ]; then
+                echo "::error::$tag is already published with version '${got:-none}', not this run's $want"; exit 1
               fi
               echo "$tag is already published"; exit 0
             fi
