@@ -224,6 +224,21 @@ pub fn from_page(browser: &str, bytes: &[u8]) {
     }
 }
 
+/// `Value`-native variant of [`from_page`] so WebKit replies rewrite `"id"` in place and
+/// serialize once instead of `Value -> bytes -> Value -> String`.
+#[cfg_attr(not(feature = "browser-webkit"), allow(dead_code))]
+pub fn from_page_value(browser: &str, value: serde_json::Value) {
+    let mut h = hub();
+    let Some(c) = h.conns.get_mut(browser) else { return };
+    let Some(text) = c.link.from_page_value(value) else { return };
+    if !c.push(text) {
+        h.end_agent(browser);
+        drop(h);
+        engine::wake();
+        tracing::warn!("browser: the agent for {browser} stopped reading; its connection and token ended", browser = super::log_safe(browser));
+    }
+}
+
 /// Runs queued work for pages; the engine calls it on the main thread.
 pub fn drain() {
     loop {
