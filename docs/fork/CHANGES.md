@@ -39,6 +39,12 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 - `Snapshot.browsers` (`src/mods.rs`): the mods' `browsers()` list. `Snapshot` is the one store every mod read goes through, and a parallel fork store would duplicate its revision tracking.
 
+## Upstream cherry-picks
+
+Open upstream PRs the fork took before upstream merged them, each with `git cherry-pick -x`. The lines are upstream's code, so they carry no `FORK(` marker. When a sync brings upstream's own version of one, take upstream's and drop its line here.
+
+- 2026-12-11, `exec` (`src/mods.rs`, `src/spawn.rs`): herdrdev/herdr-app#1849 (exec returns 2 s after the child exits even when a grandchild keeps the pipes, and the limit kills the whole process group) and #1533 (without a terminal, commands start by posix_spawn and lead their own process group, which #1849's group kill needs). Astrolabe mods run git and gh through `exec`.
+
 ## Upstream syncs
 
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
