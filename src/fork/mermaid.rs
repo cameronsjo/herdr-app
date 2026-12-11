@@ -3,15 +3,29 @@
 //! `mermaidSvg(source, colors?)` in `defaults/herdr.d.ts` reaches [`svg_future`]
 //! through one seam in `src/mods.rs`. The Doc pane swaps each ```mermaid block in
 //! Read for the SVG this returns, as a `data:image/svg+xml` image, which the
-//! markdown view already draws. Drawing runs on its own thread
+//! markdown view already draws. Drawing runs on one worker thread
 //! (`mermaid-rs-renderer`: pure Rust, no browser or Node), so a large diagram
-//! never holds the window.
+//! never holds the window and at most one core is ever busy with diagrams.
+//!
+//! Diagram text comes from documents, and the renderer copies `style`/`linkStyle`
+//! values into the SVG raw, so [`check_markup`] refuses any output that carries
+//! elements or links an image should not (`<image>`, `<script>`, `on*=`, outside
+//! `href`s, `url(` that isn't `#`). The view's SVG loader reads local files for
+//! `<image href>`, which is why this check exists.
 
 use herdr_shell::{HostError, HostValue};
 use mermaid_rs_renderer::{LayoutConfig, RenderOptions, Theme};
 
 /// The longest diagram text drawn; longer text is refused with a note.
-pub const MAX_SOURCE: usize = 64 * 1024;
+pub const MAX_SOURCE: usize = 16 * 1024;
+/// The most lines drawn. Layout time grows fast with size (a 300-node graph takes
+/// tens of seconds), and a drawing can't be cancelled once started.
+pub const MAX_LINES: usize = 200;
+/// The largest SVG handed back.
+const MAX_SVG: usize = 2 * 1024 * 1024;
+/// Diagrams waiting for the worker; more are refused rather than queued forever.
+#[cfg(not(test))]
+const QUEUE: usize = 16;
 
 /// Colors a caller may set: each a CSS color, as the mod's theme gives it.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -28,20 +42,32 @@ pub struct Colors {
 impl Colors {
     /// Reads `{dark, fill, border, line, text, background, font}`; anything else is ignored.
     pub fn from_host(v: Option<&HostValue>) -> Self {
-        let s = |key: &str| v.and_then(|o| o.get(key)).and_then(HostValue::as_str).filter(|c| is_color(c) || key == "font").map(str::to_owned);
+        let s = |key: &str| {
+            v.and_then(|o| o.get(key))
+                .and_then(HostValue::as_str)
+                .filter(|c| is_color(c) || key == "font")
+                .map(str::to_owned)
+        };
         Colors {
-            dark: v.and_then(|o| o.get("dark")).and_then(HostValue::as_bool).unwrap_or(false),
+            dark: v
+                .and_then(|o| o.get("dark"))
+                .and_then(HostValue::as_bool)
+                .unwrap_or(false),
             fill: s("fill"),
             border: s("border"),
             line: s("line"),
             text: s("text"),
             background: s("background"),
-            font: s("font").filter(|f| f.len() <= 120 && !f.contains(['<', '>', '"', '&'])),
+            font: s("font").filter(|f| is_font(f)),
         }
     }
 
     fn theme(&self) -> Theme {
-        let mut t = if self.dark { Theme::dark() } else { Theme::modern() };
+        let mut t = if self.dark {
+            Theme::dark()
+        } else {
+            Theme::modern()
+        };
         if let Some(c) = &self.fill {
             t.primary_color = c.clone();
             t.secondary_color = c.clone();
@@ -78,9 +104,20 @@ impl Colors {
 /// `transparent`, or a plain color name. Anything else (quotes, brackets, `url(`) is dropped.
 fn is_color(c: &str) -> bool {
     match c.strip_prefix('#') {
-        Some(hex) => matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        Some(hex) => {
+            matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        }
         None => !c.is_empty() && c.len() <= 32 && c.bytes().all(|b| b.is_ascii_alphabetic()),
     }
+}
+
+/// A font list for the SVG's `<style>`: names, spaces, commas and quotes only, so it
+/// can't close the CSS rule it lands in.
+fn is_font(f: &str) -> bool {
+    !f.is_empty()
+        && f.len() <= 120
+        && f.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ,'_-".contains(&b))
 }
 
 /// Draws `source` as an SVG document, or says why it can't (the parser's message).
@@ -88,33 +125,176 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("the diagram is over {} KB", MAX_SOURCE / 1024));
     }
-    let options = RenderOptions { theme: colors.theme(), layout: LayoutConfig::default() };
-    // A panic in a parser or layout corner is a failed diagram, not a lost mod.
-    match std::panic::catch_unwind(|| mermaid_rs_renderer::render_with_options(source, options)) {
-        Ok(Ok(svg)) => Ok(svg),
-        Ok(Err(e)) => Err(first_line(&e.to_string())),
-        Err(_) => Err("the diagram couldn't be drawn".to_owned()),
+    if source.lines().count() > MAX_LINES {
+        return Err(format!("the diagram is over {MAX_LINES} lines"));
     }
+    let options = RenderOptions {
+        theme: colors.theme(),
+        layout: LayoutConfig::default(),
+    };
+    // A panic in a parser or layout corner is a failed diagram, not a lost mod.
+    let svg = match std::panic::catch_unwind(|| {
+        mermaid_rs_renderer::render_with_options(source, options)
+    }) {
+        Ok(Ok(svg)) => svg,
+        Ok(Err(e)) => return Err(first_line(&e.to_string())),
+        Err(_) => return Err("the diagram couldn't be drawn".to_owned()),
+    };
+    if svg.len() > MAX_SVG {
+        return Err("the drawing is too large".to_owned());
+    }
+    check_markup(&svg)?;
+    Ok(svg)
+}
+
+/// Refuses an SVG that does more than draw shapes and text: script or embedding
+/// elements, `on*` handlers, links other than `#id` and http(s), or `url(` that
+/// points outside the document. Diagram text reaches the SVG through the renderer's
+/// unescaped style values, so this checks the output, not the input.
+pub fn check_markup(svg: &str) -> Result<(), String> {
+    const ELEMENTS: [&str; 13] = [
+        "script",
+        "foreignobject",
+        "image",
+        "img",
+        "iframe",
+        "object",
+        "embed",
+        "feimage",
+        "animate",
+        "set",
+        "handler",
+        "audio",
+        "video",
+    ];
+    let refuse = |what: &str| {
+        Err(format!(
+            "the diagram uses {what}, which a drawing can't carry"
+        ))
+    };
+    let lower = svg.to_ascii_lowercase();
+    if lower.contains("@import") {
+        return refuse("a style import");
+    }
+    let mut rest = lower.as_str();
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let end = after.find('>').unwrap_or(after.len());
+        let tag = &after[..end];
+        rest = &after[end..];
+        if tag.starts_with('!') || tag.starts_with('?') {
+            continue;
+        }
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(|c| is_name_char(*c))
+            .collect();
+        let local = name.rsplit(':').next().unwrap_or("");
+        if ELEMENTS.contains(&local) {
+            return refuse(&format!("a <{local}> element"));
+        }
+        for (i, _) in tag.match_indices('=') {
+            let before = tag[..i].trim_end();
+            let attr = &before[before
+                .rfind(|c: char| !is_name_char(c))
+                .map_or(0, |p| p + 1)..];
+            let value = tag[i + 1..].trim_start().trim_start_matches(['"', '\'']);
+            if attr.starts_with("on") {
+                return refuse("an event handler");
+            }
+            let link = attr == "href" || attr.ends_with(":href") || attr == "src";
+            if link
+                && !(value.starts_with('#')
+                    || value.starts_with("https://")
+                    || value.starts_with("http://"))
+            {
+                return refuse("a link to something outside it");
+            }
+        }
+        if tag.matches("url(").count() != tag.matches("url(#").count() {
+            return refuse("a style that loads something outside it");
+        }
+    }
+    Ok(())
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')
 }
 
 fn first_line(message: &str) -> String {
-    let line = message.lines().find(|l| !l.trim().is_empty()).unwrap_or("the diagram couldn't be drawn").trim();
+    let line = message
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("the diagram couldn't be drawn")
+        .trim();
     line.chars().take(200).collect()
 }
 
-/// [`svg`] on its own thread, for the `mermaidSvg` host call.
-pub fn svg_future(source: String, colors: Colors) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+#[cfg(not(test))]
+type Job = (
+    String,
+    Colors,
+    async_channel::Sender<Result<String, String>>,
+);
+
+/// The one diagram worker, started on first use. Its larger stack covers the
+/// renderer's recursive layout; an overflow there would abort the app, not panic.
+#[cfg(not(test))]
+fn worker() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
+    static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Job>>> =
+        std::sync::OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
+            let run = move || {
+                for (source, colors, reply) in rx {
+                    let _ = reply.send_blocking(svg(&source, &colors));
+                }
+            };
+            std::thread::Builder::new()
+                .name("mermaid".into())
+                .stack_size(16 * 1024 * 1024)
+                .spawn(run)
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+/// [`svg`] on the diagram worker, for the `mermaidSvg` host call.
+pub fn svg_future(
+    source: String,
+    colors: Colors,
+) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
-    let run = move || {
-        let _ = tx.send_blocking(svg(&source, &colors));
-    };
     #[cfg(not(test))]
-    std::thread::spawn(run);
+    {
+        let queued = match worker() {
+            Some(w) => w
+                .try_send((source, colors, tx.clone()))
+                .map_err(|e| match e {
+                    std::sync::mpsc::TrySendError::Full(_) => {
+                        "too many diagrams are waiting to be drawn"
+                    }
+                    std::sync::mpsc::TrySendError::Disconnected(_) => "the diagram worker stopped",
+                }),
+            None => Err("the diagram worker couldn't start"),
+        };
+        if let Err(e) = queued {
+            let _ = tx.send_blocking(Err(e.to_owned()));
+        }
+    }
     // GPUI tests cannot be woken from a foreign thread (as `exec_future` in `src/mods.rs`).
     #[cfg(test)]
-    run();
+    let _ = tx.send_blocking(svg(&source, &colors));
     async move {
-        let svg = rx.recv().await.map_err(|_| HostError::new("the diagram was lost"))?.map_err(HostError::new)?;
+        let svg = rx
+            .recv()
+            .await
+            .map_err(|_| HostError::new("the diagram was lost"))?
+            .map_err(HostError::new)?;
         Ok(HostValue::from(svg))
     }
 }
@@ -125,15 +305,31 @@ mod tests {
 
     #[test]
     fn a_flowchart_draws_with_the_given_colors() {
-        let colors = Colors { dark: true, fill: Some("#343843".into()), border: Some("#dbbb6f".into()), ..Default::default() };
-        let svg = svg("flowchart TD\n  A[Refresh token] --> B{401?}\n  B -- no --> C[Continue]\n", &colors).unwrap();
-        assert!(svg.starts_with("<svg") || svg.contains("<svg"), "{svg}");
-        assert!(svg.contains("Refresh token") && svg.contains("#dbbb6f"), "{svg}");
+        let colors = Colors {
+            dark: true,
+            fill: Some("#343843".into()),
+            border: Some("#dbbb6f".into()),
+            ..Default::default()
+        };
+        let svg = svg(
+            "flowchart TD\n  A[Refresh token] --> B{401?}\n  B -- no --> C[Continue]\n",
+            &colors,
+        )
+        .unwrap();
+        assert!(svg.contains("<svg"), "{svg}");
+        assert!(
+            svg.contains("Refresh token") && svg.contains("#dbbb6f"),
+            "{svg}"
+        );
     }
 
     #[test]
     fn a_broken_diagram_says_why_in_one_line() {
-        let err = svg("flowchart TD\n  A[open --> B\n", &Colors::default()).unwrap_err();
+        let err = svg(
+            "flowchart TD\n  subgraph one\n  A --> B\n",
+            &Colors::default(),
+        )
+        .unwrap_err();
         assert!(!err.is_empty() && !err.contains('\n'), "{err}");
         let err = svg("not a diagram at all", &Colors::default()).unwrap_err();
         assert!(!err.contains('\n'), "{err}");
@@ -141,15 +337,66 @@ mod tests {
 
     #[test]
     fn oversized_text_is_refused() {
-        let big = format!("flowchart TD\n{}", "  A --> B\n".repeat(MAX_SOURCE / 8));
+        let big = format!("flowchart TD\n  A --> B{}\n", "x".repeat(MAX_SOURCE));
         assert!(svg(&big, &Colors::default()).unwrap_err().contains("KB"));
+        let long = format!("flowchart TD\n{}", "  A --> B\n".repeat(MAX_LINES));
+        assert!(svg(&long, &Colors::default())
+            .unwrap_err()
+            .contains("lines"));
+    }
+
+    #[test]
+    fn styles_that_smuggle_markup_are_refused() {
+        let colors = Colors::default();
+        for source in [
+            "flowchart TD\n  A --> B\n  linkStyle 0 stroke:red\"/><image href=\"file:///etc/hostname\" width=\"9\" height=\"9\"/><path d=\"\n",
+            "flowchart TD\n  A --> B\n  style A fill:blue\" onload=\"x\n",
+        ] {
+            let err = svg(source, &colors).unwrap_err();
+            assert!(err.contains("can't carry"), "{err}");
+        }
+        assert!(svg(
+            "flowchart TD\n  A --> B\n  style A fill:#f9f,stroke:#333\n",
+            &colors
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn markup_check_allows_drawing_and_refuses_the_rest() {
+        assert!(check_markup(r##"<svg><style>svg{font-family:Inter}</style><g><a href="https://x.dev"><rect fill="url(#grad)"/></a><text>on=1 url(x)</text></g></svg>"##).is_ok());
+        for bad in [
+            r#"<svg><image href="/dev/zero"/></svg>"#,
+            r#"<svg><rect onclick="x"/></svg>"#,
+            r#"<svg><a xlink:href="javascript:x"/></svg>"#,
+            r#"<svg><rect style="fill:url(file:///x)"/></svg>"#,
+            r#"<svg><SCRIPT>x</SCRIPT></svg>"#,
+            r#"<svg><style>@import "x";</style></svg>"#,
+        ] {
+            assert!(check_markup(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
     fn only_plain_colors_reach_the_svg() {
-        assert!(is_color("#fff") && is_color("#1f2020") && is_color("#ffffff17") && is_color("transparent") && is_color("red"));
-        for bad in ["", "#ggg", "red\"/><script>", "url(#x)", "rgb(1,2,3)", "#12345"] {
+        assert!(
+            is_color("#fff")
+                && is_color("#1f2020")
+                && is_color("#ffffff17")
+                && is_color("transparent")
+                && is_color("red")
+        );
+        for bad in [
+            "",
+            "#ggg",
+            "red\"/><script>",
+            "url(#x)",
+            "rgb(1,2,3)",
+            "#12345",
+        ] {
             assert!(!is_color(bad), "{bad}");
         }
+        assert!(is_font("Inter, 'SF Pro', sans-serif"));
+        assert!(!is_font("x;}svg{fill:red") && !is_font("a\"b") && !is_font(""));
     }
 }
