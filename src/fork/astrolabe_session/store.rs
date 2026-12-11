@@ -553,8 +553,8 @@ impl ThreadStore {
                         self.approval_index.insert(aid.clone(), idx);
                     }
                 }
-                BlockKind::Approval { approval_id, .. } => {
-                    self.approval_index.insert(approval_id.clone(), idx);
+                BlockKind::Approval { id, .. } => {
+                    self.approval_index.insert(id.clone(), idx);
                 }
                 _ => {}
             }
