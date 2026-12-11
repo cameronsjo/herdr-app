@@ -127,8 +127,8 @@ fn the_doc_pane_shows_front_matter_as_chips(cx: &mut TestAppContext) {
 /// A right-click on a tab opens its menu: Open beside, Copy path, and Close (not on the journal).
 #[gpui::test]
 fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
-    let tree = doc(cx, "t2", "this.menuTab = 1;");
-    for want in ["doc-tab-menu-1", "\"Open beside\"", "\"Copy path\"", "doc-tab-menu-1-close"] {
+    let tree = doc(cx, "t2", "this.menuTab = 0;");
+    for want in ["doc-tab-menu-0", "\"Open beside\"", "\"Copy path\"", "doc-tab-menu-0-close"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     let shut = doc(cx, "t2", "");
