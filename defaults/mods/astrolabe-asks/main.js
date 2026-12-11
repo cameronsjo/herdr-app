@@ -392,7 +392,7 @@ export default class Asks extends View {
         .children(list.map((r) => {
           const on = r.open.name === this.sel;
           return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(RADIUS.card).cursor_pointer()
-            .bg(on ? t.selected ?? t.hover : t.popover).when(on, (el) => el.border_l(3).border_color(t.accent))
+            .bg(on ? t.selected ?? t.hover : t.popover)
             .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
             .on_click((_e, cx) => this.select(r.open.name, cx))
             .child(div().font_family(mono).truncate().child(r.title))
@@ -505,7 +505,11 @@ export default class Asks extends View {
         .text_size(TEXT.body).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
-    const close = this.quietButton(t, "asks-close", "Close", () => this.closePanel());
+    // Close is a plain ✕, not a boxed button: Esc closes the panel too.
+    const close = div().id("asks-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
+      .text_size(TEXT.body).text_color(t.muted).cursor_pointer().tooltip("Close (Esc)")
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+      .on_click(() => this.closePanel()).child("✕");
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
     // "Needs you  4 things · oldest 12 min": the one count, the same as the sidebar row's.
@@ -519,7 +523,6 @@ export default class Asks extends View {
         .child(header("nothing waiting"))
         .child(v_flex().flex_1().items_center().justify_center().gap(24)
           .child(this.mascot(t, mono))
-          .child(div().text_size(TEXT.title).font_semibold().text_color(t.accent).child("All clear."))
           .child(div().text_size(TEXT.body).text_color(t.muted).child("Nothing is waiting on you."))
           .children(notes.map((note, i) => div().id(`asks-note-${i}`).text_size(TEXT.meta).text_color(t.muted).child(note)))));
     }
@@ -545,16 +548,16 @@ export default class Asks extends View {
       .when(n > 0 && (lines.length > 0 || chips.length > 0), (el) => el.child(section("Waiting on you")))
       .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
-      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(8).flex_wrap().children(chips.map((c) => this.chipEl(t, c, c.n)))))
+      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(18).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
-      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).gap(10).overflow_y_scrollbar()
+      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
         .children(this.relayEls(t, relay, docked))
         .children(waiting.map((r) => this.rowEl(t, r, docked)))
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().px(14).py(10).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.border)
+          h_flex().id("asks-more").flex_none().py(10).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
             .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
@@ -597,15 +600,16 @@ export default class Asks extends View {
 
   chipEl(t, c, n) {
     const on = this.chip === c.id;
-    return div().id(`asks-chip-${c.id}`).flex_none().px(11).py(3).rounded(RADIUS.pill).border_1().cursor_pointer()
-      .border_color(on ? t.accent : t.border).bg(on ? t.selected ?? t.hover : t.surface)
+    // A tab, not a pill: the chosen one is underlined in the text color.
+    return div().id(`asks-chip-${c.id}`).flex_none().pb(6).border_b(2).cursor_pointer()
+      .border_color(on ? t.foreground : "#00000000")
       .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
       .child(`${c.label} ${n}`);
   }
 
-  // One row of the inbox (the mock's card): the kind, the ask as a title over who asked and
+  // One row of the inbox: a flat row over a hairline, not a card inside the panel's card: the kind, the ask as a title over who asked and
   // where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
   // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
   // `docked`: the narrow dock stacks the kind over the words, so the title keeps its width.
@@ -616,7 +620,7 @@ export default class Asks extends View {
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
       .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().px(14).py(10).rounded(RADIUS.card).bg(t.surface)
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).border_b(1).border_color(t.border)
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
@@ -639,12 +643,12 @@ export default class Asks extends View {
     return { label, click: () => { this.closePanel(); openRow(r); } };
   }
 
-  // Since you left: a gold-edged card above the list; each line has its own verb.
+  // Since you left: a quiet card above the list; each line has its own verb.
   recap(t, recap, lines) {
     const spend = spendShown(recap.spend);
     const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().gap(6).px(14).py(10).rounded_r(9).bg(t.surface).border_l(2).border_color(t.accent)
+    return v_flex().flex_none().gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
