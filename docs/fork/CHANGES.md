@@ -45,6 +45,7 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 Open upstream PRs the fork took before upstream merged them, each with `git cherry-pick -x`. The lines are upstream's code, so they carry no `FORK(` marker. When a sync brings upstream's own version of one, take upstream's and drop its line here.
 
 - 2026-12-11, `exec` (`src/mods.rs`, `src/spawn.rs`): herdrdev/herdr-app#1849 (exec returns 2 s after the child exits even when a grandchild keeps the pipes, and the limit kills the whole process group) and #1533 (without a terminal, commands start by posix_spawn and lead their own process group, which #1849's group kill needs). Astrolabe mods run git and gh through `exec`.
+- 2026-12-11, macOS display sleep (`vendor/gpui-pre-apple`, `vendor/gpui-pre-macos`, patches A6 and M12 in `vendor/PATCHES.md`): herdrdev/herdr-app#1879, a backport of zed-industries/zed#67878. When a window turns visible again, its view display link is rebuilt, so a window no longer stops drawing after the display sleeps and wakes (herdrdev/herdr-app#1768).
 
 ## Upstream syncs
 
