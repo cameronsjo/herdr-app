@@ -24,7 +24,7 @@ export const RADIUS = Object.freeze({ mark: 2, control: 6, card: 9, pill: 999 })
 //   quick 120: a small change in place, such as a row or a count arriving.
 //   base 180: something opening: a panel, a menu, a popup, a toast.
 //   slow 240: a bigger move, such as a fold or a pane.
-// Anything opened from the keyboard, or used many times a minute, doesn't move at all.
+// Anything used many times a minute (the palette, a list's selection) doesn't move at all.
 export const MOTION = Object.freeze({ quick: 120, base: 180, slow: 240 });
 
 // How far an arriving view rises into place (px).

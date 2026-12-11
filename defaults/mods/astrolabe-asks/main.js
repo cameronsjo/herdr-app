@@ -135,8 +135,6 @@ function openScript(name) {
   setShared(OPEN, { id });
 }
 
-// The enter move: a dialog rises into place (tokens.js `rise`).
-
 export default class Asks extends View {
   init(_props, cx) {
     this.role = copyRole(props());

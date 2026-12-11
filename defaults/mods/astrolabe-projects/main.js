@@ -198,9 +198,6 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
-// The enter move. The hand-off dialog fills its overlay, so moving it would bare a strip: it only
-// fades in (tokens.js `fade`).
-
 export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
@@ -779,6 +776,7 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
+    // The hand-off dialog fills its overlay, so rising would bare a strip: it only fades in.
     if (this.role === "handoff") return fade(this.renderHandoff(t), this.risen);
     return this.renderHome(t);
   }

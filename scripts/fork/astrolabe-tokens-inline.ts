@@ -11,6 +11,9 @@ const IMPORT = /^import \{ ([\w, ]+) \} from "\.\/tokens\.js";[^\n]*\n/m;
 
 export function inlineTokens(source: string): string {
   // Only the names the mod imports are bound, so a token it doesn't use can't shadow its own.
-  return source.replace(IMPORT, (_line, names: string) =>
-    `const { ${names} } = (() => {\n${BODY}\nreturn { ${EXPORTED.join(", ")} };\n})();\n`);
+  return source.replace(IMPORT, (_line, names: string) => {
+    const unknown = names.split(",").map((n) => n.trim()).filter((n) => n && !EXPORTED.includes(n));
+    if (unknown.length) throw new Error(`tokens.js exports no ${unknown.join(", ")}`);
+    return `const { ${names} } = (() => {\n${BODY}\nreturn { ${EXPORTED.join(", ")} };\n})();\n`;
+  });
 }

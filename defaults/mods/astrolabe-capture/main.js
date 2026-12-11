@@ -26,8 +26,6 @@ const ENTER_GUARD_MS = 250;
 const ENTER_QUIET_MS = 150;
 const ENTER_QUIET_NO_KEY_UP_MS = 2000;
 
-// The enter move: the box rises into place (tokens.js `rise`).
-
 export default class Capture extends View {
   init(_props, cx) {
     const f = focused();
