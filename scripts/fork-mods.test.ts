@@ -2546,8 +2546,13 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
   expect(main).toContain('import { sessionTimeline } from "herdr-native";');
   for (const word of ["watchFolder", "fs/promises"]) expect(main).not.toContain(word);
   // The mod reads only its own files: timeline.json and the saved recaps, never the transcript.
-  const reads = [...main.matchAll(/readTextFile\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)].map((m) => m[1]);
-  expect(reads.length).toBeGreaterThan(0);
+  // Every call's argument, however deep its parentheses go, and one per call so none slips by.
+  const reads = main.split("readTextFile(").slice(1).map((rest) => {
+    let depth = 1, i = 0;
+    for (; depth > 0; i++) depth += rest[i] === "(" ? 1 : rest[i] === ")" ? -1 : 0;
+    return rest.slice(0, i - 1);
+  });
+  expect(reads.length).toBe(3);
   for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
   // One program runs: the recap command, with the time limit.
   expect([...main.matchAll(/\bexec\(/g)].length).toBe(1);
