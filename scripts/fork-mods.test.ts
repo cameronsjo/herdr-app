@@ -5532,8 +5532,25 @@ test("astrolabe-doc: a click on a local markdown path splits a Doc pane beside i
   expect(calls.length).toBe(1);
 });
 
+test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighbor", async () => {
+  const { placeTab, dropTab, MAX_TABS } = await docModule();
+  expect(placeTab([], -1, "/a", "here")).toEqual({ tabs: ["/a"], active: 0 });
+  expect(placeTab(["/a", "/b"], 0, "/c", "here")).toEqual({ tabs: ["/c", "/b"], active: 0 });
+  expect(placeTab(["/a", "/b"], 0, "/c", "new")).toEqual({ tabs: ["/a", "/b", "/c"], active: 2 });
+  expect(placeTab(["/a", "/b"], 0, "/b", "here")).toEqual({ tabs: ["/a", "/b"], active: 1 });
+  const full = Array.from({ length: MAX_TABS }, (_v, i) => `/${i}`);
+  expect(placeTab(full, 0, "/x", "new")).toEqual({ tabs: [...full.slice(1), "/x"], active: MAX_TABS - 1 });
+  expect(placeTab(full, MAX_TABS - 1, "/x", "new").tabs.length).toBe(MAX_TABS);
+  expect(dropTab(["/a", "/b", "/c"], 1, 1)).toEqual({ tabs: ["/a", "/c"], active: 1 });
+  expect(dropTab(["/a", "/b", "/c"], 2, 2)).toEqual({ tabs: ["/a", "/b"], active: 1 });
+  expect(dropTab(["/a", "/b", "/c"], 2, 0)).toEqual({ tabs: ["/b", "/c"], active: 1 });
+  expect(dropTab(["/a", "/b", "/c"], 0, 2)).toEqual({ tabs: ["/a", "/b"], active: 0 });
+  expect(dropTab(["/a"], 0, 0)).toEqual({ tabs: [], active: -1 });
+  expect(dropTab(["/a"], 0, 3)).toEqual({ tabs: ["/a"], active: 0 });
+});
+
 // The Doc pane's state: opening another doc drops the editor and goes back to Read.
-test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops the editor", async () => {
+test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the editor", async () => {
   const doc = await docModule();
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
@@ -5548,11 +5565,27 @@ test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops th
   let released = 0;
   const cx = { spawn: () => {}, notify: () => {}, timer: { every: () => {} } };
   view.init({}, cx);
-  Object.assign(view, { file: "/r/a.md", text: "# A", mode: "Edit", editor: { release: () => released++ }, history: [] });
-  view.show("/r/b.md", cx, true, false);
-  expect([view.file, view.mode, view.editor, released, view.history]).toEqual(["/r/b.md", "Read", null, 1, ["/r/a.md"]]);
-  view.show("/r/a.md", cx, false, true);
-  expect([view.file, view.history]).toEqual(["/r/a.md", []]);
+  Object.assign(view, { file: "/r/a.md", text: "# A", mode: "Edit", editor: { release: () => released++ }, tabs: ["/r/a.md"], active: 0 });
+  view.show("/r/b.md", cx, "here");
+  expect([view.file, view.mode, view.editor, released, view.tabs, view.active]).toEqual(["/r/b.md", "Read", null, 1, ["/r/b.md"], 0]);
+  view.open("/r/c.md", cx, "new");
+  expect([view.file, view.tabs, view.active]).toEqual(["/r/c.md", ["/r/b.md", "/r/c.md"], 1]);
+  // A doc already in a tab comes forward instead of opening twice.
+  view.open("/r/b.md", cx, "new");
+  expect([view.file, view.tabs, view.active]).toEqual(["/r/b.md", ["/r/b.md", "/r/c.md"], 0]);
+  // Closing the shown tab shows its neighbor; closing the last one lists the folder's docs.
+  view.closeTab(0, cx);
+  expect([view.file, view.tabs, view.active]).toEqual(["/r/c.md", ["/r/c.md"], 0]);
+  // Closing the shown tab from the doc list goes back to the next doc.
+  view.open("/r/d.md", cx, "new");
+  view.addTab(cx);
+  expect(view.picking).toBe(true);
+  view.closeTab(1, cx);
+  expect([view.file, view.tabs, view.picking]).toEqual(["/r/c.md", ["/r/c.md"], false]);
+  view.closeTab(0, cx);
+  expect([view.file, view.tabs, view.active, view.picking]).toEqual([null, [], -1, true]);
+  view.open("/r/a.md", cx);
+  expect([view.file, view.tabs, view.picking]).toEqual(["/r/a.md", ["/r/a.md"], false]);
   // A relative path never opens.
   view.open("notes.md", cx);
   expect(view.file).toBe("/r/a.md");

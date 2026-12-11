@@ -180,3 +180,29 @@ export function recentDocs(stdout, limit = 40) {
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
   }).filter((r) => Number.isFinite(r.time) && MD.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
 }
+
+// Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
+// (the shown tab now holds the file) or "new" (a tab of its own, or the one that already holds
+// it). Past `max` tabs the oldest other than the new one closes (the pane saved the shown one
+// before calling). Pure, so the pane and tests agree.
+export const MAX_TABS = 8;
+export function placeTab(tabs, active, file, where, max = MAX_TABS) {
+  const next = tabs.slice();
+  const have = next.indexOf(file);
+  if (have > -1) return { tabs: next, active: have };
+  if (where === "here" && active >= 0 && active < next.length) { next[active] = file; return { tabs: next, active }; }
+  next.push(file);
+  let at = next.length - 1;
+  while (next.length > max) { const drop = next.findIndex((_f, i) => i !== at); next.splice(drop, 1); if (drop < at) at--; }
+  return { tabs: next, active: at };
+}
+
+// Closing tab `i`: the tab to its right shows next, else the one to its left; -1 when none is left.
+export function dropTab(tabs, active, i) {
+  if (i < 0 || i >= tabs.length) return { tabs, active };
+  const next = tabs.filter((_f, j) => j !== i);
+  if (!next.length) return { tabs: next, active: -1 };
+  if (i < active) return { tabs: next, active: active - 1 };
+  if (i > active) return { tabs: next, active };
+  return { tabs: next, active: Math.min(i, next.length - 1) };
+}
