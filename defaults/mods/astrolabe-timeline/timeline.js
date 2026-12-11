@@ -51,7 +51,7 @@ export const RECAP_PROMPT =
   "Then at most four bullets, each \"Label: detail\": side quests, detours, findings, what is left. No preamble.";
 export const RECAP_DEFAULT = [
   "claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence",
-  "--tools", "", "--strict-mcp-config", "--", RECAP_PROMPT,
+  "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--", RECAP_PROMPT,
 ];
 const MAX_ARGS = 32;
 const MAX_ARG = 8192;
@@ -90,6 +90,11 @@ export function parseConfig(text) {
 // The command with `{transcript}` and `{session}` filled in.
 export const fillArgv = (argv, { transcript, session }) =>
   argv.map((a) => a.replaceAll("{transcript}", transcript).replaceAll("{session}", session));
+
+// The answer as saved for the Doc pane, with images reduced to their alt text: the pane loads
+// a remote image as soon as it shows, and the answer is model-written from the session.
+export const withoutImages = (text) =>
+  String(text ?? "").replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<img\b[^>]*>/gi, "");
 
 // Markdown emphasis and code marks off, whitespace collapsed, cut to `max` characters.
 function plain(s, max) {

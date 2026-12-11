@@ -2556,7 +2556,7 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
 
 test("astrolabe-timeline: the recap runs a throwaway copy of the session, from timeline.json when it names one", async () => {
   const { RECAP_DEFAULT, parseConfig, fillArgv, sessionOf, recapFiles } = await timelineModule();
-  expect(RECAP_DEFAULT.slice(0, -1)).toEqual(["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--"]);
+  expect(RECAP_DEFAULT.slice(0, -1)).toEqual(["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*", "--"]);
   expect(parseConfig(null)).toEqual({ argv: RECAP_DEFAULT });
   expect(parseConfig("{}")).toEqual({ argv: RECAP_DEFAULT });
   expect(parseConfig('{"recap": ["claude", "-p", "/recap"]}')).toEqual({ argv: ["claude", "-p", "/recap"] });
@@ -2568,6 +2568,11 @@ test("astrolabe-timeline: the recap runs a throwaway copy of the session, from t
   for (const bad of ["", `/u/${id}.json`, `/u/x${id}.jsonl/`, `/u/projects/../w/${id}.jsonl`, `/u/other/w/${id}.jsonl`, `--settings=/u/projects/w/${id}.jsonl`, `u/projects/w/${id}.jsonl`, null]) expect(sessionOf(bad), String(bad)).toBeNull();
   expect(fillArgv(["c", "--resume", "{transcript}", "s={session}"], { transcript: path, session: id })).toEqual(["c", "--resume", path, `s=${id}`]);
   expect(recapFiles("/h", id)).toEqual({ record: `/h/astrolabe/recaps/${id}.json`, full: `/h/astrolabe/recaps/${id}.md` });
+});
+
+test("astrolabe-timeline: a saved recap keeps no images, so opening it fetches nothing", async () => {
+  const { withoutImages } = await timelineModule();
+  expect(withoutImages("a ![chart](https://x.example/p?q=1) b <img src='https://x.example/i'> c [link](https://x.example)")).toBe("a chart b  c [link](https://x.example)");
 });
 
 test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {

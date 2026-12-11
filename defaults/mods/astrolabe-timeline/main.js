@@ -15,7 +15,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { sessionTimeline } from "herdr-native";
 import { agents, appHome, exec, props, readTextFile, run, terminals, theme, writeTextFile } from "herdr";
 import {
-  agentName, blocker, configPath, fillArgv, parseConfig, parseRecap, readRecord, recapFiles, sessionOf, terminalOf,
+  agentName, blocker, configPath, fillArgv, withoutImages, parseConfig, parseRecap, readRecord, recapFiles, sessionOf, terminalOf,
   transcriptOf, utcOffsetMinutes,
 } from "./timeline.js";
 import { TEXT, RADIUS } from "./tokens.js";
@@ -66,7 +66,7 @@ export default class Timeline extends View {
         const card = parseRecap(res.stdout);
         if (!card) { fail("The recap command printed nothing to show."); return; }
         const files = recapFiles(appHome(), session);
-        await save(files.full, res.stdout);
+        await save(files.full, withoutImages(res.stdout));
         const record = { at, ...card };
         await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
         if (this.session === session) { this.record = record; this.loads++; }
