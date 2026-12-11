@@ -39,6 +39,12 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 - `Snapshot.browsers` (`src/mods.rs`): the mods' `browsers()` list. `Snapshot` is the one store every mod read goes through, and a parallel fork store would duplicate its revision tracking.
 
+## Upstream cherry-picks
+
+Open upstream PRs the fork took before upstream merged them, each with `git cherry-pick -x`. The lines are upstream's code, so they carry no `FORK(` marker. When a sync brings upstream's own version of one, take upstream's and drop its line here.
+
+- 2026-12-11, macOS display sleep (`vendor/gpui-pre-apple`, `vendor/gpui-pre-macos`, patches A6 and M12 in `vendor/PATCHES.md`): herdrdev/herdr-app#1879, a backport of zed-industries/zed#67878. When a window turns visible again, its view display link is rebuilt, so a window no longer stops drawing after the display sleeps and wakes (herdrdev/herdr-app#1768).
+
 ## Upstream syncs
 
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
