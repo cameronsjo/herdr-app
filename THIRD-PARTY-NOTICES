@@ -2,7 +2,7 @@ Herdr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: 8a14b145397d8e9bc85e67f0b2545586a198b6cab9e3137977fe9288c45e4ba7 Cargo.lock
+Input-SHA256: da7dd0d508d019461485360ff82776fb516cb92613963bc818622c09d626be67 Cargo.lock
 Input-SHA256: 302c5a73f6a6a9decf234e181203c81bbc0e7a198f56efd578303a7146fc33d0 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
