@@ -320,9 +320,12 @@ jobs:
           # expectedHeadOid: a push after the read above makes this fail instead of covering the new head.
           if ! out=$(gh api graphql -f query='mutation($id: ID!, $sha: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: MERGE, expectedHeadOid: $sha}) { pullRequest { number } } }' -f id="$node" -f sha="$sha" 2>&1); then
             # GitHub refuses auto-merge on a PR that can already merge; merge it now, at this head.
-            if [[ $out == *"clean status"* ]]; then
+            # "unstable" is mergeable too: only a check the ruleset doesn't require is red or
+            # cancelled (this job's own runs, cancelled when the branch moved, count). The
+            # ruleset still holds the merge to its required checks.
+            if [[ $out == *"clean status"* || $out == *"unstable status"* ]]; then
               gql -f query='mutation($id: ID!, $sha: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: MERGE, expectedHeadOid: $sha}) { pullRequest { number } } }' -f id="$node" -f sha="$sha"
-              echo "the required checks had already passed: merged at $sha (merge commit)"
+              echo "the required checks had already passed (a check the ruleset does not require may be red): merged at $sha (merge commit)"
               exit 0
             fi
             echo "::error::Turning on auto-merge failed: $out"
