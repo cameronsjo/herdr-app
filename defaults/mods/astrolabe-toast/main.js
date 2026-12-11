@@ -27,7 +27,7 @@ function dotColor(p) {
 const FADE_IN_MS = 200;
 const GONE_MS = 3600;
 // The quiet card (an agent's toast): its size, how far it drops in, and how fast.
-const QUIET = Object.freeze({ w: 300, h: 36, drop: 6, inMs: 160 });
+const QUIET = Object.freeze({ w: 300, h: 36, drop: 4, inMs: 160 });
 
 // An agent's card in one line: who (bold), what happened, and a dim note (the
 // program's notice, else the project). The window titles it "<who> needs you"
@@ -112,7 +112,7 @@ export default class Toast extends View {
         .relative().top(this.shown ? 0 : QUIET.drop).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
         .transition("top", QUIET.inMs).transition("opacity", QUIET.inMs)
         .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 6 : 12).gap(10).items_center()
-        .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_md()
+        .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()
         .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(go)
         .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))

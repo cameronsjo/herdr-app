@@ -4,7 +4,7 @@
 //! for that agent (or one of its sub-agents) replaces the card that is up.
 //! The timings follow the notification design: "needs you" stays 8 s,
 //! "finished" 3 s. In the astrolabe layout the card is the quiet one-line card
-//! (`FORK(toast-quiet)`): opened frameless and 40 px tall, drawn by
+//! (`FORK(toast-quiet)`): opened frameless in a 44 px slot, drawn by
 //! `astrolabe-toast`, with "needs you" cards kept above "finished" ones. A program's own notice (OSC 9/777, `FORK(harness-alerts)`)
 //! is folded into the same toast as its second line. `src/window.rs` carries
 //! the call site in `alert` and the tick in `tend_terminals`.
@@ -22,9 +22,10 @@ pub(super) fn agent_toast_ms(alert: model::Alert) -> u64 {
     }
 }
 
-/// FORK(toast-quiet): the quiet card's slot height before zoom (the card is
-/// 36 tall; the rest is room for its shadow).
-const QUIET_SLOT_H: f64 = 40.0;
+/// FORK(toast-quiet): the quiet card's slot height before zoom: the card is
+/// 36 tall, with 4 above and below for its shadow and its 4 px drop-in
+/// (the slot clips what spills).
+const QUIET_SLOT_H: f64 = 44.0;
 
 /// FORK(toast-quiet): where a new "finished" card goes among the toasts up,
 /// given each toast's `kind` oldest first (the new card last): before the
@@ -127,14 +128,17 @@ impl AppWindow {
         }
         let mut spec = json!({ "kind": "toast", "notification": notification });
         // FORK(toast-quiet): astrolabe-toast draws the whole card, one line high.
-        if self.toast_mod() == "astrolabe-toast" {
+        let quiet = self.toast_mod() == "astrolabe-toast";
+        if quiet {
             spec["frame"] = json!("none");
             spec["height"] = json!(QUIET_SLOT_H);
         }
         self.open_overlay(id, spec, window, cx);
+        // Before the cap, so the cap (oldest first) closes a finished card before one that needs you.
+        if quiet {
+            self.finished_below_needs();
+        }
         self.cap_toasts(window, cx); // FORK(toast-max)
-        // After the cap, which still closes the oldest card first.
-        self.finished_below_needs();
     }
 
     /// FORK(toast-quiet): moves a "finished" card that just opened below the
