@@ -18,6 +18,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 | 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
 | 2026-12-07 | `a5b0c75` (synced) | 1476 | 51 | 215 | 280 |
+| 2026-12-11 | `b0e6d7d` (synced, second sync that day) | 1848 | 63 | 395 | 351 |
 
 ## Unmarked seams
 
@@ -58,6 +59,23 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 - Offline sends (`client.rs`): a message waits for the reconnect (at most 32); any other request goes out only on the connection it was made on. A Stop or cancel-queued Interrupt discards messages not yet written.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-11 (second): `97a21d5` → `b0e6d7d` (9 commits)
+
+Supply-chain review: **CLEAN**. No workflow, `build.rs`, `Cargo.toml`, lock, signing, agent-configuration or install-script change. Upstream adds system notification delivery for alerts (`src/alert.rs`; Settings > Alerts picks In-app or System; mods get `systemNotify`, `withdrawSystemNotification`, `nextSystemNotificationClick`), splits the Settings window into `defaults/frame/settings/pages/*.js` with a shared `ui.js` and `store.js` (the telemetry text in `pages/privacy.js` moved from `main.js` unchanged), and perf work (terminal rows rebuilt only when changed, `setShared` redraws only readers, mod svg sprites). Vendor changes: Linux system notifications, a one-line macOS notification fix, and an svg cache in `gpui-pre`. New process or thread spawns are test-only. `Cargo.lock` and `THIRD-PARTY-NOTICES`: upstream's are unchanged, so the fork's are kept as they were (the script's re-resolution had bumped fork-only crates and added `aws-lc-rs`). `log_safe` in `src/browser/`: 125 before and after.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `defaults/frame/settings/main.js` | Rewritten: the font picker moved to `pages/look.js` | `FORK(font-picker)`: no 200-font cap, rows from `fork-font-list.js` | Upstream's `main.js`; the three font-picker lines re-applied in `pages/look.js`. `fork-font-list.js` uses `t.rowHover`, the new palette's name for `t.hover`. |
+| `scripts/settings.test.ts` | Now imports the real modules under `mock.module` | `inlineForkImports` for the eval'd source | Upstream's; the `gpui-kit` mock adds `uniform_list` for the fork's font list (`FORK(font-picker)`). |
+| `defaults/mods/sheet-side/menus.js` | Machines menu: herd items only with the herd on, else "Add a machine" and "Manage machines"; "Add SSH machine" removed | `withMachineState(...)` wrapper (`FORK(astrolabe-machines)`) | Upstream's items inside the fork's wrapper. |
+| `defaults/AGENTS.md` | `toast` paragraph reworded for In-app mode; new System notifications bullet | Fork sentences on toasts, approvals, the sidebar, Doc, Queue, Timeline | Upstream's text, then every fork sentence and bullet; the fork's copy of the `notify()` action line is replaced by upstream's. |
+| `src/window.rs` (no textual conflict) | `follow_notification_clicks` installs the app's one system-notification click handler at startup | `fork_desktop_notices` installed its own handler on the first notice, which would replace upstream's and break mod and System-mode clicks | One `FORK(desktop-notices)` line in `follow_notification_clicks` calls `fork_desktop_notices::clicked`; the fork's own registration is gone. |
+
+Two more fork lines for upstream's System delivery (found in review):
+
+- `post_desktop_notice` (`src/window/fork_desktop_notices.rs`) posts nothing when Settings > Alerts is System, since upstream already posts the toast; otherwise a "needs you" alert would post twice.
+- A system notification click runs a toast's action as the person, and any mod can post a toast with any action. In-app, that action ran through the toast mod's own `run()`, which `mod_may_run` gates. The click now checks `crate::browser::notification_may_run` first (one `FORK(browser)` line in `follow_notification_clicks`), the same check a mod's own `run()` gets. (That check compares the exact name, so the `session.start:<harness>` shorthand passes it from either route; a separate fix.)
 
 ### 2026-12-11: `a5b0c75` → `97a21d5` (18 commits, 0.1.21)
 
@@ -330,9 +348,9 @@ Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what t
 
 ## Font picker
 
-Added 2026-11-17 (Linear CAM-923). Upstream's settings font picker lists only the first 200 font families (`.slice(0, 200)`), so on a Mac with more families than that, fonts late in the alphabet never show unless you search for them. The fork lists every family through a `uniform_list`, which draws only the rows on screen; each row is drawn in its own font, which is why a plain scroll area of every font would be slow to open. Rows live in the fork-only `defaults/frame/settings/fork-font-list.js`.
+Added 2026-11-17 (Linear CAM-923). Upstream's settings font picker lists only the first 200 font families (`.slice(0, 200)`), so on a Mac with more families than that, fonts late in the alphabet never show unless you search for them. The fork lists every family through a `uniform_list`, which draws only the rows on screen; each row is drawn in its own font, which is why a plain scroll area of every font would be slow to open. Rows live in the fork-only `defaults/frame/settings/fork-font-list.js`, called from `pages/look.js` (from `main.js` before 2026-12-11).
 
-- Seams: `defaults/frame/settings/main.js` the `fontRows` import, the `matches` line (no cap) and the `fontRows(...)` call that replaces upstream's scroll area (upstream's `item` helper, used only there, is removed); `src/mods/render_tests.rs` `font_pickers_contain_scroll_on_the_wrapper` expects `uniform_list` in place of `overflow_y_scrollbar`, plus the fork test `font_picker_lists_every_installed_font`. All marked `FORK(font-picker)`.
+- Seams: `defaults/frame/settings/pages/look.js` (`main.js` before 2026-12-11) the `fontRows` import, the `matches` line (no cap) and the `fontRows(...)` call that replaces upstream's scroll area (upstream's `item` helper, used only there, is removed); `src/mods/render_tests.rs` `font_pickers_contain_scroll_on_the_wrapper` expects `uniform_list` in place of `overflow_y_scrollbar`, plus the fork test `font_picker_lists_every_installed_font`. All marked `FORK(font-picker)`.
 - If upstream lifts the cap or virtualizes its list, drop the fork file and take upstream's.
 
 ## Attention queue
@@ -768,7 +786,7 @@ TUI: cameronsjo/herdr PR #86 (group by a project token), issues cameronsjo/herdr
 - Label text: any process can set a label or a name, so each value drops control, bidi and invisible characters and is cut to 200 characters (task) or 80 (name, project), counted by code point. The keys are plain `task` and `project`, as the TUI's tokens were and as `hc label` users type them, not `herdr.`-prefixed like Herdr's own labels.
 - Seams: `defaults/mods/agents/main.js` (above); `src/mods/render_tests.rs`, one `mod fork_agents` line (marked) for the render cases in `src/mods/render_tests/fork_agents.rs`. `src/SKILL.md` and `defaults/AGENTS.md` name the labels in their `FORK(background-mods)` blocks.
 - Sync: an upstream rewrite of the agents mod's `render()` means re-placing each marked line by hand; `fork_agents`' render cases and `scripts/fork-mods.test.ts` fail if one goes missing.
-- Upstream's tests: `scripts/{agents,mod-storage,palette,settings,default-layout-storage}.test.ts` evaluate a shipped mod's `main.js` with `new Function`, which cannot parse a fork import (`import * as fork from "./fork.js"`, `import { fontRows } from "./fork-font-list.js"`). Each calls `scripts/fork/inline-fork-imports.ts` (fork-only), which binds each `./x.js` import to that file as a scoped module, evaluated once and before the files that import it (a fork file may import upstream's `./sidebar.js`), and refuses an import cycle or an import or export form it cannot carry; two marked `FORK(test-harness)` lines per test file. Upstream's harnesses strip import lines only up to `;`, so a fork marker on a mod's package import goes on the line above instead (`defaults/mods/files/main.js`). `fork-mods.yml` runs these files with `changes` and `files`, since upstream's `ci.yml` does not yet (cameronsjo/herdr-app#106).
+- Upstream's tests: `scripts/{agents,mod-storage,palette,default-layout-storage}.test.ts` evaluate a shipped mod's `main.js` with `new Function`, which cannot parse a fork import (`import * as fork from "./fork.js"`). Each calls `scripts/fork/inline-fork-imports.ts` (fork-only), which binds each `./x.js` import to that file as a scoped module, evaluated once and before the files that import it (a fork file may import upstream's `./sidebar.js`), and refuses an import cycle or an import or export form it cannot carry; two marked `FORK(test-harness)` lines per test file. Upstream's harnesses strip import lines only up to `;`, so a fork marker on a mod's package import goes on the line above instead (`defaults/mods/files/main.js`). `fork-mods.yml` runs these files with `changes` and `files`, since upstream's `ci.yml` does not yet (cameronsjo/herdr-app#106).
 - Follow-ups (cameronsjo/herdr-app#40): ZWJ, ZWNJ and variation selectors stay in label text (emoji, Persian), and more invisible characters go (the set outside-agents drops, tag characters included); only the first `max * 8 + 16` code units of a label are looked at; a cut keeps grapheme clusters whole (`Intl.Segmenter` where it exists, else a fallback for joiners, marks, variation selectors, skin tones and flags); the task line hovers and clicks like its row (focusing the agent) and starts under the name with or without an icon; a tab the person named stays the row's detail when the agent is alone in it, else the terminal's name shows; a project group is keyed by its whole label, so long labels sharing their first 80 characters stay apart. "Needs you" is a filter: it hides a pinned agent that doesn't need you, on purpose.
 
 ### The agents list's pairs, one-space rows and prompt-cache timer
