@@ -1420,8 +1420,7 @@ const proj = (o: any) => ({ position: 1, name: "alpha", folder: "~/alpha", shown
 const space = (id: string, folder: string, tabs: string[]) => ({ id, folder, machine: null, tabs: tabs.map((t) => ({ id: t })) });
 
 test("home: the top line counts what needs you and hides spend and limit when nothing reports them", () => {
-  expect([H.greeting(8), H.greeting(13), H.greeting(19)]).toEqual(["Good morning.", "Good afternoon.", "Good evening."]);
-  expect([H.needsWords(0), H.needsWords(1), H.needsWords(2), H.needsWords(-3), H.needsWords("4" as any)]).toEqual(["Nothing needs you.", "1 thing needs you.", "2 things need you.", "Nothing needs you.", "Nothing needs you."]);
+  expect([H.needsWords(0), H.needsWords(1), H.needsWords(2), H.needsWords(-3), H.needsWords("4" as any)]).toEqual(["Nothing needs you", "1 needs you", "2 need you", "Nothing needs you", "Nothing needs you"]);
   expect(H.stats([{}, {}, {}, {}], 6.4, 61.6)).toEqual({ agents: "4 agents", spend: "$6.40", limit: "62%" });
   expect(H.stats([{}], null, null)).toEqual({ agents: "1 agent", spend: null, limit: null });
 });
@@ -1499,7 +1498,7 @@ test("home: shared state that isn't a session or an agent row shows nothing", ()
     homeDir: HOME, now: 1,
   });
   expect(alpha.rows).toEqual([]);
-  expect(H.needsWords(1e21)).toBe("999 things need you.");
+  expect(H.needsWords(1e21)).toBe("999 need you");
   expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
 });
 
@@ -1607,4 +1606,20 @@ test("projects: clip starts the project's agent with the saved page, once, from 
   expect(h.store["astrolabe.clip.handoff"]).toBeNull();
   // Nothing ever goes to a terminal's keyboard.
   expect(h.calls.filter(([c]) => String(c).startsWith("terminal."))).toEqual([]);
+});
+
+test("home: the sky eases from night (dusk on a light sheet) into the sheet with no edge", () => {
+  expect(F.mix("#000000", "#ffffff", 0.5)).toBe("#808080");
+  expect(F.mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
+  const dark = F.skySteps("#292c33");
+  // Steps cover the band top to bottom, each starting where the last one ended.
+  expect(dark.map(([at, h]) => [at, h])).toEqual([[0, 30], [30, 30], [60, 22], [82, 18]]);
+  for (let i = 1; i < dark.length; i++) expect(dark[i][2]).toBe(dark[i - 1][3]);
+  expect(dark[0][2]).toBe(F.NIGHT);
+  expect(dark.at(-1)![3]).toBe("#292c33");
+  const light = F.skySteps("#e3d4b2");
+  expect(light[0][2]).toBe(F.DUSK);
+  expect(light.at(-1)![3]).toBe("#e3d4b2");
+  // A color the painter can't read still draws: the sheet's own color.
+  expect(F.skySteps("transparent").every(([, , from, to]) => from === "transparent" && to === "transparent")).toBe(true);
 });

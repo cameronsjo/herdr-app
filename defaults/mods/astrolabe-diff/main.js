@@ -570,8 +570,8 @@ export default class Diff extends View {
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
-              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).border_l(2).border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(t.accent).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
+                .when(this.open === f.path, (e) => e.bg(t.selected).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))

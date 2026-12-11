@@ -7,7 +7,7 @@
 // file is given, `on` the machine. The tab row's Doc toggle and a click on a markdown path in a
 // terminal (link.js) open it.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover } from "gpui-base";
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
@@ -36,6 +36,7 @@ export default class Doc extends View {
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
+    this.menuTab = null; // the tab whose right-click menu is open
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
@@ -394,6 +395,12 @@ export default class Doc extends View {
     if (i === this.active) this.afterSave(cx, drop); else drop();
   }
 
+  // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
+  // The split goes beside the focused pane, which is this one after the click that asked.
+  openBeside(file) {
+    run("pane.split", { direction: "right", mod: "astrolabe-doc", props: { file, agent: this.agent, folder: this.folder, on: this.on } });
+  }
+
   // The + button: the folder's docs, newest first; a pick opens in a tab of its own.
   addTab(cx) {
     this.userPicked = true;
@@ -442,13 +449,27 @@ export default class Doc extends View {
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
-      .child(div().id(`doc-tab-open-${i}`).min_w(0).h_full().pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
-        .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
-        .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
-        .child(div().min_w(0).truncate().child(name)))
+      .child(Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
+        // A right-click opens the menu; a press outside or Escape closes it.
+        .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
+        .trigger(div().id(`doc-tab-open-${i}`).min_w(0).h(26).pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
+          .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
+          .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
+          .child(div().min_w(0).truncate().child(name)))
+        .content(this.tabMenu(t, file, i, journal)))
       .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
       .when(journal, (el) => el.pr(6));
+  }
+
+  // A tab's right-click menu.
+  tabMenu(t, file, i, journal) {
+    const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
+      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
+    return v_flex().id(`doc-tab-menu-${i}`).w(170).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+      .child(item("beside", "Open beside", () => this.openBeside(file)))
+      .child(item("path", "Copy path", (cx) => cx.write_to_clipboard(file)))
+      .when(!journal, (el) => el.child(item("close", "Close", (cx) => this.closeTab(i, cx))));
   }
 
   // Where the doc sits and who it reports to: the rail's top line, or the row's when the rail is shut.

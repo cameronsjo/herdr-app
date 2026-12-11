@@ -82,6 +82,37 @@ export function finishedWords(at, now) {
   return `finished ${day}, ${time}`;
 }
 
+// The sky's top color: the design's night purple on a dark sheet; a faint dusk on a light one,
+// so the light theme doesn't get a dark strip.
+export const NIGHT = "#221d32";
+export const DUSK = "#b9b4c9";
+
+// "#rrggbb" as [r, g, b], else null.
+function rgb(hex) {
+  const m = /^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(hex ?? "");
+  return m ? [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) : null;
+}
+
+// `a` mixed into `b` by `k` (0 = all b, 1 = all a), as "#rrggbb"; `b` when either can't be read.
+export function mix(a, b, k) {
+  const x = rgb(a), y = rgb(b);
+  if (!x || !y) return b;
+  return `#${x.map((v, i) => Math.round(v * k + y[i] * (1 - k)).toString(16).padStart(2, "0")).join("")}`;
+}
+
+// The sky over the home view, fading into the sheet with no edge: a few two-color steps, each
+// [top %, height %, from, to], that ease out (most of the change near the top). The painter
+// takes two colors per gradient, so the curve is drawn as steps.
+const EASE = [[0, 1], [30, 0.7], [60, 0.35], [82, 0.12], [100, 0]];
+export function skySteps(canvas) {
+  const c = rgb(canvas);
+  const top = c && (c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114) > 140 ? DUSK : NIGHT;
+  return EASE.slice(1).map(([at, k], i) => {
+    const [from, kFrom] = EASE[i];
+    return [from, at - from, mix(top, canvas, kFrom), mix(top, canvas, k)];
+  });
+}
+
 // Stars in the band: [left %, top %, size px, opacity].
 export const STARS = [
   [7, 18, 3, 0.7], [15, 52, 2, 0.4], [23, 12, 3, 0.5], [31, 38, 2, 0.3], [44, 9, 2, 0.6], [57, 22, 3, 0.4],

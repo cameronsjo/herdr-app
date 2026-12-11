@@ -23,11 +23,11 @@
 import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
+import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
 import { TEXT, RADIUS } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
-import { cards, greeting, needsWords, stats } from "./home.js";
+import { cards, needsWords, stats } from "./home.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
@@ -806,11 +806,11 @@ export default class Projects extends View {
       projects, spaces: spaces() ?? [], agents: ag, panes: panes() ?? [], chats: shared("astrolabe.sessions"), terminals: all,
       homeDir, now, spendOf: (address) => sessionToday(ledger, address, now), last,
     });
-    // A button as the sidebar's: a bordered control, gold when it is the row's one action.
+    // Gold and filled when it is the row's one action (Review); else a plain text link.
     const button = (id, label, onClick, gold = false) =>
-      div().id(id).flex_none().px(12).h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
-        .when(gold, (el) => el.bg(t.accent).text_color(t.accent_foreground).font_weight(600).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)))
-        .when(!gold, (el) => el.border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.raised)).active((s) => s.bg("#0000001f")))
+      div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
+        .when(gold, (el) => el.px(12).bg(t.accent).text_color(t.accent_foreground).font_weight(600).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)))
+        .when(!gold, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)))
         .cursor_pointer()
         .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
         .child(label);
@@ -854,69 +854,65 @@ export default class Projects extends View {
         .when(Boolean(c.last), (el) => el.child(line(`Last session ${finishedWords(c.last.at, now)}`, t.dim, TEXT.body).px(8).py(6)))
         .when(c.rows.length === 0 && !c.last && !problem, (el) => el.child(line("Nothing running here.", t.dim, TEXT.body).px(8).py(6)))
         .when(c.actions.length > 0 && p.openable, (el) =>
-          el.child(h_flex().id(`${id}-actions`).mt(8).pt(10).px(8).gap(8).border_t_1().border_color(t.border).flex_wrap()
+          el.child(h_flex().id(`${id}-actions`).mt(8).pt(6).px(8).gap(18).border_t_1().border_color(t.border).flex_wrap()
             .children(c.actions.map((a) => button(`${id}-${a.id}`, a.label, act(a))))));
     };
-    const other = v_flex().id("home-other").min_h(56).items_center().justify_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.border)
-      .text_size(TEXT.body).text_color(t.dim).cursor_pointer().hover((s) => s.border_color(t.accent).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+    // A plain link under the cards, not a dashed placeholder card.
+    // With no project listed it is the view's one action, so it reads at the body size in the text color.
+    const other = div().id("home-other").self_start().px(4).text_size(poster ? TEXT.body : TEXT.meta).text_color(poster ? t.foreground : t.muted).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
       .on_click(() => void this.other())
       .child("Open another folder…");
-    const cells = [...list.map(card), other];
+    const cells = list.map(card);
     const grid = [];
     for (let i = 0; i < cells.length; i += 2) {
       const pair = cells.slice(i, i + 2).map((c) => c.flex_1().flex_basis(0));
       while (pair.length < 2) pair.push(div().flex_1().flex_basis(0));
       grid.push(h_flex().id(`home-row-${i / 2}`).gap(16).items_start().children(pair));
     }
-    // The band: a night sky over the sheet, the wordmark and the mascot asleep in its helmet.
+    // The sky: a night sky (a dusk on a light sheet) behind the top of the view, fading into the
+    // sheet with no edge, a few faint stars, and the mascot asleep in its helmet at the right.
     const art = (lines, color, bold, h) =>
       v_flex().absolute().top(0).left(0).children(lines.map((l) => div().h(h).whitespace_nowrap().text_color(color).when(bold, (el) => el.font_weight(700)).child(l || " ")));
     const mascot = (rowH, size, width) => div()
       .id("first-open-mascot")
       .relative()
+      .flex_none()
       .w(width)
       .h(5 * rowH)
+      .opacity(0.75)
       .font_family(mono)
       .text_size(size)
       .line_height(`${rowH}px`)
       .child(art(MASCOT.body, t.accent, true, rowH))
       .child(art(MASCOT.snore, t.muted, false, rowH))
       .child(art(MASCOT.helmet, t.muted, false, rowH));
+    const bandH = poster ? 360 : 230;
     const band = div()
       .id("first-open-band")
-      .relative()
-      .h(poster ? 310 : 96)
-      .flex_none()
+      .absolute()
+      .top(0)
+      .left(0)
+      .w_full()
+      .h(bandH)
       .overflow_hidden()
+      // Each step in whole pixels, one over the next, so no seam shows between them.
       // `window` here is herdr's `window()` import; the painter is the global one.
-      .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, NIGHT, t.canvas)).absolute().top(0).left(0).size_full())
-      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(RADIUS.pill).bg(t.foreground).opacity(o)))
-      .child(
-        h_flex()
-          .absolute()
-          .top(0)
-          .left(0)
-          .size_full()
-          .px(poster ? 64 : 48)
-          .when(poster, (el) => el.items_end())
-          .when(!poster, (el) => el.items_center())
-          .justify_between()
-          .child(div().id("first-open-wordmark").when(poster, (el) => el.pb(48)).font_family(mono).font_weight(700)
-            .text_size(poster ? TEXT.wordmark : TEXT.display).line_height(poster ? "70px" : "40px").text_color(t.accent).child("astrolabe."))
-          .child(poster ? mascot(26, TEXT.title, 16 * 12.1) : mascot(13, TEXT.meta, 16 * 7.4)),
-      );
+      .children(skySteps(t.canvas).map(([at, h, from, to], i) => div().id(`sky-${i}`).absolute().left(0).top(Math.floor(at * bandH / 100)).w_full().h(Math.ceil(h * bandH / 100) + 1)
+        .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, from, to)).size_full())))
+      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y * 0.35}%`).size(Math.min(size, 2)).rounded(RADIUS.pill).bg(t.foreground).opacity(o * 0.5)));
     const n = Number.isFinite(pending) && pending > 0 ? Math.min(Math.floor(pending), 999) : 0;
-    const stat = (id, value, label) => h_flex().id(id).gap(4).child(div().font_weight(600).text_color(t.foreground).child(value)).child(div().text_color(t.dim).child(label));
-    const [count, ...rest] = top.agents.split(" ");
-    const head = h_flex().id("home-top").gap(16).items_center().min_w(0)
-      .child(h_flex().gap(6).min_w(0).text_size(TEXT.title).font_weight(600)
-        .child(div().flex_none().text_color(t.foreground).child(greeting(new Date(now).getHours())))
-        .child(div().min_w(0).truncate().text_color(n ? t.accent : t.dim).child(needsWords(n))))
-      .child(div().flex_1())
-      .child(h_flex().flex_none().gap(20).text_size(TEXT.body)
-        .child(stat("home-agents", count, rest.join(" ")))
-        .when(top.spend !== null, (el) => el.child(stat("home-spend", top.spend, "today")))
-        .when(top.limit !== null, (el) => el.child(stat("home-limit", top.limit, "of limit"))));
+    const stat = (id, text) => div().id(id).flex_none().child(text);
+    const sep = () => div().flex_none().child("·");
+    // The top: what needs you, the counts under it, and the mascot on the sky at the right.
+    const head = h_flex().id("home-top").gap(16).items_start().min_w(0)
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().id("home-needs").min_w(0).truncate().text_size(TEXT.title).font_weight(600).text_color(t.foreground).child(needsWords(n)))
+        .child(h_flex().gap(6).min_w(0).text_size(TEXT.meta).text_color(t.dim)
+          .child(stat("home-agents", top.agents))
+          .when(top.spend !== null, (el) => el.child(sep()).child(stat("home-spend", `${top.spend} today`)))
+          .when(top.limit !== null, (el) => el.child(sep()).child(stat("home-limit", `${top.limit} of limit`)))))
+      .child(poster ? mascot(26, TEXT.title, 16 * 12.1) : mascot(13, TEXT.meta, 16 * 7.4));
     // The last session row stays at the foot only when no card shows it.
     const lastRow = last?.name && !list.some((c) => c.last)
       ? (() => {
@@ -940,6 +936,7 @@ export default class Projects extends View {
       : null;
     return v_flex()
       .id("first-open")
+      .relative()
       .size_full()
       .min_h(0)
       .bg(t.canvas)
@@ -951,16 +948,18 @@ export default class Projects extends View {
           .flex_1()
           .min_h(0)
           .px(48)
-          .py(24)
+          .pt(poster ? 120 : 40)
+          .pb(24)
           .gap(20)
           .overflow_y_scrollbar()
           .child(head)
           .child(
             v_flex()
               .gap(8)
-              .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.dim).child("PROJECTS"))
+              .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.dim).child("Projects"))
               .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(clip(data.message, 400))))
-              .child(v_flex().gap(16).children(grid)),
+              .child(v_flex().gap(16).children(grid))
+              .child(other.mt(10)),
           )
           .child(div().flex_1())
           .when(Boolean(lastRow), (el) => el.child(lastRow)),
@@ -968,8 +967,6 @@ export default class Projects extends View {
   }
 }
 
-// The band's sky color at its top (the design's night purple); it fades into the sheet.
-const NIGHT = "#221d32";
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
 // ---- hand-off helpers ----
