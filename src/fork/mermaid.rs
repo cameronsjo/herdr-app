@@ -417,6 +417,11 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
         if node.is_pi() {
             return refuse("a processing instruction");
         }
+        // The renderer writes no comments. One inside `<style>` splits its text, so each
+        // piece passes the checks below while the joined stylesheet doesn't.
+        if node.is_comment() {
+            return refuse("a comment");
+        }
         if node.is_text() {
             let in_style = node
                 .parent()
@@ -874,6 +879,15 @@ mod tests {
         assert!(check_markup(hidden).is_err());
         let star = "<svg><g style=\"*opacity:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
         assert!(check_markup(star).unwrap_err().contains("see-through"));
+        for split in [
+            "<svg><style>*{opac<!--x-->ity:.5}</style></svg>",
+            "<svg><style>@imp<!--x-->ort 'x'</style></svg>",
+        ] {
+            assert!(
+                check_markup(split).unwrap_err().contains("comment"),
+                "{split}"
+            );
+        }
         // Only a see-through property counts; `fill-opacity` is not one.
         let fills = "<svg><g style=\"fill-opacity:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
         assert!(check_markup(fills).is_ok());
