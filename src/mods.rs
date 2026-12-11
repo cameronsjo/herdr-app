@@ -65,7 +65,9 @@ pub fn note_fonts(cx: &gpui::App) {
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
+    env("ASTROLABE_HOME") // FORK(astrolabe-brand): own config home (~/.config/astrolabe) with HERDR_APP_HOME fallback
+        .or_else(|| env("HERDR_APP_HOME"))
+        .unwrap_or_else(|| crate::fork::astrolabe_home::default_app_dir(&env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")))) // FORK(astrolabe-brand)
 }
 
 pub fn mods_dir() -> PathBuf {
