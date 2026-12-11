@@ -81,7 +81,7 @@ export default class Fixture extends View {
         let props = &this.copies[&slot].inst.props;
         assert_eq!(props["title"], "An agent finished", "the newest alert shows, named by the window (no tab, no name here)");
         assert_eq!((props["kind"].as_str(), props["verb"].as_str()), (Some("finished"), Some("Go to")), "the card's kind and button");
-        assert_eq!(props["timeout"], 4000, "a finished toast stays 4 s");
+        assert_eq!(props["timeout"], 3000, "a finished toast stays 3 s");
     });
 }
 
@@ -155,7 +155,7 @@ export default class Fixture extends View {
     assert_eq!(body(&view, cx), json!("Waiting for your input · alpha / build"));
     view.read_with(cx, |this, _| {
         let props = &this.copies[&format!("overlay:{}", super::fork_agent_toasts::agent_toast_id("t1"))].inst.props;
-        assert_eq!(props["timeout"], 8000, "a notice on a finished toast gets the needs-you time, not its 4 s");
+        assert_eq!(props["timeout"], 8000, "a notice on a finished toast gets the needs-you time, not its 3 s");
         assert_eq!(props["title"], "An agent needs you", "and no longer says finished");
     });
 }
