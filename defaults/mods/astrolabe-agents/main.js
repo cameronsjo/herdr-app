@@ -302,7 +302,7 @@ export default class Agents extends View {
     return h_flex()
       .id(`sub-${k.address}`)
       .when(depth > 0, (el) => el.ml(INDENT * depth))
-      .pl(22)
+      .pl(24)
       .pr(8)
       .rounded(RADIUS.card)
       .h(26)
@@ -328,9 +328,9 @@ export default class Agents extends View {
   // a second while a chip breathes.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
-    if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
+    if (a.status === "crashed") return div().flex_none().px(compact ? 4 : 8).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
-    if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
+    if (a.status === "working" && a.stalled) return div().flex_none().px(8).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
     if (a.status === "blocked" && compact) return div().when(this.breathing(a), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
@@ -341,8 +341,8 @@ export default class Agents extends View {
         .child(div().truncate().child("Needs you"));
     }
     // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).bg(a.status === "done" ? color : t.dim + "00");
+    if (a.status === "idle") return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
+    return div().size(7).mx(4).flex_none().rounded(RADIUS.pill).bg(a.status === "done" ? color : t.dim + "00");
   }
 
   // FORK(astrolabe-sessions): a "Chats" header and a row per live relay session (tree.js relayChats):
@@ -350,7 +350,7 @@ export default class Agents extends View {
   chats(t, all, sp) {
     const list = relayChats(shared("astrolabe.sessions"), panes(), all, sp);
     if (!list.length) return [];
-    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(6).items_center().text_size(TEXT.meta).font_medium()
+    const header = h_flex().id("relay-chats").px(8).pt(8).h(30).flex_none().gap(8).items_center().text_size(TEXT.meta).font_medium()
       .child(div().text_color(t.dim).child("Chats"))
       .child(div().text_color(t.dim).child(String(list.length)));
     const row = (chat) => h_flex()
@@ -360,7 +360,7 @@ export default class Agents extends View {
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
-      .gap(9)
+      .gap(8)
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
       .when(Boolean(chat.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => {
         const c = chat.click;
@@ -482,8 +482,8 @@ export default class Agents extends View {
       return div()
         .id(`fold-${a.address}`)
         .h(18)
-        .px(3)
-        .gap(3)
+        .px(4)
+        .gap(4)
         .flex()
         .items_center()
         .rounded(RADIUS.control)
@@ -525,8 +525,8 @@ export default class Agents extends View {
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
-        .gap(9)
-        .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
+        .gap(9) // grid-exempt: 8 + 16 + 9 = 33, where upstream's task line (fork.js) starts under the name
+        .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover(lift(t)).active(sink)
@@ -545,7 +545,7 @@ export default class Agents extends View {
             .id(`chat-${a.address}`)
             .flex_none()
             .h(18)
-            .px(5)
+            .px(4)
             .flex()
             .items_center()
             .rounded(RADIUS.control)
@@ -587,10 +587,10 @@ export default class Agents extends View {
       .flex_none()
       .rounded(RADIUS.card)
       .items_center()
-      .gap(6)
+      .gap(8)
       .text_size(TEXT.meta)
       .cursor_pointer()
-      .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
+      .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
       .hover(lift(t)).active(sink)
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
@@ -682,7 +682,7 @@ export default class Agents extends View {
       rows = order.map((a, i) => h_flex()
         .id(`ag-${a.address}`)
         .h(26)
-        .mx(6)
+        .mx(8)
         .px(2)
         .rounded(RADIUS.control)
         .flex_none()
@@ -708,9 +708,9 @@ export default class Agents extends View {
         .flex_none()
         .rounded(RADIUS.card)
         .items_center()
-        .gap(9)
+        .gap(8)
         .cursor_pointer()
-        .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
+        .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t))) // grid-exempt: 7 + the 1 px outline keeps the row still
         .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))
@@ -747,7 +747,7 @@ export default class Agents extends View {
             .px(8)
             .h(30)
             .flex_none()
-            .gap(9)
+            .gap(8)
             .items_center()
             .rounded(RADIUS.card)
             .cursor_pointer()
@@ -757,7 +757,7 @@ export default class Agents extends View {
               localStorage.setItem("sections", JSON.stringify(this.sections));
               cx.notify();
             })
-            .child(div().size(7).mx(3).flex_none().rounded(RADIUS.pill).border(1.5).border_dashed().border_color(t.dim))
+            .child(div().size(7).mx(4).flex_none().rounded(RADIUS.pill).border(1.5).border_dashed().border_color(t.dim))
             .child(div().flex_1().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(`${count} older than ${Math.round(STALE_MS / 3600000)} h`))
             .child(h_flex().size(18).flex_none().items_center().justify_center().text_color(t.dim)
               .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
@@ -823,7 +823,7 @@ export default class Agents extends View {
         .pt(8)
         .h(30)
         .flex_none()
-        .gap(6)
+        .gap(8)
         .items_center()
         .rounded(RADIUS.card)
         .text_size(TEXT.meta)
@@ -905,7 +905,7 @@ export default class Agents extends View {
           .h(28)
           .px(16)
           .mt(4)
-          .gap(6)
+          .gap(8)
           .items_center()
           .text_size(TEXT.meta)
           .child(div().text_color(t.muted).child("Agents"))
@@ -913,7 +913,7 @@ export default class Agents extends View {
           .child(div().flex_1())
           .child(h_flex().flex_none().rounded(RADIUS.control).bg(t.hover).p(2).gap(2).children([["projects", "Projects"], ["state", "State"]].map(([view, label]) => div()
             .id(`view-${view}`)
-            .px(6)
+            .px(8)
             .h(18)
             .flex()
             .items_center()
@@ -930,7 +930,7 @@ export default class Agents extends View {
             })
             .child(label)))),
       ))
-      .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 6).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
+      .child(v_flex().id("ag-list").flex_1().min_h(0).pt(collapsed ? 0 : 8).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").track_scroll(this.scroll).children(rows))
       .when(parked > 0, (el) => el.child(
         h_flex()
           .id("parked-row")
@@ -941,7 +941,7 @@ export default class Agents extends View {
           .flex_none()
           .rounded(RADIUS.card)
           .items_center()
-          .gap(6)
+          .gap(8)
           .border_t(1)
           .border_color(t.border)
           .text_size(TEXT.meta)
