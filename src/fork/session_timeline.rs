@@ -345,6 +345,10 @@ impl Reader {
         };
         let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
         for reference in references {
+            // A pull request the session opened counts in the facts as Claude Code's own link does.
+            if pending.kind == MadeKind::PullRequest && !self.timeline.facts.prs.contains(&reference) {
+                self.timeline.facts.prs.push(reference.clone());
+            }
             if !ask.made.iter().any(|m| m.reference == reference) {
                 ask.made.push(Made { kind: pending.kind, reference, title: pending.title.clone() });
                 self.dirty = true;
@@ -362,7 +366,7 @@ impl Reader {
             Some(_) => false,
             None => !meta && (command.is_some() || peer || !injected(raw)),
         };
-        let text = command.unwrap_or_else(|| first_line(raw));
+        let text = command.unwrap_or_else(|| first_line(if peer { peer_body(raw) } else { raw }));
         if !typed || text.is_empty() {
             return;
         }
@@ -471,6 +475,17 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = s.find(open)? + open.len();
     let len = s[start..].find(close)?;
     Some(&s[start..start + len])
+}
+
+/// A peer message's text inside its wrapper (`<hc from="t3">text</hc>` → `text`), or the
+/// message as it is when it has no closing `>`.
+fn peer_body(raw: &str) -> &str {
+    let Some(open) = raw.strip_prefix('<').and_then(|r| r.find('>').map(|i| &r[i + 1..])) else { return raw };
+    let body = match open.rfind("</") {
+        Some(i) if open[i..].trim_end().ends_with('>') => &open[..i],
+        _ => open,
+    };
+    if body.trim().is_empty() { raw } else { body }
 }
 
 fn first_line(s: &str) -> String {
@@ -679,6 +694,7 @@ mod tests {
         assert_eq!(a[0].text, "/go:timeline last hour");
         assert!(!a[0].from_peer);
         assert!(a[1].from_peer && a[2].from_peer);
+        assert_eq!(a[1].text, "review findings");
         assert_eq!(a[3].text, "also fix the test");
         assert!(!a[3].from_peer);
     }
@@ -717,6 +733,16 @@ mod tests {
         ]);
         assert_eq!(asks(&t)[0].made[0].reference, "https://github.com/o/r/pull/3");
         assert_eq!(asks(&t)[0].made[0].title, None);
+        assert_eq!(t.facts.prs, ["https://github.com/o/r/pull/3"], "an opened PR counts in the facts");
+    }
+
+    #[test]
+    fn peer_wrappers_come_off() {
+        assert_eq!(peer_body("<hc from=\"t3\">review found a gap</hc>"), "review found a gap");
+        assert_eq!(peer_body("<relay session=\"x\">\nline one\nline two\n</relay>"), "\nline one\nline two\n");
+        assert_eq!(peer_body("<hc>open only"), "open only");
+        assert_eq!(peer_body("<hc from=t3"), "<hc from=t3");
+        assert_eq!(peer_body("<hc></hc>"), "<hc></hc>");
     }
 
     #[test]
