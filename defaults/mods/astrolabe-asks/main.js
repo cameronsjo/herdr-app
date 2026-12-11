@@ -29,6 +29,11 @@ import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore }
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
+// Fewer borders (polish pass, item 10): a border only where it holds input or a warning. A floating
+// panel gets a faint ring over its shadow; a row or block inside it sits on one fill step instead.
+const hexFg = (t) => /^#[0-9a-f]{6}$/i.test(t.foreground ?? "");
+const ring = (t) => (hexFg(t) ? `${t.foreground}14` : t.border);
+const fill = (t) => (hexFg(t) ? `${t.foreground}0a` : t.hover);
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -383,7 +388,7 @@ export default class Asks extends View {
       const next = list[Math.max(0, Math.min(list.length - 1, (i < 0 ? 0 : i + d)))];
       this.select(next.open.name, cx);
     };
-    const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16).border_r_1().border_color(t.border)
+    const side = v_flex().id("script-list").w(LIST_W).flex_none().min_h(0).gap(4).pr(16)
       .child(div().text_size(TEXT.title).font_semibold().mb(8).child(`Scripts · ${list.length}`))
       .child(v_flex().id("script-rows").flex_1().min_h(0).gap(4).overflow_y_scrollbar()
         .children(list.map((r) => {
@@ -410,8 +415,8 @@ export default class Asks extends View {
         .child(div().text_size(TEXT.meta).text_color(t.muted).child(`${v.who ? `Staged by ${v.who} · ` : ""}from ${v.folder || "an unknown folder"} (as the stager reported) · runs in your home folder`))
         // What finishing looks like, in one line: the ask is done once the script is run or skipped.
         .when(v.pending, (el) => el.child(div().id("script-next").text_color(t.foreground).child("To finish: read it, then run it in the desk, or skip it.")))
-        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).border_1()
-          .border_color(v.hash === "matches" ? t.border : t.ansi1 ?? t.border)
+        .child(v_flex().id("script-hash").flex_none().gap(2).p(12).rounded(RADIUS.card).bg(t.canvas)
+          .when(v.hash !== "matches" || v.hidden, (el) => el.border_1().border_color(t.ansi1 ?? t.border))
           .child(div().text_color(v.hash === "matches" ? t.foreground : t.ansi1 ?? t.foreground).child(
             v.hash === "matches" ? "Hash matches the one recorded when it was queued"
               : v.hash === "changed" ? "This script changed after it was staged. It can't be run. Ask for it to be staged again."
@@ -419,7 +424,7 @@ export default class Asks extends View {
           .when(Boolean(v.sha), (el) => el.child(div().font_family(mono).text_size(TEXT.mono).text_color(t.dim).child(`sha256 ${v.sha}`)))
           .when(v.hidden, (el) => el.child(div().text_color(t.ansi1 ?? t.foreground).child("It holds characters that don't show. Read it on the desk dashboard before you run it."))))
         .when(Boolean(v.note), (el) => el.child(div().id("script-note").flex_none().max_h(96).p(12).rounded(RADIUS.card).bg(t.canvas).text_size(TEXT.body).overflow_y_scrollbar().child(v.note)))
-        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.canvas)
+        .child(v_flex().id("script-lines").flex_1().min_h(0).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .children(v.lines.map((l) => h_flex().gap(12).items_start()
             .child(div().w(32).flex_none().text_color(t.dim).child(String(l.n)))
@@ -448,14 +453,14 @@ export default class Asks extends View {
           .child(div().flex_1()))
         .when(v.pending, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).child("Open the desk starts forgectl desk in a new tab: pick this script there to run it. Skip drops it; the desk's u brings it back.")))
         .when(Boolean(this.said), (el) => el.child(div().text_size(TEXT.meta).text_color(t.muted).child(this.said)))
-        .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).border_1().border_color(t.border)
+        .when(v.output !== null, (el) => el.child(v_flex().id("script-output").flex_none().max_h(160).p(12).rounded(RADIUS.card).bg(t.canvas)
           .font_family(mono).text_size(TEXT.mono).overflow_y_scrollbar()
           .child(div().text_size(TEXT.meta).text_color(t.dim).mb(4).child("OUTPUT"))
           .child(div().child(v.output))));
     }
 
     return h_flex().id("asks-script").track_focus(this.handle).w(SCRIPT_W).h(PANEL_H).p(24)
-      .bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+      .bg(t.popover).border_1().border_color(ring(t)).rounded(RADIUS.card).shadow_md()
       .text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       // Keys move and close only. No key skips, focuses or runs anything.
@@ -498,7 +503,7 @@ export default class Asks extends View {
         .bg(t.background).border_1().border_color(t.border).rounded(RADIUS.card).text_size(TEXT.body).text_color(t.foreground)
       // The popup fits its body, so the panel is as tall as its rows, up to PANEL_H.
       : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).px(24).py(24).gap(12)
-        .bg(t.canvas).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+        .bg(t.canvas).border_1().border_color(ring(t)).rounded(RADIUS.card).shadow_md()
         .text_size(TEXT.body).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
@@ -548,13 +553,13 @@ export default class Asks extends View {
       .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
-      .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
+      .child(v_flex().id("asks-rows").gap(4).when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
         .children(this.relayEls(t, relay, docked))
         .children(waiting.map((r) => this.rowEl(t, r, docked)))
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().py(12).gap(12).items_center()
+          h_flex().id("asks-more").flex_none().py(12).px(12).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
             .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
@@ -566,7 +571,7 @@ export default class Asks extends View {
   // relay's file won't parse.
   relayEls(t, relay, docked) {
     const out = [];
-    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(8).child(approvalCard(a.id)));
+    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(4).child(approvalCard(a.id)));
     for (const f of relay.forms) {
       const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
       out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
@@ -617,7 +622,7 @@ export default class Asks extends View {
       .child(div().min_w(0).font_medium().when(docked, (el) => el.whitespace_normal()).when(!docked, (el) => el.truncate()).child(r.title))
       .when(Boolean(r.detail), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(r.detail)));
     const id = `asks-open-${r.key}`;
-    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).border_b(1).border_color(t.border)
+    return h_flex().id(`asks-${r.key}`).flex_none().gap(12).items_center().py(12).px(12).rounded(RADIUS.card).bg(fill(t))
       .when(!docked, (el) => el.child(div().w(84).flex_none().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.label)))
       .child(words)
       .child(act.click ? this.button(t, id, act.label, act.click) : this.quiet(t, id, act.label, act.why));
@@ -645,7 +650,7 @@ export default class Asks extends View {
     const spend = spendShown(recap.spend);
     const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().my(8).gap(8).px(16).py(12).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
+    return v_flex().flex_none().my(4).gap(8).px(16).py(12).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
