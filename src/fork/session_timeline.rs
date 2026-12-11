@@ -549,9 +549,10 @@ fn github_url(line: &str, kind: MadeKind) -> bool {
         MadeKind::PullRequest => "pull",
         MadeKind::Issue => "issues",
     };
-    let name = |p: &str, max: usize| !p.is_empty() && !p.starts_with('.') && p.len() <= max && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    let name = |p: &str, max: usize| !p.is_empty() && p != "." && p != ".." && p.len() <= max && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     parts.len() == 4
         && name(parts[0], 39)
+        && !parts[0].starts_with('.')
         && name(parts[1], 100)
         && parts[2] == want
         && parts[3].len() <= 9
@@ -889,6 +890,8 @@ mod tests {
         assert!(!github_url("https://github.com/o\u{1b}[2J/r/pull/1", MadeKind::PullRequest));
         assert!(!github_url(&format!("https://github.com/{}/r/pull/1", "a".repeat(40)), MadeKind::PullRequest));
         assert!(!github_url("https://github.com/../../pull/1", MadeKind::PullRequest));
+        assert!(github_url("https://github.com/org/.github/issues/4", MadeKind::Issue));
+        assert!(!github_url("https://github.com/.org/r/issues/4", MadeKind::Issue));
         assert_eq!(first_line("\u{200b}\nreal"), "real");
         assert_eq!(clean("a\u{2028}b\u{061c}c\u{e0041}d\u{ad}e", 10), "abcde");
     }
