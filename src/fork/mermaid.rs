@@ -35,7 +35,7 @@ pub const MAX_LABEL_BYTES: usize = 4 * 1024;
 /// with its own copy of the label, while parsing: unchecked, one line can ask
 /// for gigabytes before any count after parsing runs.
 pub const MAX_FANOUT: usize = 8;
-/// The deepest element nesting in a drawing.
+/// The most ancestors an element may have (the document root and the element itself count).
 const MAX_DEPTH: usize = 24;
 /// The most columns (and widest span) in a block diagram.
 pub const MAX_COLUMNS: usize = 64;
@@ -129,6 +129,52 @@ fn is_color(c: &str) -> bool {
     }
 }
 
+/// Every style string the parser kept: `style`, `classDef`, `linkStyle`, C4 element and
+/// relation colors, sequence box colors. Each goes into an SVG attribute as written.
+fn style_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str> {
+    let mut values: Vec<&Option<String>> = Vec::new();
+    for s in graph
+        .class_defs
+        .values()
+        .chain(graph.node_styles.values())
+        .chain(graph.subgraph_styles.values())
+    {
+        values.extend([
+            &s.fill,
+            &s.stroke,
+            &s.text_color,
+            &s.stroke_dasharray,
+            &s.line_color,
+        ]);
+    }
+    for s in graph
+        .edge_styles
+        .values()
+        .chain(graph.edge_style_default.iter())
+    {
+        values.extend([&s.stroke, &s.dasharray, &s.label_color]);
+    }
+    for s in &graph.c4.shapes {
+        values.extend([&s.bg_color, &s.border_color, &s.font_color]);
+    }
+    for s in &graph.c4.boundaries {
+        values.extend([&s.bg_color, &s.border_color, &s.font_color]);
+    }
+    for s in &graph.c4.rels {
+        values.extend([&s.line_color, &s.text_color]);
+    }
+    values.extend(graph.sequence_boxes.iter().map(|b| &b.color));
+    values.into_iter().filter_map(|v| v.as_deref())
+}
+
+/// A style value that can't leave its attribute: letters, digits, spaces and `#.,()%-`
+/// (`#f9f`, `rgb(1, 2, 3)`, `5 5`, `url(#id)`). No quotes, brackets, `&`, `;` or `\`.
+fn is_style_value(v: &str) -> bool {
+    v.len() <= 80
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" #.,()%-".contains(&b))
+}
+
 /// A font list for the SVG's `<style>`: names, spaces, commas and quotes only, so it
 /// can't close the CSS rule it lands in.
 fn is_font(f: &str) -> bool {
@@ -147,24 +193,6 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.lines().count() > MAX_LINES {
         return Err(format!("the diagram is over {MAX_LINES} lines"));
     }
-    // The renderer copies style values into SVG attributes unescaped: a quote or bracket there
-    // writes markup. Plain styles (`fill:#f9f,stroke:#333`) never need one.
-    let styles_markup = source
-        .lines()
-        .flat_map(|line| line.split(';'))
-        .any(|statement| {
-            let statement = statement.trim_start();
-            let keyword = statement
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            matches!(keyword.as_str(), "style" | "classdef" | "linkstyle")
-                && statement.contains(['"', '\'', '<', '>', '&', '\\'])
-        });
-    if styles_markup {
-        return Err("a style uses quotes or brackets, which a drawing can't carry".to_owned());
-    }
     if source
         .lines()
         .any(|line| line.matches('&').count() > MAX_FANOUT)
@@ -175,6 +203,15 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     let draw = || {
         let parsed = parse_mermaid_strict(source).map_err(|e| first_line(&e.to_string()))?;
         let graph = &parsed.graph;
+        // The renderer copies style values into SVG attributes unescaped, so a quote or bracket
+        // in one writes markup. Checked on the parsed values, so the check reads exactly what
+        // the parser kept, however the statement was spelled.
+        if let Some(bad) = style_values(graph).find(|v| !is_style_value(v)) {
+            return Err(format!(
+                "the style value {:?} can't be drawn: use colors, numbers and plain names",
+                bad.chars().take(40).collect::<String>()
+            ));
+        }
         // Size is checked after parsing: one line can hold many links (`a & b --> c & d`).
         if graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES {
             return Err(format!(
@@ -492,9 +529,13 @@ mod tests {
             // A huge pattern aborted the app in the image renderer; one statement after `;` too.
             "flowchart LR\n  A --> B\n  style A fill:url(#p)\"/><pattern id=\"p\" width=\"1000000\" height=\"1000000\"><rect width=\"5\" height=\"5\"/></pattern><rect x=\"0\n",
             "flowchart LR\n  A --> B; classDef c fill:red\"/><g opacity=\".9\"><rect x=\"0\n",
+            // The parser's own spellings: no space after the keyword, `;` inside brackets.
+            "flowchart LR\n  A --> B\n  classDefX c fill:red\"/><g opacity=\".9\"><rect x=\"0\n  class A c\n",
+            "flowchart LR\n  A --> B\n  linkStyleX 0 stroke:red\"/><g opacity=\".9\"><rect x=\"0\n",
+            "flowchart LR\n  A --> B\n  style A fill:url(#p;\"/><style>g{opacity:.5}</style><rect x=\"0\n",
         ] {
             let err = svg(source, &colors).unwrap_err();
-            assert!(err.contains("can't carry"), "{err}");
+            assert!(err.contains("can't"), "{err}");
         }
         assert!(svg(
             "flowchart TD\n  A --> B\n  style A fill:#f9f,stroke:#333\n",
@@ -532,6 +573,40 @@ mod tests {
             assert!(err.contains("columns"), "{err}");
         }
         assert!(svg("block-beta\n  columns 3\n  a:2 b c\n", &colors).is_ok());
+    }
+
+    /// Every kind the renderer draws passes the markup check as drawn: a renderer update that
+    /// starts using another element shows up here, not as diagrams failing in the Doc pane.
+    #[test]
+    fn every_diagram_kind_passes_the_markup_check() {
+        let colors = Colors {
+            dark: true,
+            fill: Some("#343843".into()),
+            font: Some("Inter, sans-serif".into()),
+            ..Default::default()
+        };
+        for source in [
+            "flowchart LR\n  A[Start] -->|yes| B((Round))\n  B --> C{Q}\n  subgraph S\n  C --> D\n  end\n  click A \"https://example.com\"\n  style B fill:#f9f,stroke:#333,stroke-width:4px,stroke-dasharray: 5 5\n  classDef hot fill:#f00,font-family:'Inter'\n  class D hot\n  linkStyle 0 stroke:rgb(1, 2, 3)\n",
+            "sequenceDiagram\n  participant A\n  participant B\n  A->>B: hi\n  Note over A,B: note\n  alt ok\n  B-->>A: yes\n  end\n",
+            "classDiagram\n  class Animal{\n  +String name\n  +eat()\n  }\n  Animal <|-- Dog\n",
+            "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving\n  Moving --> [*]\n",
+            "pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85\n",
+            "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n",
+            "gantt\n  title A\n  dateFormat YYYY-MM-DD\n  section S\n  Task :a1, 2024-01-01, 30d\n",
+            "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev\n",
+            "journey\n  title Day\n  section Work\n  Code: 5: Me\n",
+            "mindmap\n  root\n    A\n    B\n",
+            "timeline\n  title T\n  2024 : a\n",
+            "block-beta\n  columns 3\n  a:2 b c\n",
+            "quadrantChart\n  title Q\n  x-axis Low --> High\n  y-axis Low --> High\n  A: [0.3, 0.6]\n",
+            "xychart-beta\n  title X\n  x-axis [a, b, c]\n  y-axis 0 --> 10\n  bar [1, 5, 3]\n",
+            "sankey-beta\n  A,B,10\n  B,C,5\n",
+            "C4Context\n  System(s, \"Sys\")\n",
+        ] {
+            if let Err(e) = svg(source, &colors) {
+                panic!("{}: {e}", source.lines().next().unwrap_or_default());
+            }
+        }
     }
 
     #[test]

@@ -207,6 +207,7 @@ export default class Doc extends View {
             if (/waiting to be drawn|worker/.test(why)) return;
             entry = { error: why };
           }
+          busy = 0;
           this.diagrams.set(key + source, entry);
           if (entry.url) this.diagramSources.set(entry.url, source);
           // Forget drawings this doc no longer shows, oldest first; the doc's own stay.
