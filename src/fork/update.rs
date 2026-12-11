@@ -68,28 +68,64 @@ fn bundle_id(root: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// Refuses a downloaded app that isn't the fork's signed daily build. Runs
-/// before upstream's own signature handling, which would otherwise re-sign an
-/// ad hoc build. Does nothing for upstream's own updates.
+/// Refuses a downloaded app that isn't the fork's signed, notarized daily
+/// build: the same checks `daily-update` and `browser-daily on` make before
+/// installing (`genuine_devid`), minus `stapler validate` (`xcrun` may be
+/// missing; spctl's notarization verdict stands in). Runs before upstream's
+/// own signature handling, which would otherwise re-sign an ad hoc build.
+/// Does nothing for upstream's own updates.
 pub fn check_download(root: Option<&Path>, app: &Path) -> Result<(), String> {
     if !enabled(root) {
         return Ok(());
     }
-    let out = std::process::Command::new("/usr/bin/codesign")
+    // A real folder, not a symlink to one elsewhere on disk.
+    if !std::fs::symlink_metadata(app).is_ok_and(|m| m.is_dir()) {
+        return Err(format!(
+            "the download has no app folder at {}",
+            app.display()
+        ));
+    }
+    let out = command("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict", "-R"])
         .arg(requirement())
         .arg(app)
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("codesign: {e}"))?;
-    if out.status.success() {
+    if !out.status.success() {
+        return Err(format!(
+            "the download is not the fork's build (Developer ID team {TEAM}, {DAILY_ID}): {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let out = command("/usr/sbin/spctl")
+        .args(["-a", "-t", "exec", "-vv"])
+        .arg(app)
+        .output()
+        .map_err(|e| format!("spctl: {e}"))?;
+    let verdict = String::from_utf8_lossy(&out.stderr);
+    if notarized(out.status.success(), &verdict) {
         Ok(())
     } else {
         Err(format!(
-            "the download is not the fork's build (Developer ID team {TEAM}, {DAILY_ID}): {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "the download is not a notarized Developer ID app: {}",
+            verdict.trim()
         ))
     }
+}
+
+/// spctl's verdict as the sign job and `genuine_devid` read it: exit 0,
+/// "accepted" and the notarized source. "security disabled" (Gatekeeper off)
+/// is not a pass here: the app has no stapler check to fall back on.
+fn notarized(ok: bool, verdict: &str) -> bool {
+    ok && verdict.contains(": accepted")
+        && verdict.contains("source=Notarized Developer ID")
+        && !verdict.contains("security disabled")
+}
+
+fn command(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.stdin(std::process::Stdio::null());
+    cmd
 }
 
 #[cfg(test)]
@@ -123,6 +159,26 @@ mod tests {
         assert!(MANIFEST_URL.ends_with("/releases/download/app-latest/latest.json"));
     }
 
+    #[test]
+    fn notarized_needs_exit_0_accepted_and_the_notarized_source() {
+        let good = "/A/Herdr.app: accepted\nsource=Notarized Developer ID\norigin=Developer ID Application: X (5H883FMW6H)";
+        assert!(notarized(true, good));
+        assert!(!notarized(false, good));
+        assert!(!notarized(
+            true,
+            "/A/Herdr.app: accepted\nsource=Developer ID"
+        ));
+        assert!(!notarized(
+            true,
+            "/A/Herdr.app: rejected\nsource=Notarized Developer ID"
+        ));
+        assert!(!notarized(
+            true,
+            "/A/Herdr.app: accepted\nsource=Notarized Developer ID\nassessments are security disabled"
+        ));
+    }
+
+    // enabled() is read once per process: every test here sees it off.
     #[test]
     fn off_without_a_daily_bundle() {
         // No bundle (a source build, Linux, tests): upstream's URL, no check.

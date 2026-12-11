@@ -106,8 +106,8 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
 }
 
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|root| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some()
-        || crate::fork::update::enabled(Some(root.as_path()))) // FORK(app-update): the fork's installed daily build updates from the fork's feed
+    root().filter(|_| option_env!("HERDR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
+        .or_else(|| root().filter(|root| crate::fork::update::enabled(Some(root.as_path())))) // FORK(app-update): the fork's installed daily build updates from the fork's feed
 }
 
 /// A release build checks the core; a source build only when pointed at a test release server.
@@ -321,6 +321,7 @@ impl Updater {
         let version = &release.version;
         // Notes are optional: a missing feed must never hold up the update.
         if !crate::update_notes::has(version)
+            && !crate::fork::update::enabled(Some(root)) // FORK(app-update): upstream has no notes for a fork version
             && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
             && allowed(&self.state.lock().unwrap())
         {
