@@ -61,7 +61,7 @@ impl SessionView {
                     .gap(px(8.))
                     .px(px(6.))
                     .h(px(24.))
-                    .child(div().flex_none().size(px(10.)).rounded_full().border_2().border_color(working))
+                    .child(tokens::spinner(px(12.), working))
                     .child(
                         div()
                             .flex_1()

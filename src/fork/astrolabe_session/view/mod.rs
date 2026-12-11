@@ -14,6 +14,7 @@
 //! - `tools.rs`: tool call rows and their diff and output previews.
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
+//! - `motion.rs`: new rows arriving and opened steps unfolding.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -51,6 +52,7 @@ use super::store::{
 mod composer;
 mod header;
 mod message_actions;
+mod motion;
 mod rows;
 mod tabs;
 mod timeline;
@@ -72,6 +74,8 @@ pub struct SessionView {
     focus_handle: FocusHandle,
     list_state: ListState,
     rendered_row_count: usize,
+    /// New rows and opened steps, for their fade-in.
+    motion: motion::ChatMotion,
     composer: Entity<TextareaState>,
     _subscriptions: Vec<Subscription>,
     /// Memoized `TextViewState` entities for completed Markdown chunks, keyed by
@@ -188,6 +192,7 @@ impl SessionView {
             focus_handle,
             list_state,
             rendered_row_count: 0,
+            motion: motion::ChatMotion::default(),
             composer,
             _subscriptions: vec![sub],
             markdown_cache: HashMap::new(),
@@ -272,8 +277,10 @@ impl SessionView {
                 let splice_start = self.rendered_row_count.saturating_sub(2);
                 let replaced = self.rendered_row_count - splice_start;
                 self.list_state.splice(splice_start..self.rendered_row_count, replaced + delta);
+                self.motion.rows_added(self.rendered_row_count, new_len);
             } else {
                 self.list_state.reset(new_len);
+                self.motion.reset();
             }
             self.rendered_row_count = new_len;
         } else if new_len > 0 {

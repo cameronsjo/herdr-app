@@ -11,6 +11,8 @@ impl SessionView {
             return div().into_any_element();
         };
 
+        // The person's own message appears at once; what the agent adds arrives.
+        let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(ix);
         let inner: AnyElement = match row {
             TimelineRow::User { block_index, .. } => self.render_user_block(block_index, cx),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
@@ -24,7 +26,12 @@ impl SessionView {
             TimelineRow::TurnEnd { block_index, .. } => self.render_turn_end(block_index),
         };
 
-        div().w_full().px(px(12.)).py(px(4.)).child(inner).into_any_element()
+        let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
+        if arrives {
+            tokens::arrive(row.relative(), ("as-arrive", ix)).into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
     pub(super) fn render_user_block(&self, block_index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -136,16 +143,13 @@ impl SessionView {
             .child(
                 step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.toggle_row(&key_owned, false, false);
-                        if ix < this.rendered_row_count {
-                            this.list_state.splice(ix..ix + 1, 1);
-                        }
+                        this.toggle_step(ix, &key_owned, false, false);
                         cx.notify();
                     }))
                     .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())))
+                d.child(self.step_body_for(row_key, step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone()))))
             })
             .into_any_element()
     }
@@ -176,10 +180,7 @@ impl SessionView {
         let mut group = div().w_full().flex().flex_col().child(
             step_row(ElementId::Name(format!("as-grp-{row_key}").into()), open, "≡", label.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.toggle_row(&key_owned, false, false);
-                    if ix < this.rendered_row_count {
-                        this.list_state.splice(ix..ix + 1, 1);
-                    }
+                    this.toggle_step(ix, &key_owned, false, false);
                     cx.notify();
                 }))
                 .child(step_mark(state)),
@@ -207,7 +208,7 @@ impl SessionView {
                         .child(step_mark(StepState::of(node.complete, node.is_error))),
                 );
             }
-            group = group.child(body);
+            group = group.child(self.step_body_for(row_key, body));
         }
 
         group.into_any_element()
