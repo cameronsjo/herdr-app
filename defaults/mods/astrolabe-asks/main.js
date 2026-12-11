@@ -569,7 +569,7 @@ export default class Asks extends View {
   // relay's file won't parse.
   relayEls(t, relay, docked) {
     const out = [];
-    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().child(approvalCard(a.id)));
+    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(6).child(approvalCard(a.id)));
     for (const f of relay.forms) {
       const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
       out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
@@ -591,7 +591,7 @@ export default class Asks extends View {
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
-  // A secondary action (Close, See result, Show all): a quiet outline.
+  // A secondary action (See result, Show all): a quiet outline.
   quietButton(t, id, label, click) {
     return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.muted).text_size(TEXT.meta).font_medium().cursor_pointer()
@@ -609,8 +609,8 @@ export default class Asks extends View {
       .child(`${c.label} ${n}`);
   }
 
-  // One row of the inbox: a flat row over a hairline, not a card inside the panel's card: the kind, the ask as a title over who asked and
-  // where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
+  // One row of the inbox, drawn flat over a hairline, not as a card inside the panel's card.
+  // It holds the kind, the ask as a title over who asked and where, and one verb. Every row has a verb (CAM-2797); one that can't act here is drawn
   // quiet with why. `verb`: { label, click } or { label, why }, else rowVerb's for the row.
   // `docked`: the narrow dock stacks the kind over the words, so the title keeps its width.
   rowEl(t, r, docked = false, verb = null) {
@@ -648,7 +648,7 @@ export default class Asks extends View {
     const spend = spendShown(recap.spend);
     const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface)
+    return v_flex().flex_none().my(6).gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))

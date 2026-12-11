@@ -29,24 +29,24 @@ fn the_panel_lists_the_asks_with_chips_and_notes(cx: &mut TestAppContext) {
     assert!(!tree.contains("Factory 0") && !tree.contains("Factory orders"), "nothing unbuilt is drawn: {tree}");
     // Every row has a verb (CAM-2797): held launches open the desk.
     assert!(tree.contains("asks-open-00000000000003f2") && tree.contains("Open the desk"), "{tree}");
-    assert!(!tree.contains("All clear."), "{tree}");
+    assert!(!tree.contains("Nothing is waiting on you."), "{tree}");
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
 }
 
-/// Nothing waiting after a full read: the mascot and the all-clear words, and no Factory note.
+/// Nothing waiting after a full read: the mascot and the nothing-waiting line, and no Factory note.
 #[gpui::test]
 fn the_panel_shows_all_clear_with_nothing_waiting(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
-    for want in ["Needs you", "nothing waiting", "All clear.", "Nothing is waiting on you."] {
+    for want in ["Needs you", "nothing waiting", "Nothing is waiting on you."] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
     assert!(!tree.contains("Factory orders"), "{tree}");
     // forgectl not answering is not all clear.
     let failed = "setShared('astrolabe.asks', { at: 1, failure: 'forgectl is not installed or did not answer', sources: null, raw: [] });";
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, failed, astrolabe_layout);
-    assert!(!tree.contains("All clear.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
+    assert!(!tree.contains("Nothing is waiting on you.") && tree.contains("The asks could not be read.") && tree.contains("forgectl could not be read"), "{tree}");
 }
 
 /// After an absence the panel opens with Since you left above the rows.
@@ -77,7 +77,7 @@ fn the_dock_lists_the_asks_without_a_close(cx: &mut TestAppContext) {
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the dock only draws: {effects:?}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {NO_RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "part": "dock" }), 268, &empty, astrolabe_layout);
-    assert!(tree.contains("All clear.") && !tree.contains("asks-close"), "{tree}");
+    assert!(tree.contains("Nothing is waiting on you.") && !tree.contains("asks-close"), "{tree}");
     // A recap scrolls inside the dock's list, after the relay's approvals, never above the list.
     let recap = format!(
         "{ROWS} {{ const b = Date.now(); setShared('astrolabe.recap', {{ leftAt: b - 2820000, backAt: b, spend: null, lines: [{{ address: 't1', pane: 'p1', name: 'auth-fix', status: 'blocked', text: 'Asked for you.', wait: 'Waiting 31 min.', go: 'Review' }}] }}); }}"
@@ -185,7 +185,7 @@ fn the_panel_draws_relay_approvals_first_as_native_cards(cx: &mut TestAppContext
     assert!(!effects.iter().any(|(name, _)| name == "exec"), "the panel only draws: {effects:?}");
     let empty = format!("setShared('astrolabe.asks', {{ at: 1, failure: null, sources: {{ desk: 'ok', asks: 'ok', sweep: 'ok', sweepGeneratedAt: '' }}, raw: [] }}); {RELAY}");
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-asks", json!({ "overlay": "o1" }), 268, &empty, astrolabe_layout);
-    assert!(!tree.contains("All clear.") && tree.contains("asks-apr-apr_1"), "{tree}");
+    assert!(!tree.contains("Nothing is waiting on you.") && tree.contains("asks-apr-apr_1"), "{tree}");
 }
 
 /// FORK(astrolabe-inbox): an agent waiting on a prompt, as the needs-you copy counted it, is a
