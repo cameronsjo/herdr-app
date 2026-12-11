@@ -102,16 +102,20 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
   });
 }
 
-// The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
-// with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
-// Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
-// counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
-// pulled together under its first. Pinned agents (Cameron, 2026-12-09) leave their tab's section for a
-// Pinned section on top, in tree order: a tab keeps its pinned agents there and the rest in its state's
-// section. Empty sections are left out.
-// → [{ status, label, items: [{ project, group }] }]
-export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
-export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
+// The "By state" view as one list (Cameron, 2026-12-11; was five sections with a project label
+// each). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
+// blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
+// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago).
+// A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
+// parent's tab; a status the sidebar doesn't know counts as idle); in a run, the more urgent tab
+// first, then the newest status change, then tree order. Pinned agents leave their tab for the
+// Pinned run, in tree order; the tab's other agents stay where their state puts them. Empty runs
+// are left out.
+// → [{ status, items: [{ project, group }] }]
+export const STALE_MS = 8 * 3600000;
+export const RUNS = ["pinned", "blocked", "working", "idle", "stale"];
+const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
   const part = (whole, members) => ({
@@ -120,38 +124,27 @@ export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsO
     top: members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null),
     needing: members.filter((a) => needsYou(a, urgent)),
   });
+  const rankOf = (a) => LIST_RANK[statusOf(a)] ?? LIST_RANK.idle;
+  const runs = Object.fromEntries(RUNS.map((r) => [r, []]));
   const items = [];
-  const pinned = [];
   for (const project of Array.isArray(tree) ? tree : []) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
-      if (pins.length) pinned.push({ project, group: part(whole, pins) });
+      if (pins.length) runs.pinned.push({ project, group: part(whole, pins) });
       const group = pins.length ? part(whole, whole.members.filter((a) => a.pinned !== true)) : whole;
       if (!group.members.length) continue;
-      const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
-      items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
+      const all = group.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
+      const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
+      const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+      items.push({ project, group, rank, at, i: items.length });
     }
   }
-  return SECTIONS.map(([status, label]) => ({
-    status,
-    label,
-    items: status === "pinned" ? pinned : byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
-  })).filter((sec) => sec.items.length > 0);
-}
-
-// A section's tabs, each project's together (it draws once, as a label): projects in the order of
-// their newest tab, and each project's tabs in the order they came.
-function byFirst(items) {
-  const order = [];
-  const of = new Map();
+  items.sort((a, b) => b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    if (!of.has(x.project)) {
-      of.set(x.project, []);
-      order.push(x.project);
-    }
-    of.get(x.project).push(x);
+    const run = x.rank === 4 ? "blocked" : x.rank === 3 ? "working" : x.rank === 1 && x.at > 0 && now - x.at > staleMs ? "stale" : "idle";
+    runs[run].push({ project: x.project, group: x.group });
   }
-  return order.flatMap((p) => of.get(p));
+  return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
