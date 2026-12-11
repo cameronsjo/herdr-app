@@ -14,7 +14,7 @@
 //! C4 Person shape, which the renderer draws as an `<image>`.)
 
 use herdr_shell::{HostError, HostValue};
-use mermaid_rs_renderer::{compute_layout, parse_mermaid_strict, render_svg, LayoutConfig, Theme};
+use mermaid_rs_renderer::{LayoutConfig, Theme, compute_layout, parse_mermaid_strict, render_svg};
 
 /// The longest diagram text drawn; longer text is refused with a note.
 pub const MAX_SOURCE: usize = 16 * 1024;
@@ -279,7 +279,10 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
             ));
         }
         // Size is checked after parsing: one line can hold many links (`a & b --> c & d`).
-        if graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES {
+        let c4 = &graph.c4;
+        if graph.nodes.len() + c4.shapes.len() + c4.boundaries.len() > MAX_NODES
+            || graph.edges.len() + c4.rels.len() > MAX_EDGES
+        {
             return Err(format!(
                 "the diagram has over {MAX_NODES} shapes or {MAX_EDGES} links"
             ));
@@ -300,7 +303,45 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
                 ));
             }
         }
-        let labels: usize = graph.nodes.values().map(|n| n.label.len()).sum::<usize>()
+        // C4 layout walks boundaries by parent id with no cycle guard: a boundary that
+        // reuses an id (the parser's own root is `global`) recurses until the stack overflows,
+        // which aborts the app instead of failing the diagram.
+        let mut boundary_ids = std::collections::HashSet::new();
+        if !c4
+            .boundaries
+            .iter()
+            .all(|b| boundary_ids.insert(b.id.as_str()))
+        {
+            return Err("two C4 boundaries share an id (`global` is taken)".to_owned());
+        }
+        let c4_labels = c4
+            .shapes
+            .iter()
+            .flat_map(|s| {
+                [
+                    Some(&s.label),
+                    s.type_label.as_ref(),
+                    s.techn.as_ref(),
+                    s.descr.as_ref(),
+                ]
+            })
+            .chain(c4.boundaries.iter().flat_map(|b| {
+                [
+                    Some(&b.label),
+                    Some(&b.boundary_type),
+                    b.descr.as_ref(),
+                    None,
+                ]
+            }))
+            .chain(
+                c4.rels
+                    .iter()
+                    .flat_map(|r| [Some(&r.label), r.techn.as_ref(), r.descr.as_ref(), None]),
+            )
+            .map(|l| l.map_or(0, String::len))
+            .sum::<usize>();
+        let labels: usize = c4_labels
+            + graph.nodes.values().map(|n| n.label.len()).sum::<usize>()
             + graph
                 .edges
                 .iter()
@@ -609,9 +650,11 @@ mod tests {
         let big = format!("flowchart TD\n  A --> B{}\n", "x".repeat(MAX_SOURCE));
         assert!(svg(&big, &Colors::default()).unwrap_err().contains("KB"));
         let long = format!("flowchart TD\n{}", "  A --> B\n".repeat(MAX_LINES));
-        assert!(svg(&long, &Colors::default())
-            .unwrap_err()
-            .contains("lines"));
+        assert!(
+            svg(&long, &Colors::default())
+                .unwrap_err()
+                .contains("lines")
+        );
         // Two lines, 625 links: refused before layout, not drawn for a minute.
         let a = (0..25)
             .map(|i| format!("a{i}"))
@@ -622,22 +665,28 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" & ");
         let dense = format!("flowchart TD\n  {a} --> {b}\n");
-        assert!(svg(&dense, &Colors::default())
-            .unwrap_err()
-            .contains("joins over"));
+        assert!(
+            svg(&dense, &Colors::default())
+                .unwrap_err()
+                .contains("joins over")
+        );
         // Within the & limit, a long label shared by many links counts once per link.
         let label = "x".repeat(400);
         let shared =
             format!("flowchart TD\n  a0 & a1 & a2 & a3 -- {label} --> b0 & b1 & b2 & b3\n");
-        assert!(svg(&shared, &Colors::default())
-            .unwrap_err()
-            .contains("labels"));
+        assert!(
+            svg(&shared, &Colors::default())
+                .unwrap_err()
+                .contains("labels")
+        );
         let edges: String = (0..=MAX_EDGES)
             .map(|i| format!("  n{i} --> n{}\n", i + 1))
             .collect();
-        assert!(svg(&format!("flowchart TD\n{edges}"), &Colors::default())
-            .unwrap_err()
-            .contains("links"));
+        assert!(
+            svg(&format!("flowchart TD\n{edges}"), &Colors::default())
+                .unwrap_err()
+                .contains("links")
+        );
     }
 
     #[test]
@@ -661,11 +710,13 @@ mod tests {
             let err = svg(source, &colors).unwrap_err();
             assert!(err.contains("style value") || err.contains("can't carry"), "{err}");
         }
-        assert!(svg(
-            "flowchart TD\n  A --> B\n  style A fill:#f9f,stroke:#333\n",
-            &colors
-        )
-        .is_ok());
+        assert!(
+            svg(
+                "flowchart TD\n  A --> B\n  style A fill:#f9f,stroke:#333\n",
+                &colors
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -677,11 +728,13 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" & ")
         };
-        assert!(svg(
-            &format!("flowchart TD\n  {} --> B\n", amps(MAX_FANOUT)),
-            &colors
-        )
-        .is_ok());
+        assert!(
+            svg(
+                &format!("flowchart TD\n  {} --> B\n", amps(MAX_FANOUT)),
+                &colors
+            )
+            .is_ok()
+        );
         let err = svg(
             &format!("flowchart TD\n  {} --> B\n", amps(MAX_FANOUT + 1)),
             &colors,
@@ -697,6 +750,56 @@ mod tests {
             assert!(err.contains("columns"), "{err}");
         }
         assert!(svg("block-beta\n  columns 3\n  a:2 b c\n", &colors).is_ok());
+        // With no `columns`, every block sits in one row: bounded by the block cap.
+        let row = (0..MAX_NODES)
+            .map(|i| format!("b{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(svg(&format!("block-beta\n  {row}\n"), &colors).is_ok());
+    }
+
+    #[test]
+    fn c4_diagrams_count_toward_the_limits() {
+        let colors = Colors::default();
+        let looped = "C4Context\n  Boundary(global, \"Loop\") {\n  }\n";
+        assert!(
+            svg(looped, &colors)
+                .unwrap_err()
+                .contains("boundaries share")
+        );
+        let twice = "C4Context\n  Boundary(b, \"B\") {\n    Boundary(b, \"B\") {\n    }\n  }\n";
+        assert!(
+            svg(twice, &colors)
+                .unwrap_err()
+                .contains("boundaries share")
+        );
+        let siblings = "C4Context\n  Boundary(b, \"B\") {\n  }\n  Boundary(b, \"B\") {\n  }\n";
+        assert!(
+            svg(siblings, &colors)
+                .unwrap_err()
+                .contains("boundaries share")
+        );
+        // Unique ids nest as a tree; the line and shape caps bound its depth.
+        let deep = (0..MAX_LINES - 1)
+            .map(|i| format!("Boundary(b{i}, \"B\") {{"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Err(e) = svg(&format!("C4Context\n{deep}\n"), &colors) {
+            panic!("{e}");
+        }
+        let ok = "C4Context\n  Boundary(b1, \"B\") {\n    System(s, \"Sys\")\n  }\n";
+        assert!(svg(ok, &colors).is_ok());
+        let rels = (0..=MAX_EDGES)
+            .map(|_| "  Rel(a, b, \"uses\")".to_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let many = format!("C4Context\n  System(a, \"A\")\n  System(b, \"B\")\n{rels}\n");
+        assert!(svg(&many, &colors).unwrap_err().contains("links"));
+        let long = format!(
+            "C4Context\n  System(a, \"{}\")\n",
+            "x".repeat(MAX_LABEL_BYTES + 1)
+        );
+        assert!(svg(&long, &colors).unwrap_err().contains("labels"));
     }
 
     /// Every kind the renderer draws passes the markup check as drawn: a renderer update that
@@ -806,11 +909,13 @@ mod tests {
     #[test]
     fn links_other_than_web_links_are_refused() {
         let colors = Colors::default();
-        assert!(svg(
-            "flowchart TD\n  A --> B\n  click A \"https://example.com\"\n",
-            &colors
-        )
-        .is_ok());
+        assert!(
+            svg(
+                "flowchart TD\n  A --> B\n  click A \"https://example.com\"\n",
+                &colors
+            )
+            .is_ok()
+        );
         let err = svg(
             "flowchart TD\n  A --> B\n  click A \"/docs/a.md\"\n",
             &colors,

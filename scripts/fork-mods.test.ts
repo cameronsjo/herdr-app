@@ -4243,10 +4243,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
   // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
   // Move to, Pin, Send back, Close (a rule before it).
   expect(drawn[0].items).toBe(11);
-  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 10);
+  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 8);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
-  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
+  expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 8);
   // The popup draws a 1 px border (`border_1()` in src/window.rs render_overlays), so
   // its content gets height - 2.
   for (const d of drawn) expect({ tab: d.tab, fits: d.px <= height - 2 }).toEqual({ tab: d.tab, fits: true });

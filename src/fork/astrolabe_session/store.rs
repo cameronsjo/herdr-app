@@ -238,7 +238,6 @@ pub enum TimelineRow {
 }
 
 impl TimelineRow {
-    #[cfg(test)]
     pub fn row_key(&self) -> &str {
         match self {
             TimelineRow::User { row_key, .. }

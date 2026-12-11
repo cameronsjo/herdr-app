@@ -15,6 +15,11 @@ import { shared } from "herdr";
 // Two display sizes, for brand art only: the first-open wordmark and big numbers.
 export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, display: 32, wordmark: 64 });
 
+// Spacing (px): padding, margins and gaps sit on a 4 px grid, plus 2 for hairline nudges (and
+// 0 or 1). Write the number itself (`.px(12)`); scripts/fork/astrolabe-tokens.test.ts fails a
+// spaced mod on any other. The steps: 2, 4, 8, 12, 16, 24, 32, 48.
+export const SPACE = Object.freeze([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
+
 // Corner radii (px): marks (the small colored squares for projects and agents, so they stay
 // squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
 // counts, dots).
