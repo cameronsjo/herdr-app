@@ -18,6 +18,7 @@ Output of `scripts/fork/seams` at each sync, so growth is visible.
 | 2026-12-02 | `be05601` (synced, GPUI 0.3.14) | 1211 | 35 | 109 | 181 |
 | 2026-12-03 | `5878172` (synced, 0.1.20; 1352 at the pre-sync tip `da03d96`) | 1339 | 44 | 136 | 233 |
 | 2026-12-07 | `a5b0c75` (synced) | 1476 | 51 | 215 | 280 |
+| 2026-12-11 | `b0e6d7d` (synced, second sync that day) | 1848 | 63 | 395 | 351 |
 
 ## Unmarked seams
 
@@ -52,6 +53,20 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 - Offline sends (`client.rs`): a message waits for the reconnect (at most 32); any other request goes out only on the connection it was made on. A Stop or cancel-queued Interrupt discards messages not yet written.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-11 (second): `97a21d5` → `b0e6d7d` (9 commits)
+
+Supply-chain review: **CLEAN**. No workflow, `build.rs`, `Cargo.toml`, lock, signing, agent-configuration or install-script change. Upstream adds system notification delivery for alerts (`src/alert.rs`; Settings > Alerts picks In-app or System; mods get `systemNotify`, `withdrawSystemNotification`, `nextSystemNotificationClick`), splits the Settings window into `defaults/frame/settings/pages/*.js` with a shared `ui.js` and `store.js` (the telemetry text in `pages/privacy.js` moved from `main.js` unchanged), and perf work (terminal rows rebuilt only when changed, `setShared` redraws only readers, mod svg sprites). Vendor changes: Linux system notifications, a one-line macOS notification fix, and an svg cache in `gpui-pre`. New process or thread spawns are test-only. `Cargo.lock` and `THIRD-PARTY-NOTICES`: upstream's are unchanged, so the fork's are kept as they were (the script's re-resolution had bumped fork-only crates and added `aws-lc-rs`). `log_safe` in `src/browser/`: 125 before and after.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `defaults/frame/settings/main.js` | Rewritten: the font picker moved to `pages/look.js` | `FORK(font-picker)`: no 200-font cap, rows from `fork-font-list.js` | Upstream's `main.js`; the three font-picker lines re-applied in `pages/look.js`. `fork-font-list.js` uses `t.rowHover`, the new palette's name for `t.hover`. |
+| `scripts/settings.test.ts` | Now imports the real modules under `mock.module` | `inlineForkImports` for the eval'd source | Upstream's; the `gpui-kit` mock adds `uniform_list` for the fork's font list (`FORK(font-picker)`). |
+| `defaults/mods/sheet-side/menus.js` | Machines menu: herd items only with the herd on, else "Add a machine" and "Manage machines"; "Add SSH machine" removed | `withMachineState(...)` wrapper (`FORK(astrolabe-machines)`) | Upstream's items inside the fork's wrapper. |
+| `defaults/AGENTS.md` | `toast` paragraph reworded for In-app mode; new System notifications bullet | Fork sentences on toasts, approvals, the sidebar, Doc, Queue, Timeline | Upstream's text, then every fork sentence and bullet; the fork's copy of the `notify()` action line is replaced by upstream's. |
+| `src/window.rs` (no textual conflict) | `follow_notification_clicks` installs the app's one system-notification click handler at startup | `fork_desktop_notices` installed its own handler on the first notice, which would replace upstream's and break mod and System-mode clicks | One `FORK(desktop-notices)` line in `follow_notification_clicks` calls `fork_desktop_notices::clicked`; the fork's own registration is gone. |
+
+Follow-up, not fixed here: with Settings > Alerts on System and the astrolabe layout's `desktop_notices`, an agent that needs you can post two system notices (upstream's for the toast, the fork's own). The default (In-app) is unaffected.
 
 ### 2026-12-11: `a5b0c75` → `97a21d5` (18 commits, 0.1.21)
 
