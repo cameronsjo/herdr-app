@@ -1,6 +1,6 @@
 //! FORK(astrolabe-session): Step rows shared by thinking, activity groups, and tool calls.
 //! They copy the sidebar's agent rows (`astrolabe-agents`): chevron, icon, name, and a
-//! status mark at the end (green dot done, gold ring working, red dot failed).
+//! status mark at the end (green dot done, the sidebar's spinner working, red dot failed).
 
 use super::*;
 
@@ -57,12 +57,8 @@ pub(super) fn step_mark(state: StepState) -> gpui::Div {
     match state {
         StepState::Done => div().flex_none().size(size).rounded_full().bg(crate::settings::color("done")),
         StepState::Failed => div().flex_none().size(size).rounded_full().bg(crate::settings::color("blocked")),
-        StepState::Working => div()
-            .flex_none()
-            .size(px(10.))
-            .rounded_full()
-            .border_2()
-            .border_color(crate::settings::color("working")),
+        // The sidebar's spinner, so "working" looks the same in both places.
+        StepState::Working => div().flex_none().child(tokens::spinner(px(12.), crate::settings::color("working"))),
         StepState::Quiet => div().flex_none(),
     }
 }

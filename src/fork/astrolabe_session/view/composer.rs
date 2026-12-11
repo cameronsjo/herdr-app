@@ -28,8 +28,11 @@ impl SessionView {
             .pt(px(4.))
             .pb(px(12.));
 
-        // Connection / error banner when not Live.
+        // Connection / error banner when not Live. An empty Chat tab says it in the
+        // middle of the pane instead (`quiet.rs`); Plan and Files keep the banner.
+        let empty = self.store.timeline_len() == 0 && self.store.active_tab == SessionTab::Chat;
         match &self.store.connection {
+            _ if empty => {}
             ConnectionState::Reconnecting { attempt, error } => {
                 let msg = error.as_deref().unwrap_or("reconnecting to astrolabe-relay");
                 box_el = box_el.child(
@@ -61,7 +64,7 @@ impl SessionView {
                     .gap(px(8.))
                     .px(px(6.))
                     .h(px(24.))
-                    .child(div().flex_none().size(px(10.)).rounded_full().border_2().border_color(working))
+                    .child(tokens::spinner(px(12.), working))
                     .child(
                         div()
                             .flex_1()

@@ -31,10 +31,7 @@ impl SessionView {
         let mut card = div().w_full().flex().flex_col().child(
             step_row(ElementId::Name(format!("as-tool-{row_key}").into()), open, icon, title.into(), state)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.toggle_row(&key_owned, default_open, has_active_nested);
-                    if ix < this.rendered_row_count {
-                        this.list_state.splice(ix..ix + 1, 1);
-                    }
+                    this.toggle_step(ix, &key_owned, default_open, has_active_nested);
                     cx.notify();
                 }))
                 .when_some(node.diff.as_ref(), |d, diff| {
@@ -120,7 +117,7 @@ impl SessionView {
             }
         }
         if has_body {
-            card = card.child(body);
+            card = card.child(self.step_body_for(row_key, body));
         }
 
         card.into_any_element()

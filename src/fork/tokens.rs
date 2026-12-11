@@ -8,7 +8,7 @@
 // with no native user yet still belongs here.
 #![allow(dead_code)]
 
-use gpui::{Pixels, px};
+use gpui::{AnimationExt as _, Pixels, Styled as _, prelude::FluentBuilder as _, px};
 
 /// Text sizes. Four, held strictly; `META` (12) is the floor.
 pub mod text {
@@ -39,6 +39,96 @@ pub mod motion {
     pub const QUICK_MS: u64 = 120;
     pub const BASE_MS: u64 = 180;
     pub const SLOW_MS: u64 = 240;
+}
+
+/// How far a new element rises as it fades in (`tokens.js` `RISE_PX`).
+pub const RISE_PX: Pixels = px(4.);
+
+/// The mods' "ease-out" (`herdr-shell` `ease_out_cubic`), so a native fade
+/// and a mod's fade decelerate alike.
+pub fn ease_out(delta: f32) -> f32 {
+    1. - (1. - delta).powi(3)
+}
+
+/// A new element fades in and rises [`RISE_PX`] over `motion::BASE_MS`, as
+/// `tokens.js` `rise` does; with Reduce motion on it only fades. The element
+/// must be `relative()`. The animation runs once per `id`, from the first
+/// frame that draws it.
+pub fn arrive<E>(el: E, id: impl Into<gpui::ElementId>) -> gpui::AnimationElement<E>
+where
+    E: gpui::IntoElement + gpui::Styled + 'static,
+{
+    let calm = crate::fork::a11y::calm();
+    el.with_animation(
+        id,
+        gpui::Animation::new(std::time::Duration::from_millis(motion::BASE_MS)).with_easing(ease_out),
+        move |el, delta| {
+            let el = el.opacity(delta);
+            if calm { el } else { el.top(RISE_PX * (1. - delta)) }
+        },
+    )
+}
+
+/// An opened section's body fades in over `motion::QUICK_MS`. Opacity only:
+/// a body's height isn't known before it draws.
+pub fn unfold<E>(el: E, id: impl Into<gpui::ElementId>) -> gpui::AnimationElement<E>
+where
+    E: gpui::IntoElement + gpui::Styled + 'static,
+{
+    el.with_animation(
+        id,
+        gpui::Animation::new(std::time::Duration::from_millis(motion::QUICK_MS)).with_easing(ease_out),
+        |el, delta| el.opacity(delta),
+    )
+}
+
+/// The working spinner the sidebar draws (`workspace-chrome/spinner.svg`,
+/// one turn per 900 ms), so "working" looks the same in the chat. It turns
+/// in the scene without re-rendering the view.
+pub fn spinner(size: Pixels, color: gpui::Hsla) -> gpui::Svg {
+    let svg = gpui::svg()
+        .data(include_bytes!("../../defaults/mods/workspace-chrome/spinner.svg"))
+        .flex_none()
+        .size(size)
+        .text_color(color);
+    // Reduce Motion: the spinner holds still (GPUI's own flag is never set from macOS).
+    if crate::fork::a11y::calm() {
+        return svg;
+    }
+    svg.with_timed_transformation(gpui::TimedTransformation::rotation(
+        std::time::Duration::from_millis(SPIN_MS),
+        gpui::Transformation::default(),
+    ))
+}
+
+/// One spinner turn, as the sidebar's `spin(900)`.
+pub const SPIN_MS: u64 = 900;
+
+/// A pane with nothing to show, as `tokens.js` `quiet` draws it: one centered
+/// line (with a small `blocked` dot for an error) and a dim hint under it.
+pub fn quiet(title: impl Into<gpui::SharedString>, hint: Option<gpui::SharedString>, error: bool) -> gpui::Div {
+    use gpui::{ParentElement as _, div};
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(text::BODY)
+        .text_color(crate::settings::color("foreground"))
+        .when(error, |el| el.child(div().size(px(6.)).flex_none().rounded(radius::PILL).bg(crate::settings::color("blocked"))))
+        .child(div().child(title.into()));
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(24.))
+        .child(line)
+        .when_some(hint, |el, hint| {
+            el.child(div().max_w(px(420.)).text_size(text::META).text_color(crate::settings::color("dim")).text_center().child(hint))
+        })
 }
 
 /// The fill a quiet control sinks to while pressed (`tokens.js` `PRESS`).
@@ -94,6 +184,7 @@ mod tests {
         assert_eq!(state::PRESS, get("STATE", "press"));
         assert_eq!(state::DISABLED, get("STATE", "disabled"));
         assert!(JS.contains("export const PRESS = \"#00000033\";"), "tokens.js PRESS changed: change press() too");
+        assert!(JS.contains(&format!("export const RISE_PX = {};", f32::from(RISE_PX))), "tokens.js RISE_PX changed: change RISE_PX too");
     }
 
     /// The native views on the tokens draw no text size or corner radius of their own,
