@@ -310,12 +310,10 @@ export default class Projects extends View {
   // Whether each local project's folder exists (true/false), null when unknown or remote.
   async folders(projects) {
     if (window()?.platform === "windows") return projects.map(() => null);
-    const out = [];
-    for (const p of projects) {
-      if (!p.openable || p.machine !== null) { out.push(null); continue; }
-      try { out.push((await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0); } catch { out.push(null); }
-    }
-    return out;
+    return Promise.all(projects.map(async (p) => {
+      if (!p.openable || p.machine !== null) return null;
+      try { return (await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0; } catch { return null; }
+    }));
   }
 
   // A bad or missing file: the last good list stays, with one message.

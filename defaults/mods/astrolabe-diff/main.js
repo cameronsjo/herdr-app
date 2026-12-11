@@ -26,6 +26,7 @@ const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-e
 const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
+const PR_POLL_MS = 60000;
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
@@ -70,7 +71,7 @@ export default class Diff extends View {
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.load(cx);
-    cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx); });
+    cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
     // Send stays off until the agent has been idle for SETTLED; this redraws when that passes.
     cx.timer.every(1000, (cx) => {
@@ -103,10 +104,13 @@ export default class Diff extends View {
   // Everything but the diff text: the repo, the PR, the base, the commits and the last look. Built
   // in locals and taken whole, so a load that fails leaves the last good one on screen.
   // `keepStatus`: the footer's message stays (Merge's result, read again after a merge).
-  load(cx, keepStatus = false) {
+  // `poll`: true on the 15 s background timer — throttles `gh pr view` to PR_POLL_MS and skips
+  // `prRange`/`branchRange`/`loadFiles` when nothing changed.
+  load(cx, keepStatus = false, { poll = false } = {}) {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async (cx) => {
+      let notify = true;
       try {
         const { cwd, on } = location();
         if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return; }
@@ -114,8 +118,9 @@ export default class Diff extends View {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         if (top.code !== 0) { this.clear("Not a git repository"); return; }
         const next = { root: top.stdout.trim(), on };
+        const prevRoot = this.root, prevRepo = this.repo;
         // Another repo (a pane that follows focus): its last look is read afresh.
-        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; }
+        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
         this.root = next.root; this.on = on;
         // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
         // refused before any object is read. Exit 1 means no such key; any other failure refuses.
@@ -134,7 +139,16 @@ export default class Diff extends View {
         next.repo = repo && REPO.test(repo) ? repo : null;
         this.repo = next.repo;
         const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
-        let pr = await this.fetchPr(wanted, next.branch);
+        const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
+        const now = Date.now();
+        let pr;
+        if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
+          pr = this.pr;
+        } else {
+          pr = await this.fetchPr(wanted, next.branch);
+          this.lastPrKey = prKey;
+          this.lastPrAt = now;
+        }
         if (pr === undefined) {
           // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
           pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
@@ -145,10 +159,15 @@ export default class Diff extends View {
         // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
         if (pr && !wanted && pr.head !== next.branch) pr = null;
         next.pr = pr;
+        const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
+        if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
+          notify = false;
+          return;
+        }
         Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
         const headNow = pr ? pr.headOid : next.localHead;
         if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
-        Object.assign(this, next, { headNow });
+        Object.assign(this, next, { headNow, loadedState: stateSig });
         this.loadLook();
         if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
         // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
@@ -158,7 +177,7 @@ export default class Diff extends View {
         this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
       } finally {
         this.loading = false;
-        cx.notify();
+        if (notify) cx.notify();
       }
     });
   }
@@ -167,6 +186,7 @@ export default class Diff extends View {
   clear(message) {
     // A load started before this refusal can't publish after it.
     this.gen++; this.diffGen++;
+    this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null;
     this.message = message; this.pr = null; this.files = []; this.commits = []; this.range = null; this.cut = [];
     this.open = null; this.editing = null; this.shown = null; this.armed = null; this.setLines([]);
     this.branch = null; this.repo = null; this.base = null; this.localHead = null; this.mergeBase = null; this.missing = null; this.headNow = null;
