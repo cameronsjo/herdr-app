@@ -466,7 +466,9 @@ pub fn follow_notification_clicks(cx: &mut App) {
                     && let Some(action) = this.take_notification_action(id)
                 {
                     cx.dismiss_system_notification(&response.tag).detach();
-                    if let Some(name) = action["name"].as_str() {
+                    if let Some(name) = action["name"].as_str()
+                        && crate::browser::notification_may_run(name) // FORK(browser): a toast's action keeps the mod run gate
+                    {
                         this.run(name, action["args"].clone(), window, cx);
                     }
                 }

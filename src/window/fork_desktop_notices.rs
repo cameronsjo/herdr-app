@@ -49,7 +49,7 @@ pub(super) fn agent_of(tag: &str) -> Option<&str> {
 /// agent and focuses it. Upstream's `follow_notification_clicks` holds the
 /// app's one click handler (a second registration replaces the first) and
 /// calls this first; `true` means the tag was an agent notice's.
-pub(crate) fn clicked(tag: &str, cx: &mut App) -> bool {
+pub(super) fn clicked(tag: &str, cx: &mut App) -> bool {
     let Some(agent) = agent_of(tag).map(str::to_owned) else { return false };
     for handle in cx.windows() {
         let Some(handle) = handle.downcast::<AppWindow>() else { continue };
@@ -75,6 +75,10 @@ impl AppWindow {
     pub(super) fn post_desktop_notice(&self, home: &str, notification: &Value, window: &Window, cx: &mut Context<Self>) {
         let options = self.chrome.resolve_options(self.person.layouts.get(&self.layout_name).unwrap_or(&Value::Null));
         if !posts(when(options.get(OPTION).and_then(Value::as_str)), window.is_window_active()) {
+            return;
+        }
+        // With Settings > Alerts on System, upstream already posts the toast itself.
+        if self.person.notifications == crate::settings::NotificationDelivery::System {
             return;
         }
         let text = |k: &str| notification.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
