@@ -22,17 +22,21 @@ pub const MAX_SOURCE: usize = 16 * 1024;
 pub const MAX_LINES: usize = 200;
 /// The most shapes and links drawn. Layout time grows fast with links: a dense
 /// 100-link graph takes about 3 s, 150 links about 7 s, and a drawing can't be
-/// cancelled once started. At 80 links typical diagrams draw in 1-3 s; the worst
-/// found (every-to-every labelled links) takes about 7 s, on the one worker.
+/// cancelled once started. Under all the caps here typical diagrams draw in
+/// 1-3 s; the worst found (a hub with a very long label and 80 links) takes
+/// about 15 s, on the one worker.
 pub const MAX_NODES: usize = 300;
 pub const MAX_EDGES: usize = 80;
-/// The most label text across all shapes and links. Long labels slow layout as
+/// The most label text across all shapes and links (other text, such as notes and
+/// titles, is bounded by [`MAX_SOURCE`] and drew fast in testing). Long labels slow layout as
 /// much as links do.
 pub const MAX_LABEL_BYTES: usize = 4 * 1024;
 /// The most `&` on one line. `a & b --> c & d` makes every pairing a link, each
 /// with its own copy of the label, while parsing: unchecked, one line can ask
 /// for gigabytes before any count after parsing runs.
 pub const MAX_FANOUT: usize = 8;
+/// The most columns (and widest span) in a block diagram.
+pub const MAX_COLUMNS: usize = 64;
 /// The largest SVG handed back.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Diagrams waiting for the worker; more are refused rather than queued forever.
@@ -156,6 +160,22 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
             return Err(format!(
                 "the diagram has over {MAX_NODES} shapes or {MAX_EDGES} links"
             ));
+        }
+        // A block diagram's `columns N` and `id:N` spans size arrays in layout: a huge
+        // N aborts the app on allocation or spins for minutes.
+        if let Some(block) = &graph.block {
+            let widest = block
+                .nodes
+                .iter()
+                .map(|n| n.span)
+                .chain(block.columns)
+                .max()
+                .unwrap_or(0);
+            if widest > MAX_COLUMNS || block.nodes.len() > MAX_NODES {
+                return Err(format!(
+                    "the block diagram is over {MAX_COLUMNS} columns or {MAX_NODES} blocks"
+                ));
+            }
         }
         let labels: usize = graph.nodes.values().map(|n| n.label.len()).sum::<usize>()
             + graph
@@ -407,7 +427,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" & ");
         let dense = format!("flowchart TD\n  {a} --> {b}\n");
-        assert!(svg(&dense, &Colors::default()).unwrap_err().contains("&"));
+        assert!(svg(&dense, &Colors::default())
+            .unwrap_err()
+            .contains("joins over"));
         // Within the & limit, a long label shared by many links counts once per link.
         let label = "x".repeat(400);
         let shared =
@@ -442,6 +464,37 @@ mod tests {
             &colors
         )
         .is_ok());
+    }
+
+    #[test]
+    fn limits_hold_at_their_edges() {
+        let colors = Colors::default();
+        let amps = |n: usize| {
+            (0..=n)
+                .map(|i| format!("a{i}"))
+                .collect::<Vec<_>>()
+                .join(" & ")
+        };
+        assert!(svg(
+            &format!("flowchart TD\n  {} --> B\n", amps(MAX_FANOUT)),
+            &colors
+        )
+        .is_ok());
+        let err = svg(
+            &format!("flowchart TD\n  {} --> B\n", amps(MAX_FANOUT + 1)),
+            &colors,
+        )
+        .unwrap_err();
+        assert!(err.contains("joins over"), "{err}");
+        assert!(svg("flowchart TD\n  A[R&D] --> B[Q&amp;A]\n", &colors).is_ok());
+        for block in [
+            "block-beta\n  columns 1099511627776\n  a b c\n",
+            "block-beta\n  columns 3\n  a:100000000 b c\n",
+        ] {
+            let err = svg(block, &colors).unwrap_err();
+            assert!(err.contains("columns"), "{err}");
+        }
+        assert!(svg("block-beta\n  columns 3\n  a:2 b c\n", &colors).is_ok());
     }
 
     #[test]

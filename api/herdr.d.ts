@@ -25,7 +25,7 @@ export function appHome(): string;
 export function checking(): boolean;
 
 // FORK(mermaid): a Mermaid diagram drawn natively.
-/** Draws Mermaid diagram text (up to 16 KiB, 200 lines and 80 links) as an SVG document, one at a time, off the UI thread.
+/** Draws Mermaid diagram text (up to 16 KiB, 200 lines, 8 `&` per line, 300 shapes, 80 links, 4 KiB of labels and 64 block columns) as an SVG document, one at a time, off the UI thread.
  *  Rejects with a one-line reason when the text isn't a diagram it can draw, or styles or links it with markup a drawing can't carry (only `#id` and http(s) links pass).
  *  `dark` picks the base palette; each color (`#rrggbb`, `#rrggbbaa` or a name) replaces
  *  its part of it; `font` is a font family name. */
