@@ -67,8 +67,9 @@ fn drop_by() -> Pixels {
 /// `top` centers the cards on the window, not on the panes: centered on the
 /// panes, the sidebar pushed them half its width right of the window's middle,
 /// which read as off center. The strip stays over the panes, so a card never
-/// covers the sidebar; when the window's middle leaves less than a `card`
-/// width of pane on either side, the cards center on the panes instead.
+/// covers the sidebar; when that strip would be narrower than one `card`
+/// (under half a card of pane on the nearer side of the window's middle), the
+/// cards center on the panes instead.
 pub(super) fn hang(position: Option<&str>, focused: Option<Bounds<Pixels>>, panes: &[Bounds<Pixels>], viewport: Size<Pixels>, inset: Pixels, card: Pixels) -> Option<Hang> {
     let strip = |left: Pixels, right: Pixels, top: Pixels| Hang { left, width: (right - left).max(px(1.0)), top: top + drop_by() };
     let whole = strip(px(0.0), viewport.width, inset - drop_by());

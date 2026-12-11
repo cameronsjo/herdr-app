@@ -5807,6 +5807,18 @@ test("astrolabe toast: needing you is the accent, finishing is done, other toast
   expect(dotColor({})).toBe("accent");
 });
 
+// FORK(toast-quiet): an agent's quiet card reads in one line: who, what happened, then a dim note.
+test("astrolabe toast: the quiet card names who, what happened, and the notice or the project", async () => {
+  const { quietLine, seeThrough, QUIET } = await load("astrolabe-toast", ["quietLine", "seeThrough", "QUIET"]);
+  expect(quietLine({ kind: "needs", title: "login fix needs you", place: "alpha / login fix" })).toEqual({ who: "login fix", what: "needs you", note: "alpha" });
+  expect(quietLine({ kind: "finished", title: "Release notes finished", place: "alpha / notes", harness: "" })).toEqual({ who: "Release notes", what: "finished", note: "alpha" });
+  expect(quietLine({ kind: "needs", title: "build needs you", place: "beta / build", harness: "Allow Bash?" }).note).toBe("Allow Bash?");
+  expect(quietLine({ kind: "needs", title: "Odd title" })).toEqual({ who: "Odd title", what: "", note: "" });
+  expect(seeThrough("#313540", "e6")).toBe("#313540e6");
+  expect(seeThrough("rgba(0,0,0,1)", "e6")).toBe("rgba(0,0,0,1)");
+  expect([QUIET.w, QUIET.h]).toEqual([300, 36]);
+});
+
 // FORK(browser): the browser bar's markdown menu (CAM-2836) runs only browser.markdown, on the
 // browser it was opened for, with one of the three parts and four destinations; "agent" carries
 // a project row's name, grant and shown fields, which the projects mod checks at the start.

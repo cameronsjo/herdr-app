@@ -3,7 +3,9 @@
 //! three cards. Here an agent's toast has a fixed overlay id, and a new alert
 //! for that agent (or one of its sub-agents) replaces the card that is up.
 //! The timings follow the notification design: "needs you" stays 8 s,
-//! "finished" 4 s. A program's own notice (OSC 9/777, `FORK(harness-alerts)`)
+//! "finished" 3 s. In the astrolabe layout the card is the quiet one-line card
+//! (`FORK(toast-quiet)`): opened frameless and 40 px tall, drawn by
+//! `astrolabe-toast`, with "needs you" cards kept above "finished" ones. A program's own notice (OSC 9/777, `FORK(harness-alerts)`)
 //! is folded into the same toast as its second line. `src/window.rs` carries
 //! the call site in `alert` and the tick in `tend_terminals`.
 
@@ -16,8 +18,24 @@ const FINISH_OPTION: &str = "toast_on_finish";
 pub(super) fn agent_toast_ms(alert: model::Alert) -> u64 {
     match alert {
         model::Alert::Blocked => 8000,
-        model::Alert::Done => 4000,
+        model::Alert::Done => 3000,
     }
+}
+
+/// FORK(toast-quiet): the quiet card's slot height before zoom (the card is
+/// 36 tall; the rest is room for its shadow).
+const QUIET_SLOT_H: f64 = 40.0;
+
+/// FORK(toast-quiet): where a new "finished" card goes among the toasts up,
+/// given each toast's `kind` oldest first (the new card last): before the
+/// first "needs you" card, so the stack (drawn newest on top) keeps those on
+/// top. `None`: it stays where it is.
+pub(super) fn finished_slot(kinds: &[Option<&str>]) -> Option<usize> {
+    let (new, older) = kinds.split_last()?;
+    if *new != Some("finished") {
+        return None;
+    }
+    older.iter().position(|k| *k == Some("needs"))
 }
 
 /// The overlay id of the toast for the agent at `home` (its top agent's
@@ -107,8 +125,29 @@ impl AppWindow {
         if alert == model::Alert::Blocked {
             self.post_desktop_notice(home, &notification, window, cx);
         }
-        self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
+        let mut spec = json!({ "kind": "toast", "notification": notification });
+        // FORK(toast-quiet): astrolabe-toast draws the whole card, one line high.
+        if self.toast_mod() == "astrolabe-toast" {
+            spec["frame"] = json!("none");
+            spec["height"] = json!(QUIET_SLOT_H);
+        }
+        self.open_overlay(id, spec, window, cx);
         self.cap_toasts(window, cx); // FORK(toast-max)
+        // After the cap, which still closes the oldest card first.
+        self.finished_below_needs();
+    }
+
+    /// FORK(toast-quiet): moves a "finished" card that just opened below the
+    /// "needs you" cards (see [`finished_slot`]).
+    fn finished_below_needs(&mut self) {
+        let toasts: Vec<usize> = self.overlays.iter().enumerate().filter(|(_, o)| o.kind == OverlayKind::Toast).map(|(i, _)| i).collect();
+        let kinds: Vec<Option<&str>> = toasts.iter()
+            .map(|&i| self.copies.get(&format!("overlay:{}", self.overlays[i].id)).and_then(|c| c.inst.props["kind"].as_str()))
+            .collect();
+        let Some(at) = finished_slot(&kinds) else { return };
+        let (Some(&from), Some(&to)) = (toasts.last(), toasts.get(at)) else { return };
+        let card = self.overlays.remove(from);
+        self.overlays.insert(to, card);
     }
 
     /// FORK(toast-on-finish): the layout's `toast_on_finish` switch; on when
@@ -207,7 +246,7 @@ impl AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_toast_body, agent_toast_card, agent_toast_id, agent_toast_ms, agent_toast_source};
+    use super::{agent_toast_body, agent_toast_card, agent_toast_id, agent_toast_ms, agent_toast_source, finished_slot};
     use serde_json::json;
     use crate::model;
 
@@ -220,7 +259,17 @@ mod tests {
     #[test]
     fn needing_you_stays_longer_than_finishing() {
         assert_eq!(agent_toast_ms(model::Alert::Blocked), 8000);
-        assert_eq!(agent_toast_ms(model::Alert::Done), 4000);
+        assert_eq!(agent_toast_ms(model::Alert::Done), 3000);
+    }
+
+    #[test]
+    fn a_finished_card_goes_below_the_cards_that_need_you() {
+        let (n, f) = (Some("needs"), Some("finished"));
+        assert_eq!(finished_slot(&[n, None, n, f]), Some(0), "below every needs-you card");
+        assert_eq!(finished_slot(&[None, n, f]), Some(1), "other toasts keep their place");
+        assert_eq!(finished_slot(&[f, None, f]), None, "nothing needs you: it stays newest");
+        assert_eq!(finished_slot(&[f, n]), None, "a needs-you card stays on top");
+        assert_eq!(finished_slot(&[]), None);
     }
 
     #[test]
