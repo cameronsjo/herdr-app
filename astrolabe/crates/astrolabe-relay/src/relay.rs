@@ -10,7 +10,7 @@ use crate::approvals::{
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
-use crate::event_log::{EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
+use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
 use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
 use crate::phase::Observed;
@@ -134,7 +134,7 @@ pub struct RelayState {
     pub event_log: Option<Arc<Mutex<EventLog>>>,
     pub event_log_state: EventLogState,
     pub fallback_seq: Arc<AtomicU64>,
-    pub events_tx: broadcast::Sender<LoggedEvent>,
+    pub events_tx: EventBus,
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
     approval_wake: Arc<Notify>,
@@ -348,7 +348,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
             (None, EventLogState::Disabled(e.to_string()))
         }
     };
-    let (events_tx, _) = broadcast::channel::<LoggedEvent>(2048);
+    let events_tx = EventBus::new(2048);
     let initial_seq = event_log
         .as_ref()
         .map(|l| l.lock().unwrap().latest_seq())
@@ -482,9 +482,9 @@ pub fn subscribe_and_replay(
     state: &SharedRelay,
     session_id: &str,
     last_seq: u64,
-) -> (broadcast::Receiver<LoggedEvent>, ReplayWindow) {
+) -> (broadcast::Receiver<Arc<LoggedEvent>>, ReplayWindow) {
     let st = lock(state);
-    let rx = st.events_tx.subscribe();
+    let rx = st.events_tx.subscribe(session_id);
     let window = match &st.event_log {
         Some(log) => {
             let guard = match log.lock() {
@@ -1810,7 +1810,7 @@ fn terminal_bound(st: &RelayState, cmd: &ClientCommand) -> Option<String> {
 fn refuse_terminal_command(
     log: &Option<Arc<Mutex<EventLog>>>,
     fallback_seq: &AtomicU64,
-    events_tx: &broadcast::Sender<LoggedEvent>,
+    events_tx: &EventBus,
     session_id: &str,
 ) {
     eprintln!(

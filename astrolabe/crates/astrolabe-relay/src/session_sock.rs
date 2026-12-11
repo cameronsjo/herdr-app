@@ -21,6 +21,7 @@ use astrolabe_protocol::{ClientCommand, SessionSocketFrame, SessionSocketRequest
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
@@ -93,7 +94,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
     }));
 
     let mut subscribed_session: Option<String> = None;
-    let mut rx: Option<broadcast::Receiver<LoggedEvent>> = None;
+    let mut rx: Option<broadcast::Receiver<Arc<LoggedEvent>>> = None;
     let mut last_sent_seq: u64 = 0;
 
     loop {
@@ -226,7 +227,9 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                             last_sent_seq = ev.seq;
                             if write_frame(
                                 &mut write_half,
-                                &SessionSocketFrame::Event { event: ev },
+                                &SessionSocketFrame::Event {
+                                    event: (*ev).clone(),
+                                },
                             ).await.is_err() {
                                 break;
                             }

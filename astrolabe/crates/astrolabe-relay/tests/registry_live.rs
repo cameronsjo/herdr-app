@@ -713,9 +713,9 @@ async fn a_registry_row_with_a_refused_start_is_not_respawned() {
     ]});
     fs::write(dir.join("sessions.json"), rows.to_string()).unwrap();
     let state = start(&dir, &harness);
-    let mut events = state.lock().unwrap().events_tx.subscribe();
 
     for sid in ["cc-bypass", "cc-flag", "pi-mode"] {
+        let mut events = state.lock().unwrap().events_tx.subscribe(sid);
         assert!(
             state.lock().unwrap().sessions.get(sid).is_some(),
             "{sid} loaded from the registry"
@@ -821,7 +821,7 @@ async fn a_bad_registry_row_is_refused_on_the_warm_pi_path() {
         rt.lock().unwrap().pool().warm_pid()
     };
     wait_until(|| warm_pid(&state).is_some()).await;
-    let mut events = state.lock().unwrap().events_tx.subscribe();
+    let mut events = state.lock().unwrap().events_tx.subscribe("pi-warm");
 
     let warm_before = warm_pid(&state);
     relay::handle_client_command(&state, prompt("pi-warm")).await;
