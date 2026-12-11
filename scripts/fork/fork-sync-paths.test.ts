@@ -127,6 +127,7 @@ for (const path of [
   "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
   "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
   "scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/macos-entitlements.plist", "scripts/fork/queue-linear",
+  "scripts/fork/app-latest", "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
 ]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });

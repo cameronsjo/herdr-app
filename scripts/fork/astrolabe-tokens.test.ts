@@ -3,7 +3,13 @@
 // a corner radius only through it, and times a move only through MOTION.
 import { test, expect } from "bun:test";
 import { readFile, readdir } from "node:fs/promises";
-import { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon } from "../../defaults/mods/astrolabe-asks/tokens.js";
+import { readFileSync } from "node:fs";
+
+// tokens.js imports `shared` from the app's "herdr" module, which bun can't resolve: load its
+// body with that line stripped (and no `shared`, so calm() reads false).
+const TOKENS_SRC = readFileSync(new URL("../../defaults/mods/astrolabe-asks/tokens.js", import.meta.url), "utf8");
+const TOKENS_BODY = TOKENS_SRC.replace(/^import [^\n]*\n/gm, "").replace(/^export /gm, "");
+const { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore } = new Function(`${TOKENS_BODY}; return { TEXT, RADIUS, MOTION, RISE_PX, rise, fade, riseSoon, PRESS, STATE, lift, liftText, brighten, sink, dim, dimMore };`)();
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const mods = new URL("../../defaults/mods/", import.meta.url);
@@ -35,7 +41,7 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
     let uses = false;
     for (const f of files) {
       const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
-      if (/\b(TEXT|RADIUS|MOTION)\.|\b(rise|fade|riseSoon)\(/.test(src)) {
+      if (/\b(TEXT|RADIUS|MOTION|STATE)\.|\b(rise|fade|riseSoon|calm|lift|liftText|brighten)\(|\.(active|hover)\((sink|dim|dimMore)\)/.test(src)) {
         uses = true;
         // Every file that names a token imports it, in the one form test loaders can inline.
         expect(src, `${m}/${f} uses tokens without importing them`).toMatch(/^import \{ [\w, ]+ \} from "\.\/tokens\.js";$/m);
@@ -44,6 +50,11 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
         // A number literal, or a bare size variable defaulted to one, in a size or a radius.
         for (const hit of line.matchAll(/\b(text_size|rounded)\(\s*([0-9][0-9.]*)\s*\)/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         for (const hit of line.matchAll(/\bsize = [0-9]/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
+        // A press drawn any way but the two recipes, or a hover or press with its own number or color.
+        for (const hit of line.matchAll(/\.active\((?!sink\)|dimMore\))[^)]*\)?/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
+        for (const hit of line.matchAll(/\.hover\(\(?\w*\)? => [^;]*?\b\w+\((?:"#[0-9a-fA-F]{3,8}|0?\.[0-9])/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
+        // A lift sinks; a dim or a brighten dims more.
+        for (const hit of line.matchAll(/\.hover\((lift|liftText)\(t\)\)\.active\(dimMore\)|\.hover\((dim|brighten\(t\))\)\.active\(sink\)/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         // A move timed by a number literal, bare or as a policy's duration.
         for (const hit of line.matchAll(/\.(transition|spring)\(\s*"\w+"\s*,\s*(\{[^}]*duration:\s*)?[0-9]/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });
@@ -90,4 +101,37 @@ test("tokens: the test inliner binds the imported names, helpers included", () =
   const src = inlineTokens('import { TEXT, rise } from "./tokens.js";\nreturn [TEXT.body, typeof rise, fade];\n');
   expect(new Function("fade", src)("mod's own")).toEqual([13, "function", "mod's own"]);
   expect(() => inlineTokens('import { Nope } from "./tokens.js";\n')).toThrow("tokens.js exports no Nope");
+});
+
+// tokens.js reads macOS Reduce motion through one shared value the app publishes (src/fork/a11y.rs).
+test("tokens: Reduce motion turns a rise into a fade, and tokens.js reads only that value", () => {
+  const src = TOKENS_SRC;
+  expect(src.match(/^import [^\n]*$/gm)).toEqual(['import { shared } from "herdr";']);
+  expect([...src.matchAll(/\bshared\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"a11y.reduceMotion"']);
+  const body = TOKENS_BODY;
+  const load = (shared: unknown) => new Function("shared", `${body}; return { rise, calm };`)(shared);
+  for (const [value, still] of [[true, true], [false, false], [undefined, false], ["true", false]] as const) {
+    const t = load(() => value);
+    expect(t.calm()).toBe(still);
+    const a = chain();
+    t.rise(a.el, false);
+    expect(a.calls[1]).toEqual(["top", still ? 0 : RISE_PX]);
+    expect(a.calls[2]).toEqual(["opacity", 0]);
+  }
+  // A host with no shared value at all (a stripped test source) moves as usual.
+  expect(load(() => { throw new Error("no shared"); }).calm()).toBe(false);
+  expect(new Function(`${body}; return calm();`)()).toBe(false);
+});
+
+test("tokens: the state recipe: lift and sink for quiet controls, dim for filled ones", () => {
+  expect(PRESS).toBe("#00000033");
+  expect(STATE).toEqual({ hover: 0.9, press: 0.75, disabled: 0.45 });
+  const t = { hover: "#h", foreground: "#f" };
+  const run = (style: (s: any) => any) => { const a = chain(); style(a.el); return a.calls; };
+  expect(run(lift(t))).toEqual([["bg", "#h"]]);
+  expect(run(liftText(t))).toEqual([["bg", "#h"], ["text_color", "#f"]]);
+  expect(run(brighten(t))).toEqual([["text_color", "#f"]]);
+  expect(run(sink)).toEqual([["bg", PRESS]]);
+  expect(run(dim)).toEqual([["opacity", 0.9]]);
+  expect(run(dimMore)).toEqual([["opacity", 0.75]]);
 });

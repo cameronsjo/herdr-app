@@ -1,6 +1,37 @@
 //! FORK(astrolabe): the operator's accessibility settings the review modal
-//! follows. Kept out of `hardware.rs`, which is part of the Approve gate: this
-//! only changes how the Approve button draws, never when it sends.
+//! follows, and that mods read as a shared value. Kept out of `hardware.rs`,
+//! which is part of the Approve gate: this only changes how things draw and
+//! move, never when anything sends.
+
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+/// The shared value mods read (`shared("a11y.reduceMotion")`, `true` or
+/// `false`); `tokens.js` in each astrolabe mod turns rises into fades by it.
+pub const REDUCE_MOTION_KEY: &str = "a11y.reduceMotion";
+
+/// How often the setting is read again: it can change while the app runs.
+const RECHECK: Duration = Duration::from_secs(5);
+
+thread_local! {
+    static LAST_READ: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Publishes Reduce motion for mods, at most every [`RECHECK`]. Called from
+/// the window's tick. `set_shared` refreshes mods only when the value changed.
+pub fn publish_reduce_motion() {
+    let now = Instant::now();
+    let due = LAST_READ.with(|last| match last.get() {
+        Some(at) if now.duration_since(at) < RECHECK => false,
+        _ => {
+            last.set(Some(now));
+            true
+        }
+    });
+    if due {
+        crate::mods::set_shared(REDUCE_MOTION_KEY.into(), serde_json::Value::Bool(reduce_motion()));
+    }
+}
 
 /// macOS's Reduce motion setting (Accessibility > Display). `false` when it
 /// can't be read, and off macOS.

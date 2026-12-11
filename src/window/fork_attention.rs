@@ -7,8 +7,11 @@ use crate::fork::attention;
 
 impl AppWindow {
     /// Every tick: removes the attention label from agents that work again,
-    /// and reads working agents' screens for the stall check.
+    /// and reads working agents' screens for the stall check. Also publishes
+    /// macOS Reduce motion for mods (`crate::fork::a11y`).
     pub(super) fn fork_attention_tick(&mut self, cx: &mut Context<Self>) {
+        // FORK(reduce-motion): rides this tick so window.rs needs no new seam.
+        crate::fork::a11y::publish_reduce_motion();
         let now = model::now_ms();
         for addr in attention::queue(|q| q.labels_to_clear(&self.live, now)) {
             let core = self.core.clone();

@@ -492,9 +492,14 @@ fn run_reader_loop(
                     };
                     my_gen = Some(conn_gen);
 
+                    const MAX_RETAINED_BUF_CAP: usize = 64 * 1024;
                     let mut buf = String::new();
                     loop {
-                        buf.clear();
+                        if buf.capacity() > MAX_RETAINED_BUF_CAP {
+                            buf = String::new();
+                        } else {
+                            buf.clear();
+                        }
                         match reader.read_line(&mut buf) {
                             Ok(0) => break, // EOF
                             Ok(_) => {

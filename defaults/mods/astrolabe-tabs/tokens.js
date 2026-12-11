@@ -5,6 +5,8 @@
 // theme(): `dim` and `muted` for secondary text, `accent` for needs you and actions, the status
 // colors for status.
 
+import { shared } from "herdr";
+
 // Text sizes (px). Four sizes, held strictly; 12 is the floor.
 //   title 18, weight 600: a panel or pane heading.
 //   body 13, weight 400 or 500 (labels and row titles 500).
@@ -30,6 +32,17 @@ export const MOTION = Object.freeze({ quick: 120, base: 180, slow: 240 });
 // How far an arriving view rises into place (px).
 export const RISE_PX = 4;
 
+// macOS Reduce motion (Accessibility > Display), which the app publishes as a shared value
+// (src/fork/a11y.rs). With it on, nothing travels: an arrival only fades, and nothing loops.
+// Spinners keep turning, since they say an agent is working. False if it can't be read.
+export function calm() {
+  try {
+    return shared("a11y.reduceMotion") === true;
+  } catch {
+    return false;
+  }
+}
+
 // Starts an arrival: `view.risen` turns true just after the first render, so `rise` and `fade` see
 // it change and the transition plays. Call it from `init`. With no timer (tests), it's risen at once.
 export function riseSoon(view, cx) {
@@ -37,14 +50,32 @@ export function riseSoon(view, cx) {
   cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); });
 }
 
-// The one way a view arrives: it rises into place and fades in. `risen` is false for the first
-// frame and true after (riseSoon), so the change from one to the other is what moves.
+// The one way a view arrives: it rises into place and fades in (with Reduce motion, it only
+// fades). `risen` is false for the first frame and true after (riseSoon), so the change from one
+// to the other is what moves.
 export function rise(el, risen, ms = MOTION.base) {
   const policy = { duration: ms, easing: "ease-out" };
-  return el.relative().top(risen ? 0 : RISE_PX).opacity(risen ? 1 : 0).transition("top", policy).transition("opacity", policy);
+  return el.relative().top(risen || calm() ? 0 : RISE_PX).opacity(risen ? 1 : 0).transition("top", policy).transition("opacity", policy);
 }
 
 // Fading in place, for a view that shouldn't move (it is big, or other views sit around it).
 export function fade(el, shown, ms = MOTION.base) {
   return el.opacity(shown ? 1 : 0).transition("opacity", { duration: ms, easing: "ease-out" });
 }
+
+// Interaction states: one recipe, so every control answers the hand the same way. Hover and press
+// are instant style swaps (mods can't ease a color, and instant hover is the norm). Chain them as
+// `.hover(lift(t)).active(sink)`; scripts/fork-mods.test.ts holds every hover to a press.
+//   Quiet rows and buttons lift to theme `hover` (liftText also brightens the label) and sink to
+//   PRESS while pressed.
+//   Filled (accent) buttons dim on hover and dim further while pressed; text links brighten on
+//   hover and dim while pressed.
+//   A disabled control draws at STATE.disabled, with no hover, press or click.
+export const PRESS = "#00000033";
+export const STATE = Object.freeze({ hover: 0.9, press: 0.75, disabled: 0.45 });
+export const lift = (t) => (s) => s.bg(t.hover);
+export const liftText = (t) => (s) => s.bg(t.hover).text_color(t.foreground);
+export const brighten = (t) => (s) => s.text_color(t.foreground);
+export const sink = (s) => s.bg(PRESS);
+export const dim = (s) => s.opacity(STATE.hover);
+export const dimMore = (s) => s.opacity(STATE.press);

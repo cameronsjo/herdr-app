@@ -2319,7 +2319,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "nextCommand"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
@@ -3495,10 +3495,16 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(row("ag-x1")).not.toMatch(/\d+\s*[smhd]\b/);
   expect(row("ag-d1")).toContain("Docs");
   expect(row("grp-tA")).toContain("Fix login");
-  // The shown tab's group row has the gold left edge; another tab's has none.
+  // The shown tab's group row has a faint outline, not a gold left edge (Cameron 2026-12-11); another
+  // tab's outline is clear.
   const node = (id: string) => nodes.find((n) => n.id === id);
-  expect(node("grp-tA").css.border_l).toBe(2);
+  expect(node("grp-tA").css.border_l).toBeUndefined();
   expect(node("grp-tE").css.border_l).toBeUndefined();
+  for (const m of ["astrolabe-agents", "astrolabe-asks", "astrolabe-diff"]) {
+    const src = await readFile(new URL(`../defaults/mods/${m}/main.js`, import.meta.url), "utf8");
+    expect(`${m}: ${/border_l\((2|3)\)/.test(src)}`).toBe(`${m}: false`);
+    expect(src).toContain("faintAccent(t)");
+  }
   // The folded project says how many need it and shows the blocked mark (the spaces list's
   // per-space mark it replaces); the blocked agent keeps its reason and Needs you chip.
   expect(row("proj-s2")).toContain("1");
@@ -5921,8 +5927,8 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
   // No key, token or fetch here: the tracker is read by the person's own command. The design
-  // tokens' import (sizes and radii, CAM-2798) is the one allowed use of the word.
-  expect(main.replace('import { TEXT, RADIUS } from "./tokens.js";', "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
+  // tokens' import (sizes, radii and states, CAM-2798) is the one allowed use of the word.
+  expect(main.replace(/^import \{ [\w, ]+ \} from "\.\/tokens\.js";$/m, "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
   // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
   const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
   expect(execs.length).toBe(4);
@@ -6085,9 +6091,20 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
     }
   }
   expect(loops).toBe(2); // the full chip and the rail's "!"
-  const { BREATHE } = await load("astrolabe-agents", ["BREATHE"], Object.fromEntries(
+  const { BREATHE, BREATHE_FOR, Agents } = await load("astrolabe-agents", ["BREATHE", "BREATHE_FOR", "Agents"], Object.fromEntries(
     ["h_flex", "v_flex", "svg", "img", "props", "theme", "run", "shared", "setShared", "terminals", "spaces", "panes", "layout", "machines", "keys", "focused", "agents", "openOverlay", "notify", "window"].map((k) => [k, () => null])));
   expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
+  // Three breaths when a chip appears, then it holds still (polish pass, item 4).
+  expect(BREATHE_FOR).toBe(9600);
+  const view = Object.assign(Object.create(Agents.prototype), { changed: {}, breaths: new Set() });
+  const now = Date.now();
+  expect(view.breathing({ address: "a", since: now - 1000 })).toBe(true);
+  expect([...view.breaths]).toEqual([now - 1000 + 9600]);
+  expect(view.breathing({ address: "b", since: now - 9601 })).toBe(false);
+  expect(view.breathing({ address: "c", since: null })).toBe(false);
+  // A second chip that started later keeps its own end, so the first still stops on time.
+  expect(view.breathing({ address: "d", since: now - 500 })).toBe(true);
+  expect([...view.breaths].sort()).toEqual([now - 1000 + 9600, now - 500 + 9600]);
 });
 
 test("astrolabe press: every hover on an astrolabe mod has a press state", async () => {

@@ -18,7 +18,7 @@ import {
   agentName, blocker, configPath, fillArgv, withoutImages, parseConfig, parseRecap, readRecord, recapFiles, sessionOf, terminalOf,
   transcriptOf, utcOffsetMinutes,
 } from "./timeline.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, dim, dimMore } from "./tokens.js";
 
 // The recap command may take minutes: the model reads the whole session.
 const RECAP_TIMEOUT = 600000;
@@ -102,7 +102,7 @@ export default class Timeline extends View {
       .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(9).items_center().rounded(RADIUS.control)
         .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
         .when(busy, (b) => b.opacity(0.6))
-        .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
+        .when(!busy, (b) => b.cursor_pointer().hover(dim).active(dimMore)
           .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder: typeof p.folder === "string" && p.folder ? p.folder : null })))
         .child(mine ? "Recapping…" : this.record ? "Recap again" : "Recap")));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
@@ -127,7 +127,7 @@ export default class Timeline extends View {
         h_flex().id(`timeline-recap-item-${n}`).gap(6).items_start()
           .child(div().flex_none().text_color(t.dim).child("•"))
           .child(div().flex_1().min_w(0).child(i.label ? `${i.label}: ${i.text}` : i.text))))))
-      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover((s) => s.opacity(0.8)).active((s) => s.opacity(0.65))
+      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover(dim).active(dimMore)
         .on_click(() => this.openFull(session, agent)).child("Open full recap"));
   }
 }
