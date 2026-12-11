@@ -128,7 +128,7 @@ export default class AstrolabeTrouble extends View {
       .border_1().border_color(t.border).text_color(t.foreground).font_medium().cursor_pointer()
       .hover(lift(t)).active(sink).on_click(onClick).child(label);
     return h_flex().size_full().px(16).pt(8).bg(t.background).child(
-      h_flex().w_full().h(44).px(14).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
+      h_flex().w_full().h(44).px(16).gap(12).items_center().rounded(RADIUS.card).border_1().border_dashed().border_color(t.blocked)
         .bg(t.hover).text_size(TEXT.body).text_color(t.blocked)
         .child(div().flex_none().font_semibold().child(text.title))
         .child(div().flex_1().min_w(0).truncate().child(text.body))
