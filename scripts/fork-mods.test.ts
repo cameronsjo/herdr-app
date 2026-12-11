@@ -5571,7 +5571,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
-  expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open"]);
+  expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
   expect(files["main.js"]).toContain('hc(["send", agent.terminal, message])');
   for (const [f, s] of Object.entries(files)) for (const banned of ['"keys"', "send_key", "approval", "terminal.paste"]) expect(`${f}: ${s.includes(banned)}`).toBe(`${f}: false`);
@@ -5674,9 +5674,10 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   const doc = await docModule();
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  const ran: any[] = [];
   const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
-    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
-  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: (command: string, args: unknown) => { ran.push({ command, args }); } };
+  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {} };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
   const env = { ...ui, ...herdr, ...doc, localStorage };
@@ -5709,6 +5710,10 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   // A relative path never opens.
   view.open("notes.md", cx);
   expect(view.file).toBe("/r/a.md");
+  // Open beside splits a second Doc pane on the same doc and agent.
+  Object.assign(view, { agent: "t9", folder: "/r", on: null });
+  view.openBeside("/r/a.md");
+  expect(ran).toEqual([{ command: "pane.split", args: { direction: "right", mod: "astrolabe-doc", props: { file: "/r/a.md", agent: "t9", folder: "/r", on: null } } }]);
   // The rail folds away and stays folded for this pane; a new view reads the same choice.
   expect(view.railOpen).toBe(true);
   view.toggleRail(cx);
@@ -5728,7 +5733,7 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   let label = `/h/.claude/projects/r/${A}.jsonl`;
   const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
     exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [{ address: "t1", labels: { transcript_path: label } }], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
-  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {}, Popover: {} };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
   const env = { ...ui, ...herdr, ...doc, localStorage };
