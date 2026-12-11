@@ -262,26 +262,39 @@ impl FileMentionCache {
         Self::default()
     }
 
-    /// Returns top `MAX_MENTION_RESULTS` fuzzy-matched relative paths under `cwd`.
-    pub fn matches(&mut self, cwd: &Path, query: &str) -> Vec<String> {
-        let now = Instant::now();
-        let needs_scan = match self.entries.get(cwd) {
-            Some((at, _)) => now.duration_since(*at) >= CACHE_TTL,
+    /// Returns true when `cwd` is absent from the cache or older than `CACHE_TTL`.
+    pub fn needs_scan(&self, cwd: &Path) -> bool {
+        match self.entries.get(cwd) {
+            Some((at, _)) => Instant::now().duration_since(*at) >= CACHE_TTL,
             None => true,
-        };
-        if needs_scan {
-            if self.entries.len() >= MAX_CACHED_CWDS && !self.entries.contains_key(cwd) {
-                self.entries.clear();
-            }
-            let files = scan_files(cwd, MAX_SCAN_DEPTH, MAX_SCAN_FILES);
-            self.entries.insert(cwd.to_path_buf(), (now, files));
         }
+    }
+
+    /// Stores a background-scanned file list for `cwd`.
+    pub fn insert_scan(&mut self, cwd: PathBuf, files: Vec<String>) {
+        if self.entries.len() >= MAX_CACHED_CWDS && !self.entries.contains_key(&cwd) {
+            self.entries.clear();
+        }
+        self.entries.insert(cwd, (Instant::now(), files));
+    }
+
+    /// Pure in-memory fuzzy ranking against the cached file list for `cwd` (never touches disk).
+    pub fn cached_matches(&self, cwd: &Path, query: &str) -> Vec<String> {
         let files = self
             .entries
             .get(cwd)
             .map(|(_, f)| f.as_slice())
             .unwrap_or(&[]);
         rank_file_mentions(files, query, MAX_MENTION_RESULTS)
+    }
+
+    /// Returns top `MAX_MENTION_RESULTS` fuzzy-matched relative paths under `cwd`.
+    pub fn matches(&mut self, cwd: &Path, query: &str) -> Vec<String> {
+        if self.needs_scan(cwd) {
+            let files = scan_files(cwd, MAX_SCAN_DEPTH, MAX_SCAN_FILES);
+            self.insert_scan(cwd.to_path_buf(), files);
+        }
+        self.cached_matches(cwd, query)
     }
 }
 

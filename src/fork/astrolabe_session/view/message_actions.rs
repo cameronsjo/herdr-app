@@ -8,12 +8,12 @@ use super::*;
 impl SessionView {
     /// Adds the action row under a message. The row is always there (20 px), so a message
     /// keeps its height when it finishes and the virtual list never re-measures it.
-    /// `copy` is the text to copy once the message is finished; `None` shows `pending`
+    /// `copy_block` is the `store.blocks` index to copy lazily on click; `None` shows `pending`
     /// (or nothing) in the same space. `align_end` puts the row under your right-hand bubbles.
     pub(super) fn with_message_actions(
         &self,
         block_id: u64,
-        copy: Option<String>,
+        copy_block: Option<usize>,
         pending: Option<&'static str>,
         align_end: bool,
         message: gpui::Div,
@@ -23,15 +23,23 @@ impl SessionView {
         let group: SharedString = format!("as-msg-{block_id}").into();
         let copied = self.copied_block == Some(block_id);
         let mut row = div().flex().flex_row().items_center().when(align_end, |d| d.justify_end()).h(px(20.));
-        row = match copy {
-            Some(copy_text) => row.child(
+        row = match copy_block {
+            Some(block_index) => row.child(
                 div()
                     .opacity(if copied { 1. } else { 0. })
                     .group_hover(group.clone(), |s| s.opacity(1.))
                     .child(
                         action_button(ElementId::Name(format!("as-copy-{block_id}").into()), if copied { "Copied" } else { "Copy" })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                                let Some(block) = this.store.blocks.get(block_index) else {
+                                    return;
+                                };
+                                let text = match &block.kind {
+                                    BlockKind::User { text, .. } => text.clone(),
+                                    BlockKind::AssistantText { text, .. } => strip_invisible(text),
+                                    _ => return,
+                                };
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                                 this.copied_block = Some(block_id);
                                 cx.notify();
                             })),
