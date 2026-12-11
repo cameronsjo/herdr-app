@@ -25,7 +25,7 @@ Some errors can't be fixed in the agent: a usage limit that resets in two days, 
 - An error: the app writes the `herdr.dismissed` label with the agent's current `turn`. While the agent is still in error in that turn, the app shows it idle, with "Error · dismissed" on its row, and `agents()`'s `reason` is null and `dismissed` is true. An error in a later turn needs you again. herdr-core's status stays `error`, so automation still sees it. An attention label set under the error goes too.
 - The attention label: the app takes it off, as writing it empty does.
 
-Either way the turn is marked seen and no Done alert fires. The row changes when herdr-core echoes the labels; a failed write shows as an error. The turn is core's counter, which goes up when the agent stops working, so an error after the agent worked again counts as new.
+Either way the turn is marked seen and no Done alert fires. The row changes when herdr-core echoes the labels; a failed write opens an error toast. The command answers ok before the write lands, so a script learns of a failure only from the log. The turn is core's counter, which goes up when the agent stops working, so an error after the agent worked again counts as new.
 
 ## Stalls
 

@@ -3987,7 +3987,7 @@ impl AppWindow {
             n if n.starts_with("browser.") => if self.fork_dispatch(n, a, person, window, cx) { return }, // FORK(browser)
             "tab.move_to_space" | "space.merge" => self.fork_spaces(name, a, active_ctx, cx), // FORK(spaces)
             "tab.arrange" => self.fork_arrange(a, active_ctx, cx), // FORK(arrange)
-            "agent.dismiss" => self.fork_dismiss(a, cx), // FORK(attention)
+            "agent.dismiss" => self.fork_dismiss(a, window, cx), // FORK(attention)
             "session.flip" => self.fork_session_flip(a, window, cx), // FORK(astrolabe-session)
             "session.start" => self.fork_session_start(a, person, window, cx), // FORK(astrolabe-session)
             "terminal.select_all" => {

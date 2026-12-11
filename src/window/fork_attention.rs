@@ -54,8 +54,9 @@ impl AppWindow {
     /// turn) or takes off its attention label, and marks its turn seen, so it
     /// leaves Needs you for Idle. Approvals and questions are refused: they
     /// are answered in the agent. The row changes when the core echoes the
-    /// labels; a failed write says so.
-    pub(super) fn fork_dismiss(&mut self, a: &Value, cx: &mut Context<Self>) {
+    /// labels; a failed write opens an error toast (the command has already
+    /// answered ok by then).
+    pub(super) fn fork_dismiss(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
         let Some(rec) = self.live.get(&t) else { return self.fail(format!("no running terminal {t:?}")) };
         let turn = rec.get("turn").and_then(Value::as_u64);
@@ -74,10 +75,10 @@ impl AppWindow {
         }
         let core = self.core.clone();
         let params = json!({ "terminal": t, "labels": labels });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
             tracing::warn!("dismiss labels for {t}: {e:#}");
-            let _ = this.update(cx, |this, _| this.fail(format!("agent.dismiss: could not label terminal {t}: {e:#}")));
+            let _ = this.update_in(cx, |this, window, cx| this.command_error("agent.dismiss", &format!("could not label terminal {t}: {e:#}"), window, cx));
         })
         .detach();
     }
