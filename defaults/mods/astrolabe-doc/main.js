@@ -371,12 +371,12 @@ export default class Doc extends View {
     const name = file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
       .child(div().id(`doc-tab-open-${i}`).min_w(0).h_full().pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
         .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
         .child(div().min_w(0).truncate().child(name)))
       .child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕"));
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕"));
   }
 
   // Where the doc sits and who it reports to: the rail's top line, or the row's when the rail is shut.
@@ -392,7 +392,7 @@ export default class Doc extends View {
       .on_click((_e, cx) => this.toggleRail(cx))
       .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
-      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
     return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
