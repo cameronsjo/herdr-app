@@ -238,11 +238,29 @@ impl Reader {
         if line.len() > LINE_BYTES {
             return;
         }
-        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
-        if row.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        // Zero-DOM borrowed header peek: skips full `serde_json::Value` allocation for
+        // `isSidechain: true` rows and ignored types (`progress`, `file-history-snapshot`, etc.)
+        // while still updating session `started_ms`/`last_ms`/`cwd`/`branch`.
+        #[derive(serde::Deserialize)]
+        struct RowPeek<'a> {
+            #[serde(rename = "isSidechain")]
+            is_sidechain: Option<bool>,
+            #[serde(rename = "type", borrow)]
+            typ: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow)]
+            subtype: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow)]
+            timestamp: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow)]
+            cwd: Option<std::borrow::Cow<'a, str>>,
+            #[serde(rename = "gitBranch", borrow)]
+            git_branch: Option<std::borrow::Cow<'a, str>>,
+        }
+        let Ok(peek) = serde_json::from_slice::<RowPeek<'_>>(line) else { return };
+        if peek.is_sidechain == Some(true) {
             return;
         }
-        let at = row.get("timestamp").and_then(Value::as_str).and_then(iso_ms);
+        let at = peek.timestamp.as_deref().and_then(iso_ms);
         if let Some(at) = at {
             let facts = &mut self.timeline.facts;
             let (started, last) = (Some(facts.started_ms.map_or(at, |s| s.min(at))), Some(facts.last_ms.map_or(at, |l| l.max(at))));
@@ -252,13 +270,24 @@ impl Reader {
             }
         }
         if self.timeline.facts.cwd.is_none()
-            && let Some(cwd) = row.get("cwd").and_then(Value::as_str)
+            && let Some(cwd) = peek.cwd.as_deref()
         {
             self.timeline.facts.cwd = Some(clean(cwd, PATH_CHARS));
-            self.timeline.facts.branch = row.get("gitBranch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(|b| clean(b, ASK_CHARS));
+            self.timeline.facts.branch = peek.git_branch.as_deref().filter(|b| !b.is_empty()).map(|b| clean(b, ASK_CHARS));
             self.dirty = true;
         }
-        match row.get("type").and_then(Value::as_str) {
+        match peek.typ.as_deref() {
+            Some("system") if peek.subtype.as_deref() == Some("compact_boundary") => {
+                self.timeline.facts.compactions += 1;
+                self.timeline.entries.push(Entry::Compacted { at_ms: at });
+                self.dirty = true;
+                return;
+            }
+            Some("pr-link" | "assistant" | "user" | "attachment") => {}
+            _ => return,
+        }
+        let Ok(row) = serde_json::from_slice::<Value>(line) else { return };
+        match peek.typ.as_deref() {
             Some("pr-link") => {
                 if let Some(url) = row.get("prUrl").and_then(Value::as_str)
                     && github_url(url, MadeKind::PullRequest)
@@ -267,11 +296,6 @@ impl Reader {
                     self.timeline.facts.prs.push(url.to_owned());
                     self.dirty = true;
                 }
-            }
-            Some("system") if row.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
-                self.timeline.facts.compactions += 1;
-                self.timeline.entries.push(Entry::Compacted { at_ms: at });
-                self.dirty = true;
             }
             Some("assistant") => self.assistant(&row),
             Some("user") => self.user(&row, at),
@@ -618,7 +642,11 @@ fn iso_ms(s: &str) -> Option<i64> {
     let frac = &s[19..s.len() - 1];
     let ms = match frac.strip_prefix('.') {
         Some(digits) if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) => {
-            format!("{:0<3}", &digits[..digits.len().min(3)]).parse::<i64>().ok()?
+            let db = digits.as_bytes();
+            let d0 = i64::from(db[0] - b'0');
+            let d1 = db.get(1).map_or(0, |&c| i64::from(c - b'0'));
+            let d2 = db.get(2).map_or(0, |&c| i64::from(c - b'0'));
+            d0 * 100 + d1 * 10 + d2
         }
         None if frac.is_empty() => 0,
         _ => return None,
