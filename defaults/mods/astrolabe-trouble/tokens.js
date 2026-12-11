@@ -1,8 +1,9 @@
 // FORK(astrolabe-tokens): the Astrolabe design tokens (Linear CAM-2798). Every astrolabe-* mod
 // that draws keeps a byte-for-byte copy of this file (mods can't import across folders);
-// scripts/fork/astrolabe-tokens.test.ts holds the copies equal and fails on a text size or a
-// corner radius in a migrated mod that isn't one of these. Colors come from theme(): `dim` and
-// `muted` for secondary text, `accent` for needs you and actions, the status colors for status.
+// scripts/fork/astrolabe-tokens.test.ts holds the copies equal and fails on a text size, a
+// corner radius or a motion duration in a migrated mod that isn't one of these. Colors come from
+// theme(): `dim` and `muted` for secondary text, `accent` for needs you and actions, the status
+// colors for status.
 
 // Text sizes (px). Four sizes, held strictly; 12 is the floor.
 //   title 18, weight 600: a panel or pane heading.
@@ -16,3 +17,34 @@ export const TEXT = Object.freeze({ title: 18, body: 13, meta: 12, mono: 12, dis
 // squares), controls (buttons, inputs, badges), cards (rows, panels, popups), and pills (chips,
 // counts, dots).
 export const RADIUS = Object.freeze({ mark: 2, control: 6, card: 9, pill: 999 });
+
+// Motion (ms). Moves run natively: GPUI plays them and render doesn't run. A mod can move opacity,
+// size and position only, and nothing animates out (a view that leaves is gone at once), so these
+// time arrivals. Easing is ease-out: fast at first, settling at the end.
+//   quick 120: a small change in place, such as a row or a count arriving.
+//   base 180: something opening: a panel, a menu, a popup, a toast.
+//   slow 240: a bigger move, such as a fold or a pane.
+// Anything opened from the keyboard, or used many times a minute, doesn't move at all.
+export const MOTION = Object.freeze({ quick: 120, base: 180, slow: 240 });
+
+// How far an arriving view rises into place (px).
+export const RISE_PX = 4;
+
+// Starts an arrival: `view.risen` turns true just after the first render, so `rise` and `fade` see
+// it change and the transition plays. Call it from `init`. With no timer (tests), it's risen at once.
+export function riseSoon(view, cx) {
+  if (!cx.timer) { view.risen = true; return; }
+  cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); });
+}
+
+// The one way a view arrives: it rises into place and fades in. `risen` is false for the first
+// frame and true after (riseSoon), so the change from one to the other is what moves.
+export function rise(el, risen, ms = MOTION.base) {
+  const policy = { duration: ms, easing: "ease-out" };
+  return el.relative().top(risen ? 0 : RISE_PX).opacity(risen ? 1 : 0).transition("top", policy).transition("opacity", policy);
+}
+
+// Fading in place, for a view that shouldn't move (it is big, or other views sit around it).
+export function fade(el, shown, ms = MOTION.base) {
+  return el.opacity(shown ? 1 : 0).transition("opacity", { duration: ms, easing: "ease-out" });
+}

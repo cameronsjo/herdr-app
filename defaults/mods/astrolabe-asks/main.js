@@ -25,7 +25,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
 
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
@@ -135,16 +135,12 @@ function openScript(name) {
   setShared(OPEN, { id });
 }
 
-// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
-// true on a timer just after the first render, and `transition` eases the change natively.
-const RISE_MS = 200;
-const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
-const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
+// The enter move: a dialog rises into place (tokens.js `rise`).
 
 export default class Asks extends View {
   init(_props, cx) {
     this.role = copyRole(props());
-    if (this.role === "panel" || this.role === "script") RISE_TIMER(this, cx);
+    if (this.role === "panel" || this.role === "script") riseSoon(this, cx);
     this.chip = "all";
     this.all = false; // the panel shows every row, not the first few
     if (checking()) return;

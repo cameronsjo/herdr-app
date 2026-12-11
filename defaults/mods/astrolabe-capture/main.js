@@ -14,7 +14,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -26,11 +26,7 @@ const ENTER_GUARD_MS = 250;
 const ENTER_QUIET_MS = 150;
 const ENTER_QUIET_NO_KEY_UP_MS = 2000;
 
-// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
-// true on a timer just after the first render, and `transition` eases the change natively.
-const RISE_MS = 200;
-const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
-const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
+// The enter move: the box rises into place (tokens.js `rise`).
 
 export default class Capture extends View {
   init(_props, cx) {
@@ -60,7 +56,7 @@ export default class Capture extends View {
     });
     if (checking()) return;
     this.input.focus();
-    RISE_TIMER(this, cx);
+    riseSoon(this, cx);
   }
 
   // The agent the person was in, read fresh: its status can change while the box is open.
