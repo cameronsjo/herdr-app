@@ -81,10 +81,18 @@ pub fn attention(rec: &Value) -> Option<String> {
     Some(if plain.next().is_some() { format!("{cut}…") } else { cut })
 }
 
+/// Zero-allocation presence check matching [`attention(rec).is_some()`].
+pub fn has_attention(rec: &Value) -> bool {
+    let Some(text) = rec.pointer("/labels").and_then(|l| l.get(LABEL)).and_then(Value::as_str) else {
+        return false;
+    };
+    text.trim().chars().any(|c| !c.is_control())
+}
+
 /// Whether the attention label alone makes a terminal show as blocked: it is
 /// set and the program isn't working, blocked or in error.
 fn label_blocks(rec: &Value) -> bool {
-    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && attention(rec).is_some()
+    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && has_attention(rec)
 }
 
 /// The word the app shows for a terminal (`rec`: a listed record, `status`
@@ -112,7 +120,7 @@ pub fn reason(rec: &Value) -> Option<&'static str> {
             _ => None,
         },
         "working" => None,
-        _ => attention(rec).map(|_| "attention"),
+        _ => has_attention(rec).then_some("attention"),
     }
 }
 
@@ -236,7 +244,7 @@ impl Queue {
             // A label taken off because the agent worked is never dealt with.
             // Forgotten once the label is gone, so it can't outlive it; kept
             // while the label is only hidden by the agent working again.
-            let worked = if attention(rec).is_none() { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
+            let worked = if !has_attention(rec) { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
             if self.labeled.remove(addr) && !worked && !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error")) {
                 self.handled.insert(addr.to_owned());
             }
@@ -257,17 +265,17 @@ impl Queue {
     /// is returned once until the core echoes the label gone;
     /// [`Queue::cleared_failed`] lets one be tried again after [`RETRY_MS`].
     pub fn labels_to_clear(&mut self, live: &HashMap<String, Value>, now: u64) -> Vec<String> {
-        self.clearing.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.clearing.retain(|a| live.get(a).is_some_and(has_attention));
         self.labeled.retain(|a| live.contains_key(a));
         self.handled.retain(|a| live.contains_key(a));
         self.dismissed.retain(|a| live.contains_key(a));
         self.worked_off.retain(|a| live.contains_key(a));
         self.retry_at.retain(|a, at| *at > now && live.contains_key(a));
-        self.label_turn.retain(|a, _| live.get(a).is_some_and(|r| attention(r).is_some()));
-        self.worked_since.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.label_turn.retain(|a, _| live.get(a).is_some_and(has_attention));
+        self.worked_since.retain(|a| live.get(a).is_some_and(has_attention));
         let mut out = Vec::new();
         for (addr, rec) in live {
-            if attention(rec).is_none() {
+            if !has_attention(rec) {
                 continue;
             }
             let turn = rec.get("turn").and_then(Value::as_u64);
