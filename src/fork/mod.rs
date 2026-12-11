@@ -22,4 +22,5 @@ pub mod proxy;
 pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
+pub mod tokens;
 pub mod untrusted;
