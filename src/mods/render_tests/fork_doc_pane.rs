@@ -131,8 +131,10 @@ fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
     for want in ["doc-tab-menu-0", "\"Open beside\"", "\"Copy path\"", "doc-tab-menu-0-close"] {
         assert!(tree.contains(want), "missing {want}: {tree}");
     }
+    assert!(tree.contains(":open[Bool(true)]"), "{tree}");
+    // The menu's content is always in the tree; the popover shows it only while open.
     let shut = doc(cx, "t2", "");
-    assert!(!shut.contains("\"Open beside\""), "{shut}");
+    assert!(!shut.contains(":open[Bool(true)]"), "{shut}");
     let journal = doc(cx, "t2", "this.journal = '/fixture/j/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1; this.menuTab = 0;");
     assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
 }
