@@ -6,7 +6,7 @@ Cloud Claude sessions can't merge or turn on auto-merge themselves. The `auto-me
 
 1. Open the PR from a `claude/*` branch as a draft.
 2. Review it at its head.
-3. Mark it ready for review. The job sets commit status `auto-merge` on that head and turns on auto-merge (a merge commit) for that exact head. GitHub merges once the required checks pass. If they already passed, the job merges at once. A later event (an edit, say) turns auto-merge on again only for a head the App already marked, which finishes a run cancelled after the mark.
+3. Mark it ready for review. The job sets commit status `auto-merge` on that head and turns on auto-merge (a merge commit) for that exact head. GitHub merges once the required checks pass. If they already passed, the job merges at once, also when a check the ruleset doesn't require is red or cancelled (GitHub calls that "unstable"; a merge of master cancels some of this job's own runs, which does it). A later event (an edit, say) turns auto-merge on again only for a head the App already marked, which finishes a run cancelled after the mark.
 4. A push after that, a fix or a merge of master, gives the PR a head without the `auto-merge` status, so the job turns it back into a draft, which turns auto-merge off. Review the new head, then mark it ready again.
 
 A PR opened ready, not as a draft, or reopened, gets auto-merge at once. Open drafts. To stop a Claude PR from merging, make it a draft.
