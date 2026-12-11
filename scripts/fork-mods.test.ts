@@ -2319,7 +2319,7 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
   for (const f of ["main.js", "fork.js", "browser.js", "trouble.js", "context.js", "cost.js"]) files[f] = code(await read(f));
 
   const SOURCES = ["gpui-kit", "gpui-base", "herdr", "herdr-native", "./fork.js", "./browser.js", "./trouble.js", "./context.js", "./cost.js"];
-  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout"];
+  const HERDR = ["panes", "props", "run", "theme", "home", "openOverlay", "browsers", "layout", "nextCommand"];
   const COMMANDS = [
     "pane.focus", "pane.split", "pane.zoom", "pane.close",
     "browser.navigate", "browser.back", "browser.forward", "browser.reload",
