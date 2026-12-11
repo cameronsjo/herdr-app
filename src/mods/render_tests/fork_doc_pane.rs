@@ -75,3 +75,16 @@ fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut 
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
 }
+
+/// The rail button folds the outline and links-in column away; the doc keeps the width.
+#[gpui::test]
+fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
+    let open = doc(cx, "t2", "");
+    assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
+    let shut = doc(cx, "t2", "this.railOpen = false;");
+    assert!(shut.contains("doc-rail"), "{shut}");
+    for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
+        assert!(!shut.contains(gone), "{gone}: {shut}");
+    }
+    assert!(shut.contains("doc-text"), "{shut}");
+}

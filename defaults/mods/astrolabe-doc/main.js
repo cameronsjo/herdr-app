@@ -6,7 +6,7 @@
 // `file` absolute, `agent` the terminal it reports to, `folder` where to look for docs when no
 // file is given, `on` the machine. The tab row's Doc toggle and a click on a markdown path in a
 // terminal (link.js) open it.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
 import {
@@ -33,6 +33,8 @@ export default class Doc extends View {
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
     this.editor = null; this.saved = null; this.dirty = false;
     this.history = [];
+    // The left column (outline, links in) folds away; each pane remembers its own choice.
+    this.railOpen = localStorage.getItem("rail") !== "closed";
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
@@ -290,6 +292,12 @@ export default class Doc extends View {
     this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
   }
 
+  toggleRail(cx) {
+    this.railOpen = !this.railOpen;
+    if (this.railOpen) localStorage.removeItem("rail"); else localStorage.setItem("rail", "closed");
+    cx.notify();
+  }
+
   approve(cx) {
     this.deliver(approveMessage(this.path()), cx);
   }
@@ -319,7 +327,12 @@ export default class Doc extends View {
   header(t) {
     const agent = agentOf(agents(), this.agent);
     const where = [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
-    return h_flex().id("doc-head").h(32).flex_none().px(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
+    const railButton = h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
+      .when(this.railOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .on_click((_e, cx) => this.toggleRail(cx))
+      .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
+    return h_flex().id("doc-head").h(32).flex_none().pl(10).pr(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
+      .when(Boolean(this.file) && this.text !== null, (el) => el.child(railButton))
       .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history[this.history.length - 1]; if (prev) this.open(prev, cx, false, true); })))
       .child(div().flex_none().truncate().max_w(320).text_color(t.foreground).child(this.file ? this.path() : "Docs"))
       .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
@@ -388,7 +401,7 @@ export default class Doc extends View {
     return root
       .when(Boolean(this.status), (el) => el.child(div().id("doc-status").flex_none().px(16).py(6).text_size(TEXT.meta)
         .text_color(this.status.level === "error" ? t.blocked : t.dim).child(this.status.text)))
-      .child(h_flex().flex_1().min_h(0).child(this.nav(t))
+      .child(h_flex().flex_1().min_h(0).when(this.railOpen, (el) => el.child(this.nav(t)))
         .child(v_flex().flex_1().min_w(0).h_full().child(body).child(this.foot(t))));
   }
 }
