@@ -2027,7 +2027,7 @@ test("astrolabe layout sits on the one-row frame", async () => {
 
   // Root options: no sidebar_button (its Hide would hide the Asks row, where relay approvals show) and no helpers.
   // The tab row's chips each have a switch that defaults on; the tab row reads them, no node changes.
-  const chips = ["web", "doc", "diff", "files", "queue", "cost"].map((k) => `chip_${k}`);
+  const chips = ["web", "doc", "diff", "files", "queue", "timeline", "cost"].map((k) => `chip_${k}`);
   expect(Object.keys(doc.options).sort()).toEqual(["asks_panel", ...chips, "desktop_notices", "pane_gaps", "space_marks", "toast_max", "toast_on_finish", "toast_position", "update_line"].sort());
   // "Updated to" goes to the sidebar's foot (astrolabe-agents update.js), not the frame's pill.
   expect(doc.options.update_line).toMatchObject({ kind: "switch", default: true });
@@ -2419,21 +2419,22 @@ const person = (browser: string) => ({ browser, profile: "person", chrome: "full
 
 test("astrolabe-tabs: only built toggles have a row, no Music, and Web only on macOS", async () => {
   const { TOGGLES, shownToggles } = await tabsModule("toggles.js");
-  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue"]);
-  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue"]);
-  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue"]);
-  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue"]);
+  expect(TOGGLES.map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline"]);
+  expect(shownToggles("macos").map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline"]);
+  expect(shownToggles("linux").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline"]);
+  expect(shownToggles("windows").map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline"]);
   expect(TOGGLES.find((t: any) => t.key === "doc").mod).toBe("astrolabe-doc");
   expect(TOGGLES.find((t: any) => t.key === "diff").mod).toBe("astrolabe-diff");
   expect(TOGGLES.find((t: any) => t.key === "files").mod).toBe("files");
   expect(TOGGLES.find((t: any) => t.key === "queue").mod).toBe("astrolabe-queue");
+  expect(TOGGLES.find((t: any) => t.key === "timeline").mod).toBe("astrolabe-timeline");
 });
 
 test("astrolabe-tabs: a chip switched off in the layout's options is not shown; a missing option shows it", async () => {
   const { shownToggles, chipShown } = await tabsModule("toggles.js");
-  expect(shownToggles("macos", { chip_web: false, chip_diff: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue"]);
-  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue"]);
-  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue"]);
+  expect(shownToggles("macos", { chip_web: false, chip_diff: false, chip_timeline: false }).map((t: any) => t.key)).toEqual(["doc", "files", "queue"]);
+  expect(shownToggles("macos", { chip_web: true }).map((t: any) => t.key)).toEqual(["web", "doc", "diff", "files", "queue", "timeline"]);
+  expect(shownToggles("linux", {}).map((t: any) => t.key)).toEqual(["doc", "diff", "files", "queue", "timeline"]);
   expect(chipShown("cost", undefined)).toBe(true);
   expect(chipShown("cost", { chip_cost: false })).toBe(false);
   // Only false hides: a stray value from another layout is not a no.
@@ -2496,7 +2497,7 @@ test("astrolabe-tabs: opening splits beside the tab's focused pane with that pan
   expect(toggleAction("files", panes, [], space, "t-empty")).toBeNull();
 });
 
-test("astrolabe-tabs: Doc opens tied to the tab's focused agent, else its first, and only Doc carries one", async () => {
+test("astrolabe-tabs: Doc and Timeline open tied to the tab's focused agent, else its first, and only they carry one", async () => {
   const { toggleAction } = await tabsModule("toggles.js");
   const claude = { agent: true, key: "claude" }, shell = { agent: false, key: "shell" };
   const panes = [tp("p1", "t1", { terminal: "1", cwd: "/a", program: shell, focused: true }), tp("p2", "t1", { terminal: "2", cwd: "/a", program: claude }), tp("p3", "t1", { terminal: "3", program: claude })];
@@ -2504,6 +2505,46 @@ test("astrolabe-tabs: Doc opens tied to the tab's focused agent, else its first,
   expect(toggleAction("doc", panes.map((p) => ({ ...p, focused: p.pane === "p3" })), [], null, "t1")?.args.props.agent).toBe("3");
   expect(toggleAction("doc", [tp("p1", "t1", { terminal: "1", program: shell, focused: true })], [], null, "t1")?.args.props.agent).toBeNull();
   expect(toggleAction("files", panes, [], null, "t1")?.args.props).not.toHaveProperty("agent");
+  expect(toggleAction("timeline", panes, [], null, "t1")?.args).toMatchObject({ mod: "astrolabe-timeline", props: { agent: "2" } });
+});
+
+// FORK(session-timeline): the Timeline pane's rules.
+const timelineModule = () => import(new URL("../defaults/mods/astrolabe-timeline/timeline.js", import.meta.url).href);
+
+test("astrolabe-timeline: the transcript comes from the agent terminal's transcript_path label", async () => {
+  const { LABEL, terminalOf, transcriptOf } = await timelineModule();
+  expect(LABEL).toBe("transcript_path");
+  const terms = [{ address: "1", labels: { transcript_path: " /h/.claude/projects/x/a.jsonl\n" } }, { address: "2", labels: { transcript_path: 7 } }, { address: "3" }];
+  expect(transcriptOf(terminalOf(terms, "1"))).toBe("/h/.claude/projects/x/a.jsonl");
+  expect(transcriptOf(terminalOf(terms, "2"))).toBe("");
+  expect(transcriptOf(terminalOf(terms, "3"))).toBe("");
+  expect(terminalOf(terms, null)).toBeNull();
+  expect(transcriptOf(terminalOf(terms, "9"))).toBe("");
+});
+
+test("astrolabe-timeline: the pane says why it can't show, and how to set the label", async () => {
+  const { blocker } = await timelineModule();
+  expect(blocker({ agent: null, on: null, path: "/p" })?.title).toBe("No agent in this tab");
+  expect(blocker({ agent: { address: "1" }, on: "vps", path: "/p" })?.title).toBe("Only on this Mac");
+  const none = blocker({ agent: { address: "1" }, on: null, path: "" });
+  expect(none?.title).toBe("No transcript for this agent yet");
+  expect(none?.body).toContain('hc label "$HC_TERMINAL_ID" transcript_path=');
+  expect(blocker({ agent: { address: "1" }, on: null, path: "/p" })).toBeNull();
+});
+
+test("astrolabe-timeline: the heading names the agent like the Doc pane, and the clock offset is minutes east of UTC", async () => {
+  const { agentName, utcOffsetMinutes } = await timelineModule();
+  expect(agentName({ pane_name: "fix", tab_name: "tab", title: "t" }, "1")).toBe("fix");
+  expect(agentName({ tab_name: "3", title: "claude" }, "1")).toBe("claude");
+  expect(agentName({ tab_name: "PR trailers", title: "claude" }, "1")).toBe("PR trailers");
+  expect(agentName(null, "1")).toBe("1");
+  expect(utcOffsetMinutes({ getTimezoneOffset: () => 360 })).toBe(-360);
+});
+
+test("astrolabe-timeline: the list is Herdr's native view; no transcript text passes through the mod", async () => {
+  const main = await Bun.file(new URL("../defaults/mods/astrolabe-timeline/main.js", import.meta.url)).text();
+  expect(main).toContain('import { sessionTimeline } from "herdr-native";');
+  for (const word of ["readTextFile", "watchFolder", "exec(", "fs/promises"]) expect(main).not.toContain(word);
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
@@ -2863,7 +2904,7 @@ test("astrolabe-tabs: the row's other states (sidebar hidden, Windows, narrow, a
 test("astrolabe-tabs: a toggle the host refuses says so in a toast", async () => {
   const { calls, notes } = await tabRowScene({ panes: [tp("p1", "t1", { terminal: "1", focused: true })], fail: "pane.split" });
   expect(calls.filter((c) => c.command === "pane.split")).toEqual([]);
-  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"]]);
+  expect(notes.map((n) => [n.title, n.level])).toEqual([["Doc: the pane did not change", "error"], ["Diff: the pane did not change", "error"], ["Files: the pane did not change", "error"], ["Queue: the pane did not change", "error"], ["Timeline: the pane did not change", "error"]]);
 });
 
 test("astrolabe-tabs: a Files or Changes pane a toggle opened stays on the folder it was opened for", async () => {

@@ -237,6 +237,12 @@
       "description": "Show the Queue chip at the right of the tab row.",
       "default": true
     },
+    "chip_timeline": {
+      "kind": "switch",
+      "label": "Timeline chip",
+      "description": "Show the Timeline chip at the right of the tab row.",
+      "default": true
+    },
     "chip_cost": {
       "kind": "switch",
       "label": "Cost chip",

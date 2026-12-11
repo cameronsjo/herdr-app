@@ -89,8 +89,8 @@ thread_local! {
     static HELD: RefCell<HashMap<(Kind, String), (Point<Pixels>, Size<Pixels>)>> = RefCell::default();
 }
 
-/// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, and
-/// the Astrolabe `approvalCard` (`src/fork/astrolabe_card.rs`).
+/// The component catalog every mod VM gets: `herdr-native`'s `nativeView`, the
+/// Astrolabe `approvalCard` (`src/fork/astrolabe_card.rs`), `sessionView` and `sessionTimeline`.
 /// An empty catalog if it can't be built (logged), so mods still run.
 pub fn components() -> FrozenComponentRegistry {
     catalog().unwrap_or_else(|e| {
@@ -115,6 +115,7 @@ fn catalog() -> Result<FrozenComponentRegistry, RegistryError> {
     )?;
     crate::fork::astrolabe_card::register(&mut registry)?; // FORK(astrolabe): `approvalCard(id)`, the native approval card
     crate::fork::astrolabe_session::register(&mut registry)?; // FORK(astrolabe-session): `sessionView(id)`, the native session pane
+    crate::fork::session_timeline_view::register(&mut registry)?; // FORK(session-timeline): `sessionTimeline(path, offset)`, the Timeline pane's list
     registry.freeze()
 }
 
