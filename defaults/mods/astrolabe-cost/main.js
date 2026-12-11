@@ -178,7 +178,7 @@ export default class Cost extends View {
     const head = grid(h_flex().id("cost-head").border_t(1).text_size(TEXT.meta).text_color(t.dim))
       .child(cell(140, "Session")).child(cell(110, "Harness")).child(div().flex_1().min_w(60).truncate().child("Context used")).child(cell(90, "Today")).child(cell(90, "Helpers"));
     const row = (r) => grid(h_flex().id(`cost-row-${r.address}`))
-      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.accent)
+      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.foreground)
         .when(Boolean(r.pane), (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: r.pane })))
         .child(r.name))
       .child(cell(110, r.harness))

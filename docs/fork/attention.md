@@ -18,6 +18,15 @@ While the label is set and the agent isn't working, the app shows it as blocked:
 
 Labels are shared, so every Herdr client sees it, but only this fork acts on it.
 
+## Dismiss
+
+Some errors can't be fixed in the agent: a usage limit that resets in two days, say. Right-click the row in the sidebar and pick **Dismiss** (`agent.dismiss {terminal}`). It shows for **Error** and for the attention label, never for an approval, question or sign-in, which you answer in the agent.
+
+- An error: the app writes the `herdr.dismissed` label with the agent's current `turn`. While the agent is still in error in that turn, the app shows it idle, with "Error · dismissed" on its row, and `agents()`'s `reason` is null and `dismissed` is true. An error in a later turn needs you again. herdr-core's status stays `error`, so automation still sees it. An attention label set under the error goes too.
+- The attention label: the app takes it off, as writing it empty does.
+
+Either way the turn is marked seen and no Done alert fires. The row changes when herdr-core echoes the labels; a failed write opens an error toast. The command answers ok before the write lands, so a script learns of a failure only from the log. The turn is core's counter, which goes up when the agent stops working, so an error after the agent worked again counts as new.
+
 ## Stalls
 
 An agent can stay `working` forever when its integration misses the end of a turn. Turn on the stall check in `<app home>/fork.json` (the app home is `~/.config/herdr-app` by default):

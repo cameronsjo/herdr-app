@@ -112,6 +112,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.paste", &[], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it)."),
     cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
+    // FORK(attention): run by src/window/fork_attention.rs.
+    cmd("agent.dismiss", &[req("terminal")], "Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
     cmd("agent.next", &[], "Show the next agent, in the order the agents list shows them."),
     cmd("agent.prev", &[], "Show the previous agent."),

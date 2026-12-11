@@ -239,3 +239,45 @@ export function dropTab(tabs, active, i) {
   if (i > active) return { tabs: next, active };
   return { tabs: next, active: Math.min(i, next.length - 1) };
 }
+
+// What Read draws, from the doc's text: front matter lifted out as properties (shown as chips
+// above the doc), Obsidian callouts (`> [!note] Title`) given a bold title line, and `==marked==`
+// text as a highlight (`<mark>`, which the view draws). Fenced code and code spans keep their text.
+const CALLOUT_ICONS = { note: "ⓘ", info: "ⓘ", abstract: "≡", summary: "≡", tldr: "≡", todo: "☐", tip: "✦", hint: "✦", important: "!",
+  success: "✓", check: "✓", done: "✓", question: "?", help: "?", faq: "?", warning: "⚠", caution: "⚠", attention: "⚠",
+  failure: "✕", fail: "✕", missing: "✕", danger: "⚠", error: "✕", bug: "✕", example: "▸", quote: "❝", cite: "❝" };
+export const MAX_PROPS = 8;
+export function forReading(markdown) {
+  let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const props = [];
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) {
+      for (const line of lines.slice(1, end)) {
+        const m = /^([A-Za-z0-9_][\w.-]*):\s*(.*?)\s*$/.exec(line);
+        if (!m || !m[2] || props.length >= MAX_PROPS) continue;
+        const value = m[2].replace(/^(["'])(.*)\1$/, "$2");
+        props.push({ key: m[1], value: value.length > 60 ? value.slice(0, 59) + "…" : value });
+      }
+      lines = lines.slice(end + 1);
+    }
+  }
+  let fence = null;
+  const out = [];
+  for (const line of lines) {
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; out.push(line); continue; }
+    if (fence) { out.push(line); continue; }
+    const c = /^(\s{0,3}>\s?)\[!([A-Za-z-]+)\][+-]?\s*(.*)$/.exec(line);
+    if (c) {
+      const type = c[2].toLowerCase();
+      const title = c[3].trim() || type[0].toUpperCase() + type.slice(1);
+      out.push(`${c[1]}**${CALLOUT_ICONS[type] ?? "ⓘ"} ${title}**`, c[1].trimEnd());
+      continue;
+    }
+    // An indented code line, and code spans and link addresses in a line, keep their `==`.
+    if (/^( {4}|\t)/.test(line) && !/^\s*([-*+]|\d+[.)])\s/.test(line)) { out.push(line); continue; }
+    out.push(line.split(/(`[^`]*`|\]\([^)]*\))/).map((part, i) => i % 2 ? part : part.replace(/==(?=\S)([^=\n]*?\S)==/g, "<mark>$1</mark>")).join(""));
+  }
+  return { text: out.join("\n"), props };
+}

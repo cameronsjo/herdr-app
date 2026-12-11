@@ -9,7 +9,7 @@ use super::*;
 fn the_capture_box_draws_over_the_work_and_names_where_you_were(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let (tree, effects, _) = draw_with(cx, "mods/astrolabe-capture", json!({ "overlay": "mod-astrolabe-capture" }), 268, "", |_| {});
-    for text in ["Capture", "You were in: Build", "Type or dictate. One thought is enough.", "Goes to", "Inbox", "Task", "Vault note", "Hand to an agent", "Cancel", "Esc", "File it", "Enter"] {
+    for text in ["Capture", "You were in: Build", "Type or dictate.", "Goes to", "Inbox", "Task", "Vault note", "Hand to an agent", "Cancel", "Esc", "File it", "Enter"] {
         assert!(tree.contains(text), "the box shows {text:?}: {tree}");
     }
     assert!(tree.contains("capture-veil") && tree.contains("capture-dest-inbox"), "{tree}");

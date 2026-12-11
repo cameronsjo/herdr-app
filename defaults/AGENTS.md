@@ -931,7 +931,8 @@ The main ones:
   `browser.agent_access {browser, on: false}` turns it off; the control socket and mods
   never turn it on (a `dev-agent-access` test build, which says so in the pane, also takes
   the socket). The header is a status marker only.
-- Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
+- Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`,
+  `agent.dismiss {terminal}` (puts away an error or attention note: it leaves Needs you for Idle; approvals and questions are refused). <!-- FORK(attention) -->
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),

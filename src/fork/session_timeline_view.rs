@@ -401,7 +401,7 @@ fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
         body = body.child(div().text_size(px(12.)).text_color(dim).child("From another session"));
     }
     if !ask.made.is_empty() {
-        body = body.child(div().flex().flex_row().flex_wrap().gap(px(5.)).mt(px(4.)).children(ask.made.iter().enumerate().map(|(j, m)| made_chip(i, j, m))));
+        body = body.child(div().flex().flex_row().flex_wrap().gap(px(12.)).mt(px(4.)).children(ask.made.iter().enumerate().map(|(j, m)| made_chip(i, j, m))));
     }
     div()
         .id(("timeline-ask", i))
@@ -421,17 +421,13 @@ fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
 
 fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
     let (word, color) = match m.kind {
-        MadeKind::PullRequest => ("PR opened", crate::settings::color("accent")),
+        MadeKind::PullRequest => ("PR opened", crate::settings::color("foreground")),
         MadeKind::Issue => ("Filed", crate::settings::color("done")),
     };
     let text = chip_text(word, m);
     let mut chip = div()
         .id(("timeline-made", i * 64 + j))
         .text_size(px(12.))
-        .rounded(px(999.))
-        .px(px(6.))
-        .py(px(1.))
-        .bg(crate::settings::color("raised"))
         .text_color(color)
         .max_w(px(320.))
         .overflow_hidden()

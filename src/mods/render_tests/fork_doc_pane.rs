@@ -112,3 +112,29 @@ fn the_doc_pane_pins_the_session_journal_first(cx: &mut TestAppContext) {
     }
     assert!(!tree.contains("doc-tab-close-0"), "{tree}");
 }
+
+/// Front matter shows as chips above the doc, not as text in it.
+#[gpui::test]
+fn the_doc_pane_shows_front_matter_as_chips(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.adopt('---\\nstatus: draft\\nowner: cam\\n---\\n# Title\\n\\n> [!note] Heads up\\n> body\\n');");
+    for want in ["doc-props", "doc-prop-0", "\"status\"", "\"draft\"", "doc-prop-1", "\"owner\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    let plain = doc(cx, "t2", "");
+    assert!(!plain.contains("doc-props"), "{plain}");
+}
+
+/// A right-click on a tab opens its menu: Open beside, Copy path, and Close (not on the journal).
+#[gpui::test]
+fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.menuTab = 0;");
+    for want in ["doc-tab-menu-0", "\"Open beside\"", "\"Copy path\"", "doc-tab-menu-0-close"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(tree.contains(":open[Bool(true)]"), "{tree}");
+    // The menu's content is always in the tree; the popover shows it only while open.
+    let shut = doc(cx, "t2", "");
+    assert!(!shut.contains(":open[Bool(true)]"), "{shut}");
+    let journal = doc(cx, "t2", "this.journal = '/fixture/j/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1; this.menuTab = 0;");
+    assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
+}
