@@ -30,9 +30,10 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
 // `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
 // `away`: ids of tabs holding an agent that draws under its parent elsewhere (CAM-2577).
-// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away }] }]
+// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away, top, needing }] }]
 //   open: unfolded; shown: the shown space; kept: a folded project's blocked and pinned agents;
-//   top: its most urgent status; needs: how many of its agents are blocked.
+//   top: its most urgent status; needs: how many of its agents are blocked. A group's top and
+//   needing (its members that need you) are what a folded tab still shows.
 export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null, kidsOf } = {}) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
@@ -57,8 +58,13 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
     if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf, kidsOf);
+    const topOf = (list) => list.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    for (const g of groups) {
+      g.top = topOf(g.members);
+      g.needing = g.members.filter((a) => needsYou(a, urgent));
+    }
     const members = groups.flatMap((g) => g.members);
-    const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    const top = topOf(members);
     return {
       space,
       open: space.unlisted !== true && (folded instanceof Set ? !folded.has(space.id) : space.active === true),
@@ -107,13 +113,20 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
 export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  // A split group's own top and needing, so a folded tab describes only the agents it holds here.
+  const part = (whole, members) => ({
+    ...whole,
+    members,
+    top: members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null),
+    needing: members.filter((a) => needsYou(a, urgent)),
+  });
   const items = [];
   const pinned = [];
   for (const project of Array.isArray(tree) ? tree : []) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
-      if (pins.length) pinned.push({ project, group: { ...whole, members: pins } });
-      const group = pins.length ? { ...whole, members: whole.members.filter((a) => a.pinned !== true) } : whole;
+      if (pins.length) pinned.push({ project, group: part(whole, pins) });
+      const group = pins.length ? part(whole, whole.members.filter((a) => a.pinned !== true)) : whole;
       if (!group.members.length) continue;
       const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
       items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
@@ -147,13 +160,17 @@ function byFirst(items) {
 // agents all draw under a parent elsewhere (`away`). An open project with no agent in any tab
 // draws one "No sessions yet." line instead (CAM-2610, as the design draws a project just
 // opened; its shell tabs stay on the tab row). Folded: its kept agents only.
-export function projectRows(project) {
+// `tabsFolded`: ids of tabs folded by hand. A folded tab of two or more agents is its row (folded:
+// true) and only the members that need you.
+export function projectRows(project, tabsFolded = new Set()) {
   if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
   if (project.groups.every((g) => g.members.length === 0 && !g.away)) return [{ kind: "empty" }];
   return project.groups.flatMap((group) => {
     if (group.members.length === 0 && group.away) return [];
     if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
-    return [{ kind: "group", group }, ...group.members.map((agent) => ({ kind: "agent", agent, group }))];
+    const folded = group.members.length > 1 && tabsFolded.has(group.tab.id);
+    const shown = folded ? group.needing ?? [] : group.members;
+    return [{ kind: "group", group, folded }, ...shown.map((agent) => ({ kind: "agent", agent, group }))];
   });
 }
 

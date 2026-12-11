@@ -154,6 +154,8 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     // Spaces folded by hand. Every project starts open; folding one never folds another.
     try { this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.folded = new Set(); }
+    // Tabs folded by hand: a tab of two or more agents folds to its row, as a project does.
+    try { this.tabsFolded = new Set(JSON.parse(localStorage.getItem("tabsFolded") ?? "[]").filter((x) => typeof x === "string")); } catch { this.tabsFolded = new Set(); }
     // By project (the tree) or by state (the Agents view's sections), and which sections are folded:
     // Idle starts folded, as in the Agents view.
     this.view = localStorage.getItem("view") === "state" ? "state" : "projects";
@@ -211,6 +213,12 @@ export default class Agents extends View {
     localStorage.setItem("folded", JSON.stringify([...this.folded]));
   }
 
+  foldTab(id) {
+    if (this.tabsFolded.has(id)) this.tabsFolded.delete(id);
+    else this.tabsFolded.add(id);
+    localStorage.setItem("tabsFolded", JSON.stringify([...this.tabsFolded]));
+  }
+
   setView(view) {
     this.view = view;
     localStorage.setItem("view", view);
@@ -224,12 +232,15 @@ export default class Agents extends View {
   // Forgets folds of spaces that are gone, once every machine's layout has loaded.
   pruneFolds(sp) {
     const ms = machines();
-    if (!this.folded.size || !sp.length || !ms.length || !ms.every((m) => m.layout === "ready")) return;
+    if ((!this.folded.size && !this.tabsFolded.size) || !sp.length || !ms.length || !ms.every((m) => m.layout === "ready")) return;
     const ids = new Set(sp.map((x) => x.id));
     const gone = [...this.folded].filter((id) => !ids.has(id));
-    if (!gone.length) return;
     for (const id of gone) this.folded.delete(id);
-    localStorage.setItem("folded", JSON.stringify([...this.folded]));
+    if (gone.length) localStorage.setItem("folded", JSON.stringify([...this.folded]));
+    const tabs = new Set(sp.flatMap((x) => (x.tabs ?? []).map((c) => c.id)));
+    const goneTabs = [...this.tabsFolded].filter((id) => !tabs.has(id));
+    for (const id of goneTabs) this.tabsFolded.delete(id);
+    if (goneTabs.length) localStorage.setItem("tabsFolded", JSON.stringify([...this.tabsFolded]));
   }
 
   peek(addr) {
@@ -517,9 +528,11 @@ export default class Agents extends View {
     };
 
     // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
-    const groupRow = (g) => h_flex()
+    // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
+    // many agents it holds and their most urgent mark.
+    const groupRow = (g, depth = 1, folded = false) => h_flex()
       .id(`grp-${g.tab.id}`)
-      .ml(INDENT)
+      .ml(INDENT * depth)
       .px(8)
       .h(26)
       .flex_none()
@@ -531,7 +544,26 @@ export default class Agents extends View {
       .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "group", id: g.tab.id }))
-      .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""));
+      .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
+      .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
+      .when(folded && Boolean(g.top), (el) => el.child(this.status(t, { status: g.top }, true)))
+      .when(g.members.length > 1, (el) => el.child(div()
+        .id(`fold-tab-${g.tab.id}`)
+        .size(18)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(RADIUS.control)
+        .text_color(t.dim)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .tooltip(folded ? "Open" : "Fold")
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.foldTab(g.tab.id);
+          cx.notify();
+        })
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
 
     const twins = sharedNames(sp);
     const letters = layoutOptions().space_marks === "letter";
@@ -694,21 +726,9 @@ export default class Agents extends View {
               for (const a of group.members) rows.push(...agentRow(a, { edge: sec.status !== "pinned" && group.shown, depth: 2 }));
               continue;
             }
-            rows.push(h_flex()
-              .id(`grp-${group.tab.id}`)
-              .ml(INDENT * 2)
-              .px(8)
-              .h(26)
-              .flex_none()
-              .rounded(RADIUS.card)
-              .items_center()
-              .text_size(TEXT.meta)
-              .cursor_pointer()
-              .when(group.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
-              .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
-              .on_click(() => go({ kind: "group", id: group.tab.id }))
-              .child(div().flex_1().min_w(0).truncate().text_color(group.shown ? t.foreground : t.muted).child(group.tab.name || "")));
-            for (const a of group.members) rows.push(...agentRow(a, { depth: 3 }));
+            const tabFolded = this.tabsFolded.has(group.tab.id);
+            rows.push(groupRow(group, 2, tabFolded));
+            for (const a of tabFolded ? group.needing ?? [] : group.members) rows.push(...agentRow(a, { depth: 3 }));
           }
         }
       }
@@ -718,9 +738,9 @@ export default class Agents extends View {
       for (const p of tree) {
         if (p.shown) shownAt = rows.length;
         rows.push(projectRow(p));
-        for (const r of projectRows(p)) {
+        for (const r of projectRows(p, this.tabsFolded)) {
           if (r.kind === "empty") rows.push(div().id(`empty-${p.space.id}`).ml(INDENT).px(8).h(24).flex_none().flex().items_center().text_size(TEXT.meta).text_color(t.dim).child("No sessions yet."));
-          else if (r.kind === "group") rows.push(groupRow(r.group));
+          else if (r.kind === "group") rows.push(groupRow(r.group, 1, r.folded === true));
           else {
             const lone = r.group?.members.length === 1;
             rows.push(...agentRow(r.agent, { edge: lone && r.group.shown, depth: lone || !p.open ? 1 : 2, folded: !p.open }));

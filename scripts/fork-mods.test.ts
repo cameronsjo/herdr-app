@@ -3172,6 +3172,48 @@ test("astrolabe-agents: projects fold on their own, a click on a folded one open
   expect(at(scene.nodes, "fold-proj-s1").children[0].svg).toContain("chevron-down");
 });
 
+// Cameron, 2026-12-11: a tab of two or more agents folds like a project: its row, a count, its most
+// urgent mark; an agent in it that needs you still shows. Kept per tab.
+test("astrolabe-agents: a tab of two or more agents folds to its row and keeps the ones that need you", async () => {
+  const workers = [
+    { address: "w1", space: "s1", tab: "tW", parent: "", status: "idle" },
+    { address: "w2", space: "s1", tab: "tW", parent: "", status: "blocked" },
+  ];
+  const scene = await treeScene({ folded: [], workers });
+  const cx = { stop_propagation() {}, notify() {} };
+  const at = (nodes: any[], id: string) => nodes.find((n) => n.id === id);
+  // A one-agent tab has no chevron; a tab of two has one, pointing down.
+  expect(at(scene.nodes, "fold-tab-tB")).toBeUndefined();
+  expect(at(scene.nodes, "fold-tab-tA").children[0].svg).toContain("chevron-down");
+  const runsBefore = scene.runs.length;
+  at(scene.nodes, "fold-tab-tA").handlers.on_click({}, cx);
+  at(scene.nodes, "fold-tab-tW").handlers.on_click({}, cx);
+  expect(scene.runs.length).toBe(runsBefore);
+  const again = scene.redraw();
+  // Fix login folds to its row; tW keeps w2, which needs you.
+  expect(again.ids).toEqual(expect.arrayContaining(["grp-tA", "grp-tW", "ag-w2"]));
+  for (const gone of ["ag-c1", "ag-x1", "ag-w1"]) expect(again.ids).not.toContain(gone);
+  expect(at(again.nodes, "fold-tab-tA").children[0].svg).toContain("chevron-right");
+  expect(JSON.stringify(at(again.nodes, "grp-tA"))).toContain('"2"');
+  expect(JSON.parse(scene.store.get("tabsFolded")!).sort()).toEqual(["tA", "tW"]);
+  // The State view folds it too.
+  scene.view.setView("state");
+  const state = scene.redraw();
+  expect(state.ids).toContain("grp-tW");
+  expect(state.ids).not.toContain("ag-w1");
+});
+
+test("astrolabe-agents tree.js: a tab split by a pin counts only its own agents for a fold", async () => {
+  const { buildTree, stateSections } = await treeJs();
+  const spaces = [{ id: "a", active: true, tabs: [{ id: "t1", active: true }] }];
+  const ag = (address: string, extra = {}) => ({ address, space: "a", tab: "t1", status: "idle", ...extra });
+  const secs = stateSections(buildTree(spaces, [ag("1", { status: "blocked", pinned: true }), ag("2"), ag("3")]));
+  const rest = secs.find((s: any) => s.status === "idle").items[0].group;
+  expect([rest.members.length, rest.top, rest.needing]).toEqual([2, "idle", []]);
+  const pins = secs.find((s: any) => s.status === "pinned").items[0].group;
+  expect([pins.top, pins.needing.map((a: any) => a.address)]).toEqual(["blocked", ["1"]]);
+});
+
 test("astrolabe-agents: tabs of one state sort by the agent's own status time when agents() gives one", async () => {
   // o1 (blocked) and a blocked worker in its own tab of Other: the newer status time sorts first,
   // though the sidebar first saw both at once.
