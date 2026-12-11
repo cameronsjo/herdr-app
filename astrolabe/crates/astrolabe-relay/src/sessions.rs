@@ -103,12 +103,6 @@ pub struct TerminalHandoffSpec {
     pub cwd: String,
 }
 
-#[derive(Serialize)]
-struct RegistryFile {
-    version: u32,
-    sessions: Vec<TrackedSession>,
-}
-
 /// The file as read: rows stay raw so one bad row cannot fail the others.
 #[derive(Deserialize)]
 struct RawRegistryFile {
