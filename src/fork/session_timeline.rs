@@ -781,7 +781,9 @@ mod tests {
 
     #[test]
     fn label_must_name_a_transcript() {
-        let ok = "/Users/a/.claude/projects/-Users-a-app/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl";
+        // An absolute path on this OS (a Unix path is relative on Windows).
+        let ok = std::env::temp_dir().join(".claude/projects/-Users-a-app/0b6f2a4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b.jsonl");
+        let ok = ok.to_str().unwrap();
         assert_eq!(transcript_from_label(ok), Some(PathBuf::from(ok)));
         assert_eq!(transcript_from_label(&format!(" {ok}\n")), Some(PathBuf::from(ok)));
         for bad in [

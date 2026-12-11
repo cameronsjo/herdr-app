@@ -20,7 +20,7 @@ pub mod bold;
 pub mod keys_fill;
 pub mod proxy;
 // The pane that reads it is the next PR; drop this allow then.
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub mod session_timeline;
 pub mod spaces;
 pub mod untrusted;
