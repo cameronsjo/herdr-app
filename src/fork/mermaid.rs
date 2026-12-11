@@ -259,10 +259,11 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
         // in one writes markup. Checked on the parsed values, so the check reads exactly what
         // the parser kept, however the statement was spelled.
         // Pie and quadrant labels reach the SVG unescaped (renderer 0.3.1): a `<` there writes
-        // markup the output check can't fully price, so it is refused at the source.
-        if raw_labels(graph).any(|l| l.contains('<')) {
+        // markup the output check can't fully price, and a bare `&` breaks the document.
+        if raw_labels(graph).any(|l| l.contains(['<', '&'])) {
             return Err(
-                "a pie or quadrant label has a `<`, which this drawing can't show".to_owned(),
+                "a pie or quadrant label has a `<` or `&`, which this drawing can't show"
+                    .to_owned(),
             );
         }
         if let Some(bad) = dash_values(graph).find(|v| !is_dasharray(v)) {
@@ -393,7 +394,7 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
                 && ISOLATING
                     .iter()
                     .chain(["transform"].iter())
-                    .any(|w| text.contains(w))
+                    .any(|p| sets_property(&text, p))
             {
                 return refuse("a stylesheet that layers or transforms the drawing");
             }
@@ -461,10 +462,21 @@ fn isolates(node: roxmltree::Node) -> bool {
         && node.attributes().any(|a| {
             let name = a.name().to_ascii_lowercase();
             let value = a.value().to_ascii_lowercase();
-            ISOLATING
-                .iter()
-                .any(|p| name == *p || (name == "style" && value.contains(p)))
+            ISOLATING.iter().any(|p| {
+                name == *p
+                    || (name == "style"
+                        && value
+                            .split(';')
+                            .any(|decl| decl.split(':').next().unwrap_or_default().trim() == *p))
+            })
         })
+}
+
+/// `css` sets `prop` somewhere: the name, then optional spaces, then `:`. A font named
+/// "Filter Sans" doesn't count; `fill-opacity:` does (it ends in `opacity:`).
+fn sets_property(css: &str, prop: &str) -> bool {
+    css.match_indices(prop)
+        .any(|(i, _)| css[i + prop.len()..].trim_start().starts_with(':'))
 }
 
 /// Every `url(` in `css` points inside the document (`url(#id)`, quotes allowed).
@@ -726,15 +738,26 @@ mod tests {
         let colors = Colors::default();
         // Pie outside labels and quadrant axis labels reach the SVG unescaped.
         let quadrant = "quadrantChart\n  x-axis Low --> High\n  y-axis </tspan></text><style>*{opacity:.5;transform:scale(99)}</style><text><tspan> --> High\n  A: [0.3, 0.6]\n";
-        assert!(svg(quadrant, &colors).unwrap_err().contains("label"));
+        let refused = "label has a `<` or `&`";
+        assert!(svg(quadrant, &colors).unwrap_err().contains(refused));
         let pie = "pie\n  \"A\" : 50\n  \"B\" : 50\n  \"</text><style>*{stroke&#58;red;stroke-dasharray&#58;.01}</style><text>\" : 5\n";
-        assert!(svg(pie, &colors).unwrap_err().contains("label"));
-        assert!(svg("pie\n  \"R&D\" : 50\n  \"Ops > Dev\" : 50\n", &colors).is_ok());
+        assert!(svg(pie, &colors).unwrap_err().contains(refused));
+        // A small slice draws its label outside, unescaped: `&` is refused with a clear reason.
+        let small = "pie\n  \"Big\" : 97\n  \"R&D\" : 3\n";
+        assert!(svg(small, &colors).unwrap_err().contains(refused));
+        assert!(svg("pie\n  \"Big\" : 97\n  \"Ops > Dev\" : 3\n", &colors).is_ok());
         let nested = "<svg><g opacity=\".5\"><g style=\"opacity:.5\"><rect/></g></g></svg>";
         assert!(check_markup(nested).unwrap_err().contains("see-through"));
         assert!(check_markup("<svg><g opacity=\".5\"><rect opacity=\".5\"/></g></svg>").is_ok());
         assert!(check_markup("<svg><style>a{}</style><style>b{}</style></svg>").is_err());
         assert!(check_markup("<svg><style>*{filter:blur(4px)}</style></svg>").is_err());
+        assert!(check_markup("<svg><style>*{transform :scale(9)}</style></svg>").is_err());
+        assert!(check_markup("<svg><style>*{font-family:Filter Sans}</style></svg>").is_ok());
+        // Only a see-through property counts; `fill-opacity` is not one.
+        let fills = "<svg><g style=\"fill-opacity:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
+        assert!(check_markup(fills).is_ok());
+        let between = "<svg><g opacity=\".5\"><g><g style=\"opacity:.5\"/></g></g></svg>";
+        assert!(check_markup(between).unwrap_err().contains("see-through"));
         // Tiny dashes are refused before drawing; ordinary ones draw.
         assert!(svg(
             "flowchart TD\n  A --> B\n  style A stroke-dasharray:0.02 0.02\n",
@@ -747,6 +770,25 @@ mod tests {
             &colors
         )
         .is_ok());
+    }
+
+    #[test]
+    fn dash_patterns_need_dashes_of_one_or_more() {
+        for ok in ["5 5", "5px 5px", "5,5", "none", "NONE", "1"] {
+            assert!(is_dasharray(ok), "{ok}");
+        }
+        for bad in ["0", "0.5", "-1", "5 0.1", "5\t5", "x"] {
+            assert!(!is_dasharray(bad), "{bad}");
+        }
+        let colors = Colors::default();
+        let link = "flowchart TD\n  A --> B\n  linkStyle 0 stroke-dasharray:0.1\n";
+        assert!(svg(link, &colors).unwrap_err().contains("dash"));
+        let default = "flowchart TD\n  A --> B\n  linkStyle default stroke-dasharray:0.1\n";
+        assert!(svg(default, &colors).unwrap_err().contains("dash"));
+        let sub = "flowchart TD\n  subgraph S\n    A\n  end\n  style S stroke-dasharray:0.1\n";
+        assert!(svg(sub, &colors).unwrap_err().contains("dash"));
+        let fine = "flowchart TD\n  A --> B\n  linkStyle 0 stroke-dasharray:4 2\n";
+        assert!(svg(fine, &colors).is_ok());
     }
 
     #[test]
