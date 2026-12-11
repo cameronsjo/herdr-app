@@ -181,7 +181,8 @@ impl Reader {
         let len = file.metadata()?.len();
         let mut head = Vec::new();
         (&mut file).take(HEAD_BYTES as u64).read_to_end(&mut head)?;
-        // Shorter, or different first bytes: a new file at the same path.
+        // Shorter, or different first bytes: a new file at the same path. Claude Code
+        // only appends to a transcript, so a same-head rewrite isn't looked for.
         let replaced = len < self.offset || !(head.starts_with(&self.head) || self.head.starts_with(&head));
         if replaced {
             self.reset();
@@ -246,8 +247,11 @@ impl Reader {
         let at = row.get("timestamp").and_then(Value::as_str).and_then(iso_ms);
         if let Some(at) = at {
             let facts = &mut self.timeline.facts;
-            facts.started_ms = Some(facts.started_ms.map_or(at, |s| s.min(at)));
-            facts.last_ms = Some(facts.last_ms.map_or(at, |l| l.max(at)));
+            let (started, last) = (Some(facts.started_ms.map_or(at, |s| s.min(at))), Some(facts.last_ms.map_or(at, |l| l.max(at))));
+            if (started, last) != (facts.started_ms, facts.last_ms) {
+                (facts.started_ms, facts.last_ms) = (started, last);
+                self.dirty = true;
+            }
         }
         if self.timeline.facts.cwd.is_none()
             && let Some(cwd) = row.get("cwd").and_then(Value::as_str)
@@ -496,7 +500,7 @@ fn clean(s: &str, max: usize) -> String {
 }
 
 fn hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    c.is_control() || unicode_properties::UnicodeGeneralCategory::general_category(c) == unicode_properties::GeneralCategory::Format || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// `gh pr create` or `gh issue create` run as a command (not quoted in a search).
@@ -520,7 +524,8 @@ fn gh_create(command: &str) -> Option<MadeKind> {
     })
 }
 
-/// The `--title "…"` / `-t '…'` a gh command passed.
+/// The `--title "…"` / `-t '…'` a gh command passed: best effort, the first
+/// quoted one up to its next quote (an escaped quote ends it early).
 fn flag_title(command: &str) -> Option<String> {
     for flag in [" --title ", " --title=", " -t "] {
         let Some(at) = command.find(flag) else { continue };
@@ -544,10 +549,12 @@ fn github_url(line: &str, kind: MadeKind) -> bool {
         MadeKind::PullRequest => "pull",
         MadeKind::Issue => "issues",
     };
+    let name = |p: &str, max: usize| !p.is_empty() && p.len() <= max && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     parts.len() == 4
-        && !parts[0].is_empty()
-        && !parts[1].is_empty()
+        && name(parts[0], 39)
+        && name(parts[1], 100)
         && parts[2] == want
+        && parts[3].len() <= 9
         && !parts[3].is_empty()
         && parts[3].bytes().all(|b| b.is_ascii_digit())
 }
@@ -874,6 +881,14 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         assert!(Reader::new(path).poll().is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn github_urls_need_plain_names_and_format_characters_go() {
+        assert!(github_url("https://github.com/o-1/r.x_y/pull/12", MadeKind::PullRequest));
+        assert!(!github_url("https://github.com/o\u{1b}[2J/r/pull/1", MadeKind::PullRequest));
+        assert!(!github_url(&format!("https://github.com/{}/r/pull/1", "a".repeat(40)), MadeKind::PullRequest));
+        assert_eq!(clean("a\u{2028}b\u{061c}c\u{e0041}d\u{ad}e", 10), "abcde");
     }
 
     #[test]
