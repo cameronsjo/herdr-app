@@ -288,6 +288,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/fork/daily-update
+            Cargo.toml
       - name: Add the updater script
         run: |
           set -euo pipefail
@@ -344,6 +345,12 @@ jobs:
         run: |
           set -euo pipefail
           tag="browser-$GITHUB_SHA"
+          # The version build reported must be the one this commit and run
+          # make: build runs every build script, so its outputs are not
+          # trusted on their own (a forged high version would stall the feed).
+          base=$(awk '/^\[package\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' src/Cargo.toml)
+          want="$base-fork.$(printf %06d "$GITHUB_RUN_NUMBER")"
+          [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id dev.herdr.app.browser-daily; daily-update installs it as is."
           else
@@ -370,7 +377,15 @@ jobs:
             echo "::warning::no herdr-core files: the Add herdr-core step did not complete"
           fi
           if draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [ "$draft" != true ]; then echo "$tag is already published"; exit 0; fi
+            if [ "$draft" != true ]; then
+              # Only when it holds this run's tarball: a release someone else
+              # made under this tag would otherwise pass as this build.
+              got=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p herdr-browser-webkit.tar.gz.sha256 -O - 2>/dev/null | cut -d' ' -f1 || true)
+              if [ "$SIGNED" = true ] && [ "$got" != "$TAR_SHA" ]; then
+                echo "::error::$tag is already published with tarball sha256 '${got:-none}', not this run's $TAR_SHA"; exit 1
+              fi
+              echo "$tag is already published"; exit 0
+            fi
             # An earlier run stopped part-way: start that release again.
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes
           fi
@@ -384,6 +399,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # FORK(app-update): never the build app-latest points the app at.
+          keep=$(gh release download app-latest -R "$GITHUB_REPOSITORY" -p latest.json -O - 2>/dev/null |
+            jq -r '.targets["macos-aarch64"].url // ""' | sed -n 's|.*/releases/download/\(browser-[0-9a-f]*\)/.*|\1|p' || true)
           gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,publishedAt,isDraft \
             --jq "[.[] | select((.tagName | startswith(\"browser-\")) and (.isDraft | not))] | sort_by(.publishedAt) | reverse | .[$KEEP:] | .[].tagName" |
-            while read -r old; do gh release delete "$old" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes; done
+            while read -r old; do
+              if [ -n "$keep" ] && [ "$old" = "$keep" ]; then echo "keeping $old: app-latest points at it"; continue; fi
+              gh release delete "$old" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done

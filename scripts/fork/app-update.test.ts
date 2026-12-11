@@ -58,15 +58,18 @@ test.skipIf(skip)("the real Cargo.toml and Cargo.lock stamp cleanly", () => {
 // ---- app-latest ----
 
 const GH = `#!/bin/bash
-# A stand-in for gh: api answers from $FIX/api/<path with / as _>.json,
+# A stand-in for gh: api answers from $FIX/api/<path, / as _>[_<head_sha>].json,
 # release files from $FIX/rel/<tag>/. Logs every call to $FIX/calls.
 printf '%s\\n' "$*" >> "$FIX/calls"
 if [ "$1" = api ]; then
-  path=\${2%%\\?*}; f="$FIX/api/\${path//\\//_}.json"
+  path=\${2%%\\?*}; key=\${path//\\//_}
+  case $2 in *head_sha=*) h=\${2#*head_sha=}; key="\${key}_\${h%%&*}" ;; esac
+  f="$FIX/api/$key.json"
   [ -f "$f" ] || exit 1
   if [ "$3" = --jq ]; then jq -r "$4" "$f"; else cat "$f"; fi
   exit
 fi
+if [ "$1" = attestation ]; then [ -z "$ATTEST_FAIL" ]; exit; fi
 [ "$1" = release ] || exit 3
 case $2 in
   download) tag=$3; shift 3; pat='' out=''
@@ -80,30 +83,43 @@ case $2 in
 esac
 `;
 
+const TARBALL = "a stand-in tarball\n";
+const TAR_SHA = new Bun.CryptoHasher("sha256").update(TARBALL).digest("hex");
+const B = "b".repeat(40), C = "c".repeat(40);
+
 const api = (path: string, body: unknown) => writeFileSync(join(dir, "api", path.replaceAll("/", "_") + ".json"), JSON.stringify(body));
 const rel = (tag: string, name: string, body: unknown) => {
   mkdirSync(join(dir, "rel", tag), { recursive: true });
-  writeFileSync(join(dir, "rel", tag, name), JSON.stringify(body));
+  writeFileSync(join(dir, "rel", tag, name), typeof body === "string" ? body : JSON.stringify(body));
 };
 const manifest = (version: string, sha = SHA, over: Record<string, string> = {}) => ({
   version,
-  targets: { "macos-aarch64": { url: `https://github.com/${REPO}/releases/download/browser-${sha}/herdr-browser-webkit.tar.gz`, sha256: "b".repeat(64), ...over } },
+  targets: { "macos-aarch64": { url: `https://github.com/${REPO}/releases/download/browser-${sha}/herdr-browser-webkit.tar.gz`, sha256: TAR_SHA, ...over } },
 });
 const WFS = [".github/workflows/ci.yml", ".github/workflows/fork-browser.yml", ".github/workflows/fork-mac-build.yml"];
-function ready(over: { runs?: unknown[]; prs?: unknown[]; draft?: boolean; version?: string } = {}) {
-  api(`repos/${REPO}/commits/${SHA}/pulls`, over.prs ?? [{ number: 5, merged_at: "x", base: { ref: "master" }, merge_commit_sha: SHA }]);
-  api(`repos/${REPO}/actions/runs`, { workflow_runs: over.runs ?? WFS.map((path) => ({ path, status: "completed", conclusion: "success" })) });
-  api(`repos/${REPO}/releases/tags/browser-${SHA}`, { id: 2, draft: over.draft ?? false });
-  rel(`browser-${SHA}`, "app-latest.json", manifest(over.version ?? "0.1.21-fork.000412"));
+const green = (n: number) => WFS.map((path) => ({ path, status: "completed", conclusion: "success", run_number: n }));
+// master's newest commits, newest first.
+const master = (...shas: string[]) => api(`repos/${REPO}/commits`, shas.map((sha) => ({ sha })));
+function ready(sha = SHA, n = 412, over: { runs?: unknown[]; prs?: unknown[]; draft?: boolean; version?: string } = {}) {
+  api(`repos/${REPO}/commits/${sha}/pulls`, over.prs ?? [{ number: 5, merged_at: "x", base: { ref: "master" }, merge_commit_sha: sha }]);
+  api(`repos/${REPO}/actions/runs_${sha}`, { workflow_runs: over.runs ?? green(n) });
+  api(`repos/${REPO}/releases/tags/browser-${sha}`, { id: 2, draft: over.draft ?? false });
+  rel(`browser-${sha}`, "app-latest.json", manifest(over.version ?? `0.1.21-fork.${String(n).padStart(6, "0")}`, sha));
+  rel(`browser-${sha}`, "herdr-browser-webkit.tar.gz", TARBALL);
 }
-function run(sha = SHA) {
-  const r = spawnSync("bash", [join(ROOT, "scripts/fork/app-latest"), sha], {
+function holds(version: string, sha = C) {
+  rel("app-latest", "latest.json", manifest(version, sha));
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false });
+}
+function run(env: Record<string, string> = {}) {
+  const r = spawnSync("bash", [join(ROOT, "scripts/fork/app-latest")], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, FIX: dir, REPO },
+    env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, FIX: dir, REPO, ...env },
   });
   const latest = join(dir, "rel/app-latest/latest.json");
   return { code: r.status, out: r.stdout + r.stderr, latest: existsSync(latest) ? JSON.parse(readFileSync(latest, "utf8")) : null };
 }
+const calls = () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "");
 
 beforeEach(() => {
   if (skip) return;
@@ -115,70 +131,90 @@ beforeEach(() => {
 });
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-test.skipIf(skip)("a merged, green, signed build becomes app-latest (created on first use)", () => {
+test.skipIf(skip)("a merged, green, attested build becomes app-latest (created on first use)", () => {
+  master(SHA);
   ready();
   const r = run();
   expect(r.code).toBe(0);
   expect(r.out).toContain("now 0.1.21-fork.000412");
   expect(r.latest).toEqual(manifest("0.1.21-fork.000412"));
-  expect(readFileSync(join(dir, "calls"), "utf8")).toContain("release create app-latest");
+  expect(calls()).toContain("release create app-latest");
+  expect(calls()).toContain(`--source-digest ${SHA}`);
+  expect(calls()).toContain(`--cert-identity https://github.com/${REPO}/.github/workflows/fork-mac-build.yml@refs/heads/master`);
 });
 
-test.skipIf(skip)("it waits while a required workflow is running, and moves nothing", () => {
-  ready({ runs: [{ path: WFS[0], status: "completed", conclusion: "success" }, { path: WFS[1], status: "in_progress", conclusion: null }, { path: WFS[2], status: "completed", conclusion: "success" }] });
+test.skipIf(skip)("the newest commit not ready yet: it takes the newest older one that is", () => {
+  master(B, SHA);
+  ready(B, 413, { runs: [...green(413).slice(0, 2), { path: WFS[2], status: "in_progress", conclusion: null, run_number: 413 }] });
+  ready(SHA, 412);
   const r = run();
-  expect(r.code).toBe(0);
-  expect(r.out).toContain("fork-browser.yml has not succeeded");
-  expect(r.latest).toBeNull();
+  expect(r.out).toContain("fork-mac-build.yml has not succeeded");
+  expect(r.latest.version).toBe("0.1.21-fork.000412");
 });
 
-test.skipIf(skip)("a failed run of any required workflow holds it back, even beside a success", () => {
-  ready({ runs: [...WFS.map((path) => ({ path, status: "completed", conclusion: "success" })), { path: WFS[0], status: "completed", conclusion: "failure" }] });
+test.skipIf(skip)("a failed run of any required workflow holds that commit back, even beside a success", () => {
+  master(SHA);
+  ready(SHA, 412, { runs: [...green(412), { path: WFS[0], status: "completed", conclusion: "failure", run_number: 1 }] });
   const r = run();
   expect(r.out).toContain("a run of .github/workflows/ci.yml failed");
   expect(r.latest).toBeNull();
 });
 
 test.skipIf(skip)("a commit that is not a PR merge, a draft, or a build without a manifest never moves it", () => {
-  ready({ prs: [] });
+  master(SHA);
+  ready(SHA, 412, { prs: [] });
   expect(run().latest).toBeNull();
-  ready({ draft: true });
+  ready(SHA, 412, { draft: true });
   expect(run().out).toContain("still a draft");
   ready();
   rmSync(join(dir, "rel", `browser-${SHA}`, "app-latest.json"));
-  expect(run().out).toContain("has no app-latest.json");
-  expect(run().latest).toBeNull();
+  const r = run();
+  expect(r.out).toContain("has no app-latest.json");
+  expect(r.code).toBe(0);
+  expect(r.latest).toBeNull();
 });
 
-test.skipIf(skip)("it never moves backwards or sideways", () => {
-  ready({ version: "0.1.21-fork.000099" });
-  rel("app-latest", "latest.json", manifest("0.1.21-fork.000100", "c".repeat(40)));
-  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false });
+test.skipIf(skip)("it never moves backwards or sideways, and stops scanning at what it holds", () => {
+  master(SHA, B);
+  ready(SHA, 99);
+  ready(B, 98);
+  holds("0.1.21-fork.000100");
   let r = run();
-  expect(r.out).toContain("left as is");
+  expect(r.out).toContain("is not newer than");
   expect(r.latest.version).toBe("0.1.21-fork.000100");
-  ready({ version: "0.1.21-fork.000100" });
+  expect(calls()).not.toContain(`commits/${B}/pulls`);
+  holds("0.1.21-fork.000412", SHA);
+  ready(SHA, 412);
   expect(run().out).toContain("already at");
-  ready({ version: "0.1.22-fork.000101" });
+  ready(SHA, 101, { version: "0.1.22-fork.000101" });
   r = run();
   expect(r.latest.version).toBe("0.1.22-fork.000101");
-  expect(readFileSync(join(dir, "calls"), "utf8")).not.toContain("release create");
+  expect(calls()).not.toContain("release create");
 });
 
-test.skipIf(skip)("a manifest pointing anywhere but its own tarball, or without a sha256, fails", () => {
+test.skipIf(skip)("the same version with another sha256 is an error", () => {
+  master(SHA);
   ready();
-  rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { url: "https://example.com/x.tar.gz" }));
-  let r = run();
-  expect(r.code).toBe(1);
-  expect(r.latest).toBeNull();
-  rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "" }));
-  r = run();
-  expect(r.code).toBe(1);
-  rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21"));
+  rel("app-latest", "latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "d".repeat(64) }));
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false });
   expect(run().code).toBe(1);
 });
 
-test.skipIf(skip)("a bad sha is refused before any call", () => {
-  expect(run("main").code).toBe(1);
-  expect(existsSync(join(dir, "calls"))).toBe(false);
+test.skipIf(skip)("a bad manifest, tarball or attestation fails and moves nothing", () => {
+  master(SHA);
+  const cases: [string, () => void, Record<string, string>?][] = [
+    ["foreign url", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { url: "https://example.com/x.tar.gz" }))],
+    ["no sha256", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "" }))],
+    ["plain version", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21", SHA))],
+    ["version not the run number", () => rel(`browser-${SHA}`, "app-latest.json", manifest("999.0.0-fork.999999", SHA))],
+    ["tarball differs", () => rel(`browser-${SHA}`, "herdr-browser-webkit.tar.gz", "something else\n")],
+    ["no attestation", () => {}, { ATTEST_FAIL: "1" }],
+  ];
+  for (const [name, spoil, env] of cases) {
+    ready();
+    spoil();
+    const r = run(env);
+    expect({ name, code: r.code }).toEqual({ name, code: 1 });
+    expect(r.latest).toBeNull();
+  }
 });
