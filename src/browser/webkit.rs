@@ -836,14 +836,32 @@ fn set_clips(view: &NSView) {
     }
 }
 
-/// An agent's connection to `id` ended: the page reopens at its url in a new
-/// view, so nothing the agent set (a user agent, a viewport, object handles
-/// in the isolated world) stays. The agent profile's cookies and storage do.
+/// An agent's connection to `id` ended: clear every agent-side override in place
+/// (custom user agent, emulated viewport, pressed mouse buttons, pending navigate waiters,
+/// and isolated-world object handles) WITHOUT destroying or reloading the `WKWebView`, so
+/// live DOM state, forms, and open chats survive agent disconnects (herdr-app#231).
 pub fn agent_gone(id: &str) {
-    let Some((url, agent_profile)) = STATE.with_borrow(|s| s.pages.get(id).map(|p| (p.page.url.clone(), p.agent_profile))) else { return };
-    let Some(parent) = view::existing(id) else { return };
-    tracing::info!("browser: {id}'s agent session ended; reopening it at {} so nothing the agent set stays", agent::loggable(&url), id = super::log_safe(id));
-    open(id, parent, url, agent_profile);
+    let Some((web, generation, had_viewport)) = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id)?;
+        p.buttons_down = false;
+        p.waiting.clear();
+        let had_viewport = p.size.take().is_some() || p.page.viewport.take().is_some();
+        Some((p.web.clone(), p.generation, had_viewport))
+    }) else {
+        return;
+    };
+    tracing::info!(
+        "browser: {id}'s agent session ended; resetting agent overrides in place without reloading",
+        id = super::log_safe(id)
+    );
+    // SAFETY: main-thread call on a live view; clears any Emulation.setUserAgentOverride.
+    unsafe { web.setCustomUserAgent(None) };
+    user_agent(id, generation, &web);
+    if had_viewport {
+        changed(id, |p| p.viewport = None);
+        place_page(id);
+    }
+    in_world(&web, "releaseObjectGroup", &json!({}), |_| {});
 }
 
 /// Records a page change and tells the window only when a field actually changed.
@@ -2466,6 +2484,16 @@ impl Delegate {
 
         if !is_person_page(id, *generation, *agent_profile) {
             if url.is_empty() {
+                tracing::warn!(
+                    "browser: {} popup with empty url dropped on agent pane",
+                    super::log_safe(id)
+                );
+                send(Event::Notice {
+                    browser: id.clone(),
+                    title: "Popup blocked".into(),
+                    body: "A script tried to open a blank popup window in an agent pane.".into(),
+                    error: false,
+                });
                 return None;
             }
             if agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture) {
@@ -2482,6 +2510,12 @@ impl Delegate {
                     "browser: {} popup to {} dropped (link click {gesture}, main frame {is_main}): only http, https and about:blank, and a cross-origin frame needs a click",
                     super::log_safe(id), agent::loggable(&url)
                 );
+                send(Event::Notice {
+                    browser: id.clone(),
+                    title: "Popup blocked".into(),
+                    body: "Blocked a popup window in an agent pane (use a direct link click or open in a person pane).".into(),
+                    error: false,
+                });
             }
             return None;
         }
