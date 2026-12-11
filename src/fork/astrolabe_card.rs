@@ -659,9 +659,6 @@ pub(super) fn header(card: &Card, space: bool) -> gpui::Div {
         .gap(px(6.))
         .child(
             div()
-                .px(px(6.))
-                .rounded(px(5.))
-                .bg(crate::settings::color("raised"))
                 .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(crate::settings::color("blocked"))
@@ -1004,9 +1001,6 @@ fn summary(card: Card) -> AnyElement {
                 .child(
                     div()
                         .flex_none()
-                        .px(px(6.))
-                        .rounded(px(5.))
-                        .bg(crate::settings::color("raised"))
                         .text_size(px(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(crate::settings::color("blocked"))

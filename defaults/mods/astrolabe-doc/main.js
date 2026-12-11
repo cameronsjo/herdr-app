@@ -11,7 +11,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
-  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
 } from "./doc.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
@@ -128,7 +128,7 @@ export default class Doc extends View {
 
   // The doc's text, and what Read and the outline draw from it.
   adopt(text) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text); }
-  preview(text) { this.view = withWikilinks(text); this.heads = outline(this.view); }
+  preview(text) { ({ text: this.view, props: this.props } = forReading(withWikilinks(text))); this.heads = outline(this.view); }
 
   // Finds the vault (a folder up from the file holding `.obsidian`), then the notes linking here.
   locate(cx) {
@@ -388,12 +388,12 @@ export default class Doc extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, primary, enabled, onClick) {
     return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
-      .border_color(primary ? t.solid : t.accent).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.accent)
+      .border_color(primary ? t.solid : t.border).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.foreground)
       .when(!enabled, (el) => el.opacity(0.45))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)))
       .child(text);
@@ -463,7 +463,12 @@ export default class Doc extends View {
       .on_link_click((url, cx) => this.followLink(url, cx))
       .on_selection_change((s, cx) => { this.selection = s && s.text ? s : null; cx.notify(); });
     if (this.selection?.range) view = view.highlight_range(this.selection.range.start, this.selection.range.end, t.accent + "40");
-    return div().id("doc-read").flex_1().min_w(0).min_h(0).px(32).py(24).child(view);
+    const props = this.props ?? [];
+    return v_flex().id("doc-read").flex_1().min_w(0).min_h(0).px(32).py(24).gap(12)
+      .when(props.length > 0, (el) => el.child(h_flex().id("doc-props").flex_none().flex_wrap().gap(6).text_size(TEXT.meta)
+        .children(props.map((p, i) => h_flex().id(`doc-prop-${i}`).gap(4).px(9).py(2).rounded(RADIUS.pill).bg(t.surface)
+          .child(div().text_color(t.dim).child(p.key)).child(div().text_color(t.foreground).font_medium().child(p.value))))))
+      .child(div().flex_1().min_h(0).child(view));
   }
 
   foot(t) {

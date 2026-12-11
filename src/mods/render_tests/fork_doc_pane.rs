@@ -112,3 +112,14 @@ fn the_doc_pane_pins_the_session_journal_first(cx: &mut TestAppContext) {
     }
     assert!(!tree.contains("doc-tab-close-0"), "{tree}");
 }
+
+/// Front matter shows as chips above the doc, not as text in it.
+#[gpui::test]
+fn the_doc_pane_shows_front_matter_as_chips(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.adopt('---\\nstatus: draft\\nowner: cam\\n---\\n# Title\\n\\n> [!note] Heads up\\n> body\\n');");
+    for want in ["doc-props", "doc-prop-0", "\"status\"", "\"draft\"", "doc-prop-1", "\"owner\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    let plain = doc(cx, "t2", "");
+    assert!(!plain.contains("doc-props"), "{plain}");
+}
