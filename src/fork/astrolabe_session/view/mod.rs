@@ -15,9 +15,9 @@
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,8 +36,9 @@ use gpui_base::{
 use super::client::{ClientEvent, SessionClient};
 use super::diff::{DiffLineKind, DiffSummary};
 use super::mentions::{
-    FileMentionCache, StagedAttachment, active_mention_token, format_prompt_with_attachments,
-    is_image_path, remove_attachment, replace_active_mention,
+    FileMentionCache, MAX_SCAN_DEPTH, MAX_SCAN_FILES, StagedAttachment, active_mention_token,
+    format_prompt_with_attachments, is_image_path, remove_attachment, replace_active_mention,
+    scan_files,
 };
 use super::protocol::{
     EFFORT_LEVELS, SAFE_PERMISSION_MODES, SessionSocketRequest, is_safe_permission_mode,
@@ -74,15 +75,20 @@ pub struct SessionView {
     _subscriptions: Vec<Subscription>,
     /// Memoized `TextViewState` entities for completed Markdown chunks, keyed by
     /// `(block_id, chunk_index, content_hash)` so completed chunks never re-parse.
+    /// Bounded to `MAX_MARKDOWN_CACHE` entries via FIFO eviction in `markdown_cache_order`.
     markdown_cache: HashMap<(u64, usize, u64), Entity<TextViewState>>,
+    markdown_cache_order: VecDeque<(u64, usize, u64)>,
     /// Selected file path in the Files tab for inline diff preview.
     selected_file: Option<String>,
     /// Monotonic client message id counter for optimistic echo reconciliation.
     next_client_id: u64,
     /// Pending permission mode requested by the user until confirmed or rejected by the relay.
     pending_permission_mode: Option<String>,
-    /// Short-lived workspace file cache for composer `@` mentions.
+    /// Short-lived workspace file cache for composer `@` mentions (populated on a background thread).
     mention_cache: FileMentionCache,
+    mention_scan_in_flight: Option<PathBuf>,
+    mention_scan_gen: u64,
+    mention_matches_cache: Option<(PathBuf, String, u64, Vec<String>)>,
     /// Staged file/image attachments shown in the attachment strip above the composer.
     attachments: Vec<StagedAttachment>,
     /// The block whose text was last copied, so its button reads "Copied".
@@ -136,6 +142,11 @@ impl SessionView {
             match ev {
                 InputEvent::Change => {
                     this.store.composer_draft = input.read(cx).value().to_string();
+                    if active_mention_token(&this.store.composer_draft).is_some()
+                        && let Some(cwd) = this.store.plan.cwd.as_deref()
+                    {
+                        this.ensure_mention_scan(PathBuf::from(cwd), cx);
+                    }
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary: false, shift: false } => {
@@ -179,10 +190,14 @@ impl SessionView {
             composer,
             _subscriptions: vec![sub],
             markdown_cache: HashMap::new(),
+            markdown_cache_order: VecDeque::new(),
             selected_file: None,
             next_client_id: 1,
             pending_permission_mode: None,
             mention_cache: FileMentionCache::new(),
+            mention_scan_in_flight: None,
+            mention_scan_gen: 0,
+            mention_matches_cache: None,
             attachments: Vec::new(),
             copied_block: None,
             open_menu: None,
@@ -207,6 +222,7 @@ impl SessionView {
         }
         if saw_reseed {
             self.markdown_cache.clear();
+            self.markdown_cache_order.clear();
             self.rendered_row_count = 0;
             let new_len = self.store.timeline_len();
             self.list_state.reset(new_len);
@@ -479,23 +495,76 @@ impl SessionView {
         cx.notify();
     }
 
-    fn cached_markdown_entity(
-        &mut self,
-        block_id: u64,
-        chunk_index: usize,
-        hash: u64,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> Entity<TextViewState> {
-        let key = (block_id, chunk_index, hash);
-        if let Some(existing) = self.markdown_cache.get(&key) {
-            return existing.clone();
+    /// Spawns a bounded background `scan_files` for `cwd` if the cache is missing or stale.
+    pub(super) fn ensure_mention_scan(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        if !self.mention_cache.needs_scan(&cwd) || self.mention_scan_in_flight.as_ref() == Some(&cwd) {
+            return;
         }
-        let text = strip_invisible(text);
-        let entity = cx.new(|cx| TextViewState::markdown(&text, cx));
-        self.markdown_cache.insert(key, entity.clone());
-        entity
+        self.mention_scan_in_flight = Some(cwd.clone());
+        let scan_cwd = cwd.clone();
+        cx.spawn(async move |weak, cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move { scan_files(&scan_cwd, MAX_SCAN_DEPTH, MAX_SCAN_FILES) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.mention_cache.insert_scan(cwd.clone(), files);
+                this.mention_scan_gen = this.mention_scan_gen.wrapping_add(1);
+                if this.mention_scan_in_flight.as_ref() == Some(&cwd) {
+                    this.mention_scan_in_flight = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
+
+    /// Returns cached fuzzy-ranked `@` mention matches for `(cwd, query)`, recomputing only
+    /// when `cwd`, `query`, or the background scan generation changes (never touches disk).
+    pub(super) fn cached_mention_matches(&mut self, cwd: &Path, query: &str) -> Vec<String> {
+        let scan_gen = self.mention_scan_gen;
+        if let Some((cached_cwd, cached_q, cached_gen, matches)) = &self.mention_matches_cache
+            && cached_cwd == cwd
+            && cached_q == query
+            && *cached_gen == scan_gen
+        {
+            return matches.clone();
+        }
+        let matches = self.mention_cache.cached_matches(cwd, query);
+        self.mention_matches_cache = Some((cwd.to_path_buf(), query.to_owned(), scan_gen, matches.clone()));
+        matches
+    }
+}
+
+/// Maximum number of completed Markdown chunk `TextViewState` entities kept per session.
+const MAX_MARKDOWN_CACHE: usize = 256;
+
+/// Free helper so `render_assistant_text` can borrow `self.store.blocks` and `&mut self.markdown_cache`
+/// simultaneously without cloning `chunks.completed`.
+pub(super) fn cached_markdown_entity(
+    cache: &mut HashMap<(u64, usize, u64), Entity<TextViewState>>,
+    order: &mut VecDeque<(u64, usize, u64)>,
+    block_id: u64,
+    chunk_index: usize,
+    hash: u64,
+    text: &str,
+    cx: &mut Context<SessionView>,
+) -> Entity<TextViewState> {
+    let key = (block_id, chunk_index, hash);
+    if let Some(existing) = cache.get(&key) {
+        return existing.clone();
+    }
+    while cache.len() >= MAX_MARKDOWN_CACHE {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+    let text = strip_invisible(text);
+    let entity = cx.new(|cx| TextViewState::markdown(&text, cx));
+    cache.insert(key, entity.clone());
+    order.push_back(key);
+    entity
 }
 
 impl Focusable for SessionView {

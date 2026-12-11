@@ -81,10 +81,18 @@ pub fn attention(rec: &Value) -> Option<String> {
     Some(if plain.next().is_some() { format!("{cut}…") } else { cut })
 }
 
+/// Zero-allocation presence check matching [`attention(rec).is_some()`].
+pub fn has_attention(rec: &Value) -> bool {
+    let Some(text) = rec.pointer("/labels").and_then(|l| l.get(LABEL)).and_then(Value::as_str) else {
+        return false;
+    };
+    text.trim().chars().any(|c| !c.is_control())
+}
+
 /// Whether the attention label alone makes a terminal show as blocked: it is
 /// set and the program isn't working, blocked or in error.
 fn label_blocks(rec: &Value) -> bool {
-    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && attention(rec).is_some()
+    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && has_attention(rec)
 }
 
 /// The word the app shows for a terminal (`rec`: a listed record, `status`
@@ -112,7 +120,7 @@ pub fn reason(rec: &Value) -> Option<&'static str> {
             _ => None,
         },
         "working" => None,
-        _ => attention(rec).map(|_| "attention"),
+        _ => has_attention(rec).then_some("attention"),
     }
 }
 
@@ -135,6 +143,53 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher as _;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     v.hash(&mut h);
+    h.finish()
+}
+
+/// Hashes an optional `serde_json::Value` directly without allocating a serialized `String`.
+fn hash_json_opt(v: Option<&Value>) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    fn walk(h: &mut impl std::hash::Hasher, v: &Value) {
+        std::mem::discriminant(v).hash(h);
+        match v {
+            Value::Null => {}
+            Value::Bool(b) => b.hash(h),
+            Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    0u8.hash(h);
+                    u.hash(h);
+                } else if let Some(i) = n.as_i64() {
+                    1u8.hash(h);
+                    i.hash(h);
+                } else if let Some(f) = n.as_f64() {
+                    2u8.hash(h);
+                    f.to_bits().hash(h);
+                }
+            }
+            Value::String(s) => s.hash(h),
+            Value::Array(arr) => {
+                arr.len().hash(h);
+                for item in arr {
+                    walk(h, item);
+                }
+            }
+            Value::Object(map) => {
+                map.len().hash(h);
+                for (k, val) in map {
+                    k.hash(h);
+                    walk(h, val);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match v {
+        None => 0u8.hash(&mut h),
+        Some(val) => {
+            1u8.hash(&mut h);
+            walk(&mut h, val);
+        }
+    }
     h.finish()
 }
 
@@ -189,7 +244,7 @@ impl Queue {
             // A label taken off because the agent worked is never dealt with.
             // Forgotten once the label is gone, so it can't outlive it; kept
             // while the label is only hidden by the agent working again.
-            let worked = if attention(rec).is_none() { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
+            let worked = if !has_attention(rec) { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
             if self.labeled.remove(addr) && !worked && !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error")) {
                 self.handled.insert(addr.to_owned());
             }
@@ -210,17 +265,17 @@ impl Queue {
     /// is returned once until the core echoes the label gone;
     /// [`Queue::cleared_failed`] lets one be tried again after [`RETRY_MS`].
     pub fn labels_to_clear(&mut self, live: &HashMap<String, Value>, now: u64) -> Vec<String> {
-        self.clearing.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.clearing.retain(|a| live.get(a).is_some_and(has_attention));
         self.labeled.retain(|a| live.contains_key(a));
         self.handled.retain(|a| live.contains_key(a));
         self.dismissed.retain(|a| live.contains_key(a));
         self.worked_off.retain(|a| live.contains_key(a));
         self.retry_at.retain(|a, at| *at > now && live.contains_key(a));
-        self.label_turn.retain(|a, _| live.get(a).is_some_and(|r| attention(r).is_some()));
-        self.worked_since.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.label_turn.retain(|a, _| live.get(a).is_some_and(has_attention));
+        self.worked_since.retain(|a| live.get(a).is_some_and(has_attention));
         let mut out = Vec::new();
         for (addr, rec) in live {
-            if attention(rec).is_none() {
+            if !has_attention(rec) {
                 continue;
             }
             let turn = rec.get("turn").and_then(Value::as_u64);
@@ -262,7 +317,7 @@ impl Queue {
             if !working(rec) {
                 continue;
             }
-            let report = hash_of(&rec.get("report").map(Value::to_string));
+            let report = hash_json_opt(rec.get("report"));
             let w = self.watches.entry(addr.clone()).or_insert(Watch { screen: 0, report, changed: now, read: 0, shown: false });
             if w.report != report {
                 w.report = report;

@@ -119,6 +119,9 @@ struct Wk {
     js_dialogs_shown: u32,
     /// User checked "Prevent this page from creating additional dialogs" on this document.
     js_dialogs_suppressed: bool,
+    /// Last container size fitted by `place_page_in`; cleared when zoom/viewport changes so
+    /// steady-state GPUI paint frames skip redundant ObjC `superview`/`pageZoom`/`frame` calls.
+    last_fit_room: Option<NSSize>,
 }
 
 /// An in-flight person-profile download. `WKDownload.delegate` is weak, so we
@@ -505,6 +508,17 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         if let Some(rules) = &tracker_rules {
             ucc.addContentRuleList(rules);
         }
+        // Install the CDP helper once per document in the isolated `"herdr-cdp"` world so
+        // individual CDP calls do not re-send and re-parse the 13 KB runtime script over XPC.
+        let cdp_world = isolated_world(mtm);
+        let cdp_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &ns(RUNTIME),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            &cdp_world,
+        );
+        ucc.addUserScript(&cdp_script);
         if agent_profile {
             let page_world = WKContentWorld::pageWorld(mtm);
             let relay = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -545,6 +559,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 growing: false,
                 js_dialogs_shown: 0,
                 js_dialogs_suppressed: false,
+                last_fit_room: None,
             },
         )
     });
@@ -761,12 +776,22 @@ pub fn set_viewport(id: &str, viewport: Option<Viewport>) -> Result<(), String> 
 
 /// The block shows `id`'s container at `size` this frame (view.rs). GPUI
 /// sizes the container itself, after the frame, so the page goes by `size`.
-pub fn fit(id: &str, size: NSSize, _resized: bool) {
+pub fn fit(id: &str, size: NSSize, resized: bool) {
+    if !resized
+        && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.last_fit_room == Some(size)))
+    {
+        return;
+    }
     place_page_in(id, Some(size));
 }
 
 /// Puts the page in its container: filling it, or at its viewport's size.
 fn place_page(id: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = None;
+        }
+    });
     place_page_in(id, None);
 }
 
@@ -790,6 +815,11 @@ fn place_page_in(id: &str, room: Option<NSSize>) {
     if had.origin != frame.origin || had.size != frame.size {
         web.setFrame(frame);
     }
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = Some(room);
+        }
+    });
 }
 
 fn clips(view: &NSView) -> bool {
@@ -816,12 +846,13 @@ pub fn agent_gone(id: &str) {
     open(id, parent, url, agent_profile);
 }
 
-/// Records a page change and tells the window.
+/// Records a page change and tells the window only when a field actually changed.
 fn changed(id: &str, change: impl FnOnce(&mut Page)) {
     let page = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id)?;
+        let before = p.page.clone();
         change(&mut p.page);
-        Some(p.page.clone())
+        (p.page != before).then(|| p.page.clone())
     });
     if let Some(page) = page {
         send(Event::Page { browser: id.to_owned(), page });
@@ -879,11 +910,11 @@ pub fn send_devtools(id: &str, message: &[u8]) -> bool {
 }
 
 fn reply(id: &str, pid: i64, result: Result<Value, String>) {
-    proxy::from_page(id, translate::answer(pid, result).to_string().as_bytes());
+    proxy::from_page_value(id, translate::answer(pid, result));
 }
 
 fn emit(id: &str, event: &Value) {
-    proxy::from_page(id, event.to_string().as_bytes());
+    proxy::from_page_value(id, event.clone());
 }
 
 fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params: &Value) {
@@ -1027,15 +1058,20 @@ fn isolated_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     world
 }
 
-/// The isolated world's call of `__cdp[op](params, got)`, installing the
-/// helper first in a document that doesn't have it yet. The params go in as
-/// a JSON literal; `pre` (agent code, `translate::spliced`) runs first and
-/// leaves `got`.
-fn world_body(op: &str, params: &Value, pre: Option<&str>) -> String {
+/// The isolated world's call of `__cdp[op](params, got)`. When `include_runtime` is false
+/// (the fast path: `WKUserScript` already installed `__cdp` at document start), it omits the
+/// 13 KB runtime and returns `{ __missing_cdp: true }` if a pre-navigation document lacks it.
+fn world_body(op: &str, params: &Value, pre: Option<&str>, include_runtime: bool) -> String {
     let (pre, got) = pre.map_or(("", "undefined"), |p| (p, translate::GOT));
-    format!(
-        "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) {{\n{RUNTIME}\n}}\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
-    )
+    if include_runtime {
+        format!(
+            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) {{\n{RUNTIME}\n}}\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
+        )
+    } else {
+        format!(
+            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) return '{{\"__missing_cdp\":true}}';\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
+        )
+    }
 }
 
 /// What the helper answered: its result, or the error it reported.
@@ -1046,11 +1082,26 @@ fn helper_answer(v: Value) -> Result<Value, String> {
     }
 }
 
-/// `__cdp[op](params)` in the isolated world (`world_body`).
+fn missing_cdp(r: &Result<Value, String>) -> bool {
+    matches!(r, Ok(v) if v.get("__missing_cdp").and_then(Value::as_bool) == Some(true))
+}
+
+/// `__cdp[op](params)` in the isolated world (`world_body`), retrying once with `RUNTIME`
+/// prepended if the document predates the `WKUserScript` injection.
 fn in_world(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOnce(Result<Value, String>) + 'static) {
     let Ok(mtm) = mtm() else { return done(Err("not on the main thread".into())) };
     let world = isolated_world(mtm);
-    call_js(web, &world_body(op, params, None), &world, move |r| done(r.and_then(helper_answer)));
+    let body = world_body(op, params, None, false);
+    let web_ref: Retained<WKWebView> = web.retain();
+    let params_fallback = params.clone();
+    call_js(web, &body, &world.clone(), move |r| {
+        if missing_cdp(&r) {
+            let fallback = world_body(op, &params_fallback, None, true);
+            call_js(&web_ref, &fallback, &world, move |r| done(r.and_then(helper_answer)));
+        } else {
+            done(r.and_then(helper_answer));
+        }
+    });
 }
 
 /// The agent's code in `params[key]`.
@@ -1071,9 +1122,15 @@ fn world_code(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOn
         Err(e) => return done(Err(e)),
     };
     let world = isolated_world(mtm);
-    let body = world_body(op, params, Some(&translate::spliced(&code)));
+    let spliced = translate::spliced(&code);
+    let body = world_body(op, params, Some(&spliced), false);
     let web_ref: Retained<WKWebView> = web.retain();
+    let params_fallback = params.clone();
     call_js(web, &body, &world.clone(), move |r| match r {
+        Ok(v) if v.get("__missing_cdp").and_then(Value::as_bool) == Some(true) => {
+            let fallback = world_body(op, &params_fallback, Some(&spliced), true);
+            call_js(&web_ref, &fallback, &world, move |r| done(r.and_then(helper_answer)));
+        }
         Err(e) if translate::is_syntax_error(&e) && op == "evaluate" => run_script(&web_ref, &code, &world, done),
         Err(e) if translate::is_syntax_error(&e) => done(Ok(translate::thrown(&e))),
         r => done(r.and_then(helper_answer)),
@@ -1295,20 +1352,35 @@ fn screenshot(id: &str, web: &WKWebView, shot: Shot, done: impl FnOnce(Result<Va
             return done(Err(format!("WebKit took no snapshot: {}", e.localizedDescription())));
         }
         let Some(image) = (unsafe { image.as_ref() }) else { return done(Err("WebKit took no snapshot".into())) };
-        done(encode(image, shot.jpeg).map(|data| json!({ "data": data })));
+        let Some(tiff) = image.TIFFRepresentation() else { return done(Err("the snapshot has no bitmap".into())) };
+        let tiff_bytes = tiff.to_vec();
+        let jpeg = shot.jpeg;
+        let executors = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone()));
+        if let Some((fg, bg)) = executors {
+            fg.spawn(async move {
+                let encoded = bg.spawn(async move { encode_tiff(&tiff_bytes, jpeg) }).await;
+                done(encoded.map(|data| json!({ "data": data })));
+            })
+            .detach();
+        } else {
+            done(encode_tiff(&tiff_bytes, jpeg).map(|data| json!({ "data": data })));
+        }
     });
     // SAFETY: a main-thread call on a live view.
     unsafe { web.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block) };
 }
 
-/// An image as base64 PNG (or JPEG).
-fn encode(image: &NSImage, jpeg: bool) -> Result<String, String> {
-    let tiff = image.TIFFRepresentation().ok_or("the snapshot has no bitmap")?;
-    let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
-    let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
-    // SAFETY: an empty properties dictionary of the declared type.
-    let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
-    Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+/// Encodes raw TIFF snapshot bytes as base64 PNG (or JPEG). Safe to run on a background thread
+/// so PNG/JPEG compression and base64 encoding never stall the GPUI main UI thread.
+fn encode_tiff(tiff_bytes: &[u8], jpeg: bool) -> Result<String, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let tiff = NSData::with_bytes(tiff_bytes);
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
+        let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
+        // SAFETY: an empty properties dictionary of the declared type.
+        let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
+        Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+    })
 }
 
 // ---- WebKit's callbacks ----------------------------------------------------------------------

@@ -25,7 +25,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
 import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
 import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, fade, riseSoon } from "./tokens.js";
 import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
 import { cards, needsWords, stats } from "./home.js";
 
@@ -198,13 +198,6 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
-// The enter move (Linear CAM-2392). The hand-off dialog fills its overlay, so moving it would bare a
-// strip: it only fades in, over 200 ms. `risen` turns true on a timer just after the first render,
-// and `transition` eases the change natively.
-const RISE_MS = 200;
-const fadeIn = (el, risen) => el.opacity(risen ? 1 : 0).transition("opacity", RISE_MS);
-const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
-
 export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
@@ -317,12 +310,10 @@ export default class Projects extends View {
   // Whether each local project's folder exists (true/false), null when unknown or remote.
   async folders(projects) {
     if (window()?.platform === "windows") return projects.map(() => null);
-    const out = [];
-    for (const p of projects) {
-      if (!p.openable || p.machine !== null) { out.push(null); continue; }
-      try { out.push((await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0); } catch { out.push(null); }
-    }
-    return out;
+    return Promise.all(projects.map(async (p) => {
+      if (!p.openable || p.machine !== null) return null;
+      try { return (await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0; } catch { return null; }
+    }));
   }
 
   // A bad or missing file: the last good list stays, with one message.
@@ -615,7 +606,7 @@ export default class Projects extends View {
     const p = props() ?? {};
     this.terminal = typeof p.terminal === "string" ? p.terminal : "";
     this.opened = Date.now();
-    RISE_TIMER(this, cx);
+    riseSoon(this, cx);
     this.sel = 0;
     this.cover = null; // {start, projects} once the folders are probed
     this.problem = null;
@@ -783,7 +774,8 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
-    if (this.role === "handoff") return fadeIn(this.renderHandoff(t), this.risen);
+    // The hand-off dialog fills its overlay, so rising would bare a strip: it only fades in.
+    if (this.role === "handoff") return fade(this.renderHandoff(t), this.risen);
     return this.renderHome(t);
   }
 

@@ -232,8 +232,11 @@ pub struct TimelineView {
     error: Option<String>,
     offset_min: i64,
     scroll: ScrollHandle,
-    /// When this view last drew: polling pauses after [`IDLE`] without a draw.
+    /// When this view last drew: polling parks after [`IDLE`] without a draw and
+    /// resumes via `wake_tx` the next time `render` runs.
     drawn: Instant,
+    parked: bool,
+    wake_tx: async_channel::Sender<()>,
     /// The recap card's head line, made the first time the mod pins a recap.
     head: Option<Entity<RecapHead>>,
     _poll: Task<()>,
@@ -242,51 +245,53 @@ pub struct TimelineView {
 impl TimelineView {
     fn new(path: PathBuf, offset_min: i64, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let reader = Arc::new(Mutex::new(Reader::new(path)));
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         let poll = cx.spawn({
             let reader = reader.clone();
             async move |weak, cx| {
                 loop {
-                    // A view not drawn lately asks to be: a shown one draws and reads again next tick.
-                    let Ok(shown_recently) = weak.update(cx, |v: &mut Self, cx| {
+                    let Ok(shown_recently) = weak.update(cx, |v: &mut Self, _cx| {
                         let shown = v.drawn.elapsed() < IDLE;
-                        if !shown {
-                            cx.notify();
-                        }
+                        v.parked = !shown;
                         shown
                     }) else {
                         break;
                     };
-                    let mut behind = false;
-                    if shown_recently {
-                        let reader = reader.clone();
-                        let read = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let mut r = reader.lock().unwrap_or_else(|e| e.into_inner());
-                                let polled = r.poll();
-                                let changed = matches!(polled, Ok(true));
-                                (polled.err().map(|e| e.to_string()), r.behind(), changed.then(|| r.timeline().clone()))
-                            })
-                            .await;
-                        // After an error, wait a tick rather than retry at once.
-                        behind = read.1 && read.0.is_none();
-                        let alive = weak.update(cx, |v, cx| {
-                            let mut redraw = v.error != read.0;
-                            v.error = read.0;
-                            if let Some(t) = read.2 {
-                                if t.entries.len() > v.shown.entries.len() && v.at_end() {
-                                    v.scroll.scroll_to_bottom();
-                                }
-                                v.shown = t;
-                                redraw = true;
-                            }
-                            if redraw {
-                                cx.notify();
-                            }
-                        });
-                        if alive.is_err() {
+                    if !shown_recently {
+                        // Hidden view: park with zero wakeups until `render()` draws it again.
+                        if wake_rx.recv().await.is_err() {
                             break;
                         }
+                        continue;
+                    }
+                    let reader = reader.clone();
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut r = reader.lock().unwrap_or_else(|e| e.into_inner());
+                            let polled = r.poll();
+                            let changed = matches!(polled, Ok(true));
+                            (polled.err().map(|e| e.to_string()), r.behind(), changed.then(|| r.timeline().clone()))
+                        })
+                        .await;
+                    // After an error, wait a tick rather than retry at once.
+                    let behind = read.1 && read.0.is_none();
+                    let alive = weak.update(cx, |v, cx| {
+                        let mut redraw = v.error != read.0;
+                        v.error = read.0;
+                        if let Some(t) = read.2 {
+                            if t.entries.len() > v.shown.entries.len() && v.at_end() {
+                                v.scroll.scroll_to_bottom();
+                            }
+                            v.shown = t;
+                            redraw = true;
+                        }
+                        if redraw {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
                     }
                     if !behind {
                         cx.background_executor().timer(POLL).await;
@@ -294,7 +299,7 @@ impl TimelineView {
                 }
             }
         });
-        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), head: None, _poll: poll }
+        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), parked: false, wake_tx, head: None, _poll: poll }
     }
 
     /// The list shows its last row (within a few pixels), or has never been laid out.
@@ -311,6 +316,10 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Instant::now();
+        if self.parked {
+            self.parked = false;
+            let _ = self.wake_tx.try_send(());
+        }
         let dim = crate::settings::color("dim");
         let fg = crate::settings::color("foreground");
         let mut list = div().id(("timeline-rows", cx.entity_id())).track_scroll(&self.scroll).size_full().min_h(px(0.)).flex().flex_col().px(px(8.)).pb(px(8.)).overflow_y_scroll();

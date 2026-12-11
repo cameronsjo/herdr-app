@@ -419,6 +419,7 @@ impl AppWindow {
         // `shown_chrome()` by its fields, so `fork.browsers` can still be borrowed mutably.
         let shown = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree);
         self.fork.browsers.reconcile(&self.model, shown, window, cx);
+        crate::fork::astrolabe_session::reconcile_window(window.window_handle().window_id(), &self.model, shown);
         self.sync_browser_keys(window, cx);
     }
 
@@ -881,11 +882,8 @@ impl AppWindow {
     /// hide it. It is informational: a mod, a theme or a page can still
     /// cover or recolor it.
     fn agent_watch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !crate::browser::prefs::get().agent_strip {
-            return None;
-        }
         let on = self.fork.browsers.agents_on();
-        if on.is_empty() {
+        if on.is_empty() || !crate::browser::prefs::get().agent_strip {
             return None;
         }
         let mut strip = div()

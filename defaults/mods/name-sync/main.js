@@ -394,6 +394,9 @@ export default class NameSync extends View {
       const stored = JSON.parse(localStorage.getItem("tasks") ?? "{}");
       this.tasks = Object.fromEntries(Object.entries(stored ?? {}).filter(([, v]) => v?.done === true || typeof v?.owner === "string"));
     } catch {}
+    this.lastJson = JSON.stringify(this.last);
+    this.tasksJson = JSON.stringify(this.tasks);
+    this.keptJson = null;
     this.looks = 0;
     this.tries = new Map();
     cx.timer.every(EVERY, () => this.tick());
@@ -414,6 +417,7 @@ export default class NameSync extends View {
             continue;
           }
           this.tasks = follow(this.tasks, tab, tabs);
+          this.tasksJson = null;
           // A rename given up on earlier is asked for again: the person asked for it.
           this.tries = new Map([...this.tries].filter(([k]) => !k.startsWith(`${tab}\n`)));
           this.tick();
@@ -437,16 +441,24 @@ export default class NameSync extends View {
     for (const r of asked.gaveUp) {
       notify({ title: "name-sync", body: `The tab ${JSON.stringify(r.id)} didn't take the name ${JSON.stringify(r.name)}; not asking again until the name changes.`, level: "warning" });
     }
-    if (JSON.stringify(seen) !== JSON.stringify(this.last)) {
+    const seenJson = JSON.stringify(seen);
+    if (seenJson !== this.lastJson) {
       this.last = seen;
-      localStorage.setItem("names", JSON.stringify(seen));
+      this.lastJson = seenJson;
+      localStorage.setItem("names", seenJson);
     }
     // Display only: any mod can write a shared key, and a wrong list changes a sidebar label.
     const kept = keptTabs(tasks.state, tabs);
-    if (JSON.stringify(kept) !== JSON.stringify(shared("name-sync.kept") ?? [])) setShared("name-sync.kept", kept);
-    if (JSON.stringify(tasks.state) === JSON.stringify(this.tasks)) return;
+    const keptJson = JSON.stringify(kept);
+    if (keptJson !== this.keptJson) {
+      this.keptJson = keptJson;
+      if (keptJson !== JSON.stringify(shared("name-sync.kept") ?? [])) setShared("name-sync.kept", kept);
+    }
+    const tasksJson = JSON.stringify(tasks.state);
+    if (tasksJson === this.tasksJson) return;
     this.tasks = tasks.state;
-    localStorage.setItem("tasks", JSON.stringify(tasks.state));
+    this.tasksJson = tasksJson;
+    localStorage.setItem("tasks", tasksJson);
   }
 
   render() {

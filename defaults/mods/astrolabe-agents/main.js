@@ -12,8 +12,11 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, calm } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
+
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -253,16 +256,18 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // `byParent` is a Map<parentAddr, Terminal[]> pre-filtered to live, non-looped terminals.
   // keep(k): whether k draws under this tree; the walk doesn't go past one that doesn't, so a
   // worker in another project takes its own helpers with it (CAM-2593).
-  tree(all, addr, lead = [], keep = () => true) {
-    // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
-    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address) && keep(k));
+  tree(byParent, addr, lead = [], keep = () => true) {
+    const raw = byParent.get(addr);
+    if (!raw) return [];
+    const kids = raw.filter(keep);
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], keep),
+        ...this.tree(byParent, k.address, [...lead, last ? "" : "│"], keep),
       ];
     });
   }
@@ -305,11 +310,11 @@ export default class Agents extends View {
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
-    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().when(!calm(), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // Needs you, as gold words like the footer's Needs you row, not a tinted pill; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).when(!calm(), (el) => el.loop("opacity", BREATHE)).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
@@ -376,8 +381,17 @@ export default class Agents extends View {
       const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
+    // Pre-index live, non-looped terminals by parent once per render so tree() is O(T) not O(A*T).
+    const byParent = new Map();
+    for (const k of all) {
+      if (k.parent && k.state === "live" && !this.looped.has(k.address)) {
+        let arr = byParent.get(k.parent);
+        if (!arr) { arr = []; byParent.set(k.parent, arr); }
+        arr.push(k);
+      }
+    }
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address, [], (k) => under(a, k))]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
@@ -398,7 +412,7 @@ export default class Agents extends View {
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
     // A crashed agent keeps its own row in its tab, so it is never a stray too.
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
-    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -419,7 +433,12 @@ export default class Agents extends View {
     // The walk follows what is drawn: in the state view, run by run, skipping a folded Stale run. A
     // folded tab's agents are still walked, as a folded project's are.
     const walked = sections ? [{ groups: sections.filter((r) => r.status !== "stale" || this.sections.stale === false).flatMap((r) => r.items.map((x) => x.group)) }] : tree;
-    setAgentOrder(treeOrder(walked, listedKids).filter((x) => this.listed.has(x)));
+    const order = treeOrder(walked, listedKids).filter((x) => this.listed.has(x));
+    const orderKey = order.join("\0");
+    if (orderKey !== this.lastOrderKey) {
+      this.lastOrderKey = orderKey;
+      setAgentOrder(order);
+    }
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
@@ -461,7 +480,7 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
+    // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
@@ -485,7 +504,7 @@ export default class Agents extends View {
         .rounded(RADIUS.card)
         .items_center()
         .gap(9)
-        .when(edge, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+        .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -535,7 +554,7 @@ export default class Agents extends View {
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
     };
 
-    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
+    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
     const groupRow = (g, depth = 1, folded = false) => h_flex()
@@ -549,7 +568,7 @@ export default class Agents extends View {
       .gap(6)
       .text_size(TEXT.meta)
       .cursor_pointer()
-      .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+      .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
@@ -669,7 +688,7 @@ export default class Agents extends View {
         .items_center()
         .gap(9)
         .cursor_pointer()
-        .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+        .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))
@@ -936,7 +955,7 @@ export default class Agents extends View {
 const INDENT = 12;
 
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
-// Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
+// Astrolabe layout loops (scripts/fork-mods.test.ts pins it). Reduce motion holds it still.
 const BREATHE = { from: 1, to: 0.6, period: 3200 };
 
 // FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16), in

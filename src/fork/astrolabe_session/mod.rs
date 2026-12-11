@@ -73,6 +73,33 @@ pub fn evict_window(window_id: WindowId) {
     });
 }
 
+/// Evicts retained `SessionView` entries for `window_id` whose session is no longer
+/// shown by any pane in `model` or `chrome` (e.g. after closing a tab, pane, or space).
+pub fn reconcile_window(window_id: WindowId, model: &crate::model::Model, chrome: &crate::layout::Node) {
+    let has_any = VIEWS.with_borrow(|map| map.keys().any(|(wid, _)| *wid == window_id));
+    if !has_any {
+        return;
+    }
+    let mut live: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for space in &model.spaces {
+        for tab in &space.tabs {
+            for n in tab.root.walk() {
+                if let Some(id) = shown_session(n) {
+                    live.insert(id);
+                }
+            }
+        }
+    }
+    for n in chrome.walk() {
+        if let Some(id) = shown_session(n) {
+            live.insert(id);
+        }
+    }
+    VIEWS.with_borrow_mut(|map| {
+        map.retain(|(wid, sid), _| *wid != window_id || live.contains(sid.as_str()));
+    });
+}
+
 /// Registers method-free `sessionView(id)` in `herdr-native`'s catalog (`src/browser/element.rs`).
 pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
     registry.register(

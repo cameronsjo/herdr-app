@@ -8,6 +8,7 @@
 
 use super::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// One notice, as the program sent it. `title` is empty for OSC 9.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,6 +23,9 @@ const MAX_NOTES: usize = 8;
 const MAX_CHARS: usize = 400;
 
 static NOTES: Mutex<Option<HashMap<usize, Vec<HarnessNote>>>> = Mutex::new(None);
+/// Lock-free count of queued notes across all terminals so `take_harness_notes` on every
+/// PTY chunk skips the global mutex when no OSC 9/777 notice is pending.
+static PENDING_NOTES: AtomicUsize = AtomicUsize::new(0);
 
 fn with_notes<R>(f: impl FnOnce(&mut HashMap<usize, Vec<HarnessNote>>) -> R) -> R {
     let mut guard = NOTES.lock().unwrap_or_else(|e| e.into_inner());
@@ -61,6 +65,8 @@ unsafe extern "C" fn on_desktop_notification(term: GhosttyTerminal, _userdata: *
         let list = notes.entry(term as usize).or_default();
         if list.len() == MAX_NOTES {
             list.remove(0);
+        } else {
+            PENDING_NOTES.fetch_add(1, Ordering::Release);
         }
         list.push(note);
     });
@@ -75,13 +81,25 @@ pub(super) fn install(term: GhosttyTerminal) {
 /// Drops what a freed terminal left untaken, so a new terminal at the same
 /// address never gets it.
 pub(super) fn forget(term: GhosttyTerminal) {
-    with_notes(|notes| notes.remove(&(term as usize)));
+    if PENDING_NOTES.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if let Some(removed) = with_notes(|notes| notes.remove(&(term as usize))) {
+        PENDING_NOTES.fetch_sub(removed.len(), Ordering::AcqRel);
+    }
 }
 
 impl Vt {
     /// The notices the program sent since the last call, oldest first.
     pub fn take_harness_notes(&mut self) -> Vec<HarnessNote> {
-        with_notes(|notes| notes.remove(&(self.term as usize))).unwrap_or_default()
+        if PENDING_NOTES.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        let taken = with_notes(|notes| notes.remove(&(self.term as usize))).unwrap_or_default();
+        if !taken.is_empty() {
+            PENDING_NOTES.fetch_sub(taken.len(), Ordering::AcqRel);
+        }
+        taken
     }
 }
 

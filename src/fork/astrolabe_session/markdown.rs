@@ -23,6 +23,135 @@ pub struct MarkdownChunks {
     pub streaming: String,
 }
 
+/// Incremental line-level scanner state for streaming Markdown into `MarkdownChunks`.
+/// Keeps per-token streaming O(delta) instead of O(active_chunk_len²) on long code fences
+/// or paragraphs, while preserving exact parity with [`split_markdown_chunks`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IncrementalMarkdownScanner {
+    chunk_start: usize,
+    scan_pos: usize,
+    active_fence: Option<(char, usize)>,
+    has_content: bool,
+}
+
+impl IncrementalMarkdownScanner {
+    /// Advances `chunks` after `delta` has been appended to `text`.
+    pub fn push_delta(&mut self, text: &str, delta: &str, chunks: &mut MarkdownChunks) {
+        if delta.is_empty() {
+            return;
+        }
+        // Fast path: when `delta` contains no newline and cannot open a fence on the current
+        // incomplete line, no chunk boundary can close. Append in-place in O(delta).
+        if !delta.as_bytes().contains(&b'\n') {
+            let line = &text[self.scan_pos..];
+            let may_open_fence = self.active_fence.is_none()
+                && self.has_content
+                && self.scan_pos > self.chunk_start
+                && line.trim_start_matches(' ').starts_with(['`', '~']);
+            if !may_open_fence {
+                chunks.streaming.push_str(delta);
+                return;
+            }
+        }
+
+        let prev_chunk_start = self.chunk_start;
+        let bytes = text.as_bytes();
+
+        while self.scan_pos < bytes.len() {
+            let line_start = self.scan_pos;
+            let newline_rel = bytes[line_start..].iter().position(|&b| b == b'\n');
+            let (line, next_pos, has_newline) = match newline_rel {
+                Some(rel) => (&text[line_start..line_start + rel], line_start + rel + 1, true),
+                None => (&text[line_start..], bytes.len(), false),
+            };
+            let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+
+            if let Some((f_char, f_len)) = self.active_fence {
+                if !has_newline {
+                    break;
+                }
+                if let Some((c, len, rest)) = parse_fence(line_no_cr)
+                    && c == f_char
+                    && len >= f_len
+                    && rest.trim().is_empty()
+                {
+                    self.active_fence = None;
+                    let slice = text[self.chunk_start..next_pos].trim_end_matches(['\r', '\n']);
+                    if !slice.trim().is_empty() {
+                        let idx = chunks.completed.len();
+                        chunks.completed.push(MarkdownChunk {
+                            index: idx,
+                            hash: hash_chunk(slice),
+                            text: slice.to_owned(),
+                        });
+                    }
+                    self.chunk_start = next_pos;
+                    self.has_content = false;
+                }
+                self.scan_pos = next_pos;
+                continue;
+            }
+
+            // Not inside a fence.
+            if let Some((c, len, rest)) = parse_fence(line_no_cr)
+                && (c != '`' || !rest.contains('`'))
+            {
+                if self.has_content && line_start > self.chunk_start {
+                    let slice = text[self.chunk_start..line_start].trim_end_matches(['\r', '\n']);
+                    if !slice.trim().is_empty() {
+                        let idx = chunks.completed.len();
+                        chunks.completed.push(MarkdownChunk {
+                            index: idx,
+                            hash: hash_chunk(slice),
+                            text: slice.to_owned(),
+                        });
+                    }
+                    self.chunk_start = line_start;
+                }
+                if !has_newline {
+                    break;
+                }
+                self.active_fence = Some((c, len));
+                self.has_content = true;
+                self.scan_pos = next_pos;
+                continue;
+            }
+
+            if !has_newline {
+                break;
+            }
+
+            if line_no_cr.trim().is_empty() {
+                if self.has_content {
+                    let slice = text[self.chunk_start..line_start].trim_end_matches(['\r', '\n']);
+                    if !slice.trim().is_empty() {
+                        let idx = chunks.completed.len();
+                        chunks.completed.push(MarkdownChunk {
+                            index: idx,
+                            hash: hash_chunk(slice),
+                            text: slice.to_owned(),
+                        });
+                    }
+                    self.chunk_start = next_pos;
+                    self.has_content = false;
+                } else {
+                    self.chunk_start = next_pos;
+                }
+            } else {
+                self.has_content = true;
+            }
+
+            self.scan_pos = next_pos;
+        }
+
+        if self.chunk_start != prev_chunk_start {
+            chunks.streaming = text[self.chunk_start..].to_owned();
+        } else {
+            chunks.streaming.push_str(delta);
+        }
+    }
+}
+
 /// Fast non-cryptographic content hash for memoizing completed Markdown chunks.
 fn hash_chunk(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -166,6 +295,21 @@ mod tests {
         assert_eq!(c2.completed[0], c1.completed[0], "earlier chunk must keep exact text and hash");
         assert_eq!(c2.completed[1].text, "Second paragraph.");
         assert_eq!(c2.streaming, "Third");
+    }
+
+    #[test]
+    fn incremental_scanner_matches_full_split_across_small_deltas() {
+        let full = "Intro paragraph.\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\nTrailing para";
+        let mut buf = String::new();
+        let mut scanner = IncrementalMarkdownScanner::default();
+        let mut chunks = MarkdownChunks::default();
+        for piece in full.as_bytes().chunks(3) {
+            let delta = std::str::from_utf8(piece).unwrap();
+            buf.push_str(delta);
+            scanner.push_delta(&buf, delta, &mut chunks);
+            assert_eq!(chunks, split_markdown_chunks(&buf), "mismatch at prefix: {buf:?}");
+        }
+        assert_eq!(chunks, split_markdown_chunks(full));
     }
 
     #[test]

@@ -41,7 +41,7 @@ export default class Doc extends View {
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.sending = false;
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
-    this.editor = null; this.saved = null; this.dirty = false;
+    this.editor = null; this.saved = null; this.dirty = false; this.previewGen = 0; this.watching = false;
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
@@ -60,7 +60,13 @@ export default class Doc extends View {
     if (checking()) return;
     this.findJournal(cx);
     // The poll also catches a save made before the folder watch started, and a journal started later.
-    cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); this.findJournal(cx); });
+    // While a local folder watch is active, only run the fallback file read every 6th tick (60 s).
+    this.pollTicks = 0;
+    cx.timer.every(this.on ? 5000 : 10000, (cx) => {
+      this.pollTicks = (this.pollTicks + 1) % 6;
+      if (this.file && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
+      this.findJournal(cx);
+    });
   }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
@@ -88,7 +94,7 @@ export default class Doc extends View {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
-    this.watch?.cancel?.(); this.watch = null;
+    this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.load(cx);
     if (checking()) return;
     this.locate(cx);
@@ -96,19 +102,33 @@ export default class Doc extends View {
     cx.notify();
   }
 
-  // A save often replaces the file, so watch its folder; load skips a re-render when nothing changed.
+  // A save often replaces the file, so watch its folder; filter batches to this file's basename
+  // (or the watched folder itself on overflow) so sibling edits don't re-read the whole doc.
   follow(cx) {
     const folder = this.file.replace(/\/[^/]*$/, "") || "/";
     const file = this.file;
+    const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
+    const dir = plain(folder);
+    const target = plain(file);
+    const name = target.slice(target.lastIndexOf("/") + 1);
+    const touchesFile = (changed) => changed.some((raw) => {
+      if (typeof raw !== "string" || !raw) return true;
+      const p = plain(raw);
+      const base = p.slice(p.lastIndexOf("/") + 1);
+      return p === dir || p === target || base === name;
+    });
+    this.watching = true;
     cx.spawn(async (cx) => {
       try {
         while (this.file === file) {
           this.watch = watchFolder(folder);
           const changed = await this.watch;
           if (!changed.length || this.file !== file) return;
+          if (!touchesFile(changed)) continue;
           this.load(cx);
         }
       } catch { /* the poll carries on */ }
+      finally { if (this.file === file) this.watching = false; }
     });
   }
 
@@ -204,11 +224,26 @@ export default class Doc extends View {
     const t = theme();
     const state = EditorState.new({ language: "md", readonly: Boolean(this.on || this.truncated), value: this.text ?? "", font_family: settings().font_family, font_size: 13, soft_wrap: true, line_numbers: false,
       syntax: { heading: t.accent, strong: t.foreground, emphasis: t.foreground, code: t.ansi2, quote: t.dim, list: t.accent, link: t.ansi4 } });
-    // Split shows the edit as it is typed; the outline follows it too.
+    // Split shows the edit as it is typed; debounce the full markdown/outline scan so rapid
+    // typing on large docs stays responsive.
     state.on("change", (_e, cx) => {
       const value = state.value();
+      const wasDirty = this.dirty;
       this.dirty = value !== this.saved;
-      if (this.mode === "Split") { this.preview(value); this.selection = null; }
+      if (this.mode === "Split") {
+        this.selection = null;
+        if (cx?.timer?.after) {
+          const gen = ++this.previewGen;
+          if (wasDirty !== this.dirty) cx.notify();
+          cx.timer.after(150, (cx) => {
+            if (gen !== this.previewGen || this.mode !== "Split" || !this.editor) return;
+            this.preview(this.editor.value());
+            cx.notify();
+          });
+          return;
+        }
+        this.preview(value);
+      }
       cx.notify();
     });
     state.on("blur", (_e, cx) => { if (this.dirty) this.save(cx); });

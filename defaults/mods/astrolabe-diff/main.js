@@ -9,6 +9,9 @@ import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settin
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
+
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
 // always a literal path, never a pattern, `refs/replace` swaps no object, and git reaches no
 // remote (NO_FETCH, review.js). From changes, plus the rest. Local objects still decide only what
@@ -26,6 +29,7 @@ const DIFF = ["--text", "--ignore-submodules=none", "--submodule=short", "--no-e
 const NOTE_MAX = 2000;
 const SHA = /^[0-9a-f]{40}$/, REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 const LOOKS = "astrolabe-diff.looks", GITHUB_DOWN = "Couldn't reach GitHub; showing what was last read";
+const PR_POLL_MS = 60000;
 const MAX_LINES = 3000, MAX_FILES = 1000, MAX_COMMITS = 300, NOTE_H = 78, EDIT_H = 86, MAX_BLANK = 120;
 // A narrow pane: the diff keeps a floor and the file list gives up width to it, and the bottom bar wraps its
 // buttons to a second line instead of clipping them (the status text keeps a floor).
@@ -70,7 +74,7 @@ export default class Diff extends View {
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.load(cx);
-    cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx); });
+    cx.timer.every(15000, (cx) => { if (window()?.active !== false && !this.loading && !this.busy) this.load(cx, false, { poll: true }); });
     // Merge's second click is good for five seconds; then the button reads Merge again.
     // Send stays off until the agent has been idle for SETTLED; this redraws when that passes.
     cx.timer.every(1000, (cx) => {
@@ -103,10 +107,13 @@ export default class Diff extends View {
   // Everything but the diff text: the repo, the PR, the base, the commits and the last look. Built
   // in locals and taken whole, so a load that fails leaves the last good one on screen.
   // `keepStatus`: the footer's message stays (Merge's result, read again after a merge).
-  load(cx, keepStatus = false) {
+  // `poll`: true on the 15 s background timer — throttles `gh pr view` to PR_POLL_MS and skips
+  // `prRange`/`branchRange`/`loadFiles` when nothing changed.
+  load(cx, keepStatus = false, { poll = false } = {}) {
     if (this.loading) return;
     this.loading = true;
     cx.spawn(async (cx) => {
+      let notify = true;
       try {
         const { cwd, on } = location();
         if (!cwd) { this.clear("No folder: open this pane beside a terminal"); return; }
@@ -114,8 +121,9 @@ export default class Diff extends View {
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         if (top.code !== 0) { this.clear("Not a git repository"); return; }
         const next = { root: top.stdout.trim(), on };
+        const prevRoot = this.root, prevRepo = this.repo;
         // Another repo (a pane that follows focus): its last look is read afresh.
-        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; }
+        if (this.root !== next.root) { this.lookKey = null; this.lastLook = null; this.lastLookKnown = undefined; this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null; }
         this.root = next.root; this.on = on;
         // Config that could open a transport NO_FETCH doesn't name, or that fetches on demand, is
         // refused before any object is read. Exit 1 means no such key; any other failure refuses.
@@ -134,7 +142,16 @@ export default class Diff extends View {
         next.repo = repo && REPO.test(repo) ? repo : null;
         this.repo = next.repo;
         const wanted = Number.isInteger(props()?.pr) ? props().pr : null;
-        let pr = await this.fetchPr(wanted, next.branch);
+        const prKey = JSON.stringify([next.root, next.branch, next.localHead, next.repo, wanted]);
+        const now = Date.now();
+        let pr;
+        if (poll && this.lastPrKey === prKey && this.lastPrAt && now - this.lastPrAt < PR_POLL_MS) {
+          pr = this.pr;
+        } else {
+          pr = await this.fetchPr(wanted, next.branch);
+          this.lastPrKey = prKey;
+          this.lastPrAt = now;
+        }
         if (pr === undefined) {
           // GitHub didn't answer: keep the PR already on screen, if it is this one; say so.
           pr = this.pr && (wanted ? this.pr.number === wanted : this.pr.head === next.branch) ? this.pr : null;
@@ -145,10 +162,15 @@ export default class Diff extends View {
         // gh reads a branch named like a number ("212") as PR 212: found by branch, it must be this branch's.
         if (pr && !wanted && pr.head !== next.branch) pr = null;
         next.pr = pr;
+        const stateSig = JSON.stringify([next.root, next.on, next.branch, next.localHead, next.repo, pr]);
+        if (poll && !this.message && prevRoot === next.root && prevRepo === next.repo && this.loadedState === stateSig) {
+          notify = false;
+          return;
+        }
         Object.assign(next, pr ? await this.prRange(pr) : await this.branchRange(next.localHead));
         const headNow = pr ? pr.headOid : next.localHead;
         if (this.headNow !== headNow) { this.lastLookKnown = undefined; this.armed = null; }
-        Object.assign(this, next, { headNow });
+        Object.assign(this, next, { headNow, loadedState: stateSig });
         this.loadLook();
         if (this.commitIndex >= this.commits.length) this.commitIndex = Math.max(0, this.commits.length - 1);
         // Newer than any mode change or pick started meanwhile: it reloads the mode now shown.
@@ -158,7 +180,7 @@ export default class Diff extends View {
         this.status = `Can't read this change: ${visible(String(e?.message ?? e)).slice(0, 300)}`;
       } finally {
         this.loading = false;
-        cx.notify();
+        if (notify) cx.notify();
       }
     });
   }
@@ -167,6 +189,7 @@ export default class Diff extends View {
   clear(message) {
     // A load started before this refusal can't publish after it.
     this.gen++; this.diffGen++;
+    this.lastPrAt = 0; this.lastPrKey = null; this.loadedState = null;
     this.message = message; this.pr = null; this.files = []; this.commits = []; this.range = null; this.cut = [];
     this.open = null; this.editing = null; this.shown = null; this.armed = null; this.setLines([]);
     this.branch = null; this.repo = null; this.base = null; this.localHead = null; this.mergeBase = null; this.missing = null; this.headNow = null;
@@ -550,8 +573,8 @@ export default class Diff extends View {
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
-              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
+                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))

@@ -3495,10 +3495,16 @@ test("astrolabe-agents: the tree draws project, tab group and agents; folded pro
   expect(row("ag-x1")).not.toMatch(/\d+\s*[smhd]\b/);
   expect(row("ag-d1")).toContain("Docs");
   expect(row("grp-tA")).toContain("Fix login");
-  // The shown tab's group row has the gold left edge; another tab's has none.
+  // The shown tab's group row has a faint outline, not a gold left edge (Cameron 2026-12-11); another
+  // tab's outline is clear.
   const node = (id: string) => nodes.find((n) => n.id === id);
-  expect(node("grp-tA").css.border_l).toBe(2);
+  expect(node("grp-tA").css.border_l).toBeUndefined();
   expect(node("grp-tE").css.border_l).toBeUndefined();
+  for (const m of ["astrolabe-agents", "astrolabe-asks", "astrolabe-diff"]) {
+    const src = await readFile(new URL(`../defaults/mods/${m}/main.js`, import.meta.url), "utf8");
+    expect(`${m}: ${/border_l\((2|3)\)/.test(src)}`).toBe(`${m}: false`);
+    expect(src).toContain("faintAccent(t)");
+  }
   // The folded project says how many need it and shows the blocked mark (the spaces list's
   // per-space mark it replaces); the blocked agent keeps its reason and Needs you chip.
   expect(row("proj-s2")).toContain("1");
@@ -6112,7 +6118,7 @@ test("astrolabe press: every hover on an astrolabe mod has a press state", async
 
 test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones keep the app's timing", async () => {
   const { closesEarly, FADE_IN_MS, GONE_MS } = await load("astrolabe-toast", ["closesEarly", "FADE_IN_MS", "GONE_MS"]);
-  expect([FADE_IN_MS, GONE_MS]).toEqual([200, 3600]);
+  expect([FADE_IN_MS, GONE_MS]).toEqual([180, 3600]);
   expect(closesEarly({})).toBe(true);
   expect(closesEarly({ level: "info" })).toBe(true);
   expect(closesEarly({ level: "success" })).toBe(true);
