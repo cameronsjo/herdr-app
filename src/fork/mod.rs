@@ -23,3 +23,4 @@ pub mod session_timeline;
 pub mod session_timeline_view;
 pub mod spaces;
 pub mod untrusted;
+pub mod update;
