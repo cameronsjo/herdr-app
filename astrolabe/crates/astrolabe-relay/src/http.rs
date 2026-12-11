@@ -9,10 +9,11 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc};
@@ -211,6 +212,37 @@ async fn doc_page(
     handle_pane_page(&state, &headers, PaneScope::Doc, &clean, query, html)
 }
 
+type AssetStamp = (SystemTime, u64);
+
+fn asset_cache() -> &'static Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn load_asset_cached(full: PathBuf) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let meta = fs::metadata(&full).ok()?;
+        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        if let Some((cached_stamp, cached_bytes)) = asset_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&full)
+            && *cached_stamp == stamp
+        {
+            return Some(cached_bytes.clone());
+        }
+        let bytes = fs::read(&full).ok()?;
+        asset_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(full, (stamp, bytes.clone()));
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn serve_asset(
     State(state): State<HttpState>,
     Path(file): Path<String>,
@@ -223,7 +255,7 @@ async fn serve_asset(
         return (StatusCode::FORBIDDEN, "invalid asset path").into_response();
     }
     let full = state.web_dist_dir.join(&file);
-    let Ok(bytes) = fs::read(&full) else {
+    let Some(bytes) = load_asset_cached(full).await else {
         return (StatusCode::NOT_FOUND, "asset not found").into_response();
     };
     let content_type = if file.ends_with(".js") || file.ends_with(".mjs") {
