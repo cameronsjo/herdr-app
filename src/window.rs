@@ -6495,7 +6495,7 @@ impl Render for AppWindow {
             .track_focus(&self.focus)
             .when(crate::browser::AVAILABLE, |d| d.capture_any_mouse_down(cx.listener(fork_browser::capture_press))) // FORK(browser)
             // `layout:<name>` key sections apply while that layout shows.
-            .key_context(key_context("Herdr", "layout", &self.layout_name))
+            .key_context(self.fork_key_context(key_context("Herdr", "layout", &self.layout_name))) // FORK(browser): add Browser context when a browser pane is focused
             .size_full()
             .relative()
             .bg(background)
