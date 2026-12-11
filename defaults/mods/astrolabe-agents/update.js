@@ -10,7 +10,7 @@ import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 // The line, drawn under the tree. `open` shows the notes and clears the line.
 export function updateLine(t, version, open) {
-  return h_flex().id("update-line").mx(8).mb(4).px(8).h(28).flex_none().rounded(RADIUS.card).items_center().gap(6)
+  return h_flex().id("update-line").mx(8).mb(4).px(8).h(28).flex_none().rounded(RADIUS.card).items_center().gap(8)
     .text_size(TEXT.meta).text_color(t.dim)
     .child(div().min_w(0).truncate().child(`Updated to ${version}`))
     .child(div().child("·"))
