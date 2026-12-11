@@ -14,7 +14,7 @@ import {
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
 } from "./doc.js";
 import { toHtml } from "./html.js";
-import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
 
 const LIMIT = 400000;
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
@@ -618,9 +618,10 @@ export default class Doc extends View {
   render(_cx) {
     const t = theme();
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
-    if (!this.file) return root.child(this.error ? div().p(16).text_color(t.dim).child(this.error) : this.picker(t));
+    const failed = () => quiet(div, t, { id: "doc-error", error: true, title: "This doc didn't open", hint: this.error });
+    if (!this.file) return root.child(this.error ? failed() : this.picker(t));
     if (this.picking) return root.child(this.picker(t));
-    if (this.text === null) return root.child(div().p(16).text_color(t.dim).child(this.error || "Loading…"));
+    if (this.text === null) return root.child(this.error ? failed() : quiet(div, t, { id: "doc-loading", title: "Loading…" }));
     const editing = this.mode !== "Read" && this.editor;
     const body = this.mode === "Edit" && editing
       ? div().id("doc-edit").flex_1().min_w(0).min_h(0).child(Editor.new(this.editor).size_full())

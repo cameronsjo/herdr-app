@@ -79,3 +79,19 @@ export const brighten = (t) => (s) => s.text_color(t.foreground);
 export const sink = (s) => s.bg(PRESS);
 export const dim = (s) => s.opacity(STATE.hover);
 export const dimMore = (s) => s.opacity(STATE.press);
+
+// Empty, loading and error: one quiet pattern for a pane with nothing to show yet. A centered
+// line, a dim hint under it, and at most one way forward. An error says what happened in the
+// first line, with a small `blocked` dot before it, and how it goes on in the hint. Pass the
+// mod's own `div` (tokens.js imports no UI). `action`: { label, onClick(cx) }; its id is `${id}-action`.
+export function quiet(div, t, { id, title, hint, error = false, action }) {
+  const line = div().flex().items_center().gap(8).text_size(TEXT.body).text_color(t.foreground)
+    .when(error, (el) => el.child(div().size(6).flex_none().rounded(RADIUS.pill).bg(t.blocked)))
+    .child(div().child(title));
+  return div().id(id).flex().flex_col().flex_1().min_h(0).items_center().justify_center().gap(8).p(24)
+    .child(line)
+    .when(Boolean(hint), (el) => el.child(div().max_w(420).text_size(TEXT.meta).text_color(t.dim).text_center().child(hint)))
+    .when(Boolean(action), (el) => el.child(div().id(`${id}-action`).mt(4).h(28).px(12).flex().items_center().rounded(RADIUS.control)
+      .bg(t.raised).text_size(TEXT.meta).font_medium().text_color(t.foreground).cursor_pointer()
+      .hover(lift(t)).active(sink).on_click((_e, cx) => action.onClick(cx)).child(action.label)));
+}
