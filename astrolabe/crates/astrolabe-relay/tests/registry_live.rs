@@ -4,7 +4,8 @@
 
 use astrolabe_protocol::{ClientCommand, HarnessKind, SessionMode};
 use astrolabe_relay::peer_auth::ApproverPolicy;
-use astrolabe_relay::relay::{self, RelayConfig, SharedRelay};
+use astrolabe_relay::error::ErrorCode;
+use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::{HarnessBins, RuntimeNotice};
 use astrolabe_relay::sessions::{HarnessIdentity, SessionState};
 use astrolabe_relay::start_policy::check_private_dir;
@@ -333,7 +334,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         },
     )
     .await;
-    assert!(pi_mode.unwrap_err().contains("Claude Code only"));
+    assert!(pi_mode.unwrap_err().message.contains("Claude Code only"));
 
     // A start never reaches a permission-skipping mode, and no value becomes a flag.
     for (model, mode) in [
@@ -359,7 +360,8 @@ async fn session_new_refuses_bad_requests_without_registering() {
         )
         .await
         .unwrap_err();
-        assert!(err.contains("is not allowed"), "{model:?} {mode:?}: {err}");
+        assert!(err.message.contains("is not allowed"), "{model:?} {mode:?}: {err}");
+        assert_eq!(err.code, ErrorCode::StartRefused);
     }
 
     let file = dir.join("a-file");
@@ -370,6 +372,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, not_dir)
             .await
             .unwrap_err()
+            .message
             .contains("not a directory")
     );
 
@@ -379,6 +382,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, relative)
             .await
             .unwrap_err()
+            .message
             .contains("absolute")
     );
 
@@ -388,6 +392,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
         relay::session_new(&state, missing)
             .await
             .unwrap_err()
+            .message
             .contains("not a directory")
     );
 
@@ -400,14 +405,17 @@ async fn session_new_refuses_bad_requests_without_registering() {
         },
     )
     .await;
-    assert!(wt.unwrap_err().contains("makes no git worktree"));
+    let wt = wt.unwrap_err();
+    assert!(wt.message.contains("makes no git worktree"));
+    assert_eq!(wt.code, ErrorCode::StartRefused);
 
     // A folder outside the allowed roots, even an existing one owned by this user.
     let outside = scratch("new-refuse-outside");
     let err = relay::session_new(&state, new_session(HarnessKind::Pi, &outside))
         .await
         .unwrap_err();
-    assert!(err.contains("not inside an allowed root"), "{err}");
+    assert!(err.message.contains("not inside an allowed root"), "{err}");
+    assert_eq!(err.code, ErrorCode::StartRefused);
     let _ = fs::remove_dir_all(&outside);
 
     // A folder another user can write.
@@ -417,7 +425,7 @@ async fn session_new_refuses_bad_requests_without_registering() {
     let err = relay::session_new(&state, new_session(HarnessKind::Pi, &open))
         .await
         .unwrap_err();
-    assert!(err.contains("writable by another user"), "{err}");
+    assert!(err.message.contains("writable by another user"), "{err}");
 
     assert!(state.lock().unwrap().sessions.list().is_empty());
     relay::shutdown(&state).await;
@@ -705,9 +713,9 @@ async fn a_registry_row_with_a_refused_start_is_not_respawned() {
     ]});
     fs::write(dir.join("sessions.json"), rows.to_string()).unwrap();
     let state = start(&dir, &harness);
-    let mut events = state.lock().unwrap().events_tx.subscribe();
 
     for sid in ["cc-bypass", "cc-flag", "pi-mode"] {
+        let mut events = state.lock().unwrap().events_tx.subscribe(sid);
         assert!(
             state.lock().unwrap().sessions.get(sid).is_some(),
             "{sid} loaded from the registry"
@@ -813,7 +821,7 @@ async fn a_bad_registry_row_is_refused_on_the_warm_pi_path() {
         rt.lock().unwrap().pool().warm_pid()
     };
     wait_until(|| warm_pid(&state).is_some()).await;
-    let mut events = state.lock().unwrap().events_tx.subscribe();
+    let mut events = state.lock().unwrap().events_tx.subscribe("pi-warm");
 
     let warm_before = warm_pid(&state);
     relay::handle_client_command(&state, prompt("pi-warm")).await;
@@ -836,5 +844,67 @@ async fn a_bad_registry_row_is_refused_on_the_warm_pi_path() {
     }
     assert!(saw_error, "no relay-spawn-error event");
     relay::shutdown(&state).await;
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2823: a start that reaches a stopping relay is refused and spawns nothing, so no
+/// harness outlives the shutdown's `kill_all` while the app starts the session elsewhere.
+#[tokio::test]
+async fn session_new_is_refused_once_the_relay_is_stopping() {
+    let dir = scratch("shutdown");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let folder = dir.join("project");
+    fs::create_dir_all(&folder).unwrap();
+
+    relay::shutdown(&state).await;
+    let err = relay::session_new(&state, new_session(HarnessKind::Pi, &folder))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.message,
+        "session_new: the relay is stopping; start the session again"
+    );
+    assert_eq!(err.code, ErrorCode::Stopping);
+    {
+        let st = state.lock().unwrap();
+        assert!(st.sessions.list().is_empty(), "nothing registered");
+        assert_eq!(
+            st.runtime.lock().unwrap().active_count(),
+            0,
+            "nothing spawned"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2823: a prompt between planning and spawning when shutdown runs spawns nothing, so
+/// no child starts after shutdown's `kill_all`.
+#[tokio::test]
+async fn a_prompt_racing_shutdown_spawns_nothing() {
+    let dir = scratch("race");
+    let harness = fake_harness(&dir, &[]);
+    let state = start(&dir, &harness);
+    let barrier = PreSpawnBarrier::default();
+    state.lock().unwrap().pre_spawn_barrier = Some(barrier.clone());
+
+    let st = Arc::clone(&state);
+    let sending = tokio::spawn(async move { relay::handle_client_command(&st, prompt("cc-1")).await });
+    barrier.reached.notified().await;
+    relay::shutdown(&state).await;
+    barrier.release.notify_one();
+    sending.await.unwrap();
+
+    let rt = Arc::clone(&state.lock().unwrap().runtime);
+    assert!(
+        !rt.lock().unwrap().is_live("cc-1"),
+        "a child was spawned after shutdown"
+    );
+    assert_eq!(rt.lock().unwrap().active_count(), 0);
+    // The row the prompt marked starting is set back, not left starting after shutdown.
+    assert_eq!(
+        state.lock().unwrap().sessions.get("cc-1").map(|s| s.state),
+        Some(SessionState::Exited)
+    );
     let _ = fs::remove_dir_all(&dir);
 }

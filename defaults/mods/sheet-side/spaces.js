@@ -132,8 +132,8 @@ export class SpaceList {
     if (checking()) return;
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => { if (window()?.visible) this.refreshMachines(cx); });
-    // Refresh only when the refs could have changed (see `due`).
-    cx.timer.every(250, cx => { if (window()?.visible) this.checkNew(cx); });
+    // FORK(perf): 1 s instead of 250 ms to cut idle QuickJS churn (cameronsjo/herdr-app#339).
+    cx.timer.every(1000, cx => { if (window()?.visible) this.checkNew(cx); });
   }
 
   save(key, value) {
@@ -327,20 +327,42 @@ export class SpaceList {
     }
   }
 
+  // FORK(perf): filter .git watch batches to ref paths and debounce 300 ms (cameronsjo/herdr-app#339).
   watch(repo, cx) {
     if (this.watching.has(repo)) return;
     const pending = watchFolder(repo);
     this.watching.set(repo, pending);
+    const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
+    const root = plain(repo);
+    const refsChanged = (changed) => {
+      if (!Array.isArray(changed) || !changed.length) return true;
+      return changed.some((raw) => {
+        if (typeof raw !== "string" || !raw) return true;
+        const p = plain(raw);
+        if (p === root) return true;
+        const rel = p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p;
+        if (rel.endsWith(".lock")) return false;
+        return rel === "HEAD" || rel === "packed-refs" || rel === "logs/HEAD" || rel.startsWith("refs/");
+      });
+    };
+    let debounceGen = 0;
     cx.spawn(async (cx) => {
       let current = pending;
       try {
         for (;;) {
-          await current;
+          const changed = await current;
           if (this.watching.get(repo) !== current) return;
           const mine = JSON.stringify([null, repo]);
           const keys = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
           if (!keys.length) break;
-          this.refreshGit(keys, cx);
+          if (refsChanged(changed)) {
+            const gen = ++debounceGen;
+            cx.timer.after(300, (cx) => {
+              if (gen !== debounceGen || !this.watching.has(repo)) return;
+              const live = Object.keys(this.git).filter((k) => this.git[k]?.repo === mine);
+              if (live.length) this.refreshGit(live, cx);
+            });
+          }
           current = watchFolder(repo);
           this.watching.set(repo, current);
         }
@@ -453,10 +475,11 @@ export class SpaceList {
         })
         .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
           .flex_none().text_color(t.blocked).tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
+          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 620, modal: true, props: { tab: "ssh" } }); }).child("⚠")))
         .when(!collapsed, el => el.child(icon))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
+          .when(Boolean(machine?.shadows_network), el => el.child(div().px(4).rounded(3).bg(t.raised).child("SSH")))
           .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))

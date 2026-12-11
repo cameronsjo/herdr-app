@@ -5,6 +5,8 @@ import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import * as P from "../../defaults/mods/astrolabe-projects/projects.js";
 import * as F from "../../defaults/mods/astrolabe-projects/firstopen.js";
+import * as H from "../../defaults/mods/astrolabe-projects/home.js";
+import * as C from "../../defaults/mods/astrolabe-projects/cost.js";
 import { inlineTokens } from "./astrolabe-tokens-inline.ts";
 
 const here = (p: string) => new URL(`../../defaults/mods/astrolabe-projects/${p}`, import.meta.url);
@@ -52,8 +54,36 @@ test("astrolabe-projects: parse keeps file order and fills defaults", () => {
   // A default mode the harness does not take falls back to that harness's own.
   expect(r.projects[1]).toMatchObject({ harness: "claude", mode: "manual", startable: true });
   expect(r.projects[2]).toMatchObject({ harness: "pi", mode: null, startable: true });
+  // A default model stays with the defaults' harness: the claude project gets none.
+  expect(r.projects[1].model).toBeNull();
+  expect(r.projects[2].model).toBeNull();
   // No defaults at all: claude, asks first, no model.
   expect(good({ projects: [{ name: "x", folder: "~/x" }] }).projects[0]).toMatchObject({ harness: "claude", model: null, mode: "manual" });
+});
+
+test("astrolabe-projects: a default model goes only to projects on the defaults' harness (CAM-2814)", () => {
+  // No default harness means claude: a codex or pi project never gets a Claude model.
+  const r = good({ defaults: { model: "opus" }, projects: [
+    { name: "a", folder: "~/a" },
+    { name: "b", folder: "~/b", harness: "codex" },
+    { name: "c", folder: "~/c", harness: "pi" },
+    { name: "d", folder: "~/d", harness: "codex", model: "gpt-5" },
+    { name: "e", folder: "~/e", harness: "claude" },
+  ] });
+  expect(r.projects.map((p: any) => p.model)).toEqual(["opus", null, null, "gpt-5", "opus"]);
+  expect(P.startArgv(r.projects[1])).toEqual(["command", "codex", "--no-daemon", "--sandbox", "read-only", "--ask-for-approval", "on-request"]);
+  // A bad default model only stops the projects that would have used it.
+  const bad = P.parse(file({ defaults: { harness: "claude", model: "-x" }, projects: [{ name: "a", folder: "~/a" }, { name: "b", folder: "~/b", harness: "codex" }] }));
+  expect(bad.projects[0].startable).toBe(false);
+  expect(bad.projects[1].startable).toBe(true);
+  // A project's own model never needs the default one.
+  expect(P.parse(file({ defaults: { model: "-x" }, projects: [{ name: "a", folder: "~/a", model: "sonnet" }] })).projects[0]).toMatchObject({ model: "sonnet", startable: true });
+  // A refused default harness takes its model with it, even for a claude project.
+  const typo = P.parse(file({ defaults: { harness: "codx", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }] }));
+  expect(typo.projects[0]).toMatchObject({ harness: "claude", model: null, startable: true });
+  // Under codex defaults, claude and pi projects get no model.
+  const cx = good({ defaults: { harness: "codex", model: "gpt-5" }, projects: [{ name: "a", folder: "~/a", harness: "claude" }, { name: "b", folder: "~/b", harness: "pi" }] });
+  expect(cx.projects.map((p: any) => p.model)).toEqual([null, null]);
 });
 
 test("astrolabe-projects: parse refuses an unknown key, a worktree field, a bad name, folder or machine by position, and keeps the rest", () => {
@@ -272,9 +302,9 @@ async function harness(over: Record<string, unknown> = {}) {
   const writes: any[] = [];
   const el: any = new Proxy({}, { get: (_t, k) => (k === "children" || k === "child" || k === "when") ? (...a: any[]) => (k === "when" && a[0] ? a[1](el) : el) : () => el });
   const env: Record<string, unknown> = {
-    ...P, ...F,
+    ...P, ...F, ...H, ...C, svg: () => el, terminals: () => [],
     Background: { linear_gradient: () => ({}) }, PathBuilder: { fill: () => new Proxy({}, { get: (_t, k, r) => () => r }) },
-    agents: () => [],
+    agents: () => [], focused: () => null,
     appHome: () => "/h/app", home: () => "/h", checking: () => false,
     exec: async (_c: string, a: string[]) => ({ code: a?.[0] === "-d" ? 0 : 1, stdout: "", stderr: "" }), keys: () => [], layout: () => astro(),
     machines: () => [{ name: null, layout: "ready" }], nextCommand: () => { calls.push(["nextCommand"]); return new Promise(() => {}); },
@@ -316,7 +346,8 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   let lay: any = astro("main");
   let sp: any[] = [];
   let ms = [{ name: null, layout: "ready" }];
-  const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms });
+  let foc: any = { space: "s0", tab: "t0", pane: "p0" };
+  const h = await harness({ layout: () => lay, spaces: () => sp, machines: () => ms, focused: () => foc });
   const v = h.background();
   // In the first two seconds after start: nothing.
   v.started = Date.now();
@@ -332,10 +363,27 @@ test("astrolabe-projects: the stack switches on the noTab predicate, skips loadi
   lay = astro("first-open");
   v.stackTick();
   expect(h.calls.length).toBe(1);
-  // A tab: main at once.
+  // A tab while the launch's home view is held (CAM-2799): home stays.
   sp = [sp_("s1", "/x", ["t1"])];
   v.stackTick();
+  expect(h.calls.length).toBe(1);
+  // The person picks a pane: main at once, and it stays main.
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  v.stackTick();
   expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  lay = astro("main");
+  foc = { space: "s1", tab: "t1", pane: "p2" };
+  v.stackTick();
+  expect(h.calls.length).toBe(2);
+  // Home holds it again until the focus moves; main lets go.
+  await v.command("home");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "first-open" }]);
+  lay = astro("first-open");
+  await v.command("main");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  lay = astro("main");
   // Loading: nothing.
   const n = h.calls.length;
   ms = [{ name: null, layout: "loading" }];
@@ -424,7 +472,7 @@ test("astrolabe-projects: start resolves from its own parse, not shared state", 
   sp = [sp_("S", "/h/lib", ["t"])];
   const lib = v.parsed.projects[1];
   await v.command(`start:lib:${P.grant(lib)}`);
-  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--model", "opus", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/lib", argv: ["command", "codex", "--no-daemon", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"] }]);
 });
 
 test("astrolabe-projects: open:<name> opens a space from its own parse only, and starts nothing (CAM-2610)", async () => {
@@ -1363,4 +1411,215 @@ test("projects: the longest folder still fits a start and a hand-off, and a malf
   await v.command("start:app:nothex");
   expect(runCalls(h.calls)).toEqual([]);
   expect(notes(h.calls).join(" ")).toContain("not one the palette sends");
+});
+
+// ---- the home view (CAM-2799) ----
+
+const HOME = "/h";
+const proj = (o: any) => ({ position: 1, name: "alpha", folder: "~/alpha", shownFolder: "~/alpha", machine: null, openable: true, startable: true, exists: true, harness: "claude", mode: "plan", model: null, grant: "0badf00d", ...o });
+const space = (id: string, folder: string, tabs: string[]) => ({ id, folder, machine: null, tabs: tabs.map((t) => ({ id: t })) });
+
+test("home: the top line counts what needs you and hides spend and limit when nothing reports them", () => {
+  expect([H.needsWords(0), H.needsWords(1), H.needsWords(2), H.needsWords(-3), H.needsWords("4" as any)]).toEqual(["Nothing needs you", "1 needs you", "2 need you", "Nothing needs you", "Nothing needs you"]);
+  expect(H.stats([{}, {}, {}, {}], 6.4, 61.6)).toEqual({ agents: "4 agents", spend: "$6.40", limit: "62%" });
+  expect(H.stats([{}], null, null)).toEqual({ agents: "1 agent", spend: null, limit: null });
+});
+
+test("home: a card lists its project's agents and chats as sidebar rows, needs you first, with Review", () => {
+  const now = 10_000_000;
+  const cards = H.cards({
+    projects: [proj({}), proj({ position: 2, name: "beta", folder: "~/beta", startable: false, grant: null })],
+    spaces: [space("s1", "/h/alpha", ["t1", "t2"]), space("s2", "/h/beta", ["t3"])],
+    agents: [
+      { address: "a1", pane: "p1", tab: "t1", status: "working", since: now - 14 * 60e3, pane_name: "login fix" },
+      { address: "a2", pane: "p2", tab: "t2", status: "blocked", since: now - 60e3, tab_name: "rate limit", reason: "permission" },
+      { address: "a3", pane: "p3", tab: "t1", status: "done", since: now - 3 * 60e3, tab_name: "release notes" },
+      { address: "a4", pane: "p4", tab: "t3", status: "idle", since: now - 40 * 60e3, tab_name: "api docs" },
+    ],
+    panes: [],
+    chats: [
+      { id: "c1", live: true, space: "s1", state: "blocked", topic: "Bump the lockfile", createdAtMs: 5 },
+      { id: "c2", live: true, space: "s2", state: "working", topic: "Summarize the changelog", createdAtMs: 6 },
+      { id: "c3", live: false, space: "s1", state: "working", topic: "gone" },
+      { id: "c4", live: true, space: "s1", state: "working", topic: "has a terminal" },
+      { id: "c1", live: true, space: "s1", state: "blocked", topic: "a duplicate id" },
+      { id: "unattributed", live: true, space: "s1", state: "working", topic: "relay bookkeeping" },
+    ],
+    terminals: [{ labels: { "astrolabe.session": "c4" } }],
+    homeDir: HOME, now,
+    spendOf: (a: string) => (a === "a1" ? 0.92 : null),
+  });
+  const [alpha, beta] = cards;
+  expect(alpha.rows.map((r: any) => [r.name, r.why, r.status, r.needs, r.meta])).toEqual([
+    ["rate limit", "Approval", "blocked", true, ""],
+    ["Bump the lockfile", "Chat", "blocked", true, ""],
+    ["release notes", "", "done", false, "done 3m ago"],
+    ["login fix", "", "working", false, "14m · $0.92"],
+  ]);
+  // Review runs the row's click: the agent's pane, or the chat opened in a tab.
+  expect(alpha.rows[0].click).toEqual({ command: "pane.focus", args: { pane: "p2" } });
+  expect(alpha.rows[1].click).toEqual({ command: "tab.new", args: { mod: "astrolabe-session", props: { session: "c1" } } });
+  expect(alpha.actions[1].run).toEqual({ command: "tab.new", args: { space: "s1", mod: "astrolabe-diff", props: { folder: "/h/alpha", on: null } } });
+  expect(beta.rows.map((r: any) => [r.name, r.status, r.meta])).toEqual([["Summarize the changelog", "working", ""], ["api docs", "idle", "idle 40m"]]);
+  // Buttons: New agent only where the project can start; Diff and Terminal in its space.
+  expect(alpha.actions.map((a: any) => a.label)).toEqual(["New agent", "Diff", "Terminal"]);
+  expect(alpha.actions[0].run.command).toBe(`astrolabe-projects.start:alpha:0badf00d:${P.shownField(proj({}))}`);
+  expect(alpha.actions[2].run).toEqual({ command: "tab.new", args: { space: "s1", folder: "/h/alpha" } });
+  expect(beta.actions.map((a: any) => a.label)).toEqual(["Diff", "Terminal"]);
+});
+
+test("home: a labeled terminal flipped to the chat view keeps its chat row", () => {
+  const args = (panes: any[]) => ({
+    projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents: [], panes,
+    chats: [{ id: "c4", live: true, space: "s1", state: "blocked", topic: "flipped" }],
+    terminals: [{ labels: { "astrolabe.session": "c4" } }], homeDir: HOME, now: 1,
+  });
+  // Still a terminal: its agent row stands for it.
+  expect(H.cards(args([]))[0].rows).toEqual([]);
+  // Flipped (session.flip): the host's agent list leaves the mod pane out, so the chat row shows.
+  const [row] = H.cards(args([{ mod: "astrolabe-session", session: "c4", pane: "p9" }]))[0].rows;
+  expect([row.name, row.needs, row.click]).toEqual(["flipped", true, { command: "pane.focus", args: { pane: "p9" } }]);
+});
+
+test("home: a project with no space opens it, and the last session shows on its project's card", () => {
+  const last = { name: "docs", program: "Codex", key: "codex", folder: "/h/beta", at: 1 };
+  const [alpha, beta] = H.cards({ projects: [proj({}), proj({ position: 2, name: "beta", folder: "~/beta" })], spaces: [], agents: [], panes: [], chats: null, homeDir: HOME, now: 2, last });
+  expect(alpha.last).toBeNull();
+  expect(beta.last).toEqual(last);
+  expect(beta.actions.map((a: any) => [a.id, a.run === null])).toEqual([["new", false], ["resume", true], ["diff", true], ["terminal", true]]);
+  expect(beta.actions[1].label).toBe("Reopen last folder");
+});
+
+test("home: shared state that isn't a session or an agent row shows nothing", () => {
+  const [alpha] = H.cards({
+    projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])],
+    agents: [{ address: "x", tab: "t1", status: "weird" }, { address: "y", tab: "nope", status: "working" }],
+    panes: [], chats: [{ id: "bad id!", live: true, space: "s1", state: "working" }, { id: "ok", live: true, space: "s1", state: "odd" }, null],
+    homeDir: HOME, now: 1,
+  });
+  expect(alpha.rows).toEqual([]);
+  expect(H.needsWords(1e21)).toBe("999 need you");
+  expect(H.cards({ projects: "x", spaces: null, agents: null, panes: null, chats: null, homeDir: HOME, now: 1 })).toEqual([]);
+});
+
+test("home: at most ROWS_MAX rows, the rest counted", () => {
+  const agents = Array.from({ length: H.ROWS_MAX + 2 }, (_, i) => ({ address: `a${i}`, pane: `p${i}`, tab: "t1", status: "idle", since: i, tab_name: `n${i}` }));
+  const [alpha] = H.cards({ projects: [proj({})], spaces: [space("s1", "/h/alpha", ["t1"])], agents, panes: [], chats: [], homeDir: HOME, now: 100 });
+  expect([alpha.rows.length, alpha.more]).toEqual([H.ROWS_MAX, 2]);
+});
+
+test("home: launch holds only on the astrolabe layout, waits for a focus, and Home holds at the next one", async () => {
+  let lay: any = astro("main", "menu");
+  let foc: any = null;
+  const sp = [sp_("s1", "/x", ["t1"])];
+  const h = await harness({ layout: () => lay, spaces: () => sp, focused: () => foc });
+  const v = h.background();
+  // Started on another layout: never held, so switching to astrolabe later shows the tabs.
+  v.stackTick();
+  expect(v.held).toBeNull();
+  lay = astro("first-open");
+  v.stackTick();
+  expect(h.calls.at(-1)).toEqual(["layout.select", { stack: "work-main", child: "main" }]);
+  // A fresh launch on astrolabe with no focus yet: holds (home shows) and takes the first focus.
+  const w = h.background();
+  lay = astro("main");
+  w.stackTick();
+  expect(w.held).toBeUndefined();
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  w.stackTick();
+  expect(w.held).toBe("s1/t1/p1");
+  // Home while the palette has the keyboard (no focus): held at the next focus, not released by it.
+  await w.command("main");
+  foc = null;
+  await w.command("home");
+  w.stackTick();
+  foc = { space: "s1", tab: "t1", pane: "p1" };
+  w.stackTick();
+  expect(w.held).toBe("s1/t1/p1");
+  // Opening a project lets go.
+  await w.command("open:app");
+  expect(w.held).toBeNull();
+});
+
+// FORK(browser): a web page saved as markdown, handed to a new agent (CAM-2836).
+test("projects: the clip command and saved path are checked", () => {
+  const shown = P.shownField({ harness: "claude", mode: "plan", model: "opus", folder: "~/app" });
+  expect(P.clipCommand(`app:89abcdef:${shown}:0123abcd`)).toEqual({ name: "app", grant: "89abcdef", shown, check: "0123abcd" });
+  for (const bad of [`app:89abcdef:${shown}`, `app:89ABCDEF:${shown}:0123abcd`, `a:b:89abcdef:${shown}:0123abcd`, `app:89abcdef:[1]:0123abcd`, ` app:89abcdef:${shown}:0123abcd`, `:89abcdef:${shown}:0123abcd`, `app:89abcdef:${shown}:xyz`]) expect(P.clipCommand(bad)).toBeNull();
+  // The window computes the same digest (src/browser/markdown.rs path_check pins these values).
+  expect(P.clipCheck("/h/Clips/page.md")).toBe("752dd7d3");
+  expect(P.clipCheck("/h/Clips/caf\u00e9-\u{1f600}.md")).toBe("658ac91b");
+  expect(P.clipPath("/h/Documents/Clips/page.md")).toBe("/h/Documents/Clips/page.md");
+  for (const bad of ["page.md", "/h/page.txt", "/h/a\nb.md", "/h/‮page.md", 7, null]) expect(P.clipPath(bad)).toBeNull();
+  const m = P.clipMessage("/h/Clips/page.md");
+  expect(m.startsWith("The person saved a web page as markdown")).toBe(true);
+  expect(m).toContain("\n\n/h/Clips/page.md\n\n");
+});
+
+test("projects: clip starts the project's agent with the saved page, once, from its own parse", async () => {
+  let sp: any[] = [];
+  const h = await harness({ spaces: () => sp });
+  const v = h.background();
+  v.parsed = P.parse(SAMPLE);
+  const app = v.parsed.projects[0];
+  const page = "/h/Documents/Clips/page.md";
+  const cmd = `clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck(page)}`;
+  // No page held: nothing starts.
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).at(-1)).toContain("doesn't match a page the browser just saved");
+  // A stale page: nothing starts, and the value is used up.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() - 60000 };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(h.store["astrolabe.clip.handoff"]).toBeNull();
+  // Shown settings that differ from the file: refused, and the note says where the page is.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField({ ...app, mode: "acceptEdits" })}:${P.clipCheck(page)}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  expect(notes(h.calls).at(-1)).toContain("/h/Documents/Clips/page.md");
+  // A machine project never starts from here.
+  const far = v.parsed.projects[2];
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(`clip:far:${P.grant(far)}:${P.shownField(far)}:${P.clipCheck(page)}`);
+  expect(argvCalls(h.calls)).toEqual([]);
+  // A page other than the one the command names (another browser's, sent at once): refused.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/other.md", at: Date.now() };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([]);
+  // The real thing: a new space with the allowlisted argv and the fixed message.
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/page.md", at: Date.now() };
+  await v.command(cmd);
+  expect(argvCalls(h.calls)).toEqual([["space.new", { name: "app", folder: "/h/app", tab: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/page.md") }]]);
+  // Used once: the same command again starts nothing.
+  await v.command(cmd);
+  expect(argvCalls(h.calls).length).toBe(1);
+  // Its space exists: a new tab there.
+  sp = [sp_("S", "/h/app", ["t"])];
+  h.store["astrolabe.clip.handoff"] = { path: "/h/Documents/Clips/two.md", at: Date.now() };
+  await v.command(`clip:app:${P.grant(app)}:${P.shownField(app)}:${P.clipCheck("/h/Documents/Clips/two.md")}`);
+  expect(argvCalls(h.calls).at(-1)).toEqual(["tab.new", { space: "S", folder: "/h/app", name: "Clipped page", argv: P.startArgv(app), task: P.clipMessage("/h/Documents/Clips/two.md") }]);
+  // A malformed command says so and drops any held page.
+  h.store["astrolabe.clip.handoff"] = { path: page, at: Date.now() };
+  await v.command("clip:app:nothex");
+  expect(notes(h.calls).at(-1)).toContain("not one the browser sends");
+  expect(h.store["astrolabe.clip.handoff"]).toBeNull();
+  // Nothing ever goes to a terminal's keyboard.
+  expect(h.calls.filter(([c]) => String(c).startsWith("terminal."))).toEqual([]);
+});
+
+test("home: the sky eases from night (dusk on a light sheet) into the sheet with no edge", () => {
+  expect(F.mix("#000000", "#ffffff", 0.5)).toBe("#808080");
+  expect(F.mix("#bad", "#ffffff", 0.5)).toBe("#ffffff");
+  const dark = F.skySteps("#292c33");
+  // Steps cover the band top to bottom, each starting where the last one ended.
+  expect(dark.map(([at, h]) => [at, h])).toEqual([[0, 30], [30, 30], [60, 22], [82, 18]]);
+  for (let i = 1; i < dark.length; i++) expect(dark[i][2]).toBe(dark[i - 1][3]);
+  expect(dark[0][2]).toBe(F.NIGHT);
+  expect(dark.at(-1)![3]).toBe("#292c33");
+  const light = F.skySteps("#e3d4b2");
+  expect(light[0][2]).toBe(F.DUSK);
+  expect(light.at(-1)![3]).toBe("#e3d4b2");
+  // A color the painter can't read still draws: the sheet's own color.
+  expect(F.skySteps("transparent").every(([, , from, to]) => from === "transparent" && to === "transparent")).toBe(true);
 });

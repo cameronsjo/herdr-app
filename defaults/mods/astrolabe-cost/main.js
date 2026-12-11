@@ -34,8 +34,18 @@ const bare = (address) => String(address ?? "").replace(/^[^/]*\//, "");
 // One row per session: the agents that are not another agent's helper, with their helper count.
 export function sessions(agentList, terminalList, ledger, now) {
   const all = Array.isArray(terminalList) ? terminalList : [];
-  const byAddress = new Map(all.map((t) => [t.address, t]));
-  const helpers = (address) => all.filter((t) => t.parent && (t.parent === address || t.parent === bare(address))).length;
+  const byAddress = new Map();
+  const helperCounts = new Map();
+  for (const t of all) {
+    if (!t) continue;
+    byAddress.set(t.address, t);
+    if (t.parent) helperCounts.set(t.parent, (helperCounts.get(t.parent) ?? 0) + 1);
+  }
+  const helpers = (address) => {
+    const b = bare(address);
+    const exact = helperCounts.get(address) ?? 0;
+    return b === address ? exact : exact + (helperCounts.get(b) ?? 0);
+  };
   return (Array.isArray(agentList) ? agentList : [])
     .filter((a) => a && !byAddress.get(a.address)?.parent)
     .map((a) => {
@@ -178,7 +188,7 @@ export default class Cost extends View {
     const head = grid(h_flex().id("cost-head").border_t(1).text_size(TEXT.meta).text_color(t.dim))
       .child(cell(140, "Session")).child(cell(110, "Harness")).child(div().flex_1().min_w(60).truncate().child("Context used")).child(cell(90, "Today")).child(cell(90, "Helpers"));
     const row = (r) => grid(h_flex().id(`cost-row-${r.address}`))
-      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.accent)
+      .child(div().id(`cost-name-${r.address}`).w(140).min_w(70).flex_shrink(1).truncate().font_semibold().text_color(t.foreground)
         .when(Boolean(r.pane), (el) => el.cursor_pointer().on_click(() => run("pane.focus", { pane: r.pane })))
         .child(r.name))
       .child(cell(110, r.harness))

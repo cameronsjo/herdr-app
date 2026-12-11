@@ -355,7 +355,7 @@ Properties any node can have:
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
   is optional). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
-  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) -->
+  with `closeOverlay(props().overlay)`. The astrolabe layout names `astrolabe-toast`, which fades in and closes an info or success toast after 3.6 s; like the shipped `toast`, it fits its height to the text. <!-- FORK(astrolabe) --> Toasts hang from the top of the panes, centered on the window; a layout's `toast_position` option (`top`, `pane` for the focused pane, `corner`) moves them. <!-- FORK(toasts) --> An agent's alerts share one toast, and a program's own notice (OSC 9/777) shows in it; in the astrolabe layout that toast is a one-line card, with "needs you" cards above "finished" ones; a layout's `desktop_notices` option (`background`, `always`, `never`; missing means never) also sends "needs you" to the system's notifications. <!-- FORK(agent-toasts) --> A layout's `toast_max` option (a count) caps the stack and counts crowded-out "needs you" cards under it. <!-- FORK(toast-max) --> Its `toast_on_finish` switch (missing means on) turns off "finished" cards. <!-- FORK(toast-on-finish) -->
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
 
 A personal terminal menu replaces the whole menu; it doesn't merge items.
@@ -811,7 +811,9 @@ The main ones:
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs).
-- New spaces and tabs are shown at once. `focus: false` on `space.new` or
+- New spaces and tabs are shown at once, unless the person moved to another
+  space, tab, or pane while the launch started (use the returned ids rather than
+  assuming focus). `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
@@ -910,7 +912,7 @@ The main ones:
   `browser.devtools {browser, open?}`, `browser.zoom {step?: "in"|"out"|"reset", level?: 25-500,
   browser?}` (percent, Chromium's steps; kept per host on CEF, per pane on WebKit), `browser.viewport {preset?: "phone"|"tablet"|"fit",
   width?, height?, mobile?, browser?}` (responsive size; zoom and viewport default to the focused
-  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection"}` (the page as markdown with title, address and date front matter onto the clipboard on WebKit, with a toast; `main`, the default, drops nav, footers and ads; bound to `Cmd+Shift+M` and the bar's markdown button; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `herdr-app ls` and `browsers()` list them
+  browser; an agent's own Emulation override replaces it, last one wins), `browser.find {pane?, browser?, query?, backwards?, case_sensitive?, clear?}` (native find-in-page on WebKit; opens the inline `Cmd+F` find bar on person-profile panes when called with no `query` or `clear`, or searches/clears selection directly), `browser.extension_action {pane?, browser?, extension?}` (invoke a loaded WebExtension's toolbar action and open its native popover on a person-profile WebKit pane; refused on agent-profile panes), `browser.print {pane?, browser?}` (open the native macOS print dialog on a person-profile WebKit pane, bound to `Cmd+P`; refused on agent-profile panes and unsupported on CEF), `browser.markdown {pane?, browser?, scope?: "main"|"page"|"selection", to?: "copy"|"file"|"doc"|"agent", project?, grant?, shown?}` (the page as markdown with title, address and date front matter on WebKit, with a toast: `copy`, the default, to the clipboard; `file` to a new file in `browser.clips_folder`; `doc` that file opened in the Doc pane; `agent` that file handed to a new agent in a projects.json project, with the menu row's `project`, `grant` and `shown`, refused on the control socket; `main`, the default scope, drops nav, footers and ads; `Cmd+Shift+M` copies, and the bar's markdown button opens a menu with all four; the control socket converts only agent-profile pages, a guard against accidents: a mod's `run()` counts as the person's). `herdr-app ls` and `browsers()` list them
   (with `zoom` and `viewport`);
   a pane's `browser` names its page. Click a page to type in it; global keys still work.
   Pages are http, https or about:blank. `profile: "agent"` opens a separate
@@ -922,13 +924,15 @@ The main ones:
   `persistent_agent_profile` (`true` default), `block_trackers` (`true` default:
   blocks third-party trackers via WebKit content rules), and `extensions` (list of
   `{path, native_origin?}` unpacked WebExtension directories loaded on person-profile
-  WebKit panes alongside `~/.config/herdr/extensions/*/`). An agent-profile
+  WebKit panes alongside `~/.config/herdr/extensions/*/`), and `clips_folder` (where
+  `browser.markdown` saves pages: absolute or `~/…`, default `~/Documents/Clips`). An agent-profile
   browser needs an id shaped like Herdr's (`b` and 1-9 digits): a layout block with another id
   doesn't open. Only the shape is checked; any such id opens.
   `browser.agent_access {browser, on: false}` turns it off; the control socket and mods
   never turn it on (a `dev-agent-access` test build, which says so in the pane, also takes
   the socket). The header is a status marker only.
-- Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
+- Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`,
+  `agent.dismiss {terminal}` (puts away an error or attention note: it leaves Needs you for Idle; approvals and questions are refused). <!-- FORK(attention) -->
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
@@ -936,29 +940,36 @@ The main ones:
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
   (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
-  `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
+  `app.check_updates` (check on demand, including when automatic checks are off), `app.download_update` (stage a release reported by `updates().app.available`), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).
-  Add machine lists all named ssh-config hosts in a scrollable list. Machines
+  Add a machine opens Your herd by default. Sign in to start a herd, paste an
+  invite to join one, or create a one-time QR and join command for another
+  device. Closing an open invite cancels its code. The Over SSH tab lists all
+  named ssh-config hosts in a scrollable list. Machines
   that need a password, a new host key or herdr-core installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
-  added quietly. Update remote cores older than 0.1.13 from Settings → Machines so children started there end with their parent by default.
+  added quietly. Update remote cores older than 0.1.13 from Settings → Your herd so children started there end with their parent by default.
   If a Linux server reports that programs stop at logout, its
   added card warns that agents stop when you disconnect and offers the administrator's
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
-  Settings > Machines and the sidebar opens that card; it clears automatically
+  Settings > Your herd and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
   Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
+  `hc machine login <name>` with Copy in Settings > Your herd, its sidebar group,
   the welcome screen and the failed New space toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this. On the astrolabe layout, which has no
   spaces list, the footer's machines menu shows each machine's state, the login command
   with Copy, and Connect. <!-- FORK(astrolabe) -->
+  Settings > Your herd keeps the section id "machines". It shows herd status,
+  machines, and outbound-only members under Other devices. Those devices stay
+  out of the sidebar and machine pickers. When an SSH entry shadows a herd
+  member, Switch to herd removes only the SSH entry.
 - Window: `window.minimize`, `window.maximize` (or back), `window.close`.
 - macOS: `app.quit`, `app.hide`, `app.hide_others`, `app.show_all`.
 
@@ -1013,7 +1024,7 @@ What's about the user, never a look:
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
-- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
+- `wsl`: Windows only. Choose the distro for **This computer** in Settings → Your herd,
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
@@ -1045,11 +1056,16 @@ What's about the user, never a look:
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
-- Updates: an installed app downloads them by itself and offers Restart and
-  What changed. If the app crashes or is killed with a verified newer update
-  waiting, the next launch installs it before opening a window. The first
-  start after an app update also updates herdr-core
-  to the latest release of the same generation, keeping terminals running.
+- `updates`: `"auto"` (default) checks hourly, downloads and stages app updates,
+  and installs them on quit, on Restart to update, or on the next launch after
+  a crash. The first launch after the swap updates herdr-core within the same
+  generation and keeps its terminals running. `"notify"` checks hourly and
+  offers Download when an app update is available. `"off"` checks only on
+  Check now or `app.check_updates`. In both modes, choose Download and then Restart
+  to update. Core updates are manual. A nonempty `HERDR_APP_NO_UPDATE` value
+  other than `0` or `false` overrides the setting and disables in-app updates.
+  On macOS, Finder and Dock launches don’t inherit shell environment variables.
+  Set `"updates": "off"` in `settings.json` for GUI installs, including Homebrew casks.
   Package-managed cores stay with their package manager; Settings shows available releases.
   A core update error can be dismissed with its × or `overlay.close {id:"core-update-error"}`
   until the error changes or the update recovers.
@@ -1057,7 +1073,9 @@ What's about the user, never a look:
   its What's new button opens the waiting update's release range, or this
   version's notes, in the What's new window. Reading never clears the waiting-update dot.
   Rare spotlight releases open What’s new after restart, once; otherwise a
-  quiet Updated pill lasts for that launch. A build from source never updates.
+  quiet Updated pill lasts for that launch. A layout whose `update_line` switch is on (astrolabe)
+  says "Updated to" at the foot of its sidebar instead (shared `fork.updated`, `{version}`, set once a
+  launch and cleared by its What's new); the Restart pill stays. <!-- FORK(update-line) --> A build from source never updates.
   Curated notes come from the bundled root `CHANGELOG.md`; remote notes and
   media are optional. `update-notes.json` records the last successful app
   version and presented spotlights; `update-notes-cache.md` caches remote
@@ -1278,7 +1296,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   tab there, with the thought from shared `astrolabe.capture.handoff` (`{terminal, thought,
   at}`, under 30 s old, used once, `<check>` its digest) as the first message after fixed words.
   The box shows the project, harness and mode before Enter.
-  `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
+  `astrolabe-projects.home` shows the astrolabe layout's home view (where launch lands; it stays until
+  the focus moves or `astrolabe-projects.main` lets go; the focus it waits on is the one at the
+  background copy's next look, within half a second). `astrolabe-projects.open:<name>` opens project `<name>` from the projects file (its space, or
   a new one in its folder; a shell, nothing starts): the sidebar's row for a project with no space.
   `astrolabe-trouble` notices a crashed agent (it stopped reporting while working or blocked,
   its pane still there) and offline machines, and publishes them as shared `astrolabe.trouble`
@@ -1698,8 +1718,9 @@ All of it is in `herdr.d.ts`. In short:
   clears it.
 - No mod API approves or denies an Astrolabe approval. `astrolabe-needs-you` draws `approvalCard(id)` from `herdr-native`, a read-only summary with Review and Deny; Approve exists only in the review window Herdr draws above every mod. <!-- FORK(astrolabe) -->
 - The astrolabe layout's sidebar is one tree, drawn by `astrolabe-agents`: each space is a project row (click shows it, right click opens `sheet-side`'s space menu), each tab a group row (click shows the tab; a one-agent tab is that agent's row), each agent a row with its harness mark, name and one status (click focuses its pane). Each project opens and folds on its own by its chevron (kept across restarts); a click on a folded project opens and shows it, and never folds another. A folded project keeps a row for each blocked or pinned agent in it. A project's tabs sort with a pinned agent's tab first (its row shows a pin), then as the Agents view's sections do: Needs you, Done, Working, Idle, newest change first, empty tabs last; projects keep their order. A working agent spins. A header over the tree counts the agents and switches the view: Projects (the tree) or State (a Pinned section, then the Agents view's Needs you, Done, Working and Idle sections, each tab under its most urgent agent's section and each project named once per section; a click folds a section, Idle starts folded; the view and folds are kept). The tree sets the order `agent.next` / `agent.prev` walk, keeps `space.colors`, lists helpers whose parent session is gone or loops under a "Helpers with no parent" header (blocked ones always; a click on the header shows the rest; not on the narrow rail), and ends with Elsewhere (agents outside Herdr) and a Parked row that opens the `parked` list. Spaces come in `spaces()` order, which `astrolabe-projects` keeps in the projects file's order; to move a space, list it there. <!-- FORK(astrolabe) -->
-- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. <!-- FORK(astrolabe-doc) -->
+- The astrolabe layout's Doc pane is `astrolabe-doc`: `pane.split {direction, pane, mod: "astrolabe-doc", props: {file?, agent?, folder?, on?}}` shows a markdown file (`file` absolute) tied to agent terminal `agent`, with an outline, the notes linking in, Read, Edit and Split, and a comment box that sends a selection and a note to that agent with `hc send`, only while the agent is idle or done. Without `file` it lists `folder`'s markdown files. On that layout a Cmd-click on a local markdown path in a terminal opens one beside it. Docs open in tabs; the agent's Claude Code session journal (found through its `transcript_path` label) is the first tab; a tab's right-click menu has Open beside; the row's Copy menu copies markdown, formatted text (macOS) or HTML. <!-- FORK(astrolabe-doc) -->
 - The astrolabe tab row's Queue toggle opens `astrolabe-queue`, the tracker's tasks for the tab's project. It holds no tracker key: it runs the commands named in `<app home>/astrolabe/queue.json` (`{"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}`), and `list` prints `{"tasks": [{"id", "title", "state": "ready" | "in_progress" | "in_review", "needs_spec"?, "pr"?: {"number", "url"}}]}`. A Ready row's Claude, Pi or Codex opens a tab named "<id> <title>" in the project folder with the task as its first message, then runs `start`. <!-- FORK(astrolabe-queue) -->
+- The astrolabe tab row's Timeline toggle opens `astrolabe-timeline` beside the tab's agent (`pane.split {direction, pane, mod: "astrolabe-timeline", props: {agent}}`): what that Claude Code session was asked, live, one row per message (another session's in a hollow dot), the PRs and issues each created, and compactions. Herdr reads the transcript (`sessionTimeline(path, offset)` from `herdr-native`); the mod finds it through the agent terminal's `transcript_path` label, which the person's Claude Code status line sets: `hc label "$HC_TERMINAL_ID" transcript_path="$(jq -r .transcript_path)"`. Without the label the pane says how to set it. Recap runs a command on a throwaway copy of the session (default `claude -p --resume <transcript> --fork-session --no-session-persistence --tools "" --strict-mcp-config --disallowedTools "mcp__*" -- <prompt>`: a throwaway copy with no tools, so it can only answer; a command of your own should keep those flags; set it in `<app home>/astrolabe/timeline.json` as `{"recap": [argv...]}` with `{transcript}` and `{session}`), saves the answer in `<app home>/astrolabe/recaps/<session>.md` and `.json`, and pins its first line and bullets over the list with how many asks came after it (`sessionTimeline(...).since(atMs).child(body)`). It uses the model; nothing runs until it is clicked. <!-- FORK(session-timeline) -->
 - `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this

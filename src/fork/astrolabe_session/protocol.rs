@@ -68,6 +68,10 @@ pub enum SessionSocketRequest {
         session_id: String,
         target: String,
     },
+    /// The first line on each connection (CAM-2821): the protocol this app speaks.
+    Hello {
+        protocol: u32,
+    },
 }
 
 /// Relay → Client NDJSON frame on `session.sock`.
@@ -102,9 +106,26 @@ pub enum SessionSocketFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<Value>,
     },
+    /// The relay's answer to `hello` (CAM-2821).
+    Hello {
+        protocol: u32,
+        #[serde(default)]
+        min_client: u32,
+        #[serde(default)]
+        relay_version: String,
+        #[serde(default)]
+        features: Vec<String>,
+    },
     Error {
         op: String,
         error: String,
+        /// The relay's error code (astrolabe `ErrorCode`), read as a string: a newer relay
+        /// may send one this build does not know. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// What to do next, shown under the error. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
 }
 

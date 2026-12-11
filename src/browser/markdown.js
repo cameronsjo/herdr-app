@@ -65,7 +65,11 @@
     if (!body) return null;
     const text = (el) => el.innerText?.length ?? el.textContent.length;
     const marked = [...document.querySelectorAll("article, main, [role=main]")].filter((e) => !hidden(e));
-    const best = marked.sort((a, b) => text(b) - text(a))[0];
+    let best = null, bestLen = -1;
+    for (const el of marked) {
+      const len = text(el);
+      if (len > bestLen) { best = el; bestLen = len; }
+    }
     const scores = new Map();
     for (const p of body.querySelectorAll("p, pre, li")) {
       const n = p.textContent.trim().length;
@@ -76,7 +80,7 @@
     }
     let top = null, score = 0;
     for (const [el, s] of scores) if (s > score) { top = el; score = s; }
-    if (best && (!top || best.contains(top) || text(best) >= score)) return best;
+    if (best && (!top || best.contains(top) || bestLen >= score)) return best;
     return top || best || body;
   };
 
@@ -162,8 +166,21 @@
   };
 
   // An inline element wrapping blocks (a card's <a>, a custom element) is a block itself.
-  const BLOCK_QUERY = [...BLOCK].map((t) => t.toLowerCase()).join(",");
-  const holdsBlocks = (el) => el.querySelector(BLOCK_QUERY) !== null;
+  // Memoize per element so nested checks are O(1) instead of rescanning with a 49-tag querySelector.
+  const holdsBlocksCache = new WeakMap();
+  const holdsBlocks = (el) => {
+    const cached = holdsBlocksCache.get(el);
+    if (cached !== undefined) return cached;
+    let found = false;
+    for (const c of el.children) {
+      if (BLOCK.has(c.tagName.toUpperCase()) || holdsBlocks(c)) {
+        found = true;
+        break;
+      }
+    }
+    holdsBlocksCache.set(el, found);
+    return found;
+  };
 
   // Block markdown of a node's children, paragraphs split by a blank line.
   const blocks = (node, depth = 0) => {

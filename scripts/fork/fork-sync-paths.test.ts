@@ -59,10 +59,10 @@ function check(pr: Pr) {
 }
 
 test.skipIf(skip)("the rules step leaves its whole output in the file the App step posts", () => {
-  const r = check({ ref: "claude/x", files: ["scripts/fork/x"] });
+  const r = check({ ref: "claude/x", files: ["scripts/fork/daily-update"] });
   expect(r.code).toBe(1);
   expect(r.log).toContain("would merge without a person");
-  expect(r.log).toContain("  scripts/fork/x");
+  expect(r.log).toContain("  scripts/fork/daily-update");
   expect(r.log).toBe(r.out);
 });
 
@@ -80,7 +80,7 @@ test("it runs again when auto-merge is turned on or off, and on every push", () 
 
 test.skipIf(skip)("the rules read the PR's live state from the API", () => {
   rmSync(join(dir, "gh.log"), { force: true });
-  expect(check({ auto: true, files: ["scripts/fork/x"] }).code).toBe(1);
+  expect(check({ auto: true, files: ["scripts/fork/daily-update"] }).code).toBe(1);
   expect(readFileSync(join(dir, "gh.log"), "utf8")).toContain("api repos/cameronsjo/herdr-app/pulls/7\n");
 });
 
@@ -114,11 +114,54 @@ test.skipIf(skip)("a person's branch without auto-merge passes, protected paths 
   expect(check({ files: ["scripts/fork/daily-update", ".github/workflows/ci.yml"] }).code).toBe(0);
 });
 
-for (const path of ["scripts/fork/x", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "CLAUDE.md"]) {
+for (const path of ["scripts/fork/daily-update", ".github/workflows/ci.yml", ".claude/settings.json", ".claude/agents/a.md", ".mcp.json", "docs/fork/weekly-sync.md", "docs/fork/auto-merge.md", "CLAUDE.md"]) {
   test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
     expect(check({ ref: "claude/project-thread-x", files: ["src/a.rs", path] }).code).toBe(1);
   });
 }
+
+// scripts/fork/: the sync routine, what runs on Cameron's Macs or holds a key,
+// and the fork workflow tests stay protected; mod tests and ui-smoke do not.
+for (const path of [
+  "scripts/fork/sync-upstream", "scripts/fork/sync-upstream.test.ts", "scripts/fork/seams",
+  "scripts/fork/fork-sync-paths.test.ts", "scripts/fork/fork-workflow-filters.test.ts", "scripts/fork/fork-mac-build-spctl.test.ts",
+  "scripts/fork/daily-update", "scripts/fork/daily-update-download-only.test.ts", "scripts/fork/bootstrap-download-only",
+  "scripts/fork/mac-sign", "scripts/fork/mac-notarize", "scripts/fork/macos-entitlements.plist", "scripts/fork/queue-linear",
+  "scripts/fork/app-latest", "scripts/fork/app-update.test.ts", "scripts/fork/stamp-version",
+]) {
+  test.skipIf(skip)(`a claude/* branch touching ${path} fails`, () => {
+    const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
+    expect(r.code).toBe(1);
+    expect(r.log).toContain(`  ${path}`);
+  });
+}
+
+for (const path of [
+  "scripts/fork/astrolabe-asks.test.ts", "scripts/fork/decisions.test.ts", "scripts/fork/new-mod.test.ts",
+  "scripts/fork/ui-smoke", "scripts/fork/ui-smoke-fixtures/state.json", "scripts/fork/inline-fork-imports.ts",
+]) {
+  test.skipIf(skip)(`a claude/* branch touching only ${path} passes`, () => {
+    const r = check({ ref: "claude/project-thread-x", files: ["defaults/mods/a/index.js", path] });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("no protected path touched");
+  });
+}
+
+test.skipIf(skip)("auto-merge on with only a mod test passes", () => {
+  expect(check({ auto: true, files: ["scripts/fork/astrolabe-diff.test.ts"] }).code).toBe(0);
+});
+
+test.skipIf(skip)("a protected script renamed to a mod-test name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/astrolabe-x.test.ts", "scripts/fork/mac-sign"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a nested path under a protected name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/mac-sign/helper"] }).code).toBe(1);
+});
+
+test.skipIf(skip)("a rename of a mod test onto a protected name counts", () => {
+  expect(check({ ref: "claude/x", files: ["scripts/fork/fork-x.test.ts", "scripts/fork/astrolabe-x.test.ts"] }).code).toBe(1);
+});
 
 test.skipIf(skip)("names still count: sync/*, a sync upstream title, a foreign head", () => {
   expect(check({ ref: "sync/upstream-20261123", files: ["CLAUDE.md"] }).code).toBe(1);
@@ -148,7 +191,7 @@ test.skipIf(skip)("3000 or more changed files fails, whoever merges", () => {
 });
 
 test.skipIf(skip)("the title is data, never run", () => {
-  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/x"] });
+  const r = check({ title: '$(echo PWNED >&2)"; exit 0', ref: "claude/x", files: ["scripts/fork/daily-update"] });
   expect(r.code).toBe(1);
   expect(r.out).not.toContain("PWNED");
 });
@@ -309,4 +352,167 @@ test("the App's key is read only in the first step, and only from the master-onl
   // The Actions job still fails on its own, so the check stays meaningful before the App is set up.
   expect(yml).toContain("if: ${{ always() && steps.rules.outcome != 'success' }}");
   expect(yml).not.toContain("cancelled()");
+});
+
+// FORK(auto-merge): the job that turns on auto-merge for a ready claude/* PR.
+// The step's script, found by its name, so a step added before it can't swap it.
+function namedRunBlock(name: string) {
+  const at = yml.indexOf(`- name: ${name}\n`);
+  expect(at).toBeGreaterThan(-1);
+  const lines = yml.slice(at).split("        run: |\n")[1].split("\n");
+  const end = lines.findIndex((l) => l.trim() !== "" && !l.startsWith("          "));
+  return lines.slice(0, end < 0 ? undefined : end).map((l) => l.slice(10)).join("\n") + "\n";
+}
+const AUTO_STEP = "Auto-merge a ready Claude PR, and draft it again after a push";
+// Statuses on the head, newest first, as the API lists them.
+type Status = { context: string; state: string; by?: string };
+const APP_BOT = "herdr-app-auto-merge[bot]";
+const MARKED: Status[] = [{ context: "auto-merge", state: "success", by: APP_BOT }];
+type Am = { action?: string; ref?: string; draft?: boolean; auto?: boolean; state?: string; repo?: string; eventSha?: string; token?: string; statuses?: Status[]; enableErr?: string; draftErr?: string };
+function autoMerge(o: Am = {}) {
+  const d = mkdtempSync(join(tmpdir(), "fork-auto-merge-test-"));
+  try {
+    writeFileSync(join(d, "step.sh"), namedRunBlock(AUTO_STEP));
+    mkdirSync(join(d, "bin"));
+    writeFileSync(join(d, "pr.json"), JSON.stringify({
+      head: { sha: HEAD, ref: o.ref ?? "claude/x", repo: { full_name: o.repo ?? "cameronsjo/herdr-app" } },
+      state: o.state ?? "open", draft: o.draft ?? false, node_id: "PR_node7",
+      auto_merge: o.auto ? { merge_method: "merge" } : null,
+    }));
+    writeFileSync(join(d, "bin/gh"), [
+      "#!/bin/bash",
+      `printf '%s\\n' "$*" >> "${d}/gh.log"`,
+      'case "$*" in',
+      `  "api repos/cameronsjo/herdr-app/pulls/7") cat "${d}/pr.json" ;;`,
+      // The real filter runs over the listed statuses: gh's --jq is jq.
+      `  "api repos/cameronsjo/herdr-app/commits/${HEAD}/statuses?per_page=100 --jq "*) jq -r "$4" "${d}/statuses.json" ;;`,
+      `  "api repos/cameronsjo/herdr-app/statuses/${HEAD} "*) echo '{}' ;;`,
+      '  *enablePullRequestAutoMerge*) [ -n "$STUB_ENABLE_ERR" ] && { echo "$STUB_ENABLE_ERR" >&2; exit 1; }; echo "{}" ;;',
+      '  *convertPullRequestToDraft*) [ -n "$STUB_DRAFT_ERR" ] && { echo "$STUB_DRAFT_ERR" >&2; exit 1; }; echo "{}" ;;',
+      '  "api graphql "*) echo "{}" ;;',
+      "  *) exit 9 ;;",
+      "esac",
+      "",
+    ].join("\n"));
+    chmodSync(join(d, "bin/gh"), 0o755);
+    writeFileSync(join(d, "statuses.json"), JSON.stringify((o.statuses ?? []).map((x) => ({ context: x.context, state: x.state, creator: { login: x.by ?? "cameronsjo" } }))));
+    const r = spawnSync("bash", [join(d, "step.sh")], {
+      encoding: "utf8",
+      env: {
+        PATH: `${join(d, "bin")}:${process.env.PATH}`,
+        GH_TOKEN: o.token ?? "tok", REPO: "cameronsjo/herdr-app", PR: "7",
+        ACTION: o.action ?? "ready_for_review", EVENT_HEAD_SHA: o.eventSha ?? HEAD,
+        APP_SLUG: "herdr-app-auto-merge", STUB_ENABLE_ERR: o.enableErr ?? "", STUB_DRAFT_ERR: o.draftErr ?? "",
+      },
+    });
+    const log = existsSync(join(d, "gh.log")) ? readFileSync(join(d, "gh.log"), "utf8") : "";
+    return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), log };
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+
+test.skipIf(skip)("a claude/* PR opened, reopened or marked ready gets its head marked and auto-merge for that head", () => {
+  for (const action of ["opened", "reopened", "ready_for_review"]) {
+    const r = autoMerge({ action });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain(`statuses/${HEAD} -f state=success -f context=auto-merge`);
+    expect(r.log).toContain("enablePullRequestAutoMerge");
+    expect(r.log).toContain("mergeMethod: MERGE, expectedHeadOid: $sha");
+    expect(r.log).toContain(`-f sha=${HEAD}`);
+    // The head is marked before auto-merge goes on, so the run auto_merge_enabled starts finds it marked.
+    expect(r.log.indexOf("context=auto-merge")).toBeLessThan(r.log.indexOf("enablePullRequestAutoMerge"));
+  }
+});
+
+test.skipIf(skip)("other events never mark a head, so a pushed head or one whose auto-merge was turned off stays off", () => {
+  for (const action of ["synchronize", "auto_merge_disabled", "edited", "auto_merge_enabled"]) {
+    const r = autoMerge({ action });
+    expect(r.code).toBe(0);
+    expect(r.log).not.toContain("graphql");
+    expect(r.log).not.toContain("context=auto-merge");
+  }
+});
+
+test.skipIf(skip)("drafts, other branches, other repos, closed PRs and a head that moved are left alone", () => {
+  for (const o of [{ draft: true }, { ref: "fix/x" }, { repo: "someone/fork" }, { state: "closed" }, { eventSha: "b".repeat(40) }] as Am[]) {
+    const r = autoMerge(o);
+    expect(r.code).toBe(0);
+    expect(r.log).not.toContain("graphql");
+    expect(r.log).not.toContain("context=auto-merge");
+  }
+});
+
+test.skipIf(skip)("auto-merge on a head that was not marked ready goes back to draft, whatever the event", () => {
+  // Any event: the push's own run may have been cancelled by a later one.
+  for (const action of ["synchronize", "edited", "auto_merge_enabled", "ready_for_review"]) {
+    const r = autoMerge({ action, auto: true, statuses: [] });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("convertPullRequestToDraft");
+    expect(r.log).not.toContain("enablePullRequestAutoMerge");
+  }
+  const kept = autoMerge({ action: "synchronize", auto: true, statuses: [{ context: "ci", state: "success" }, ...MARKED] });
+  expect(kept.code).toBe(0);
+  expect(kept.log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("a later event finishes turning auto-merge on for a head the App already marked, except when it was turned off", () => {
+  // A run cancelled between the mark and the enable.
+  for (const action of ["edited", "synchronize"]) {
+    const r = autoMerge({ action, statuses: MARKED });
+    expect(r.code).toBe(0);
+    expect(r.log).toContain("enablePullRequestAutoMerge");
+  }
+  const off = autoMerge({ action: "auto_merge_disabled", statuses: MARKED });
+  expect(off.log).not.toContain("graphql");
+  // Someone else's mark is no mark.
+  expect(autoMerge({ action: "edited", statuses: [{ context: "auto-merge", state: "success", by: "cameronsjo" }] }).log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("only the App's newest auto-merge status counts as marked ready", () => {
+  // Posted by someone else: not the App's mark, so the PR goes back to draft.
+  expect(autoMerge({ auto: true, statuses: [{ context: "auto-merge", state: "success", by: "cameronsjo" }] }).log).toContain("convertPullRequestToDraft");
+  // The newest of the App's statuses decides.
+  expect(autoMerge({ auto: true, statuses: [{ context: "auto-merge", state: "failure", by: APP_BOT }, ...MARKED] }).log).toContain("convertPullRequestToDraft");
+  expect(autoMerge({ auto: true, statuses: [...MARKED, { context: "auto-merge", state: "failure", by: APP_BOT }] }).log).not.toContain("graphql");
+});
+
+test.skipIf(skip)("a refused draft or merge fails the job and says what GitHub said", () => {
+  const r = autoMerge({ auto: true, draftErr: "GraphQL: Resource not accessible by integration" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("GitHub refused: GraphQL: Resource not accessible by integration");
+});
+
+test.skipIf(skip)("a PR whose checks already passed is merged at its head instead", () => {
+  const r = autoMerge({ enableErr: "GraphQL: Pull request Pull request is in clean status (enablePullRequestAutoMerge)" });
+  expect(r.code).toBe(0);
+  expect(r.log).toContain("mergePullRequest");
+  expect(r.log).toMatch(/mergePullRequest\(input: \{pullRequestId: \$id, mergeMethod: MERGE, expectedHeadOid: \$sha\}/);
+});
+
+test.skipIf(skip)("any other failure to turn auto-merge on fails the job and merges nothing", () => {
+  const r = autoMerge({ enableErr: "GraphQL: Resource not accessible by integration" });
+  expect(r.code).toBe(1);
+  expect(r.out).toContain("Turning on auto-merge failed");
+  expect(r.log).not.toContain("mergePullRequest");
+});
+
+test.skipIf(skip)("without the App it does nothing and calls nothing", () => {
+  const r = autoMerge({ token: "" });
+  expect(r.code).toBe(0);
+  expect(r.log).toBe("");
+  expect(r.out).toContain("auto-merge App is not set up");
+});
+
+test("auto-merge waits on sync-paths, runs for claude/* PRs on every event, and acts only as its App", () => {
+  const job = yml.slice(yml.indexOf("\n  auto-merge:\n"));
+  expect(job).toContain("needs: sync-paths");
+  expect(job).toContain("environment: auto-merge");
+  expect(job).toContain("if: ${{ startsWith(github.event.pull_request.head.ref, 'claude/') }}\n");
+  expect(job).not.toContain("github.event.action ==");
+  expect(yml.match(/secrets\.AUTO_MERGE_APP_KEY/g)?.length).toBe(1);
+  expect(yml.indexOf("secrets.AUTO_MERGE_APP_KEY")).toBeGreaterThan(yml.indexOf("\n  auto-merge:\n"));
+  expect(job).toContain("GH_TOKEN: ${{ steps.app.outputs.token }}");
+  expect(job).toContain("APP_SLUG: ${{ steps.app.outputs.app-slug }}");
+  // Not the job token (its merges start no workflows on master), and no personal token (admin bypass).
+  expect(job).not.toContain("github.token");
+  expect(job).toMatch(/uses: actions\/create-github-app-token@[0-9a-f]{40} /);
 });

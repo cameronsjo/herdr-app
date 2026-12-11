@@ -6,8 +6,18 @@
 (() => {
   if (globalThis.__cdp) return;
   const byId = new Map(), ids = new WeakMap(), objs = new Map();
+  const byIdCleanup = typeof FinalizationRegistry === "function" ? new FinalizationRegistry((i) => { byId.delete(i); }) : null;
   let next = 1, nextObj = 1;
-  const idOf = (n) => { let i = ids.get(n); if (!i) { i = next++; ids.set(n, i); byId.set(i, new WeakRef(n)); } return i; };
+  const idOf = (n) => {
+    let i = ids.get(n);
+    if (!i) {
+      i = next++;
+      ids.set(n, i);
+      byId.set(i, new WeakRef(n));
+      if (byIdCleanup) byIdCleanup.register(n, i);
+    }
+    return i;
+  };
   const node = (i) => { const n = byId.get(i)?.deref(); if (!n || !n.isConnected) throw new Error("No node with given id found"); return n; };
   const fromOid = (oid) => {
     if (typeof oid !== "string") throw new Error("Invalid remote object id");
@@ -45,9 +55,22 @@
   // Strip zero-width, bidi override/isolate, and Unicode Tag smuggling chars (prompt-injection defense).
   const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
   const text = (s) => (s || "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
-  const hidden = (el) => el.localName === "option" ? !!el.closest("[hidden],[aria-hidden=true]") : el.hidden || el.getAttribute("aria-hidden") === "true" || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName) ||
-    (el.checkVisibility ? !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : (() => { const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0; })());
-  const textHidden = (dom) => { const p = dom.parentElement; return p ? parseFloat(getComputedStyle(p).fontSize) === 0 : false; };
+  let hiddenCache = null, zeroFontCache = null;
+  const hidden = (el) => {
+    if (hiddenCache && hiddenCache.has(el)) return hiddenCache.get(el);
+    const res = el.localName === "option" ? !!el.closest("[hidden],[aria-hidden=true]") : el.hidden || el.getAttribute("aria-hidden") === "true" || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "HEAD", "SVG"].includes(el.tagName) ||
+      (el.checkVisibility ? !el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : (() => { const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0; })());
+    if (hiddenCache) hiddenCache.set(el, res);
+    return res;
+  };
+  const textHidden = (dom) => {
+    const p = dom.parentElement;
+    if (!p) return false;
+    if (zeroFontCache && zeroFontCache.has(p)) return zeroFontCache.get(p);
+    const res = parseFloat(getComputedStyle(p).fontSize) === 0;
+    if (zeroFontCache) zeroFontCache.set(p, res);
+    return res;
+  };
   const INPUT_ROLE = { checkbox: "checkbox", radio: "radio", range: "slider", number: "spinbutton", search: "searchbox", button: "button", submit: "button", reset: "button", image: "button" };
   const role = (el) => {
     const r = el.getAttribute("role"); if (r) return r.split(" ")[0];
@@ -120,14 +143,17 @@
   // Compact output: collapses nameless generic wrappers, avoids duplicating
   // StaticText under named leaf controls, and expands same-origin iframes.
   const axTree = () => {
+    hiddenCache = new WeakMap();
+    zeroFontCache = new WeakMap();
+    try {
     const nodes = [];
     const emit = (dom, r, nm, el, pr) => { const row = [idOf(dom), r, nm, el ? value(el, r) : null, pr ?? (el ? props(el, r) : {}), []]; nodes.push(row); return row; };
     // The AX ids this DOM node gives its parent (an element with no role passes its children up).
     const walk = (dom) => {
       if (dom.nodeType === 3) {
-        if (textHidden(dom)) return [];
         const t = dom.data.replace(INVISIBLE, "").replace(/\s+/g, " ");
-        return t.trim() ? [emit(dom, "StaticText", t, null, {})[0]] : [];
+        if (!t.trim() || textHidden(dom)) return [];
+        return [emit(dom, "StaticText", t, null, {})[0]];
       }
       if (dom.nodeType !== 1 || hidden(dom)) return [];
       if (dom.localName === "iframe") {
@@ -149,6 +175,10 @@
     const root = emit(document, "RootWebArea", text(document.title), null, {});
     root[5] = document.body ? walk(document.body) : [];
     return { nodes };
+    } finally {
+      hiddenCache = null;
+      zeroFontCache = null;
+    }
   };
 
   const describe = (n, depth) => {

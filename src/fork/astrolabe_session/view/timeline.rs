@@ -59,7 +59,7 @@ impl SessionView {
                     .text_color(fg)
                     .child(SharedString::from(text.clone())),
             );
-        let copy = (!*optimistic).then(|| text.clone());
+        let copy = (!*optimistic).then_some(block_index);
         let pending = optimistic.then_some("Sending…");
         self.with_message_actions(block_id, copy, pending, true, bubble, cx)
     }
@@ -72,14 +72,20 @@ impl SessionView {
         let BlockKind::AssistantText { chunks, text, complete, .. } = &block.kind else {
             return div().into_any_element();
         };
-        let finished = complete.then(|| text.clone());
-        let completed = chunks.completed.clone();
-        let streaming = chunks.streaming.clone();
+        let has_copy = *complete && !text.trim().is_empty();
         let style = TextViewStyle::from_theme(&Theme::global(cx));
 
         let mut container = div().w_full().flex().flex_col().gap(px(4.));
-        for chunk in completed {
-            let state = self.cached_markdown_entity(block_id, chunk.index, chunk.hash, &chunk.text, cx);
+        for chunk in &chunks.completed {
+            let state = cached_markdown_entity(
+                &mut self.markdown_cache,
+                &mut self.markdown_cache_order,
+                block_id,
+                chunk.index,
+                chunk.hash,
+                &chunk.text,
+                cx,
+            );
             container = container.child(
                 TextView::new(&state)
                     .style(style.clone())
@@ -90,9 +96,9 @@ impl SessionView {
                     .on_link_click(open_link),
             );
         }
-        if !streaming.trim().is_empty() {
+        if !chunks.streaming.trim().is_empty() {
             container = container.child(
-                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&streaming))
+                TextView::markdown(ElementId::Name(format!("as-stream-{block_id}").into()), strip_invisible(&chunks.streaming))
                     .style(style)
                     .scrollable(false)
                     .selectable(true)
@@ -100,7 +106,7 @@ impl SessionView {
                     .on_link_click(open_link),
             );
         }
-        let copy = finished.filter(|t| !t.trim().is_empty()).map(|t| strip_invisible(&t));
+        let copy = has_copy.then_some(block_index);
         self.with_message_actions(block_id, copy, None, false, container, cx)
     }
 
@@ -128,7 +134,7 @@ impl SessionView {
             .flex()
             .flex_col()
             .child(
-                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "✦", label.into(), state)
+                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, false, false);
                         if ix < this.rendered_row_count {

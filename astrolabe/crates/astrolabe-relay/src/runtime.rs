@@ -3,7 +3,7 @@ use crate::adapters::{
     pi_dialog_timeout_ms, pi_rpc_args,
 };
 use crate::approvals::ApprovalBinding;
-use crate::event_log::{EventLog, LoggedEvent, emit_event};
+use crate::event_log::{EventBus, EventLog, emit_event};
 use crate::pool::{WarmPool, WarmProcess};
 use crate::sessions::{HarnessIdentity, SessionState};
 use astrolabe_protocol::{ClientCommand, HarnessKind, RelayEvent, SessionMode, SessionStatus};
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 /// Encode a `ClientCommand` into the harness-specific stdin NDJSON line.
 pub fn encode_client_command(harness: HarnessKind, cmd: &ClientCommand) -> Option<String> {
@@ -610,7 +610,7 @@ impl SessionRuntime {
         session_id: &str,
         cwd: PathBuf,
         plan: SpawnPlan,
-        events_tx: broadcast::Sender<LoggedEvent>,
+        events_tx: EventBus,
         event_log: Option<Arc<Mutex<EventLog>>>,
         fallback_seq: Arc<AtomicU64>,
         blocked_pids: Arc<Mutex<HashSet<u32>>>,
@@ -1017,7 +1017,7 @@ impl SessionRuntime {
         &mut self,
         cmd: &ClientCommand,
         default_cwd: PathBuf,
-        events_tx: broadcast::Sender<LoggedEvent>,
+        events_tx: EventBus,
         event_log: Option<Arc<Mutex<EventLog>>>,
         fallback_seq: Arc<AtomicU64>,
         blocked_pids: Arc<Mutex<HashSet<u32>>>,
@@ -1519,7 +1519,7 @@ mod from_state_dir_tests {
             },
             notice_tx,
         );
-        let (events_tx, _rx) = broadcast::channel(16);
+        let events_tx = EventBus::new(16);
         let res = rt.handle_command(
             &ClientCommand::TurnAbort {
                 session_id: "cc-idle".into(),

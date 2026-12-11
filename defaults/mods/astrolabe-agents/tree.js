@@ -30,9 +30,10 @@ const keptWhenFolded = (a, urgent) => needsYou(a, urgent) || a.pinned === true;
 // `agents`: what the list shows (sub-agents nested under a parent already dropped).
 // `urgent`: addresses of agents with a blocked helper; each counts as blocked here.
 // `away`: ids of tabs holding an agent that draws under its parent elsewhere (CAM-2577).
-// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away }] }]
+// → [{ space, open, shown, top, needs, kept, groups: [{ tab, shown, members, away, top, needing }] }]
 //   open: unfolded; shown: the shown space; kept: a folded project's blocked and pinned agents;
-//   top: its most urgent status; needs: how many of its agents are blocked.
+//   top: its most urgent status; needs: how many of its agents are blocked. A group's top and
+//   needing (its members that need you) are what a folded tab still shows.
 export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), { folded = null, sinceOf = null, kidsOf } = {}) {
   const list = Array.isArray(agents) ? agents : [];
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
@@ -57,8 +58,13 @@ export function buildTree(spaces, agents, urgent = new Set(), away = new Set(), 
       else groups.push({ tab: { id: a.tab, name: a.tab_name ?? "" }, shown: false, members: [a] });
     }
     if (typeof sinceOf === "function") sortGroups(groups, statusOf, sinceOf, kidsOf);
+    const topOf = (list) => list.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    for (const g of groups) {
+      g.top = topOf(g.members);
+      g.needing = g.members.filter((a) => needsYou(a, urgent));
+    }
     const members = groups.flatMap((g) => g.members);
-    const top = members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+    const top = topOf(members);
     return {
       space,
       open: space.unlisted !== true && (folded instanceof Set ? !folded.has(space.id) : space.active === true),
@@ -96,49 +102,53 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
   });
 }
 
-// The "By state" view (Cameron, 2026-12-08): the Agents view's sections over the same tree. Each tab
-// with an agent goes in the section of its most urgent agent (a blocked helper or a crash counts as
-// Needs you; a status the sidebar doesn't know counts as Idle; a sub-agent drawn under its parent
-// counts for the parent's tab), newest status change first, ties in tree order, then each project's tabs
-// pulled together under its first. Pinned agents (Cameron, 2026-12-09) leave their tab's section for a
-// Pinned section on top, in tree order: a tab keeps its pinned agents there and the rest in its state's
-// section. Empty sections are left out.
-// → [{ status, label, items: [{ project, group }] }]
-export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
-export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
+// The "By state" view as one list (Cameron, 2026-12-11; was five sections with a project label
+// each). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
+// blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
+// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
+// unless it is the shown tab).
+// A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
+// parent's tab; a status the sidebar doesn't know counts as idle); in a run, the more urgent tab
+// first, then the newest status change, then tree order. Pinned agents leave their tab for the
+// Pinned run, in tree order; the tab's other agents stay where their state puts them. Empty runs
+// are left out.
+// → [{ status, items: [{ project, group }] }]
+export const STALE_MS = 8 * 3600000;
+export const RUNS = ["pinned", "blocked", "working", "idle", "stale"];
+const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
+const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
+export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  // A split group's own top and needing, so a folded tab describes only the agents it holds here.
+  const part = (whole, members) => ({
+    ...whole,
+    members,
+    top: members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null),
+    needing: members.filter((a) => needsYou(a, urgent)),
+  });
+  const rankOf = (a) => LIST_RANK[statusOf(a)] ?? LIST_RANK.idle;
+  const runs = Object.fromEntries(RUNS.map((r) => [r, []]));
   const items = [];
-  const pinned = [];
   for (const project of Array.isArray(tree) ? tree : []) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
-      if (pins.length) pinned.push({ project, group: { ...whole, members: pins } });
-      const group = pins.length ? { ...whole, members: whole.members.filter((a) => a.pinned !== true) } : whole;
+      if (pins.length) runs.pinned.push({ project, group: part(whole, pins) });
+      const group = pins.length ? part(whole, whole.members.filter((a) => a.pinned !== true)) : whole;
       if (!group.members.length) continue;
-      const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
-      items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
+      const all = group.members.flatMap((a) => [a, ...(kidsOf(a) ?? [])]);
+      const rank = all.reduce((m, a) => Math.max(m, rankOf(a)), 0);
+      const at = all.filter((a) => rankOf(a) === rank).reduce((m, a) => Math.max(m, Number(sinceOf(a)) || 0), 0);
+      items.push({ project, group, rank, at, i: items.length });
     }
   }
-  return SECTIONS.map(([status, label]) => ({
-    status,
-    label,
-    items: status === "pinned" ? pinned : byFirst(items.filter((x) => x.rank === RANK[status]).sort((a, b) => b.at - a.at || a.i - b.i)).map(({ project, group }) => ({ project, group })),
-  })).filter((sec) => sec.items.length > 0);
-}
-
-// A section's tabs, each project's together (it draws once, as a label): projects in the order of
-// their newest tab, and each project's tabs in the order they came.
-function byFirst(items) {
-  const order = [];
-  const of = new Map();
+  items.sort((a, b) => b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    if (!of.has(x.project)) {
-      of.set(x.project, []);
-      order.push(x.project);
-    }
-    of.get(x.project).push(x);
+    // The shown tab never goes stale: it would hide in the folded run.
+    const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
+    const run = old ? "stale" : RUN_OF[x.rank] ?? "idle";
+    runs[run].push({ project: x.project, group: x.group });
   }
-  return order.flatMap((p) => of.get(p));
+  return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
 }
 
 // The rows a project draws under its own row: [{ kind: "group", group } | { kind: "agent", agent } | { kind: "empty" }].
@@ -147,13 +157,17 @@ function byFirst(items) {
 // agents all draw under a parent elsewhere (`away`). An open project with no agent in any tab
 // draws one "No sessions yet." line instead (CAM-2610, as the design draws a project just
 // opened; its shell tabs stay on the tab row). Folded: its kept agents only.
-export function projectRows(project) {
+// `tabsFolded`: ids of tabs folded by hand. A folded tab of two or more agents is its row (folded:
+// true) and only the members that need you.
+export function projectRows(project, tabsFolded = new Set()) {
   if (!project.open) return project.kept.map((agent) => ({ kind: "agent", agent }));
   if (project.groups.every((g) => g.members.length === 0 && !g.away)) return [{ kind: "empty" }];
   return project.groups.flatMap((group) => {
     if (group.members.length === 0 && group.away) return [];
     if (group.members.length === 1) return [{ kind: "agent", agent: group.members[0], group }];
-    return [{ kind: "group", group }, ...group.members.map((agent) => ({ kind: "agent", agent, group }))];
+    const folded = group.members.length > 1 && tabsFolded.has(group.tab.id);
+    const shown = folded ? group.needing ?? [] : group.members;
+    return [{ kind: "group", group, folded }, ...shown.map((agent) => ({ kind: "agent", agent, group }))];
   });
 }
 
@@ -321,26 +335,45 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
   const sp = Array.isArray(spaces) ? spaces : [];
   const ps = Array.isArray(panes) ? panes : [];
   const home = String(homeDir ?? "").replace(/\/+$/, "");
-  const has = (p) => {
-    const local = (p.machine ?? null) === null;
-    const norm = (f) => {
-      const s = String(f);
-      const full = local && (s === "~" || s.startsWith("~/")) ? `${home}${s.slice(1)}` : s;
-      return full.replace(/\/+$/, "") || "/";
-    };
-    if (typeof p.folder !== "string" || !p.folder) return false;
-    const want = norm(p.folder);
-    return sp.some((s) => {
-      if ((s?.machine ?? null) !== (p.machine ?? null)) return false;
-      if (typeof s.folder === "string" && s.folder && norm(s.folder) === want) return true;
-      const tabs = new Set((s.tabs ?? []).map((t) => t?.id));
-      const cwd = ps.find((x) => tabs.has(x?.tab) && x?.cwd)?.cwd;
-      return typeof cwd === "string" && norm(cwd) === want;
-    });
+  const norm = (f, local) => {
+    const s = String(f);
+    const full = local && (s === "~" || s.startsWith("~/")) ? `${home}${s.slice(1)}` : s;
+    return full.replace(/\/+$/, "") || "/";
   };
+  // Single O(S + P) pass: record each space's first pane cwd (in panes() order) and occupied folders.
+  const tabToSpace = new Map();
+  for (let i = 0; i < sp.length; i++) {
+    for (const t of sp[i]?.tabs ?? []) if (t?.id !== undefined && !tabToSpace.has(t.id)) tabToSpace.set(t.id, i);
+  }
+  const spaceFirstCwd = new Map();
+  for (const x of ps) {
+    if (!x?.cwd) continue;
+    const idx = tabToSpace.get(x.tab);
+    if (idx !== undefined && !spaceFirstCwd.has(idx)) spaceFirstCwd.set(idx, x.cwd);
+  }
+  const occupied = new Map(); // machine (string | null) -> Set<normalizedFolder>
+  const addOccupied = (machine, folder) => {
+    let set = occupied.get(machine);
+    if (!set) { set = new Set(); occupied.set(machine, set); }
+    set.add(folder);
+  };
+  for (let i = 0; i < sp.length; i++) {
+    const s = sp[i];
+    const machine = s?.machine ?? null;
+    const local = machine === null;
+    if (typeof s?.folder === "string" && s.folder) {
+      addOccupied(machine, norm(s.folder, local));
+    }
+    const cwd = spaceFirstCwd.get(i);
+    if (typeof cwd === "string" && cwd) addOccupied(machine, norm(cwd, local));
+  }
   return list
     .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
-    .filter((p) => !has(p))
+    .filter((p) => {
+      if (typeof p.folder !== "string" || !p.folder) return true;
+      const machine = p.machine ?? null;
+      return !occupied.get(machine)?.has(norm(p.folder, machine === null));
+    })
     .map((p) => ({ name: p.name }));
 }
 
@@ -400,4 +433,12 @@ export function relayChats(sessions, panes, terminals, spaces) {
     .sort((a, b) => (RANK[b.status] ?? 0) - (RANK[a.status] ?? 0) || b.at - a.at)
     .slice(0, CHATS_MAX)
     .map(({ at, ...row }) => row);
+}
+
+// FORK(update-line): the version the sidebar's update line announces (update.js draws it), or
+// null: only while the layout asks for the line.
+export function updatedVersion(value, options) {
+  if (options?.update_line !== true) return null;
+  const v = value?.version;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
 }

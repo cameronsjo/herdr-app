@@ -243,7 +243,26 @@ impl AppWindow {
                     }
                     Err(msg) => {
                         tracing::warn!("session.start failed: {msg}");
-                        this.command_error("session.start", &msg, window, cx);
+                        match crate::fork::astrolabe::split_hint(&msg) {
+                            // The relay said what to do next: the reason on the first line,
+                            // the next step under it.
+                            (reason, Some(hint)) => {
+                                // Relay text, escaped as the approval card escapes it.
+                                let shown = |t: &str| crate::fork::astrolabe_card::visible(t, false);
+                                let spec = json!({"kind":"toast", "notification":{
+                                    "title": format!("Chat not started: {}", shown(reason)),
+                                    "body": format!("{}{}", crate::fork::astrolabe::HINT_PREFIX, shown(hint)),
+                                    "level": "error",
+                                }});
+                                this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                            }
+                            (_, None) => this.command_error(
+                                "session.start",
+                                &crate::fork::astrolabe_card::visible(&msg, false),
+                                window,
+                                cx,
+                            ),
+                        }
                     }
                 }
             });

@@ -12,6 +12,7 @@
 
 use crate::event_log::{LoggedEvent, ReplayWindow};
 use crate::peer_auth;
+use crate::error::ErrorCode;
 use crate::relay::{
     self, REQUEST_LINE_MAX, RequestLine, SharedRelay, is_valid_session_id, log_text,
     read_request_line,
@@ -20,6 +21,7 @@ use astrolabe_protocol::{ClientCommand, SessionSocketFrame, SessionSocketRequest
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
@@ -68,10 +70,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
             eprintln!("[astrolabe-relay] session.sock connection refused. Reason: {reason}");
             let _ = write_frame(
                 &mut stream,
-                &SessionSocketFrame::Error {
-                    op: "auth".into(),
-                    error: reason,
-                },
+                &SessionSocketFrame::error("auth", ErrorCode::NotAllowed, reason),
             )
             .await;
             return Ok(());
@@ -95,7 +94,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
     }));
 
     let mut subscribed_session: Option<String> = None;
-    let mut rx: Option<broadcast::Receiver<LoggedEvent>> = None;
+    let mut rx: Option<broadcast::Receiver<Arc<LoggedEvent>>> = None;
     let mut last_sent_seq: u64 = 0;
 
     loop {
@@ -107,10 +106,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                     RequestLine::TooLong => {
                         let _ = write_frame(
                             &mut write_half,
-                            &SessionSocketFrame::Error {
-                                op: "parse".into(),
-                                error: format!("request line exceeds {REQUEST_LINE_MAX} bytes"),
-                            },
+                            &SessionSocketFrame::error("parse", ErrorCode::VersionMismatch, format!("request line exceeds {REQUEST_LINE_MAX} bytes")),
                         ).await;
                         break;
                     }
@@ -124,10 +120,7 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                             Err(e) => {
                                 if write_frame(
                                     &mut write_half,
-                                    &SessionSocketFrame::Error {
-                                        op: "parse".into(),
-                                        error: format!("invalid request: {e}"),
-                                    },
+                                    &SessionSocketFrame::error("parse", ErrorCode::VersionMismatch, format!("invalid request: {e}")),
                                 ).await.is_err() {
                                     break;
                                 }
@@ -135,14 +128,25 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                             }
                         };
                         match req {
+                            SessionSocketRequest::Hello { protocol } => {
+                                let too_old = astrolabe_protocol::client_too_old(protocol);
+                                let reply = if too_old {
+                                    SessionSocketFrame::error("hello", ErrorCode::VersionMismatch, format!(
+                                        "this app speaks protocol {protocol}; the relay needs {} or newer",
+                                        astrolabe_protocol::MIN_CLIENT_PROTOCOL
+                                    ))
+                                } else {
+                                    SessionSocketFrame::hello()
+                                };
+                                if write_frame(&mut write_half, &reply).await.is_err() || too_old {
+                                    break;
+                                }
+                            }
                             SessionSocketRequest::Subscribe { session_id, last_seq } => {
                                 if !is_valid_session_id(&session_id) {
                                     if write_frame(
                                         &mut write_half,
-                                        &SessionSocketFrame::Error {
-                                            op: "subscribe".into(),
-                                            error: format!("invalid session_id: {}", log_text(&session_id)),
-                                        },
+                                        &SessionSocketFrame::error("subscribe", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id))),
                                     ).await.is_err() {
                                         break;
                                     }
@@ -223,7 +227,9 @@ pub async fn handle_session_conn(mut stream: UnixStream, state: SharedRelay) -> 
                             last_sent_seq = ev.seq;
                             if write_frame(
                                 &mut write_half,
-                                &SessionSocketFrame::Event { event: ev },
+                                &SessionSocketFrame::Event {
+                                    event: (*ev).clone(),
+                                },
                             ).await.is_err() {
                                 break;
                             }
@@ -306,10 +312,8 @@ async fn dispatch_command(
     req: SessionSocketRequest,
 ) -> SessionSocketFrame {
     match req {
-        SessionSocketRequest::Subscribe { .. } => SessionSocketFrame::Error {
-            op: "subscribe".into(),
-            error: "internal: subscribe handled directly".into(),
-        },
+        SessionSocketRequest::Subscribe { .. } => SessionSocketFrame::error("subscribe", ErrorCode::Internal, "internal: subscribe handled directly"),
+        SessionSocketRequest::Hello { .. } => SessionSocketFrame::error("hello", ErrorCode::Internal, "internal: hello handled directly"),
         SessionSocketRequest::Send {
             session_id,
             text,
@@ -320,20 +324,14 @@ async fn dispatch_command(
                 op: "send".into(),
                 data: Some(data),
             },
-            Err(error) => SessionSocketFrame::Error {
-                op: "send".into(),
-                error,
-            },
+            Err(error) => SessionSocketFrame::error("send", error.code, error.message),
         },
         SessionSocketRequest::Interrupt {
             session_id,
             cancel_queued,
         } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "interrupt".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("interrupt", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             relay::handle_client_command(
                 state,
@@ -350,10 +348,7 @@ async fn dispatch_command(
         }
         SessionSocketRequest::Stop { session_id } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "stop".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("stop", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             let killed = relay::stop_session(state, &session_id, Some(peer_pid)).await;
             SessionSocketFrame::Ack {
@@ -367,16 +362,10 @@ async fn dispatch_command(
             model,
         } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "set_model".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("set_model", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             if let Err(error) = crate::start_policy::check_model(Some(&model)) {
-                return SessionSocketFrame::Error {
-                    op: "set_model".into(),
-                    error,
-                };
+                return SessionSocketFrame::error("set_model", ErrorCode::StartRefused, error);
             }
             relay::handle_client_command(
                 state,
@@ -394,10 +383,7 @@ async fn dispatch_command(
         }
         SessionSocketRequest::SetThinking { session_id, level } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "set_thinking".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("set_thinking", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             relay::handle_client_command(state, ClientCommand::SetThinking { session_id, level })
                 .await;
@@ -408,10 +394,7 @@ async fn dispatch_command(
         }
         SessionSocketRequest::SetEffort { session_id, effort } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "set_effort".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("set_effort", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             relay::handle_client_command(state, ClientCommand::SetEffort { session_id, effort })
                 .await;
@@ -422,17 +405,11 @@ async fn dispatch_command(
         }
         SessionSocketRequest::SetPermissionMode { session_id, mode } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "set_permission_mode".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("set_permission_mode", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             let harness = crate::runtime::SessionRuntime::infer_harness(&session_id);
             if let Err(error) = crate::start_policy::check_permission_mode(harness, Some(&mode)) {
-                return SessionSocketFrame::Error {
-                    op: "set_permission_mode".into(),
-                    error,
-                };
+                return SessionSocketFrame::error("set_permission_mode", ErrorCode::StartRefused, error);
             }
             relay::handle_client_command(
                 state,
@@ -446,10 +423,7 @@ async fn dispatch_command(
         }
         SessionSocketRequest::Handoff { session_id, target } => {
             if !is_valid_session_id(&session_id) {
-                return SessionSocketFrame::Error {
-                    op: "handoff".into(),
-                    error: format!("invalid session_id: {}", log_text(&session_id)),
-                };
+                return SessionSocketFrame::error("handoff", ErrorCode::NoSession, format!("invalid session_id: {}", log_text(&session_id)));
             }
             match target.as_str() {
                 "terminal" => match relay::handoff_to_terminal(state, &session_id, Some(peer_pid)).await {
@@ -457,10 +431,7 @@ async fn dispatch_command(
                         op: "handoff".into(),
                         data: Some(serde_json::json!({ "argv": spec.argv, "cwd": spec.cwd })),
                     },
-                    Err(error) => SessionSocketFrame::Error {
-                        op: "handoff".into(),
-                        error,
-                    },
+                    Err(error) => SessionSocketFrame::error("handoff", error.code, error.message),
                 },
                 "ui" => match relay::handoff_to_ui(state, &session_id, true).await {
                     Ok(sess) => SessionSocketFrame::Ack {
@@ -470,15 +441,9 @@ async fn dispatch_command(
                             "mode": sess.mode,
                         })),
                     },
-                    Err(error) => SessionSocketFrame::Error {
-                        op: "handoff".into(),
-                        error,
-                    },
+                    Err(error) => SessionSocketFrame::error("handoff", error.code, error.message),
                 },
-                _ => SessionSocketFrame::Error {
-                    op: "handoff".into(),
-                    error: format!("invalid handoff target: {} (expected terminal|ui)", log_text(&target)),
-                },
+                _ => SessionSocketFrame::error("handoff", ErrorCode::VersionMismatch, format!("invalid handoff target: {} (expected terminal|ui)", log_text(&target))),
             }
         }
     }

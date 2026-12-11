@@ -245,7 +245,7 @@ export default class Tabs extends View {
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });
-          else run("tab.select", { id: c.id });
+          else { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // a tab click leaves the home view (CAM-2799)
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(3).opacity(c.active ? 1 : 0.7)

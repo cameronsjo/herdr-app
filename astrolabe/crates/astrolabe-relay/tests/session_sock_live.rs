@@ -108,9 +108,16 @@ async fn peer_auth_refuses_non_gui_client_before_reading_bytes() {
     let mut reader = BufReader::new(stream);
     let frame = read_frame(&mut reader).await;
     match frame {
-        SessionSocketFrame::Error { op, error } => {
+        SessionSocketFrame::Error {
+            op,
+            error,
+            code,
+            hint,
+        } => {
             assert_eq!(op, "auth");
             assert!(error.contains("herdr-app GUI"), "{error}");
+            assert_eq!(code.as_deref(), Some("not_allowed"));
+            assert_eq!(hint.as_deref(), Some("Use the button in the Herdr app."));
         }
         other => panic!("expected auth Error frame, got {other:?}"),
     }
@@ -122,6 +129,65 @@ async fn peer_auth_refuses_non_gui_client_before_reading_bytes() {
         .expect("eof timeout")
         .expect("read eof");
     assert_eq!(n, 0, "connection must close after auth refusal");
+
+    relay::shutdown(&handles.state).await;
+    for t in handles.tasks {
+        t.abort();
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// CAM-2821: `session.sock` answers a hello with what the relay speaks, and `operator.sock`
+/// puts its protocol on every answer.
+#[tokio::test]
+async fn both_sockets_say_which_protocol_the_relay_speaks() {
+    let dir = case_dir("hello");
+    let handles = relay::start(RelayConfig {
+        state_dir: dir.clone(),
+        port: 0,
+        approver_policy: self_policy(),
+        approval_ttl_override: None,
+        harness_bins: HarnessBins::default(),
+        default_cwd: dir.clone(),
+        allowed_roots: vec![dir.clone()],
+        spawn_approval_ticker: false,
+        warm_pi_pool: false,
+        bind_session_sock: true,
+    })
+    .unwrap();
+
+    let stream = UnixStream::connect(dir.join("session.sock")).await.expect("connect");
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    send_line(&mut w, r#"{"op":"hello","protocol":1}"#).await;
+    match read_frame(&mut reader).await {
+        SessionSocketFrame::Hello { protocol, min_client, features, .. } => {
+            assert_eq!(protocol, astrolabe_protocol::PROTOCOL_VERSION);
+            assert_eq!(min_client, astrolabe_protocol::MIN_CLIENT_PROTOCOL);
+            assert!(features.iter().any(|f| f == "error_hints"), "{features:?}");
+        }
+        other => panic!("expected hello, got {other:?}"),
+    }
+
+    let op_sock = dir.join("op.sock");
+    let op = tokio::net::UnixListener::bind(&op_sock).unwrap();
+    let st = std::sync::Arc::clone(&handles.state);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = op.accept().await {
+            let st = std::sync::Arc::clone(&st);
+            tokio::spawn(async move {
+                let _ = relay::handle_operator_conn(stream, st).await;
+            });
+        }
+    });
+    for line in [r#"{"op":"status","protocol":1}"#, r#"{"op":"status"}"#, r#"{"op":"nope"}"#] {
+        let mut s = UnixStream::connect(&op_sock).await.unwrap();
+        s.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        BufReader::new(s).read_line(&mut out).await.unwrap();
+        let answer: astrolabe_protocol::OperatorResponse = serde_json::from_str(out.trim()).unwrap();
+        assert_eq!(answer.protocol, Some(astrolabe_protocol::PROTOCOL_VERSION), "{line}: {out}");
+    }
 
     relay::shutdown(&handles.state).await;
     for t in handles.tasks {

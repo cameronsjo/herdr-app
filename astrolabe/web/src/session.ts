@@ -111,7 +111,9 @@ interface ToolCardNodes {
 interface AssistantTurnNodes {
   card: HTMLDivElement;
   bodyEl: HTMLDivElement;
+  bodyText: Text;
   thinkingPre?: HTMLPreElement;
+  thinkingText?: Text;
 }
 
 function makeKbd(label: string): HTMLElement {
@@ -281,8 +283,19 @@ function mountSessionApp(): void {
   shell.append(topbar, streamWrap, composerDock);
   root.append(shell);
 
+  let scrollQueued = false;
   const scrollToBottom = (): void => {
-    streamWrap.scrollTop = streamWrap.scrollHeight;
+    if (scrollQueued) return;
+    scrollQueued = true;
+    const flush = (): void => {
+      scrollQueued = false;
+      streamWrap.scrollTop = streamWrap.scrollHeight;
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
   };
 
   const widgets = new Map<string, string>();
@@ -437,26 +450,32 @@ function mountSessionApp(): void {
         hdr.textContent = harnessLabel;
         const bodyEl = document.createElement("div");
         bodyEl.className = "turn-body";
+        const bodyText = document.createTextNode("");
+        bodyEl.append(bodyText);
         card.append(hdr, bodyEl);
         streamEl.append(card);
-        nodes = { card, bodyEl };
+        nodes = { card, bodyEl, bodyText };
         messageNodes.set(msgId, nodes);
       }
 
+      const delta = String(ev.delta || "");
       if (kind === "thinking") {
-        if (!nodes.thinkingPre) {
+        if (!nodes.thinkingPre || !nodes.thinkingText) {
           const details = document.createElement("details");
           details.className = "turn-thinking";
           const summary = document.createElement("summary");
           summary.textContent = "Reasoning";
           const pre = document.createElement("pre");
+          const thinkingText = document.createTextNode("");
+          pre.append(thinkingText);
           details.append(summary, pre);
           nodes.card.insertBefore(details, nodes.bodyEl);
           nodes.thinkingPre = pre;
+          nodes.thinkingText = thinkingText;
         }
-        nodes.thinkingPre.textContent = (nodes.thinkingPre.textContent || "") + String(ev.delta || "");
+        nodes.thinkingText.appendData(delta);
       } else {
-        nodes.bodyEl.textContent = (nodes.bodyEl.textContent || "") + String(ev.delta || "");
+        nodes.bodyText.appendData(delta);
       }
       scrollToBottom();
       return;

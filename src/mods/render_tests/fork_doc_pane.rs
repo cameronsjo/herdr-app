@@ -13,7 +13,7 @@ const PLAN: &str = "# Fix the refresh race\\n\\n## Problem\\n\\nTwo refreshes ca
 fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
     cx.update(herdr_shell::init);
     let setup = format!(
-        "this.error = null; this.file = '/fixture/Work/plans/auth-fix.md'; this.adopt('{PLAN}'); this.root = '/fixture/Work'; this.vault = 'Work'; this.agent = '{agent}'; \
+        "this.error = null; this.file = '/fixture/Work/plans/auth-fix.md'; this.tabs = ['/fixture/Notes/ideas.md', this.file]; this.active = 1; this.adopt('{PLAN}'); this.root = '/fixture/Work'; this.vault = 'Work'; this.agent = '{agent}'; \
          this.linksIn = ['/fixture/Work/notes/session-tokens.md', '/fixture/Work/adr/ADR-014 token storage.md']; {extra}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-doc", json!({}), 268, &setup, |values| {
@@ -26,7 +26,7 @@ fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
 fn the_doc_pane_shows_the_path_vault_agent_views_outline_and_links_in(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "");
     for want in [
-        "\"plans/auth-fix.md\"", "Vault: Work · linked from Done", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
+        "doc-tab-0", "\"ideas.md\"", "doc-tab-1", "\"auth-fix.md\"", "doc-tab-close-1", "doc-tab-add", "Vault: Work · linked from Done", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
         "doc-outline", "\"Outline\"", "\"Fix the refresh race\"", "\"Problem\"", "\"Approach\"", "\"Steps\"",
         "\"Links in\"", "\"session-tokens\"", "\"ADR-014 token storage\"", "doc-text", "doc-approve", "\"Approve plan\"", "doc-send", "Comment to Done",
     ] {
@@ -70,8 +70,84 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
 fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.file = '/fixture/Work/notes/ideas.md';");
     assert!(!tree.contains("doc-approve"), "{tree}");
-    let bare = doc(cx, "t2", "this.file = null; this.folder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md', '/fixture/Work/plans/b.md'];");
+    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md', '/fixture/Work/plans/b.md'];");
     for want in ["doc-pick", "Markdown in ~/Work, newest first", "\"a.md\"", "\"plans/b.md\""] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
+}
+
+/// The rail button folds the outline and links-in column away; the doc keeps the width.
+#[gpui::test]
+fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
+    let open = doc(cx, "t2", "");
+    assert!(open.contains("doc-rail") && open.contains("doc-outline"), "{open}");
+    let shut = doc(cx, "t2", "this.railOpen = false;");
+    assert!(shut.contains("doc-rail"), "{shut}");
+    for gone in ["doc-outline", "\"Outline\"", "\"Links in\""] {
+        assert!(!shut.contains(gone), "{gone}: {shut}");
+    }
+    assert!(shut.contains("doc-text"), "{shut}");
+    // The vault and agent line moves to the row.
+    assert!(shut.contains("Vault: Work · linked from Done"), "{shut}");
+}
+
+/// The + button lists the folder's docs in place of the doc; the tabs stay.
+#[gpui::test]
+fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.picking = true; this.pickFolder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md'];");
+    for want in ["doc-tab-0", "doc-tab-1", "doc-pick", "\"a.md\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    for gone in ["doc-text", "doc-outline", "doc-mode-Read"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
+}
+
+/// The session's journal is the first tab, named Journal, with no close mark.
+#[gpui::test]
+fn the_doc_pane_pins_the_session_journal_first(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.journal = '/fixture/.claude/cadence/sessions/s1/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1;");
+    for want in ["doc-tab-0", "\"Journal\"", "journal.svg", "doc-tab-1", "doc-tab-close-1"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("doc-tab-close-0"), "{tree}");
+}
+
+/// Front matter shows as chips above the doc, not as text in it.
+#[gpui::test]
+fn the_doc_pane_shows_front_matter_as_chips(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.adopt('---\\nstatus: draft\\nowner: cam\\n---\\n# Title\\n\\n> [!note] Heads up\\n> body\\n');");
+    for want in ["doc-props", "doc-prop-0", "\"status\"", "\"draft\"", "doc-prop-1", "\"owner\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    let plain = doc(cx, "t2", "");
+    assert!(!plain.contains("doc-props"), "{plain}");
+}
+
+/// A right-click on a tab opens its menu: Open beside, Copy path, and Close (not on the journal).
+#[gpui::test]
+fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.menuTab = 0;");
+    for want in ["doc-tab-menu-0", "\"Open beside\"", "\"Copy path\"", "doc-tab-menu-0-close"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(tree.contains(":open[Bool(true)]"), "{tree}");
+    // The menu's content is always in the tree; the popover shows it only while open.
+    let shut = doc(cx, "t2", "");
+    assert!(!shut.contains(":open[Bool(true)]"), "{shut}");
+    let journal = doc(cx, "t2", "this.journal = '/fixture/j/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1; this.menuTab = 0;");
+    assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
+}
+
+/// The row's Copy menu: markdown, formatted text and HTML source.
+#[gpui::test]
+fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
+    let shut = doc(cx, "t2", "");
+    // The menu's content is always in the tree; the popover shows it only while open.
+    assert!(shut.contains("doc-copy-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
+    let open = doc(cx, "t2", "this.copyOpen = true;");
+    for want in ["doc-copy-markdown", "\"Copy as markdown\"", "doc-copy-formatted", "\"Copy as formatted text\"", "doc-copy-html", "\"Copy as HTML source\""] {
+        assert!(open.contains(want), "missing {want}: {open}");
+    }
+    assert!(open.contains(":open[Bool(true)]"), "{open}");
 }

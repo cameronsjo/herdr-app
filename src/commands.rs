@@ -81,8 +81,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("browser.print", &[opt("pane"), opt("browser")],
         "Open the macOS print dialog for a person-profile WebKit browser pane (unsupported on CEF; default: the focused browser, or the browser in `pane`). Refused on agent-profile panes."),
     // FORK(browser): the page as markdown on the clipboard (CAM-2836).
-    cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope")],
-        "Copy a browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". A toast says how many words. The control socket converts only agent-profile (test) pages."),
+    cmd("browser.markdown", &[opt("pane"), opt("browser"), opt("scope"), opt("to"), opt("project"), opt("grant"), opt("shown")],
+        "A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope \"main\" (default: the article, without the page's nav, footers and ads), \"page\" (everything visible) or \"selection\". to \"copy\" (default: the clipboard), \"file\" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), \"doc\" (that file, opened in the Doc pane beside the page) or \"agent\" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages."),
     cmd("browser.agent_access", &[req("browser"), req("on")],
         "Turn agent access off for a browser (on: false): its agent's connection ends and the page reopens. Turning it on is only for the person: \"Allow agent…\" in an agent-profile browser's header opens a macOS dialog, and only its Allow turns it on; this command refuses on: true."),
     // What you see.
@@ -112,6 +112,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.paste", &[], "Paste into the focused terminal (copied files as if dropped; an image alone as terminal.paste_image pastes it)."),
     cmd("terminal.paste_image", &[], "Ctrl+V: the clipboard's image as a file on the focused terminal's machine, when that's another one; on Windows, paste clipboard text; otherwise Ctrl+V goes to the terminal."),
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
+    // FORK(attention): run by src/window/fork_attention.rs.
+    cmd("agent.dismiss", &[req("terminal")], "Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
     cmd("agent.next", &[], "Show the next agent, in the order the agents list shows them."),
     cmd("agent.prev", &[], "Show the previous agent."),
@@ -135,7 +137,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.feedback", &[opt("message"), opt("from")], "Draft feedback for the person to review and send (from: person or agent)."),
     cmd("app.palette", &[], "Toggle the command palette: every command by name, with its key; calling again closes it."),
     cmd("app.settings", &[opt("section")], "Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only)."),
-    cmd("app.check_updates", &[], "Look for a newer Herdr and herdr-core now."),
+    cmd("app.check_updates", &[], "Look for a newer Herdr and herdr-core now, even when automatic checks are off."),
+    cmd("app.download_update", &[], "Download an available Herdr update and stage it for restart."),
     cmd("app.update_core", &[], "Update herdr-core to its latest release of this generation; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
     cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),

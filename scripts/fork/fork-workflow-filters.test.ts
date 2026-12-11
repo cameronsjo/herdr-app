@@ -89,7 +89,7 @@ test("fork-mac-build.yml moves concurrency to build, sign, and publish jobs", ()
 });
 
 test("fork-mac-build.yml releases the app when only the relay build fails", () => {
-  expect(MAC_BUILD_YML).toContain("  publish:\n    needs: [sign, relay]\n    # Runs when sign passed, whatever relay did (see relay).\n    if: ${{ !cancelled() && needs.sign.result == 'success' }}\n");
+  expect(MAC_BUILD_YML).toContain("  publish:\n    needs: [build, sign, relay]\n    # Runs when sign passed, whatever relay did (see relay).\n    if: ${{ !cancelled() && needs.sign.result == 'success' }}\n");
   // Every relay step in publish is skipped when relay did not pass.
   const publish = MAC_BUILD_YML.split("\n  publish:\n")[1];
   expect(publish.match(/name: astrolabe-macos-aarch64\n/g)?.length).toBe(1);

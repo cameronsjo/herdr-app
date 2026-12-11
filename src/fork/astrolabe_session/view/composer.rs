@@ -40,12 +40,13 @@ impl SessionView {
                 );
             }
             ConnectionState::Error(e) => {
-                box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(e.clone())));
+                // Escaped, with the next step (a version mismatch's) on its own line.
+                box_el = box_el.child(crate::fork::astrolabe_card::error_lines(e));
             }
             _ => {}
         }
         if let Some(err) = &self.store.last_error {
-            box_el = box_el.child(div().text_size(px(11.)).text_color(blocked).child(SharedString::from(err.clone())));
+            box_el = box_el.child(crate::fork::astrolabe_card::error_lines(err));
         }
 
         // One status line while the agent runs: what it is doing, and Stop.
@@ -194,9 +195,10 @@ impl SessionView {
         // `@` file mention popup when draft ends with `@<query>`.
         if let (Some(mention), Some(cwd)) = (
             active_mention_token(&self.store.composer_draft),
-            self.store.plan.cwd.as_deref(),
+            self.store.plan.cwd.clone(),
         ) {
-            let matches = self.mention_cache.matches(Path::new(cwd), &mention.query);
+            self.ensure_mention_scan(PathBuf::from(&cwd), cx);
+            let matches = self.cached_mention_matches(Path::new(&cwd), &mention.query);
             if !matches.is_empty() {
                 let mut popup = div()
                     .w_full()

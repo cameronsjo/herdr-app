@@ -180,3 +180,104 @@ export function recentDocs(stdout, limit = 40) {
     return { time: Number(row.slice(0, at)), file: row.slice(at + 1) };
   }).filter((r) => Number.isFinite(r.time) && MD.test(r.file)).sort((a, b) => b.time - a.time).slice(0, limit).map((r) => r.file);
 }
+
+// Tabs: the docs open in one pane, as absolute paths, and which one shows. `where` is "here"
+// (the shown tab now holds the file) or "new" (a tab of its own, or the one that already holds
+// it). Past `max` tabs the oldest other than the new one closes (the pane saved the shown one
+// before calling). Pure, so the pane and tests agree.
+export const MAX_TABS = 8;
+// A `pinned` tab (the session's journal) is never replaced or closed by the cap.
+export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = null) {
+  const next = tabs.slice();
+  const have = next.indexOf(file);
+  if (have > -1) return { tabs: next, active: have };
+  if (where === "here" && active >= 0 && active < next.length && next[active] !== pinned) { next[active] = file; return { tabs: next, active }; }
+  next.push(file);
+  let at = next.length - 1;
+  while (next.length > max) {
+    const drop = next.findIndex((f, i) => i !== at && f !== pinned);
+    if (drop < 0) break;
+    next.splice(drop, 1); if (drop < at) at--;
+  }
+  return { tabs: next, active: at };
+}
+
+// The journal a Claude Code session keeps (the cadence journaling skill), from the transcript path
+// its terminal's `transcript_path` label names: `<config>/projects/<folder>/<session>.jsonl` gives
+// `<config>/cadence/sessions/<session>/journal.md`. The label is any process's text, so a path that
+// isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives null.
+// The Timeline pane's `sessionOf` checks, for POSIX paths only (macOS and Linux, where Claude
+// Code and this pane's agents run); mods can't import across folders.
+export function journalOf(transcript) {
+  if (typeof transcript !== "string") return null;
+  const path = transcript.trim();
+  if (!path.startsWith("/") || path.includes("\n")) return null;
+  const parts = path.split("/");
+  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
+  if (!m) return null;
+  return `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+}
+
+// Puts the journal first among the tabs (once), keeping the shown tab shown.
+export function withJournal(tabs, active, journal, max = MAX_TABS) {
+  if (!journal || tabs[0] === journal) return { tabs, active };
+  const rest = tabs.filter((f) => f !== journal);
+  const shownFile = tabs[active];
+  const next = [journal, ...rest];
+  // Over the cap, the oldest tab that isn't shown closes.
+  while (next.length > max) { const drop = next.findIndex((f, i) => i > 0 && f !== shownFile); if (drop < 0) break; next.splice(drop, 1); }
+  return { tabs: next, active: shownFile === undefined ? -1 : next.indexOf(shownFile) };
+}
+
+// Closing tab `i`: the tab to its right shows next, else the one to its left; -1 when none is left.
+export function dropTab(tabs, active, i) {
+  if (i < 0 || i >= tabs.length) return { tabs, active };
+  const next = tabs.filter((_f, j) => j !== i);
+  if (!next.length) return { tabs: next, active: -1 };
+  if (i < active) return { tabs: next, active: active - 1 };
+  if (i > active) return { tabs: next, active };
+  return { tabs: next, active: Math.min(i, next.length - 1) };
+}
+
+// What Read draws, from the doc's text: front matter lifted out as properties (shown as chips
+// above the doc), Obsidian callouts (`> [!note] Title`) given a bold title line, and `==marked==`
+// text as a highlight (`<mark>`, which the view draws). Fenced code and code spans keep their text.
+const CALLOUT_ICONS = { note: "ⓘ", info: "ⓘ", abstract: "≡", summary: "≡", tldr: "≡", todo: "☐", tip: "✦", hint: "✦", important: "!",
+  success: "✓", check: "✓", done: "✓", question: "?", help: "?", faq: "?", warning: "⚠", caution: "⚠", attention: "⚠",
+  failure: "✕", fail: "✕", missing: "✕", danger: "⚠", error: "✕", bug: "✕", example: "▸", quote: "❝", cite: "❝" };
+export const MAX_PROPS = 8;
+export function forReading(markdown) {
+  let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const props = [];
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) {
+      for (const line of lines.slice(1, end)) {
+        const m = /^([A-Za-z0-9_][\w.-]*):\s*(.*?)\s*$/.exec(line);
+        if (!m || !m[2] || props.length >= MAX_PROPS) continue;
+        const value = m[2].replace(/^(["'])(.*)\1$/, "$2");
+        props.push({ key: m[1], value: value.length > 60 ? value.slice(0, 59) + "…" : value });
+      }
+      lines = lines.slice(end + 1);
+    }
+  }
+  let fence = null;
+  const out = [];
+  for (const line of lines) {
+    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+    if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = null; out.push(line); continue; }
+    if (fence) { out.push(line); continue; }
+    const c = /^(\s{0,3}>\s?)\[!([A-Za-z-]+)\][+-]?\s*(.*)$/.exec(line);
+    if (c) {
+      const type = c[2].toLowerCase();
+      const title = c[3].trim() || type[0].toUpperCase() + type.slice(1);
+      out.push(`${c[1]}**${CALLOUT_ICONS[type] ?? "ⓘ"} ${title}**`, c[1].trimEnd());
+      continue;
+    }
+    // An indented code line, and code spans and link addresses in a line, keep their `==`.
+    if (/^( {4}|\t)/.test(line) && !/^\s*([-*+]|\d+[.)])\s/.test(line)) { out.push(line); continue; }
+    out.push(line.split(/(`[^`]*`|\]\([^)]*\))/).map((part, i) => i % 2 ? part : part.replace(/==(?=\S)([^=\n]*?\S)==/g, "<mark>$1</mark>")).join(""));
+  }
+  return { text: out.join("\n"), props };
+}

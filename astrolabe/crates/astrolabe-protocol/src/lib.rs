@@ -604,6 +604,12 @@ pub enum SessionSocketRequest {
         session_id: String,
         target: String,
     },
+    /// The app's first line on a connection (CAM-2821): its [`PROTOCOL_VERSION`]. The relay
+    /// answers with a `hello` frame, or a `version_mismatch` error and closes. A client that
+    /// sends no hello is taken as protocol 0.
+    Hello {
+        protocol: u32,
+    },
 }
 
 /// Relay -> Client NDJSON frames streamed over `session.sock`.
@@ -635,10 +641,69 @@ pub enum SessionSocketFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<Value>,
     },
+    /// The answer to a `hello` request: what this relay speaks (CAM-2821).
+    Hello {
+        /// The relay's [`PROTOCOL_VERSION`].
+        protocol: u32,
+        /// The oldest app protocol the relay serves ([`MIN_CLIENT_PROTOCOL`]).
+        min_client: u32,
+        /// The relay's crate version, for error text.
+        relay_version: String,
+        /// What this relay supports ([`FEATURES`]), for an app to check before it relies on one.
+        features: Vec<String>,
+    },
     Error {
         op: String,
         error: String,
+        /// An [`ErrorCode`] string. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// [`ErrorCode::hint`] for `code`. Absent from an older relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
+}
+
+/// The relay's socket protocol version (CAM-2821). Bump it when a change to
+/// `session.sock` or `operator.sock` would break an app built for the previous one, and
+/// raise the app's floor or [`MIN_CLIENT_PROTOCOL`] to match.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The oldest app protocol the relay serves. 0 is an app from before the hello, which
+/// sends none.
+pub const MIN_CLIENT_PROTOCOL: u32 = 0;
+
+/// What this relay supports, listed in its hello. Add a name when the app needs to tell a
+/// relay with a feature from one without it.
+pub const FEATURES: &[&str] = &["error_hints", "shown_v3", "deny_reason", "session_new"];
+
+/// Whether an app speaking `protocol` is too old for this relay.
+// Always false while the floor is 0; it starts to bite when the floor is raised.
+#[allow(clippy::absurd_extreme_comparisons)]
+pub fn client_too_old(protocol: u32) -> bool {
+    protocol < MIN_CLIENT_PROTOCOL
+}
+
+impl SessionSocketFrame {
+    /// This relay's `hello` frame.
+    pub fn hello() -> Self {
+        SessionSocketFrame::Hello {
+            protocol: PROTOCOL_VERSION,
+            min_client: MIN_CLIENT_PROTOCOL,
+            relay_version: env!("CARGO_PKG_VERSION").to_owned(),
+            features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        }
+    }
+
+    /// An `error` frame for `op` with its code and the code's hint.
+    pub fn error(op: impl Into<String>, code: ErrorCode, error: impl Into<String>) -> Self {
+        SessionSocketFrame::Error {
+            op: op.into(),
+            error: error.into(),
+            code: Some(code.as_str().to_owned()),
+            hint: Some(code.hint().to_owned()),
+        }
+    }
 }
 
 /// Operator requests sent over `operator.sock` (peer-credential verified).
@@ -773,13 +838,136 @@ pub const SHOWN_V3: u32 = 3;
 /// The `shown` versions this relay compares, as `state.json` lists them in `shownVersions`.
 pub const SHOWN_VERSIONS: [u32; 2] = [2, SHOWN_V3];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What kind of failure a relay error is, so a client can tell the person what to do next.
+/// Sent as `code` beside `error`, with the matching [`ErrorCode::hint`] as `hint`. A client
+/// shows `hint` as written and reads `code` as a string: a newer relay may send codes this
+/// build does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// An Approve's displayed text no longer matches the request.
+    StaleCard,
+    /// Already answered, timed out, or its agent exited.
+    Gone,
+    /// The session is handed off to a terminal.
+    InTerminal,
+    /// The agent never got the answer (recorded as a deny).
+    NotDelivered,
+    /// A Deny reason the relay refuses (too long, odd characters).
+    BadReason,
+    /// The relay is shutting down.
+    Stopping,
+    /// A new session refused (folder, model or mode).
+    StartRefused,
+    /// The session is unknown or not running.
+    NoSession,
+    /// The request did not come from the Herdr app.
+    NotAllowed,
+    /// The client and the relay disagree on the request format.
+    VersionMismatch,
+    /// Anything else.
+    Internal,
+}
+
+impl ErrorCode {
+    pub const ALL: [ErrorCode; 11] = [
+        ErrorCode::StaleCard,
+        ErrorCode::Gone,
+        ErrorCode::InTerminal,
+        ErrorCode::NotDelivered,
+        ErrorCode::BadReason,
+        ErrorCode::Stopping,
+        ErrorCode::StartRefused,
+        ErrorCode::NoSession,
+        ErrorCode::NotAllowed,
+        ErrorCode::VersionMismatch,
+        ErrorCode::Internal,
+    ];
+
+    /// The code as it goes on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::StaleCard => "stale_card",
+            ErrorCode::Gone => "gone",
+            ErrorCode::InTerminal => "in_terminal",
+            ErrorCode::NotDelivered => "not_delivered",
+            ErrorCode::BadReason => "bad_reason",
+            ErrorCode::Stopping => "stopping",
+            ErrorCode::StartRefused => "start_refused",
+            ErrorCode::NoSession => "no_session",
+            ErrorCode::NotAllowed => "not_allowed",
+            ErrorCode::VersionMismatch => "version_mismatch",
+            ErrorCode::Internal => "internal",
+        }
+    }
+
+    /// What the person can do next, in one sentence.
+    pub fn hint(self) -> &'static str {
+        match self {
+            ErrorCode::StaleCard => "Reopen it and decide again. The request is still waiting.",
+            ErrorCode::Gone => "Nothing to do: it was already settled.",
+            ErrorCode::InTerminal => {
+                "Answer in the terminal, or hand the session back to the app."
+            }
+            ErrorCode::NotDelivered => "Ask the agent to try again.",
+            ErrorCode::BadReason => {
+                "Shorten the reason or remove special characters, then deny again."
+            }
+            ErrorCode::Stopping => "Try again in a few seconds.",
+            ErrorCode::StartRefused => {
+                "Pick a folder under an allowed root, or check the model and mode."
+            }
+            ErrorCode::NoSession => "Start a new chat from the palette.",
+            ErrorCode::NotAllowed => "Use the button in the Herdr app.",
+            ErrorCode::VersionMismatch => "Update Herdr and the relay to the same release.",
+            ErrorCode::Internal => {
+                "Try again. If it keeps failing, restart the relay; your chats are kept."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct OperatorResponse {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// An [`ErrorCode`] string, set with `error`. Absent from an older relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// [`ErrorCode::hint`] for `code`. Absent from an older relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// The relay's [`PROTOCOL_VERSION`], on every answer (CAM-2821). `operator.sock` takes
+    /// one request per connection, so the version rides on the request and the answer
+    /// instead of a separate hello line. Absent from a relay older than the hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u32>,
+}
+
+impl OperatorResponse {
+    /// A failure: `ok: false`, the message, its code and the code's hint.
+    pub fn failed(code: ErrorCode, error: impl Into<String>, data: Option<Value>) -> Self {
+        Self {
+            ok: false,
+            data,
+            error: Some(error.into()),
+            code: Some(code.as_str().to_owned()),
+            hint: Some(code.hint().to_owned()),
+            protocol: None,
+        }
+    }
+
+    /// A success carrying `data`.
+    pub fn success(data: Option<Value>) -> Self {
+        Self {
+            ok: true,
+            data,
+            ..Self::default()
+        }
+    }
 }
 
 /// `pi-sandbox` <-> `astrolabe-relay` IPC over `egress.sock`.
@@ -1187,6 +1375,46 @@ pub struct StateSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CAM-2821: the hello is a request any relay can parse, and an older relay, which reads
+    /// requests with this same serde shape, ignores the `protocol` an app adds to a line.
+    #[test]
+    fn the_hello_round_trips_and_an_added_protocol_field_is_ignored() {
+        let req: SessionSocketRequest = serde_json::from_str(r#"{"op":"hello","protocol":1}"#).unwrap();
+        assert_eq!(req, SessionSocketRequest::Hello { protocol: 1 });
+        let frame = serde_json::to_value(SessionSocketFrame::hello()).unwrap();
+        assert_eq!(frame["frame"], "hello");
+        assert_eq!(frame["protocol"], PROTOCOL_VERSION);
+        assert_eq!(frame["min_client"], MIN_CLIENT_PROTOCOL);
+        assert!(frame["features"].as_array().is_some_and(|f| !f.is_empty()));
+        for line in [
+            r#"{"op":"status","protocol":1}"#,
+            r#"{"op":"kill","session_id":"pi-1","protocol":1}"#,
+        ] {
+            serde_json::from_str::<OperatorRequest>(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        }
+        assert!(!client_too_old(0), "an app from before the hello is still served");
+        let answer: OperatorResponse = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+        assert_eq!(answer.protocol, None, "an older relay's answer has no protocol");
+    }
+
+    #[test]
+    fn every_error_code_has_a_hint_and_its_wire_name() {
+        for code in ErrorCode::ALL {
+            assert_eq!(
+                serde_json::to_value(code).unwrap(),
+                serde_json::Value::String(code.as_str().into())
+            );
+            assert!(code.hint().ends_with('.'), "{code:?}");
+        }
+        let resp = OperatorResponse::failed(ErrorCode::Gone, "approval apr_x not found", None);
+        let v = serde_json::to_value(&resp).unwrap();
+        assert_eq!(v["code"], "gone");
+        assert_eq!(v["hint"], ErrorCode::Gone.hint());
+        // An older relay's response, with neither field, still parses.
+        let old: OperatorResponse = serde_json::from_str(r#"{"ok":false,"error":"x"}"#).unwrap();
+        assert_eq!((old.code, old.hint), (None, None));
+    }
 
     #[test]
     fn an_item_harness_serializes_as_the_session_harness_and_codex_is_hook_only() {

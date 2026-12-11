@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# FORK(app-update): points the app's built-in updater at the newest fork build
+# that is safe to install. The app reads one file, latest.json on the release
+# `app-latest`; this moves it forward.
+#
+#   scripts/fork/app-latest
+#
+# It looks at master's newest commits (HERDR_APP_LATEST_SCAN, default 10),
+# newest first, and moves app-latest to the first build that passes every
+# check below and is newer than what app-latest holds. Looking at the last
+# few, not one given commit, means any run converges: a run that GitHub
+# dropped from the concurrency queue, or a manual one, still catches up.
+# A build qualifies when (daily-update's gate, moved into CI so every Mac gets
+# it without gh or a token):
+#   - it is the merge commit of a PR merged into master;
+#   - ci.yml, fork-browser.yml and fork-mac-build.yml each succeeded on that
+#     push to master, and no run of them failed;
+#   - its `browser-<sha>` release is published and holds app-latest.json
+#     (fork-mac-build writes it only for a Developer ID signed build);
+#   - that manifest names this release's tarball with a sha256, and its
+#     version is x.y.z-fork.NNNNNN where NNNNNN is the run number of the
+#     fork-mac-build run that succeeded for that commit;
+#   - the tarball matches that sha256 and its attestation says
+#     fork-mac-build.yml on master built it from that commit.
+# Run by .github/workflows/fork-app-latest.yml. Needs GH_TOKEN (contents:
+# write, actions: read, attestations: read) and REPO (owner/name).
+# A commit whose manifest or tarball fails a check is an error (::error::)
+# and is skipped; an older one may still move the feed.
+# Exit: 0 moved, or nothing newer qualifies (says why per commit); 1 a call
+# failed, or a commit failed a check (even when an older one moved it).
+set -uo pipefail
+
+: "${REPO:?app-latest: REPO (owner/name) is not set}"
+scan=${HERDR_APP_LATEST_SCAN:-10}
+[[ $scan =~ ^[1-9][0-9]?$ ]] || { echo "app-latest: HERDR_APP_LATEST_SCAN must be 1 to 99" >&2; exit 1; }
+required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml)
+latest_tag=app-latest
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+bad=0
+
+# What app-latest holds now: "" only when the release or its latest.json is
+# really missing (before the first move). A failed read is an error, never
+# "nothing", or the never-backwards check would be skipped.
+have=''
+if assets=$(gh api "repos/$REPO/releases/tags/$latest_tag" --jq '.assets[].name' 2>"$work/err"); then
+  # The release exists, so it must hold latest.json: one missing (a failed
+  # --clobber upload) must not reset the never-backwards floor.
+  [[ $'\n'$assets$'\n' == *$'\nlatest.json\n'* ]] &&
+    gh release download "$latest_tag" -R "$REPO" -p latest.json -D "$work/old" >/dev/null 2>&1 &&
+    have=$(jq -r '.version // ""' "$work/old/latest.json") && [[ -n $have ]] ||
+    { echo "app-latest: could not read $latest_tag's latest.json; fix or delete the release $latest_tag" >&2; exit 1; }
+elif ! grep -q 'HTTP 404' "$work/err"; then
+  echo "app-latest: the GitHub API did not answer: $(head -c 300 "$work/err")" >&2; exit 1
+fi
+echo "app-latest: holds ${have:-nothing yet}"
+
+# Prints why <sha> does not qualify and returns 1, or returns 0 with its
+# manifest at $work/<sha>/app-latest.json and its version in $version.
+# Returns 2 for a manifest or tarball that failed a check (an error).
+version='' stop=0
+check() {
+  local sha=$1 tag="browser-$1" prs runs wf line ok failed run_no draft new url want got
+  local dir="$work/$sha"
+  prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number") ||
+    { echo "  the GitHub API did not answer (pulls)"; return 2; }
+  [[ -n $prs ]] || { echo "  not the merge commit of a PR merged into master"; return 1; }
+  runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.status) \(.conclusion) \(.run_number)"') ||
+    { echo "  the GitHub API did not answer (runs)"; return 2; }
+  run_no=''
+  for wf in "${required[@]}"; do
+    ok='' failed=''
+    while IFS= read -r line; do
+      case $line in
+        "$wf completed success "*) ok=1; [[ $wf == *fork-mac-build.yml ]] && run_no=${line##* } ;;
+        "$wf completed failure "* | "$wf completed cancelled "* | "$wf completed timed_out "*) failed=1 ;;
+      esac
+    done <<<"$runs"
+    [[ -z $failed ]] || { echo "  a run of $wf failed"; return 1; }
+    [[ -n $ok ]] || { echo "  $wf has not succeeded on master yet"; return 1; }
+  done
+  draft=$(gh api "repos/$REPO/releases/tags/$tag" --jq .draft 2>/dev/null) || { echo "  no release $tag"; return 1; }
+  [[ $draft == false ]] || { echo "  $tag is still a draft"; return 1; }
+  gh release download "$tag" -R "$REPO" -p app-latest.json -D "$dir" >/dev/null 2>&1 ||
+    { echo "  $tag has no app-latest.json (an ad hoc signed build, or one from before it)"; return 1; }
+  new="$dir/app-latest.json"
+  version=$(jq -r '.version // ""' "$new")
+  url=$(jq -r '.targets["macos-aarch64"].url // ""' "$new")
+  want=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$new")
+  # sort -V below relies on this exact shape (zero-padded build number).
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork\.([0-9]{6})$ ]] || { echo "::error::$tag's version '$version' is not x.y.z-fork.NNNNNN"; return 2; }
+  local build_no=$((10#${BASH_REMATCH[1]}))
+  [[ $run_no =~ ^[0-9]+$ ]] && (( build_no == run_no )) ||
+    { echo "::error::$tag's version $version does not carry the run number of the fork-mac-build run that built it ($run_no)"; return 2; }
+  [[ $url == "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz" ]] || { echo "::error::$tag's manifest points at '$url', not its own tarball"; return 2; }
+  [[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$tag's manifest has no sha256"; return 2; }
+  if [[ -n $have ]]; then
+    if [[ $have == "$version" ]]; then
+      [[ $(jq -r '.targets["macos-aarch64"].sha256 // ""' "$work/old/latest.json") == "$want" ]] ||
+        { echo "::error::$latest_tag holds $version with another sha256 than $tag's"; return 2; }
+      echo "  already at $version"; stop=1; return 1
+    fi
+    [[ $(printf '%s\n%s\n' "$have" "$version" | sort -V | tail -1) == "$version" ]] || { echo "  $version is not newer than $have"; stop=1; return 1; }
+  fi
+  gh release download "$tag" -R "$REPO" -p herdr-browser-webkit.tar.gz -D "$dir" >/dev/null 2>&1 ||
+    { echo "::error::could not download $tag's tarball"; return 2; }
+  got=$(sha256sum "$dir/herdr-browser-webkit.tar.gz" | cut -d' ' -f1)
+  [[ $got == "$want" ]] || { echo "::error::$tag's tarball is $got, not the manifest's $want"; return 2; }
+  # The pins daily-update's verify_attested uses.
+  gh attestation verify "$dir/herdr-browser-webkit.tar.gz" --repo "$REPO" \
+      --cert-identity "https://github.com/$REPO/.github/workflows/fork-mac-build.yml@refs/heads/master" \
+      --cert-oidc-issuer https://token.actions.githubusercontent.com \
+      --source-ref refs/heads/master --source-digest "$sha" --signer-digest "$sha" \
+      --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners >/dev/null ||
+    { echo "::error::$tag's tarball has no attestation from fork-mac-build.yml on master at $sha"; return 2; }
+}
+
+shas=$(gh api "repos/$REPO/commits?sha=master&per_page=$scan" --jq '.[].sha') || { echo "app-latest: could not list master's commits" >&2; exit 1; }
+for sha in $shas; do
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || continue
+  echo "app-latest: ${sha:0:8}"
+  rc=0 stop=0 version=''
+  check "$sha" || rc=$?
+  if [[ $rc -eq 2 ]]; then bad=1; continue; fi
+  # Commits older than one at or below app-latest's version can't be newer.
+  if [[ $rc -ne 0 ]]; then [[ $stop == 1 ]] && break; continue; fi
+  cp "$work/$sha/app-latest.json" "$work/latest.json"
+  if ! gh api "repos/$REPO/releases/tags/$latest_tag" --jq .id >/dev/null 2>&1; then
+    gh release create "$latest_tag" -R "$REPO" --target "$sha" --prerelease --latest=false \
+      --title "App updater feed" \
+      --notes "latest.json for the app's built-in updater (fork builds): the newest browser-<sha> build that passed CI. Moved by scripts/fork/app-latest; do not edit by hand." ||
+      { echo "app-latest: could not create $latest_tag" >&2; exit 1; }
+  fi
+  gh release upload "$latest_tag" "$work/latest.json" -R "$REPO" --clobber || { echo "app-latest: upload failed" >&2; exit 1; }
+  echo "app-latest: now $version (${sha:0:8})"
+  exit "$bad"
+done
+echo "app-latest: nothing newer qualifies"
+exit "$bad"

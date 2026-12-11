@@ -1,5 +1,5 @@
 use crate::auth::{PaneAuthStore, PaneScope, validate_host, validate_origin};
-use crate::event_log::{EventLog, LoggedEvent};
+use crate::event_log::{EventBus, EventLog, LoggedEvent};
 use crate::files::{FileError, read_file_checked, write_file_cas};
 use astrolabe_protocol::ClientCommand;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -9,10 +9,11 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc};
@@ -21,7 +22,7 @@ use tokio::sync::{broadcast, mpsc};
 pub struct HttpState {
     pub port: u16,
     pub auth: Arc<Mutex<PaneAuthStore>>,
-    pub events_tx: broadcast::Sender<LoggedEvent>,
+    pub events_tx: EventBus,
     pub command_tx: Option<mpsc::UnboundedSender<ClientCommand>>,
     pub event_log: Option<Arc<Mutex<EventLog>>>,
     pub allowed_roots: Vec<PathBuf>,
@@ -211,6 +212,38 @@ async fn doc_page(
     handle_pane_page(&state, &headers, PaneScope::Doc, &clean, query, html)
 }
 
+type AssetStamp = (SystemTime, u64);
+type AssetCache = Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>>;
+
+fn asset_cache() -> &'static AssetCache {
+    static CACHE: OnceLock<AssetCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn load_asset_cached(full: PathBuf) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let meta = fs::metadata(&full).ok()?;
+        let stamp = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        if let Some((cached_stamp, cached_bytes)) = asset_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&full)
+            && *cached_stamp == stamp
+        {
+            return Some(cached_bytes.clone());
+        }
+        let bytes = fs::read(&full).ok()?;
+        asset_cache()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(full, (stamp, bytes.clone()));
+        Some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn serve_asset(
     State(state): State<HttpState>,
     Path(file): Path<String>,
@@ -223,7 +256,7 @@ async fn serve_asset(
         return (StatusCode::FORBIDDEN, "invalid asset path").into_response();
     }
     let full = state.web_dist_dir.join(&file);
-    let Ok(bytes) = fs::read(&full) else {
+    let Some(bytes) = load_asset_cached(full).await else {
         return (StatusCode::NOT_FOUND, "asset not found").into_response();
     };
     let content_type = if file.ends_with(".js") || file.ends_with(".mjs") {
@@ -280,7 +313,12 @@ async fn api_get_file(
     if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid doc cookie").into_response();
     }
-    match read_file_checked(std::path::Path::new(&query.path), &state.allowed_roots) {
+    let path = PathBuf::from(query.path);
+    let roots = state.allowed_roots.clone();
+    let res = tokio::task::spawn_blocking(move || read_file_checked(&path, &roots))
+        .await
+        .unwrap_or_else(|e| Err(FileError::Io(format!("file read task panicked: {e}"))));
+    match res {
         Ok(snap) => {
             let mut resp = Json(FileResponseBody {
                 path: snap.path,
@@ -307,13 +345,17 @@ async fn api_put_file(
     if !has_valid_scope_cookie(&state, &headers, PaneScope::Doc) {
         return (StatusCode::UNAUTHORIZED, "missing or invalid doc cookie").into_response();
     }
-    match write_file_cas(
-        std::path::Path::new(&body.path),
-        &body.content,
-        body.expected_sha256.as_deref(),
-        body.confirm_instruction_write,
-        &state.allowed_roots,
-    ) {
+    let path = PathBuf::from(body.path);
+    let content = body.content;
+    let expected_sha256 = body.expected_sha256;
+    let confirm = body.confirm_instruction_write;
+    let roots = state.allowed_roots.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        write_file_cas(&path, &content, expected_sha256.as_deref(), confirm, &roots)
+    })
+    .await
+    .unwrap_or_else(|e| Err(FileError::Io(format!("file write task panicked: {e}"))));
+    match res {
         Ok(snap) => {
             let mut resp = Json(FileResponseBody {
                 path: snap.path,
@@ -406,7 +448,7 @@ async fn session_ws(
     }
 
     // Subscribe BEFORE snapshotting the event log so no live event is missed between replay and live stream.
-    let rx = state.events_tx.subscribe();
+    let rx = state.events_tx.subscribe(&id);
     let last_seq = query.last_seq.unwrap_or(0);
     let window = if let Some(log) = &state.event_log {
         let guard = log.lock().unwrap_or_else(|p| p.into_inner());
@@ -473,7 +515,7 @@ fn initial_ws_seq(last_seq: u64, window: &crate::event_log::ReplayWindow) -> u64
 async fn handle_ws(
     mut socket: WebSocket,
     session_id: String,
-    mut rx: broadcast::Receiver<LoggedEvent>,
+    mut rx: broadcast::Receiver<Arc<LoggedEvent>>,
     command_tx: Option<mpsc::UnboundedSender<ClientCommand>>,
     event_log: Option<Arc<Mutex<EventLog>>>,
     last_seq: u64,
@@ -498,7 +540,7 @@ async fn handle_ws(
                             continue;
                         }
                         last_sent_seq = entry.seq;
-                        if let Ok(json) = serde_json::to_string(&entry)
+                        if let Ok(json) = serde_json::to_string(entry.as_ref())
                             && socket.send(Message::Text(json.into())).await.is_err()
                         {
                             break;
@@ -574,7 +616,7 @@ mod tests {
 
     fn test_state(roots: Vec<PathBuf>) -> (Router, Arc<Mutex<PaneAuthStore>>) {
         let auth = Arc::new(Mutex::new(PaneAuthStore::default()));
-        let (events_tx, _) = broadcast::channel(16);
+        let events_tx = EventBus::new(16);
         let router = build_router(HttpState {
             port: 48110,
             auth: Arc::clone(&auth),

@@ -362,13 +362,17 @@ Open the macOS print dialog for a person-profile WebKit browser pane (unsupporte
 
 ## `browser.markdown`
 
-Copy a browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". A toast says how many words. The control socket converts only agent-profile (test) pages.
+A browser's page as markdown, with front matter (title, address, date), on the WebKit engine (default: the focused browser, or the browser in `pane`). scope "main" (default: the article, without the page's nav, footers and ads), "page" (everything visible) or "selection". to "copy" (default: the clipboard), "file" (a new file in settings.json's browser.clips_folder, default ~/Documents/Clips), "doc" (that file, opened in the Doc pane beside the page) or "agent" (that file, handed to a new agent in a projects.json project: `project`, `grant` and `shown` as the markdown menu's project row gives them; astrolabe-projects starts it; never on the control socket). A toast says how many words. The control socket converts only agent-profile (test) pages.
 
 | Argument | Required |
 |---|---|
 | `pane` | no |
 | `browser` | no |
 | `scope` | no |
+| `to` | no |
+| `project` | no |
+| `grant` | no |
+| `shown` | no |
 
 ## `browser.agent_access`
 
@@ -588,6 +592,14 @@ Search the focused terminal's screen and scrollback; the find bar and query stay
 
 No arguments.
 
+## `agent.dismiss`
+
+Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+
 ## `agent.focus`
 
 Show an agent (sub-agents too).
@@ -760,7 +772,13 @@ Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboa
 
 ## `app.check_updates`
 
-Look for a newer Herdr and herdr-core now.
+Look for a newer Herdr and herdr-core now, even when automatic checks are off.
+
+No arguments.
+
+## `app.download_update`
+
+Download an available Herdr update and stage it for restart.
 
 No arguments.
 

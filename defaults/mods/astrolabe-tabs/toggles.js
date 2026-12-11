@@ -9,6 +9,7 @@ export const TOGGLES = [
   { key: "diff", label: "Diff", icon: "mods/changes/changes.svg", kind: "mod", mod: "astrolabe-diff", width: 62 }, // the Diff and PR pane (CAM-2390)
   { key: "files", label: "Files", icon: "mods/files/file.svg", kind: "mod", mod: "files", width: 66 },
   { key: "queue", label: "Queue", icon: "mods/astrolabe-queue/queue.svg", kind: "mod", mod: "astrolabe-queue", width: 70 },
+  { key: "timeline", label: "Timeline", icon: "mods/astrolabe-timeline/timeline.svg", kind: "mod", mod: "astrolabe-timeline", agent: true, width: 84 }, // what the agent was asked, live
 ];
 export const ICON_WIDTH = 32;
 

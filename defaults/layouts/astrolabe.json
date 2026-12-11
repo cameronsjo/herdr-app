@@ -131,6 +131,69 @@
         }
       ]
     },
+    "toast_position": {
+      "kind": "choice",
+      "label": "Toasts",
+      "description": "Where notices show: across the top of the panes, at the top of the focused pane, or in the bottom-right corner.",
+      "default": "top",
+      "choices": [
+        {
+          "value": "top",
+          "label": "Top center"
+        },
+        {
+          "value": "pane",
+          "label": "Focused pane"
+        },
+        {
+          "value": "corner",
+          "label": "Bottom right"
+        }
+      ]
+    },
+    "toast_max": {
+      "kind": "choice",
+      "label": "At most on screen",
+      "description": "How many notices show at once. Older ones close; agents still waiting are counted under the stack.",
+      "default": "3",
+      "choices": [
+        { "value": "1", "label": "1" },
+        { "value": "3", "label": "3" },
+        { "value": "5", "label": "5" }
+      ]
+    },
+    "desktop_notices": {
+      "kind": "choice",
+      "label": "Desktop notices",
+      "description": "When an agent that needs you also shows in the system's notifications.",
+      "default": "background",
+      "choices": [
+        {
+          "value": "background",
+          "label": "In background"
+        },
+        {
+          "value": "always",
+          "label": "Always"
+        },
+        {
+          "value": "never",
+          "label": "Never"
+        }
+      ]
+    },
+    "toast_on_finish": {
+      "kind": "switch",
+      "label": "Toast when an agent finishes",
+      "description": "Show a short card when an agent you aren't looking at finishes. Off, only needing you shows one.",
+      "default": true
+    },
+    "update_line": {
+      "kind": "switch",
+      "label": "Update note in the sidebar",
+      "description": "After an update, say \"Updated to\" at the foot of the sidebar instead of in a floating pill.",
+      "default": true
+    },
     "asks_panel": {
       "kind": "switch",
       "label": "Asks panel",
@@ -172,6 +235,12 @@
       "kind": "switch",
       "label": "Queue chip",
       "description": "Show the Queue chip at the right of the tab row.",
+      "default": true
+    },
+    "chip_timeline": {
+      "kind": "switch",
+      "label": "Timeline chip",
+      "description": "Show the Timeline chip at the right of the tab row.",
       "default": true
     },
     "chip_cost": {

@@ -18,6 +18,10 @@
 //! - **Stalls.** With `stall_minutes` in `<app home>/fork.json`, an agent
 //!   that reports `working` while neither its screen nor its report changes
 //!   for that long is flagged `stalled` until either does. Off by default.
+//! - **Dismiss.** `agent.dismiss` clears what the person can't answer in the
+//!   agent: an error (the [`DISMISSED`] label holds the turn it was dismissed
+//!   on, so an error in a later turn needs you again) or the attention label
+//!   (taken off). Approvals, questions and sign-ins are answered in the agent.
 
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -25,6 +29,37 @@ use std::sync::Mutex;
 
 /// The terminal label an outside classifier sets (docs/fork/attention.md).
 pub const LABEL: &str = "herdr.attention";
+
+/// The terminal label `agent.dismiss` sets on an agent in error: the turn it
+/// was dismissed on.
+pub const DISMISSED: &str = "herdr.dismissed";
+
+/// What `agent.dismiss` would clear on a terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dismissal {
+    /// An error, in this turn.
+    Error(u64),
+    /// The attention label.
+    Attention,
+}
+
+/// What the person can dismiss on this terminal, if anything: an error not
+/// already dismissed (only when the core says the turn), or the attention
+/// label while it alone shows the agent blocked.
+pub fn dismissal(rec: &Value) -> Option<Dismissal> {
+    match rec.get("status").and_then(Value::as_str)? {
+        "error" if !dismissed(rec) => rec.get("turn").and_then(Value::as_u64).map(Dismissal::Error),
+        _ if label_blocks(rec) => Some(Dismissal::Attention),
+        _ => None,
+    }
+}
+
+/// Whether the agent is in an error the person dismissed in this turn.
+pub fn dismissed(rec: &Value) -> bool {
+    let turn = rec.get("turn").and_then(Value::as_u64);
+    let label = rec.pointer("/labels").and_then(|l| l.get(DISMISSED)).and_then(Value::as_str).and_then(|s| s.trim().parse::<u64>().ok());
+    rec.get("status").and_then(Value::as_str) == Some("error") && turn.is_some() && label == turn
+}
 
 /// The longest attention text shown; a longer label is cut.
 const MAX_TEXT: usize = 40;
@@ -46,24 +81,36 @@ pub fn attention(rec: &Value) -> Option<String> {
     Some(if plain.next().is_some() { format!("{cut}…") } else { cut })
 }
 
+/// Zero-allocation presence check matching [`attention(rec).is_some()`].
+pub fn has_attention(rec: &Value) -> bool {
+    let Some(text) = rec.pointer("/labels").and_then(|l| l.get(LABEL)).and_then(Value::as_str) else {
+        return false;
+    };
+    text.trim().chars().any(|c| !c.is_control())
+}
+
 /// Whether the attention label alone makes a terminal show as blocked: it is
 /// set and the program isn't working, blocked or in error.
 fn label_blocks(rec: &Value) -> bool {
-    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && attention(rec).is_some()
+    !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error") | None) && has_attention(rec)
 }
 
 /// The word the app shows for a terminal (`rec`: a listed record, `status`
 /// already the root report's state): the core's, except that an agent with
-/// the attention label that isn't working, blocked or in error is blocked.
+/// the attention label that isn't working, blocked or in error is blocked,
+/// and a [`dismissed`] error is idle.
 pub fn word(rec: &Value) -> Option<String> {
     let w = rec.get("status").and_then(Value::as_str)?;
-    Some(if label_blocks(rec) { "blocked" } else { w }.to_owned())
+    Some(if dismissed(rec) { "idle" } else if label_blocks(rec) { "blocked" } else { w }.to_owned())
 }
 
 /// Why an agent needs the person: `error`, the program's blocked `kind`
 /// (`permission`, `question`, `auth`), or `attention` (the label). None when
 /// it doesn't, or a blocked program didn't say why.
 pub fn reason(rec: &Value) -> Option<&'static str> {
+    if dismissed(rec) {
+        return None;
+    }
     match rec.get("status").and_then(Value::as_str)? {
         "error" => Some("error"),
         "blocked" => match rec.pointer("/report/kind").and_then(Value::as_str)? {
@@ -73,7 +120,7 @@ pub fn reason(rec: &Value) -> Option<&'static str> {
             _ => None,
         },
         "working" => None,
-        _ => attention(rec).map(|_| "attention"),
+        _ => has_attention(rec).then_some("attention"),
     }
 }
 
@@ -99,6 +146,53 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
+/// Hashes an optional `serde_json::Value` directly without allocating a serialized `String`.
+fn hash_json_opt(v: Option<&Value>) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    fn walk(h: &mut impl std::hash::Hasher, v: &Value) {
+        std::mem::discriminant(v).hash(h);
+        match v {
+            Value::Null => {}
+            Value::Bool(b) => b.hash(h),
+            Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    0u8.hash(h);
+                    u.hash(h);
+                } else if let Some(i) = n.as_i64() {
+                    1u8.hash(h);
+                    i.hash(h);
+                } else if let Some(f) = n.as_f64() {
+                    2u8.hash(h);
+                    f.to_bits().hash(h);
+                }
+            }
+            Value::String(s) => s.hash(h),
+            Value::Array(arr) => {
+                arr.len().hash(h);
+                for item in arr {
+                    walk(h, item);
+                }
+            }
+            Value::Object(map) => {
+                map.len().hash(h);
+                for (k, val) in map {
+                    k.hash(h);
+                    walk(h, val);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match v {
+        None => 0u8.hash(&mut h),
+        Some(val) => {
+            1u8.hash(&mut h);
+            walk(&mut h, val);
+        }
+    }
+    h.finish()
+}
+
 /// The queue's memory between ticks: one per window ([`queue`]); tests make
 /// their own.
 #[derive(Default)]
@@ -110,6 +204,8 @@ pub struct Queue {
     /// Terminals whose label went while the agent wasn't working.
     handled: BTreeSet<String>,
     watches: HashMap<String, Watch>,
+    /// Terminals shown with a dismissed error, last time.
+    dismissed: BTreeSet<String>,
     /// Failed label removals: not tried again before this time, ms.
     retry_at: HashMap<String, u64>,
     /// The terminal's turn when its label was first seen. A later turn means
@@ -136,13 +232,19 @@ impl Queue {
     /// [`word`], remembering which terminals the label alone shows blocked,
     /// so one whose label goes while it isn't working is [`Queue::handled`].
     pub fn word(&mut self, addr: &str, rec: &Value) -> Option<String> {
+        // A dismissed error was dealt with: its going is no Done alert.
+        if !dismissed(rec) {
+            self.dismissed.remove(addr);
+        } else if self.dismissed.insert(addr.to_owned()) {
+            self.handled.insert(addr.to_owned());
+        }
         if label_blocks(rec) {
             self.labeled.insert(addr.to_owned());
         } else {
             // A label taken off because the agent worked is never dealt with.
             // Forgotten once the label is gone, so it can't outlive it; kept
             // while the label is only hidden by the agent working again.
-            let worked = if attention(rec).is_none() { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
+            let worked = if !has_attention(rec) { self.worked_off.remove(addr) } else { self.worked_off.contains(addr) };
             if self.labeled.remove(addr) && !worked && !matches!(rec.get("status").and_then(Value::as_str), Some("working" | "blocked" | "error")) {
                 self.handled.insert(addr.to_owned());
             }
@@ -163,16 +265,17 @@ impl Queue {
     /// is returned once until the core echoes the label gone;
     /// [`Queue::cleared_failed`] lets one be tried again after [`RETRY_MS`].
     pub fn labels_to_clear(&mut self, live: &HashMap<String, Value>, now: u64) -> Vec<String> {
-        self.clearing.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.clearing.retain(|a| live.get(a).is_some_and(has_attention));
         self.labeled.retain(|a| live.contains_key(a));
         self.handled.retain(|a| live.contains_key(a));
+        self.dismissed.retain(|a| live.contains_key(a));
         self.worked_off.retain(|a| live.contains_key(a));
         self.retry_at.retain(|a, at| *at > now && live.contains_key(a));
-        self.label_turn.retain(|a, _| live.get(a).is_some_and(|r| attention(r).is_some()));
-        self.worked_since.retain(|a| live.get(a).is_some_and(|r| attention(r).is_some()));
+        self.label_turn.retain(|a, _| live.get(a).is_some_and(has_attention));
+        self.worked_since.retain(|a| live.get(a).is_some_and(has_attention));
         let mut out = Vec::new();
         for (addr, rec) in live {
-            if attention(rec).is_none() {
+            if !has_attention(rec) {
                 continue;
             }
             let turn = rec.get("turn").and_then(Value::as_u64);
@@ -214,7 +317,7 @@ impl Queue {
             if !working(rec) {
                 continue;
             }
-            let report = hash_of(&rec.get("report").map(Value::to_string));
+            let report = hash_json_opt(rec.get("report"));
             let w = self.watches.entry(addr.clone()).or_insert(Watch { screen: 0, report, changed: now, read: 0, shown: false });
             if w.report != report {
                 w.report = report;
@@ -498,5 +601,58 @@ mod tests {
         for off in ["", "{}", r#"{ "stall_minutes": 0 }"#, r#"{ "stall_minutes": -3 }"#, r#"{ "stall_minutes": "10" }"#, "not json"] {
             assert_eq!(limit_from(off), 0, "{off:?}");
         }
+    }
+
+    fn errored(turn: u64, dismissed_on: Option<&str>) -> Value {
+        let mut r = rec("error", None, None);
+        r["turn"] = json!(turn);
+        if let Some(d) = dismissed_on {
+            r["labels"][DISMISSED] = json!(d);
+        }
+        r
+    }
+
+    #[test]
+    fn a_dismissed_error_is_idle_until_a_later_turn() {
+        assert_eq!(dismissal(&errored(4, None)), Some(Dismissal::Error(4)));
+        let gone = errored(4, Some("4"));
+        assert!(dismissed(&gone));
+        assert_eq!(word(&gone).as_deref(), Some("idle"));
+        assert_eq!(reason(&gone), None);
+        assert_eq!(dismissal(&gone), None);
+        // An error in a later turn needs you again.
+        let again = errored(5, Some("4"));
+        assert!(!dismissed(&again));
+        assert_eq!(word(&again).as_deref(), Some("error"));
+        assert_eq!(reason(&again), Some("error"));
+        // A label left on an agent that works or finishes changes nothing.
+        let mut later = errored(5, Some("5"));
+        later["status"] = json!("working");
+        assert_eq!(word(&later).as_deref(), Some("working"));
+        // Without the core's turn there is nothing to tie a dismiss to.
+        assert_eq!(dismissal(&rec("error", None, None)), None);
+        assert!(!dismissed(&rec("error", None, None)));
+        assert_eq!(dismissal(&errored(4, Some("junk"))), Some(Dismissal::Error(4)));
+    }
+
+    #[test]
+    fn only_errors_and_the_attention_label_can_be_dismissed() {
+        assert_eq!(dismissal(&rec("done", None, Some("run X"))), Some(Dismissal::Attention));
+        for kind in ["permission", "question", "auth"] {
+            assert_eq!(dismissal(&rec("blocked", Some(kind), None)), None, "{kind}");
+        }
+        assert_eq!(dismissal(&rec("working", None, Some("run X"))), None);
+        assert_eq!(dismissal(&rec("idle", None, None)), None);
+    }
+
+    #[test]
+    fn dismissing_an_error_is_no_done_alert() {
+        let mut q = Queue::default();
+        assert_eq!(q.word("t1", &errored(4, None)).as_deref(), Some("error"));
+        assert!(!q.handled("t1"));
+        assert_eq!(q.word("t1", &errored(4, Some("4"))).as_deref(), Some("idle"));
+        assert!(q.handled("t1"), "the tick that shows it dismissed takes no Done alert");
+        q.word("t1", &errored(4, Some("4")));
+        assert!(!q.handled("t1"), "once");
     }
 }

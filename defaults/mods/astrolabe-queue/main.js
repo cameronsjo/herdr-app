@@ -127,7 +127,7 @@ export default class Queue extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).truncate().cursor_pointer().text_color(t.accent).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).truncate().cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, enabled, onClick, tip) {

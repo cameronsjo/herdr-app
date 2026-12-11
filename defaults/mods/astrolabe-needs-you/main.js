@@ -35,6 +35,22 @@ const REASON_LABELS = {
   waiting: "Waiting for input",
 };
 
+// True when a watchFolder batch touches state.json or reports the watched directory itself
+// (overflow/rescan). Skips sibling writes like events.jsonl (written per streamed token).
+function stateFileChanged(changed, stateDir, statePath) {
+  if (!changed.length) return true;
+  const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
+  const dir = plain(stateDir);
+  const file = plain(statePath);
+  const name = file.slice(file.lastIndexOf("/") + 1);
+  return changed.some((raw) => {
+    if (typeof raw !== "string" || !raw) return true;
+    const p = plain(raw);
+    const base = p.slice(p.lastIndexOf("/") + 1);
+    return p === dir || p === file || base === name;
+  });
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -356,8 +372,9 @@ export default class NeedsYou extends View {
         }
         if (!Array.isArray(changed)) break;
         retry = WATCH_RETRY_MS[0];
-        // The folder also holds the relay's event log, written per streamed token: an unchanged
-        // state.json skips the parse and the redraw.
+        // The folder also holds the relay's event log, written per streamed token: skip disk reads
+        // when the watch batch only touched sibling files (events.jsonl, sockets, etc.).
+        if (!stateFileChanged(changed, this.stateDir, this.statePath)) continue;
         if (await this.reload()) cx.notify();
       }
     });

@@ -14,7 +14,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -25,12 +25,6 @@ const ENTER_GUARD_MS = 250;
 // a held key starts repeating (macOS allows up to about 1.8 s).
 const ENTER_QUIET_MS = 150;
 const ENTER_QUIET_NO_KEY_UP_MS = 2000;
-
-// The enter move (Linear CAM-2392): a dialog rises 6 px and fades in over 200 ms. `risen` turns
-// true on a timer just after the first render, and `transition` eases the change natively.
-const RISE_MS = 200;
-const rise = (el, risen) => el.relative().top(risen ? 0 : 6).opacity(risen ? 1 : 0).transition("top", RISE_MS).transition("opacity", RISE_MS);
-const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
 
 export default class Capture extends View {
   init(_props, cx) {
@@ -60,7 +54,7 @@ export default class Capture extends View {
     });
     if (checking()) return;
     this.input.focus();
-    RISE_TIMER(this, cx);
+    riseSoon(this, cx);
   }
 
   // The agent the person was in, read fresh: its status can change while the box is open.
@@ -208,20 +202,18 @@ export default class Capture extends View {
       const off = d.id === "agent" && !hand;
       return div()
         .id(`capture-dest-${d.id}`)
-        .px(12)
-        .py(6)
-        .rounded(RADIUS.pill)
-        .border_1()
+        // A tab, not a pill: the chosen one is underlined in the text color.
+        .pb(3)
+        .border_b(2)
         .text_size(TEXT.meta)
-        .border_color(on ? t.accent : t.border)
-        .text_color(off ? t.dim : t.foreground)
-        .when(on, (el) => el.bg(t.selected))
+        .border_color(on ? t.foreground : "#00000000")
+        .text_color(off ? t.dim : on ? t.foreground : t.muted)
         .when(off, (el) => el.tooltip(this.handWhy()))
         .when(d.id === "agent" && !off, (el) => el.tooltip(`Starts ${hand.words}, with this thought as its first message.`))
         .when(!off, (el) =>
           el
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+            .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
             .on_click((_e, cx) => {
               this.dest = d.id;
               this.problem = null;
@@ -239,12 +231,12 @@ export default class Capture extends View {
         .items_center()
         .rounded(RADIUS.control)
         .border_1()
-        .border_color(t.accent)
+        .border_color(primary ? t.accent : t.border)
         .text_size(TEXT.body)
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
-        .when(!primary, (el) => el.text_color(t.accent).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+        .when(!primary, (el) => el.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
         .on_click(onClick)
         .child(label)
         .child(key(k));
@@ -256,7 +248,7 @@ export default class Capture extends View {
       .rounded(RADIUS.card)
       .bg(t.popover)
       .border_1()
-      .border_color(t.foreground)
+      .border_color(t.border)
       .shadow_md()
       // A click inside the box is not a click beside it.
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -268,7 +260,7 @@ export default class Capture extends View {
           .child(div().flex_1())
           .when(Boolean(from), (el) => el.child(div().id("capture-from").text_size(TEXT.meta).text_color(t.dim).truncate().child(`You were in: ${from}`))),
       )
-      .child(div().text_size(TEXT.meta).text_color(t.dim).child("Type or dictate. One thought is enough."))
+      .child(div().text_size(TEXT.meta).text_color(t.dim).child("Type or dictate."))
       .child(Textarea.new(this.input).w_full().p(12).rounded(RADIUS.card).border_1().border_color(t.border).bg(t.background).text_color(t.foreground).text_size(TEXT.body))
       .child(
         h_flex()

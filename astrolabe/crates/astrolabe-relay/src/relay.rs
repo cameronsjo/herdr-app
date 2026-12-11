@@ -6,19 +6,21 @@
 use crate::approvals::{
     ApprovalBinding, ApprovalQueue, Decision, PendingApproval, approval_response_frame,
     check_shown, deny_reason_delivered, deny_response_frame, deny_response_frame_with, state_bytes,
-    write_state_bytes,
 };
 use crate::auth::{PaneAuthStore, PaneScope};
 use crate::backfill;
 use crate::egress::{deny_response, egress_operator_response, egress_request_to_needs_you};
-use crate::event_log::{EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
+use crate::event_log::{EventBus, EventLog, LoggedEvent, ReplayWindow, emit_event as log_and_broadcast};
 use crate::network::{ChildKey, NetworkLedger, attribute_peer, session_entries};
 use crate::peer_auth::{self, ApproverPolicy, PeerIdentity, decide_approver};
+use crate::phase::Observed;
 use crate::runtime::{
     FrameGate, HarnessBins, QueuedLine, RuntimeNotice, SessionRuntime, SessionWriter, SpawnPlan,
 };
+use crate::error::{ErrorCode, RelayError};
 use crate::session_sock;
-use crate::sessions::{SessionManager, SessionState, TerminalHandoffSpec, TrackedSession};
+use crate::writer::{FileWriter, write_atomic};
+use crate::sessions::{SessionManager, TerminalHandoffSpec, TrackedSession};
 use astrolabe_protocol::{
     ApprovalScope, ClientCommand, EgressRequest, EgressResponse, HarnessKind, HookRequest,
     HookRequester, HookResponse, NeedsYouItem, OperatorRequest, OperatorResponse, RelayEvent,
@@ -32,7 +34,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// How long an operator answer waits for the harness child to take its frame.
 pub const OPERATOR_WRITE_ACK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -115,17 +117,16 @@ pub struct RelayState {
     pub egress_request_deadline: Duration,
     /// Session grants the relay delivered, per child life. In memory only.
     pub network: NetworkLedger,
-    /// The last snapshot written to `state.json`, countdowns zeroed. A write that would change
-    /// only countdowns is skipped: the file's countdown is stale between writes anyway, and
-    /// every write fsyncs under the state lock.
+    /// The last snapshot handed to the `state.json` writer, countdowns zeroed. A write that
+    /// would change only countdowns is skipped: the file's countdown is stale between writes
+    /// anyway.
     last_state: Option<StateSnapshot>,
-    /// The last `state.json` write failed: the file is behind memory until one succeeds. The
-    /// write-retry tick writes again while this is set.
-    state_unsaved: bool,
+    /// Writes `state.json` on its own thread, so no fsync runs under the state lock; it
+    /// retries a failed write every second (CAM-2820).
+    pub state_writer: FileWriter,
     pub blocked_pids: Arc<Mutex<HashSet<u32>>>,
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub last_activity: Instant,
-    pub state_path: PathBuf,
     pub session_sock_path: Option<PathBuf>,
     pub port: u16,
     pub approver_policy: ApproverPolicy,
@@ -133,10 +134,11 @@ pub struct RelayState {
     pub event_log: Option<Arc<Mutex<EventLog>>>,
     pub event_log_state: EventLogState,
     pub fallback_seq: Arc<AtomicU64>,
-    pub events_tx: broadcast::Sender<LoggedEvent>,
+    pub events_tx: EventBus,
     pub default_cwd: PathBuf,
     pub allowed_roots: Vec<PathBuf>,
     approval_wake: Arc<Notify>,
+    pool_wake: Arc<Notify>,
     /// Test seam: see [`PreSpawnBarrier`]. Absent from release builds.
     #[cfg(any(test, feature = "test-seams"))]
     pub pre_spawn_barrier: Option<PreSpawnBarrier>,
@@ -161,6 +163,45 @@ pub struct RelayHandles {
     pub state: SharedRelay,
     pub shutdown_rx: oneshot::Receiver<()>,
     pub tasks: Vec<JoinHandle<()>>,
+    /// Every socket connection's task, so shutdown can wait for them (`ConnTasks::finish`).
+    pub conns: ConnTasks,
+}
+
+/// The tasks serving socket connections (operator, egress, hook and session). Shutdown
+/// aborts them and waits for each to stop before the relay exits and lets go of
+/// `relay.lock`, so no in-flight write lands after a new relay has started (Linear CAM-2823).
+#[derive(Clone, Default)]
+pub struct ConnTasks(Arc<Mutex<JoinSet<()>>>);
+
+impl ConnTasks {
+    /// Runs `task` as a connection task. Finished ones are reaped here, so the set holds
+    /// only live connections.
+    pub fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut set = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        while set.try_join_next().is_some() {}
+        set.spawn(task);
+    }
+
+    /// Aborts every connection task and returns once each has stopped. A task stops at its
+    /// next await, so a write it is in the middle of completes first; none runs after this.
+    /// Call it after the listeners are gone, so no new connection task starts.
+    pub async fn finish(&self) {
+        let mut set = std::mem::take(&mut *self.0.lock().unwrap_or_else(|p| p.into_inner()));
+        set.abort_all();
+        while set.join_next().await.is_some() {}
+    }
+
+    /// Whether no connection task is running.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many connection tasks are running.
+    pub fn len(&self) -> usize {
+        let mut set = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        while set.try_join_next().is_some() {}
+        set.len()
+    }
 }
 
 fn lock(state: &SharedRelay) -> MutexGuard<'_, RelayState> {
@@ -192,51 +233,53 @@ impl RelayState {
         snap
     }
 
+    /// Hands the current snapshot to the `state.json` writer thread. Never blocks on disk.
     fn write_state_file(&mut self) {
         let snap = self.build_snapshot();
         let key = without_countdowns(snap.clone());
         if self.last_state.as_ref() == Some(&key) {
-            // Memory went back to what the file already holds: nothing is behind any more.
-            if std::mem::take(&mut self.state_unsaved) {
-                eprintln!(
-                    "[astrolabe-relay] state.json matches memory again after an earlier failure. Path: {}",
-                    self.state_path.display()
-                );
-            }
             return;
         }
-        let written =
-            state_bytes(&snap).and_then(|bytes| write_state_bytes(&self.state_path, &bytes));
-        match written {
-            Ok(()) => {
+        match state_bytes(&snap) {
+            Ok(bytes) => {
+                self.state_writer.post(bytes);
                 self.last_state = Some(key);
-                if std::mem::take(&mut self.state_unsaved) {
-                    eprintln!(
-                        "[astrolabe-relay] state.json written after an earlier failure. Path: {}",
-                        self.state_path.display()
-                    );
-                }
             }
-            Err(e) => {
-                if !std::mem::replace(&mut self.state_unsaved, true) {
-                    eprintln!(
-                        "[astrolabe-relay] state.json write failed; retrying every second. Path: {}, Error: {e}",
-                        self.state_path.display()
-                    );
-                }
-            }
+            Err(e) => eprintln!(
+                "[astrolabe-relay] state.json not written: could not serialize it. Path: {}, Error: {e}",
+                self.state_writer.path().display()
+            ),
         }
     }
 
-    /// Writes `state.json` and the session registry again where the last write failed. True
-    /// while either file is still behind memory.
-    fn retry_failed_writes(&mut self) -> bool {
-        let registry_behind = self.sessions.save_pending();
-        if self.state_unsaved {
-            self.write_state_file();
-        }
-        registry_behind || self.state_unsaved
+    /// True while `state.json` or the session registry is behind memory (a write waiting,
+    /// in progress, or failing and being retried).
+    pub fn writes_behind(&self) -> bool {
+        self.sessions.save_pending() || self.state_writer.is_behind()
     }
+}
+
+/// The `state.json` and registry writers, for stopping them without the state lock
+/// ([`crate::writer::close_all`]) before letting go of `relay.lock`.
+pub fn state_writers(state: &SharedRelay) -> Vec<FileWriter> {
+    let st = lock(state);
+    std::iter::once(st.state_writer.clone())
+        .chain(st.sessions.writer().cloned())
+        .collect()
+}
+
+/// Waits up to `timeout` for `state.json` and the session registry to reach disk, without
+/// holding the state lock. True once both have.
+pub fn flush_writes(state: &SharedRelay, timeout: Duration) -> bool {
+    let (state_writer, registry) = {
+        let st = lock(state);
+        (st.state_writer.clone(), st.sessions.writer().cloned())
+    };
+    let deadline = Instant::now() + timeout;
+    let state_done = state_writer.flush(timeout);
+    let registry_done =
+        registry.is_none_or(|w| w.flush(deadline.saturating_duration_since(Instant::now())));
+    state_done && registry_done
 }
 
 /// `snap` with every item's countdown zeroed: the part of `state.json` a write must change.
@@ -306,7 +349,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
             (None, EventLogState::Disabled(e.to_string()))
         }
     };
-    let (events_tx, _) = broadcast::channel::<LoggedEvent>(2048);
+    let events_tx = EventBus::new(2048);
     let initial_seq = event_log
         .as_ref()
         .map(|l| l.lock().unwrap().latest_seq())
@@ -339,7 +382,7 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         sessions,
         network,
         last_state: None,
-        state_unsaved: false,
+        state_writer: FileWriter::start(config.state_dir.join("state.json"), "state.json"),
         runtime,
         auth: Arc::new(Mutex::new(PaneAuthStore::default())),
         egress_waiters: HashMap::new(),
@@ -348,7 +391,6 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         blocked_pids,
         shutdown_tx: Some(shutdown_tx),
         last_activity: Instant::now(),
-        state_path: config.state_dir.join("state.json"),
         session_sock_path,
         port: config.port,
         approver_policy: config.approver_policy,
@@ -360,24 +402,30 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         default_cwd: config.default_cwd,
         allowed_roots: config.allowed_roots,
         approval_wake: Arc::new(Notify::new()),
+        pool_wake: Arc::new(Notify::new()),
         #[cfg(any(test, feature = "test-seams"))]
         pre_spawn_barrier: None,
     }));
-    {
+    // The first write is direct (nothing else holds the state yet), so a relay that cannot
+    // write `state.json` at all fails to start.
+    let (first_path, first_bytes) = {
         let mut st = lock(&state);
         let snap = st.build_snapshot();
-        write_state_bytes(&st.state_path, &state_bytes(&snap)?)?;
+        let bytes = state_bytes(&snap)?;
         st.last_state = Some(without_countdowns(snap));
-    }
+        (st.state_writer.path().to_path_buf(), bytes)
+    };
+    write_atomic(&first_path, &first_bytes)?;
 
+    let conns = ConnTasks::default();
     let mut tasks = vec![
         tokio::spawn(run_notice_loop(notice_rx, Arc::clone(&state))),
-        tokio::spawn(run_write_retry(Arc::clone(&state))),
     ];
     if let Some(listener) = session_listener {
         tasks.push(tokio::spawn(run_session_sock_loop(
             listener,
             Arc::clone(&state),
+            conns.clone(),
         )));
     }
     if config.spawn_approval_ticker {
@@ -390,29 +438,20 @@ pub fn start(config: RelayConfig) -> std::io::Result<RelayHandles> {
         state,
         shutdown_rx,
         tasks,
+        conns,
     })
 }
 
-/// How often a failed `state.json` or `sessions.json` write is tried again.
-const WRITE_RETRY: Duration = Duration::from_secs(1);
-
-/// Retries failed state writes. Without it a file whose write failed (disk full, a transient
-/// I/O error) stays stale until the next change happens to write it, and the app shows that.
-async fn run_write_retry(state: SharedRelay) {
-    let mut tick = tokio::time::interval(WRITE_RETRY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        lock(&state).retry_failed_writes();
-    }
-}
-
-async fn run_session_sock_loop(listener: tokio::net::UnixListener, state: SharedRelay) {
+async fn run_session_sock_loop(
+    listener: tokio::net::UnixListener,
+    state: SharedRelay,
+    conns: ConnTasks,
+) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let st = Arc::clone(&state);
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = session_sock::handle_session_conn(stream, st).await {
                         eprintln!("[astrolabe-relay] session.sock conn error: {e}");
                     }
@@ -445,9 +484,9 @@ pub fn subscribe_and_replay(
     state: &SharedRelay,
     session_id: &str,
     last_seq: u64,
-) -> (broadcast::Receiver<LoggedEvent>, ReplayWindow) {
+) -> (broadcast::Receiver<Arc<LoggedEvent>>, ReplayWindow) {
     let st = lock(state);
-    let rx = st.events_tx.subscribe();
+    let rx = st.events_tx.subscribe(session_id);
     let window = match &st.event_log {
         Some(log) => {
             let guard = match log.lock() {
@@ -652,6 +691,50 @@ fn record_resolution(
     record_resolution_with(state, pending, decision, resolved_by, peer_pid, None);
 }
 
+/// An approval taken off the queue whose resolution is not recorded yet. If the task
+/// holding it is cancelled first (shutdown aborts connection and background tasks while an
+/// ack is awaited), dropping it records the item `child_exit` with its unchosen answer
+/// (deny, or `none` for a hook item), as shutdown records every other item: the answer may already have reached the child, which shutdown kills.
+/// So every item that leaves the queue gets exactly one `approval.resolved` (Linear
+/// CAM-2844). `settle` hands the item back for the normal record.
+struct ClaimedApproval {
+    state: SharedRelay,
+    pending: Option<PendingApproval>,
+}
+
+impl ClaimedApproval {
+    fn new(state: &SharedRelay, pending: PendingApproval) -> Self {
+        Self {
+            state: Arc::clone(state),
+            pending: Some(pending),
+        }
+    }
+
+    fn settle(mut self) -> PendingApproval {
+        self.pending.take().expect("a claim is settled once")
+    }
+}
+
+impl std::ops::Deref for ClaimedApproval {
+    type Target = PendingApproval;
+    fn deref(&self) -> &PendingApproval {
+        self.pending.as_ref().expect("a claim is settled once")
+    }
+}
+
+impl Drop for ClaimedApproval {
+    fn drop(&mut self) {
+        if let Some(p) = self.pending.take() {
+            eprintln!(
+                "[astrolabe-relay] approval task stopped before its resolution was recorded; recording child_exit. ApprovalId: {}, SessionId: {}",
+                log_text(&p.item.id),
+                p.item.session_id
+            );
+            record_resolution(&self.state, &p, p.unchosen(), ResolvedBy::ChildExit, None);
+        }
+    }
+}
+
 /// `record_resolution` for an operator answer: `option_id` is the option the Approve named.
 /// The event then carries it, and on an allow the scope that option gives (its own scope,
 /// `once` when it lists none, as `egress_operator_response` and harness frames use).
@@ -685,11 +768,9 @@ fn record_resolution_with(
         // `state.json` never shows an answered session as still blocked.
         if resolved_by != ResolvedBy::ChildExit
             && !st.approvals.has_pending_for(&pending.item.session_id)
-            && st.sessions.get(&pending.item.session_id).map(|s| s.state)
-                == Some(SessionState::Blocked)
         {
             st.sessions
-                .set_state(&pending.item.session_id, SessionState::Working);
+                .observe(&pending.item.session_id, Observed::ApprovalsCleared);
         }
         st.write_state_file();
     }
@@ -734,7 +815,7 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
                 end_child_network(&state, &(session_id.clone(), generation));
                 if is_current_child(&state, &session_id, generation, true) {
                     let mut st = lock(&state);
-                    st.sessions.set_state(&session_id, SessionState::Exited);
+                    st.sessions.observe(&session_id, Observed::Gone);
                     st.write_state_file();
                 }
             }
@@ -745,7 +826,7 @@ async fn run_notice_loop(mut rx: mpsc::UnboundedReceiver<RuntimeNotice>, state: 
             } => {
                 if is_current_child(&state, &session_id, generation, false) {
                     let mut st = lock(&state);
-                    st.sessions.set_state(&session_id, next);
+                    st.sessions.observe(&session_id, Observed::Reported(next));
                     st.write_state_file();
                 }
             }
@@ -915,7 +996,7 @@ fn enqueue_harness_approval(
             }
         }
     }
-    st.sessions.set_state(&sid, SessionState::Blocked);
+    st.sessions.observe(&sid, Observed::ApprovalAsked);
     st.write_state_file();
     // Logged and broadcast while the state lock is still held: an Approve needs that lock
     // to claim the item, so approval.request always precedes its approval.resolved.
@@ -926,7 +1007,7 @@ fn enqueue_harness_approval(
 /// One expiry pass: removes every expired item, writes its deny (harness frame or egress
 /// waiter), and records `timeout`. This is the only place approvals expire.
 pub async fn approval_tick(state: &SharedRelay) {
-    let expired: Vec<(PendingApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
+    let swept: Vec<(PendingApproval, Option<SessionWriter>, Option<EgressWaiter>)> = {
         let mut st = lock(state);
         let swept = st.approvals.sweep_expired(Instant::now());
         swept
@@ -942,6 +1023,12 @@ pub async fn approval_tick(state: &SharedRelay) {
             })
             .collect()
     };
+    // Wrapped once the state lock is released: a guard dropped while it is held would
+    // deadlock recording itself.
+    let expired: Vec<(ClaimedApproval, Option<SessionWriter>, Option<EgressWaiter>)> = swept
+        .into_iter()
+        .map(|(p, w, waiter)| (ClaimedApproval::new(state, p), w, waiter))
+        .collect();
     if expired.is_empty() {
         return;
     }
@@ -952,7 +1039,8 @@ pub async fn approval_tick(state: &SharedRelay) {
     let mut results = write_frames(frames, OPERATOR_WRITE_ACK_TIMEOUT)
         .await
         .into_iter();
-    for (p, _, waiter) in expired {
+    for (claimed, _, waiter) in expired {
+        let p = claimed.settle();
         if p.binding.is_some() {
             if let Some(Err(e)) = results.next() {
                 eprintln!(
@@ -1040,7 +1128,7 @@ pub async fn handoff_to_terminal(
     state: &SharedRelay,
     session_id: &str,
     peer_pid: Option<u32>,
-) -> Result<TerminalHandoffSpec, String> {
+) -> Result<TerminalHandoffSpec, RelayError> {
     let started = Instant::now();
     let spec = lock(state)
         .sessions
@@ -1053,7 +1141,7 @@ pub async fn handoff_to_terminal(
     };
     let session_meta = {
         let mut st = lock(state);
-        st.sessions.set_state(session_id, SessionState::Exited);
+        st.sessions.observe(session_id, Observed::Gone);
         let offset = st
             .sessions
             .get(session_id)
@@ -1103,7 +1191,7 @@ pub async fn handoff_to_ui(
     state: &SharedRelay,
     session_id: &str,
     eager_resume: bool,
-) -> Result<TrackedSession, String> {
+) -> Result<TrackedSession, RelayError> {
     let started = Instant::now();
     let (sess, runtime, events_tx, log, fallback_seq, blocked) = {
         let mut st = lock(state);
@@ -1166,6 +1254,9 @@ pub async fn handoff_to_ui(
                 Err(format!(
                     "session {session_id} was handed back to terminal during resume"
                 ))
+            } else if st.stopping {
+                // Shutdown's `kill_all` may already have run: start no child (CAM-2823).
+                Err(format!("session {session_id} not resumed: the relay is stopping"))
             } else {
                 let mut rt = lock_runtime(&runtime);
                 rt.ensure_session(
@@ -1184,7 +1275,7 @@ pub async fn handoff_to_ui(
         if let Err(e) = spawn_res {
             {
                 let mut st = lock(state);
-                st.sessions.set_state(session_id, SessionState::Exited);
+                st.sessions.observe(session_id, Observed::Gone);
                 st.write_state_file();
             }
             emit_event(
@@ -1197,17 +1288,12 @@ pub async fn handoff_to_ui(
                     elapsed_ms: Some(started.elapsed().as_millis() as u64),
                 },
             );
-            return Err(e);
+            return Err(e.into());
         }
         {
             let mut st = lock(state);
-            if st
-                .sessions
-                .get(session_id)
-                .is_some_and(|s| matches!(s.state, SessionState::Starting | SessionState::Exited))
-            {
-                st.sessions.set_state(session_id, SessionState::Idle);
-            }
+            st.sessions
+                .observe(session_id, Observed::Spawned { after_handoff: true });
             st.write_state_file();
         }
     }
@@ -1256,9 +1342,12 @@ pub async fn handle_session_send(
     text: String,
     behavior: Option<String>,
     client_id: Option<String>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, RelayError> {
     if !is_valid_session_id(session_id) {
-        return Err(format!("invalid session_id: {}", log_text(session_id)));
+        return Err(RelayError::new(
+            ErrorCode::NoSession,
+            format!("invalid session_id: {}", log_text(session_id)),
+        ));
     }
     let message_id = client_id
         .clone()
@@ -1356,19 +1445,22 @@ pub async fn shutdown(state: &SharedRelay) -> usize {
             let _ = std::fs::remove_file(path);
         }
     }
-    // The retry task is aborted right after this returns: give a failed last write (the one
-    // that says nothing is live) a few more tries here, bounded.
-    for _ in 0..SHUTDOWN_WRITE_TRIES {
-        if !lock(state).retry_failed_writes() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait, bounded, for the last write (the one that says nothing is live) to reach disk;
+    // the writer threads retry a failed one meanwhile.
+    let flushing = Arc::clone(state);
+    let flushed = tokio::task::spawn_blocking(move || flush_writes(&flushing, SHUTDOWN_FLUSH))
+        .await
+        .unwrap_or(false);
+    if !flushed {
+        eprintln!(
+            "[astrolabe-relay] shutdown: state.json or sessions.json still not written after {SHUTDOWN_FLUSH:?}"
+        );
     }
     killed
 }
 
-/// Extra tries for writes still failing at shutdown, 200 ms apart.
-const SHUTDOWN_WRITE_TRIES: usize = 5;
+/// How long shutdown waits for the last state writes to reach disk.
+const SHUTDOWN_FLUSH: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------------------
 // Session commands (HTTP/WS -> runtime)
@@ -1381,31 +1473,31 @@ fn lock_runtime(runtime: &Mutex<SessionRuntime>) -> MutexGuard<'_, SessionRuntim
     }
 }
 
-/// How often the pool maintainer looks for an empty, expired, or dead warm process.
-const POOL_TICK: Duration = Duration::from_secs(1);
-
 /// Keeps one warm `pi --mode rpc` process ready: fills the pool at start and refills it
 /// after a handoff consumed it. A failed spawn, a dead process, or a failed switch backs the
 /// next attempt off (see `pool::refill_backoff`) rather than respawning every tick.
+/// Sleeps until the exact `WARM_IDLE_TTL` / `retry_at` deadline or a `pool_wake` notice
+/// instead of polling at 1 Hz when idle.
 async fn run_pool_maintainer(state: SharedRelay) {
-    let (runtime, cwd, blocked) = {
+    let (runtime, cwd, blocked, pool_wake) = {
         let st = lock(&state);
         (
             Arc::clone(&st.runtime),
             st.default_cwd.clone(),
             Arc::clone(&st.blocked_pids),
+            Arc::clone(&st.pool_wake),
         )
     };
     loop {
         let now = Instant::now();
-        let bin = {
+        let (bin, wake_delay) = {
             let mut rt = lock_runtime(&runtime);
             rt.pool_mut().sweep(now);
             if rt.pool().wants_refill(now) {
                 rt.pool_mut().begin_refill();
-                Some(rt.pi_bin())
+                (Some(rt.pi_bin()), None)
             } else {
-                None
+                (None, rt.pool().next_wake_delay(now))
             }
         };
         if let Some(bin) = bin {
@@ -1413,11 +1505,34 @@ async fn run_pool_maintainer(state: SharedRelay) {
             if let Ok(wp) = res.as_mut() {
                 wp.block_pid(&blocked);
             }
-            lock_runtime(&runtime)
-                .pool_mut()
-                .finish_refill(res, Instant::now());
+            let delay = {
+                let mut rt = lock_runtime(&runtime);
+                let after = Instant::now();
+                rt.pool_mut().finish_refill(res, after);
+                rt.pool().next_wake_delay(after)
+            };
+            match delay {
+                Some(d) if d.is_zero() => continue,
+                Some(d) => {
+                    tokio::select! {
+                        () = pool_wake.notified() => {}
+                        () = tokio::time::sleep(d) => {}
+                    }
+                }
+                None => pool_wake.notified().await,
+            }
+            continue;
         }
-        tokio::time::sleep(POOL_TICK).await;
+        match wake_delay {
+            Some(d) if d.is_zero() => continue,
+            Some(d) => {
+                tokio::select! {
+                    () = pool_wake.notified() => {}
+                    () = tokio::time::sleep(d) => {}
+                }
+            }
+            None => pool_wake.notified().await,
+        }
     }
 }
 
@@ -1520,6 +1635,7 @@ async fn spawn_plan_for(
             Ok(wp) => (path, wp),
             Err(reason) => {
                 drop(rt);
+                lock(state).pool_wake.notify_one();
                 plan.cold_reason = miss(reason);
                 return plan;
             }
@@ -1528,6 +1644,7 @@ async fn spawn_plan_for(
     match wp.switch_session(&path, crate::pool::SWITCH_TIMEOUT).await {
         Ok(()) => {
             lock_runtime(runtime).pool_mut().note_success();
+            lock(state).pool_wake.notify_one();
             plan.warm = Some(wp);
         }
         Err(reason) => {
@@ -1535,6 +1652,7 @@ async fn spawn_plan_for(
             lock_runtime(runtime)
                 .pool_mut()
                 .note_failure(Instant::now());
+            lock(state).pool_wake.notify_one();
             plan.cold_reason = miss(reason);
         }
     }
@@ -1549,14 +1667,14 @@ async fn dispatch_client_command(
     state: &SharedRelay,
     cmd: ClientCommand,
     pre_write_event: Option<RelayEvent>,
-) -> Result<(), String> {
+) -> Result<(), RelayError> {
     if let Some(sid) = command_session_id(&cmd).filter(|sid| !is_valid_session_id(sid)) {
         let msg = format!(
             "command refused: session id must be 1-{SESSION_ID_MAX} letters, digits, '-' or '_', and not {}",
             astrolabe_protocol::UNATTRIBUTED_SESSION_ID
         );
         eprintln!("[astrolabe-relay] {msg}. SessionId: {sid:?}");
-        return Err(msg);
+        return Err(RelayError::new(ErrorCode::NoSession, msg));
     }
     let (runtime, default_cwd, events_tx, log, fallback_seq, blocked) = {
         let mut st = lock(state);
@@ -1587,8 +1705,9 @@ async fn dispatch_client_command(
     // again under the state lock across the spawn itself.
     if let Some(sid) = terminal_bound(&lock(state), &cmd) {
         refuse_terminal_command(&log, &fallback_seq, &events_tx, &sid);
-        return Err(format!(
-            "session {sid} is handed off to a terminal; hand it back to the UI first"
+        return Err(RelayError::new(
+            ErrorCode::InTerminal,
+            format!("session {sid} is handed off to a terminal; hand it back to the UI first"),
         ));
     }
     let spawning = match &cmd {
@@ -1623,8 +1742,22 @@ async fn dispatch_client_command(
         if let Some(sid) = terminal_bound(&st, &cmd) {
             drop(st);
             refuse_terminal_command(&log, &fallback_seq, &events_tx, &sid);
-            return Err(format!(
-                "session {sid} is handed off to a terminal; hand it back to the UI first"
+            return Err(RelayError::new(
+                ErrorCode::InTerminal,
+                format!("session {sid} is handed off to a terminal; hand it back to the UI first"),
+            ));
+        }
+        // A stopping relay takes no prompt: `spawning` was read before this lock, and a
+        // session live then may since have been killed by `kill_all` (CAM-2823).
+        if st.stopping && matches!(cmd, ClientCommand::PromptSend { .. }) {
+            // `track_spawn` marked a session it was about to start `Starting`: undo that.
+            if let Some(sid) = &spawning {
+                st.sessions.observe(sid, Observed::Gone);
+                st.write_state_file();
+            }
+            return Err(RelayError::new(
+                ErrorCode::Stopping,
+                "the relay is stopping; send the message again",
             ));
         }
         let mut rt = lock_runtime(&runtime);
@@ -1656,34 +1789,33 @@ async fn dispatch_client_command(
         (res, live)
     };
     let Some((sid, live)) = live_after else {
-        return cmd_res;
+        return cmd_res.map_err(RelayError::from);
     };
     if cmd_res.is_ok()
         && let ClientCommand::PromptSend { text, .. } = &cmd
     {
         lock(state).sessions.set_topic_if_unset(&sid, text);
     }
-    let next = match (&cmd, live) {
-        (_, false) if spawning.is_some() => Some(SessionState::Exited),
-        (ClientCommand::PromptSend { .. }, true) => Some(SessionState::Working),
-        _ => None,
-    };
-    if let Some(next) = next {
-        let mut st = lock(state);
-        // A child that already exited keeps its `Exited` record until it is respawned. On a
-        // spawn, an `Exited` record counts only while the runtime agrees the child is gone:
-        // the new child may have exited in the meantime, but another writer (a failed
-        // handoff respawn) can also leave `Exited` beside a live child. State, then runtime.
-        let exited = st.sessions.get(&sid).map(|s| s.state) == Some(SessionState::Exited)
-            && (spawning.is_none() || !lock_runtime(&runtime).is_live(&sid));
-        // An approval the child raised since the command went out keeps it `Blocked`.
-        let waiting = next == SessionState::Working && st.approvals.has_pending_for(&sid);
-        if !exited && !waiting {
-            st.sessions.set_state(&sid, next);
+    match (&cmd, live) {
+        (_, false) if spawning.is_some() => {
+            lock(state).sessions.observe(&sid, Observed::Gone);
         }
+        (ClientCommand::PromptSend { .. }, true) => {
+            let mut st = lock(state);
+            // The child may have exited since the command went out: on a spawn, ask the
+            // runtime again (state, then runtime).
+            let alive = spawning.is_none() || lock_runtime(&runtime).is_live(&sid);
+            let event = Observed::PromptSent {
+                alive,
+                spawned: spawning.is_some(),
+                approval_pending: st.approvals.has_pending_for(&sid),
+            };
+            st.sessions.observe(&sid, event);
+        }
+        _ => {}
     }
     lock(state).write_state_file();
-    cmd_res
+    cmd_res.map_err(RelayError::from)
 }
 
 /// The session id of a prompt or abort aimed at a session handed off to a terminal.
@@ -1706,7 +1838,7 @@ fn terminal_bound(st: &RelayState, cmd: &ClientCommand) -> Option<String> {
 fn refuse_terminal_command(
     log: &Option<Arc<Mutex<EventLog>>>,
     fallback_seq: &AtomicU64,
-    events_tx: &broadcast::Sender<LoggedEvent>,
+    events_tx: &EventBus,
     session_id: &str,
 ) {
     eprintln!(
@@ -1760,7 +1892,7 @@ fn track_spawn(state: &SharedRelay, session_id: &str, default_cwd: &std::path::P
     let mut st = lock(state);
     if let Some(known) = st.sessions.get(session_id) {
         let cwd = known.cwd.clone();
-        st.sessions.set_state(session_id, SessionState::Starting);
+        st.sessions.observe(session_id, Observed::Spawning);
         st.write_state_file();
         return cwd;
     }
@@ -2331,12 +2463,8 @@ fn now_ms() -> u64 {
 // operator.sock
 // ---------------------------------------------------------------------------------------
 
-fn refusal(error: String) -> OperatorResponse {
-    OperatorResponse {
-        ok: false,
-        data: None,
-        error: Some(error),
-    }
+fn refusal(code: ErrorCode, error: impl Into<String>) -> OperatorResponse {
+    OperatorResponse::failed(code, error, None)
 }
 
 pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std::io::Result<()> {
@@ -2348,25 +2476,51 @@ pub async fn handle_operator_conn(stream: UnixStream, state: SharedRelay) -> std
     let identity = peer_auth::peer_identity(&stream);
 
     let (read_half, mut write_half) = stream.into_split();
-    let resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
+    let mut resp = match read_request_line(BufReader::new(read_half), REQUEST_LINE_MAX).await? {
         RequestLine::Closed => return Ok(()),
         RequestLine::TooLong => {
             eprintln!(
                 "[astrolabe-relay] operator request over {REQUEST_LINE_MAX} bytes from peer {peer}; refused unread"
             );
-            refusal(format!(
+            refusal(ErrorCode::VersionMismatch, format!(
                 "request over {REQUEST_LINE_MAX} bytes; nothing was resolved"
             ))
         }
-        RequestLine::Line(line) => match serde_json::from_str::<OperatorRequest>(line.trim()) {
-            Ok(req) => handle_operator_request(&state, peer, identity, req).await,
-            Err(e) => refusal(format!("invalid request: {e}")),
+        RequestLine::Line(line) => match parse_operator_line(line.trim()) {
+            Ok((protocol, _)) if astrolabe_protocol::client_too_old(protocol) => {
+                refusal(ErrorCode::VersionMismatch, format!(
+                    "this app speaks protocol {protocol}; the relay needs {} or newer",
+                    astrolabe_protocol::MIN_CLIENT_PROTOCOL
+                ))
+            }
+            Ok((_, req)) => handle_operator_request(&state, peer, identity, req).await,
+            Err(e) => refusal(ErrorCode::VersionMismatch, format!("invalid request: {e}")),
         },
     };
+    resp.protocol = Some(astrolabe_protocol::PROTOCOL_VERSION);
 
     let out = serde_json::to_string(&resp)? + "\n";
     write_half.write_all(out.as_bytes()).await?;
     Ok(())
+}
+
+/// An `operator.sock` request line and the app protocol it names (CAM-2821): a top-level
+/// `protocol` number next to `op`, 0 when absent (an app from before the hello).
+/// The request is parsed straight from the line, as before the hello: serde ignores the
+/// extra key and still refuses duplicate keys.
+pub fn parse_operator_line(line: &str) -> Result<(u32, OperatorRequest), serde_json::Error> {
+    let req: OperatorRequest = serde_json::from_str(line)?;
+    #[derive(serde::Deserialize)]
+    struct Version {
+        #[serde(default)]
+        protocol: serde_json::Value,
+    }
+    // A line the second parse can't read (a repeated `protocol`) counts as protocol 0.
+    let protocol = serde_json::from_str::<Version>(line)
+        .ok()
+        .and_then(|v| v.protocol.as_u64())
+        .map_or(0, |p| u32::try_from(p).unwrap_or(u32::MAX));
+    Ok((protocol, req))
 }
 
 /// One `operator.sock` request from a peer identified at connect time.
@@ -2386,7 +2540,7 @@ pub async fn handle_operator_request(
                 eprintln!(
                     "[astrolabe-relay] session_new refused. PeerPid: {peer}, Reason: {reason}"
                 );
-                return refusal(reason);
+                return refusal(ErrorCode::NotAllowed, reason);
             }
             handle_other_request(state, peer, req).await
         }
@@ -2417,7 +2571,7 @@ pub async fn handle_operator_request(
                     eprintln!(
                         "[astrolabe-relay] operator request refused. PeerPid: {peer}, Reason: {reason}"
                     );
-                    return refusal(reason);
+                    return refusal(ErrorCode::NotAllowed, reason);
                 }
             }
             handle_other_request(state, peer, other).await
@@ -2450,7 +2604,7 @@ async fn resolve_by_operator(
         Ok(p) => p,
         Err(reason) => {
             eprintln!("[astrolabe-relay] {verb} refused. ApprovalId: {id_log}, Reason: {reason}");
-            return refusal(reason);
+            return refusal(ErrorCode::NotAllowed, reason);
         }
     };
     // A Deny's reason, checked here and refused under the lock below (before the claim), so
@@ -2467,7 +2621,7 @@ async fn resolve_by_operator(
         st.last_activity = now;
         if let Some(option_id) = &requested {
             let Some(pending) = st.approvals.get(&id) else {
-                return refusal(format!("approval {id} not found or already resolved"));
+                return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
             };
             if let Err(refused) = check_shown(&pending.item, option_id, shown.as_ref()) {
                 let session_id = pending.item.session_id.clone();
@@ -2482,7 +2636,12 @@ async fn resolve_by_operator(
                     "[astrolabe-relay] approve refused; item stays pending. ApprovalId: {id_log}, Reason: {}, Field: {}, PeerPid: {}",
                     refused.reason, refused.field, peer.pid
                 );
-                return refusal(match refused.reason {
+                let code = if refused.reason == "shown_version" {
+                    ErrorCode::VersionMismatch
+                } else {
+                    ErrorCode::StaleCard
+                };
+                return refusal(code, match refused.reason {
                     "shown_missing" => format!(
                         "approval {id} refused (shown_missing): the Approve carried no \"shown\" text; the item stays pending"
                     ),
@@ -2516,13 +2675,13 @@ async fn resolve_by_operator(
                     "[astrolabe-relay] approve refused: session is handed off to a terminal. ApprovalId: {id_log}, SessionId: {session_id}, PeerPid: {}",
                     peer.pid
                 );
-                return refusal(format!(
+                return refusal(ErrorCode::InTerminal, format!(
                     "approval {id} refused (session_in_terminal): session {session_id} is handed off to a terminal; nothing was allowed"
                 ));
             }
         } else if let Err(e) = &reason {
             let Some(pending) = st.approvals.get(&id) else {
-                return refusal(format!("approval {id} not found or already resolved"));
+                return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
             };
             let session_id = pending.item.session_id.clone();
             let ev = RelayEvent::ApprovalRefused {
@@ -2536,7 +2695,7 @@ async fn resolve_by_operator(
                 "[astrolabe-relay] deny refused; item stays pending. ApprovalId: {id_log}, Reason: {e}, PeerPid: {}",
                 peer.pid
             );
-            return refusal(format!(
+            return refusal(ErrorCode::BadReason, format!(
                 "approval {id} refused (deny_reason): {e}; the item stays pending"
             ));
         }
@@ -2551,8 +2710,10 @@ async fn resolve_by_operator(
         })
     };
     let Some((pending, writer, waiter)) = claimed else {
-        return refusal(format!("approval {id} not found or already resolved"));
+        return refusal(ErrorCode::Gone, format!("approval {id} not found or already resolved"));
     };
+    // Recorded `child_exit` if this task is cancelled before step 7.
+    let pending = ClaimedApproval::new(state, pending);
     // Refused above when it was an Err.
     let reason = reason.ok().flatten();
 
@@ -2651,6 +2812,7 @@ async fn resolve_by_operator(
     };
 
     // 7. Record.
+    let pending = pending.settle();
     record_resolution_with(
         state,
         &pending,
@@ -2659,15 +2821,16 @@ async fn resolve_by_operator(
         Some(peer.pid),
         requested.as_deref(),
     );
-    OperatorResponse {
-        ok: error.is_none(),
-        data: Some(serde_json::json!({
-            "id": pending.item.id,
-            "decision": decision.as_str(),
-            "resolvedBy": resolved_by,
-            "reasonDelivered": reason_delivered && error.is_none(),
-        })),
-        error,
+    let data = Some(serde_json::json!({
+        "id": pending.item.id,
+        "decision": decision.as_str(),
+        "resolvedBy": resolved_by,
+        "reasonDelivered": reason_delivered && error.is_none(),
+    }));
+    match error {
+        // The answer never reached the requester: recorded as a deny.
+        Some(error) => OperatorResponse::failed(ErrorCode::NotDelivered, error, data),
+        None => OperatorResponse::success(data),
     }
 }
 
@@ -2687,14 +2850,15 @@ async fn handle_other_request(
             // The killed child left `live` before its kill was sent; show that now rather
             // than after its reap, which can take up to `CHILD_REAP_TIMEOUT`.
             lock(state).write_state_file();
-            OperatorResponse {
-                ok: killed,
-                data: Some(serde_json::json!({ "sessionId": session_id, "killed": killed })),
-                error: if killed {
-                    None
-                } else {
-                    Some(format!("session {session_id} not running"))
-                },
+            let data = Some(serde_json::json!({ "sessionId": session_id, "killed": killed }));
+            if killed {
+                OperatorResponse::success(data)
+            } else {
+                OperatorResponse::failed(
+                    ErrorCode::NoSession,
+                    format!("session {session_id} not running"),
+                    data,
+                )
             }
         }
         OperatorRequest::Stop => {
@@ -2711,6 +2875,7 @@ async fn handle_other_request(
                 ok: true,
                 data: Some(serde_json::json!({ "stopping": true, "killedSessions": killed })),
                 error: None,
+                ..Default::default()
             }
         }
         OperatorRequest::HandoffToTerminal { session_id } => {
@@ -2719,8 +2884,9 @@ async fn handle_other_request(
                     ok: true,
                     data: Some(serde_json::json!({ "argv": spec.argv, "cwd": spec.cwd })),
                     error: None,
+                    ..Default::default()
                 },
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::HandoffToUi { session_id } => {
@@ -2743,11 +2909,12 @@ async fn handle_other_request(
                                 "url": format!("http://127.0.0.1:{}/session/{}?nonce={}", port, sess.session_id, nonce),
                             })),
                             error: None,
+                            ..Default::default()
                         },
-                        Err(e) => refusal(format!("mint nonce failed: {e}")),
+                        Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                     }
                 }
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::SessionNew {
@@ -2771,8 +2938,9 @@ async fn handle_other_request(
                     ok: true,
                     data: Some(data),
                     error: None,
+                    ..Default::default()
                 },
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         other => handle_sync_request(&mut lock(state), peer, other),
@@ -2793,6 +2961,10 @@ fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// `session_new`'s answer while the relay is stopping: the app starts a new relay and tries
+/// once more, and the new relay waits for this one's `relay.lock`.
+const STOPPING_START: &str = "session_new: the relay is stopping; start the session again";
+
 /// Starts a new session: checks the request (start policy and folder grant), picks the id,
 /// registers the session, and spawns its harness. Returns the reply `data` (`sessionId`,
 /// `harness`, `cwd`, `space`). The relay makes no git worktree: a caller that wants one
@@ -2800,9 +2972,17 @@ fn non_empty(v: Option<String>) -> Option<String> {
 pub async fn session_new(
     state: &SharedRelay,
     req: NewSession,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, RelayError> {
+    let refused = |e: String| RelayError::new(ErrorCode::StartRefused, format!("session_new: {e}"));
     if req.worktree {
-        return Err("session_new: worktree is not supported; the relay makes no git worktree. Create it and pass its folder".into());
+        return Err(refused(
+            "worktree is not supported; the relay makes no git worktree. Create it and pass its folder".into(),
+        ));
+    }
+    // Checked first so a start during shutdown is told so, then again at registration and
+    // across the spawn, where it decides.
+    if lock(state).stopping {
+        return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
     }
     // Model and mode go to the policy exactly as sent: an empty or padded value is refused
     // by name, never read as "none". Omit a field to get the default.
@@ -2810,7 +2990,7 @@ pub async fn session_new(
     let permission_mode = req.permission_mode;
     let space = non_empty(req.space);
     crate::start_policy::check_start(req.harness, model.as_deref(), permission_mode.as_deref())
-        .map_err(|e| format!("session_new: {e}"))?;
+        .map_err(refused)?;
     let (default_cwd, allowed_roots) = {
         let st = lock(state);
         (st.default_cwd.clone(), st.allowed_roots.clone())
@@ -2823,10 +3003,13 @@ pub async fn session_new(
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
     let cwd = crate::start_policy::check_folder(&requested, &default_cwd, &allowed_roots, euid)
-        .map_err(|e| format!("session_new: {e}"))?;
+        .map_err(refused)?;
 
     let (session_id, tracked) = {
         let mut st = lock(state);
+        if st.stopping {
+            return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
+        }
         st.last_activity = Instant::now();
         let session_id = st.sessions.mint_session_id(req.harness);
         let tracked = st.sessions.register(TrackedSession {
@@ -2855,34 +3038,42 @@ pub async fn session_new(
         )
     };
     let plan = spawn_plan_for(state, &runtime, &session_id).await;
-    let spawned = lock_runtime(&runtime).ensure_session(
-        &session_id,
-        cwd.clone(),
-        plan,
-        events_tx,
-        log,
-        fallback_seq,
-        blocked,
-    );
+    // The state lock is held from the stopping check through the spawn (state, then runtime,
+    // as every nested take), so shutdown either sets `stopping` first and the start is
+    // refused, or after, and its `kill_all` ends the child spawned here.
+    let spawned = {
+        let mut st = lock(state);
+        if st.stopping {
+            st.sessions.observe(&session_id, Observed::Gone);
+            st.write_state_file();
+            return Err(RelayError::new(ErrorCode::Stopping, STOPPING_START));
+        }
+        let spawned = lock_runtime(&runtime).ensure_session(
+            &session_id,
+            cwd.clone(),
+            plan,
+            events_tx,
+            log,
+            fallback_seq,
+            blocked,
+        );
+        drop(st);
+        spawned
+    };
     if let Err(e) = spawned {
         let mut st = lock(state);
-        st.sessions.set_state(&session_id, SessionState::Exited);
+        st.sessions.observe(&session_id, Observed::Gone);
         st.write_state_file();
         return Err(format!(
             "session_new: {session_id} registered but its harness failed to start: {e}"
-        ));
+        )
+        .into());
     }
     {
-        // Only a session still `Starting` becomes `Idle`: a fast child may already have
-        // exited (or reported work), and that state stands.
+        // Only a session still `Starting` becomes `Idle` (`phase::next_state`).
         let mut st = lock(state);
-        if st
-            .sessions
-            .get(&session_id)
-            .is_some_and(|s| s.state == SessionState::Starting)
-        {
-            st.sessions.set_state(&session_id, SessionState::Idle);
-        }
+        st.sessions
+            .observe(&session_id, Observed::Spawned { after_handoff: false });
         st.write_state_file();
     }
 
@@ -2945,12 +3136,14 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                     "eventLog": event_log,
                 })),
                 error: None,
+                ..Default::default()
             }
         }
         OperatorRequest::Ps => OperatorResponse {
             ok: true,
             data: Some(ps_data(st)),
             error: None,
+            ..Default::default()
         },
         OperatorRequest::HandoffToUi { session_id } => {
             match st.sessions.handoff_to_ui(&session_id, std::process::id()) {
@@ -2968,11 +3161,12 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                                 "url": format!("http://127.0.0.1:{}/session/{}?nonce={}", st.port, sess.session_id, nonce),
                             })),
                             error: None,
+                            ..Default::default()
                         },
-                        Err(e) => refusal(format!("mint nonce failed: {e}")),
+                        Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                     }
                 }
-                Err(e) => refusal(e),
+                Err(e) => refusal(e.code, e.message),
             }
         }
         OperatorRequest::MintPaneNonce { scope, target } => {
@@ -2995,21 +3189,38 @@ fn handle_sync_request(st: &mut RelayState, peer: u32, req: OperatorRequest) -> 
                             ok: true,
                             data: Some(serde_json::json!({ "url": url, "scope": scope })),
                             error: None,
+                            ..Default::default()
                         }
                     }
-                    Err(e) => refusal(format!("mint nonce failed: {e}")),
+                    Err(e) => refusal(ErrorCode::Internal, format!("mint nonce failed: {e}")),
                 },
-                None => refusal(format!(
+                None => refusal(ErrorCode::VersionMismatch, format!(
                     "invalid pane scope: {scope} (expected session|doc)"
                 )),
             }
         }
-        other => refusal(format!("operation not yet wired: {other:?}")),
+        other => refusal(ErrorCode::VersionMismatch, format!("operation not yet wired: {other:?}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_operator_line_names_its_protocol_or_is_taken_as_zero() {
+        use astrolabe_protocol::OperatorRequest;
+        let (p, req) = super::parse_operator_line(r#"{"op":"status","protocol":1}"#).unwrap();
+        assert_eq!((p, req), (1, OperatorRequest::Status));
+        let (p, _) = super::parse_operator_line(r#"{"op":"status"}"#).unwrap();
+        assert_eq!(p, 0, "an app from before the hello");
+        let (p, _) = super::parse_operator_line(r#"{"op":"status","protocol":"x"}"#).unwrap();
+        assert_eq!(p, 0, "a protocol that is not a number counts as none");
+        assert!(super::parse_operator_line(r#"{"op":"hello"}"#).is_err());
+        assert!(
+            super::parse_operator_line(r#"{"op":"kill","session_id":"a","session_id":"b"}"#).is_err(),
+            "a duplicate key is still refused"
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_state_write_is_retried_until_it_works() {
         let dir = std::env::temp_dir().join(format!("astrolabe-state-retry-{}", std::process::id()));
@@ -3034,34 +3245,27 @@ mod tests {
         let path = blocker.join("state.json");
         {
             let mut st = lock(&handles.state);
-            st.state_path = path.clone();
+            st.state_writer = FileWriter::start(path.clone(), "state.json");
             st.sessions.register(TrackedSession::new(
                 "cc-1",
                 astrolabe_protocol::HarnessKind::ClaudeCode,
                 dir.clone(),
             ));
             st.write_state_file();
-            assert!(st.retry_failed_writes(), "the failed write is still pending");
         }
+        assert!(
+            !flush_writes(&handles.state, Duration::from_millis(300)),
+            "the write cannot land yet"
+        );
+        assert!(lock(&handles.state).writes_behind(), "the failed write is still pending");
         assert!(!path.exists());
 
-        // Memory going back to what the file holds clears the flag without a write.
-        {
-            let mut st = lock(&handles.state);
-            st.sessions.forget_for_test("cc-1");
-            st.write_state_file();
-            assert!(!st.retry_failed_writes(), "the file already matches memory");
-            st.sessions.register(TrackedSession::new(
-                "cc-1",
-                astrolabe_protocol::HarnessKind::ClaudeCode,
-                dir.clone(),
-            ));
-            st.write_state_file();
-            assert!(st.retry_failed_writes(), "failing again");
-        }
-
         std::fs::remove_file(&blocker).unwrap();
-        assert!(!lock(&handles.state).retry_failed_writes(), "a retry that works clears it");
+        assert!(
+            flush_writes(&handles.state, Duration::from_secs(5)),
+            "the writer's retry lands once the folder can exist"
+        );
+        assert!(!lock(&handles.state).writes_behind(), "a retry that works clears it");
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(written.contains("cc-1"), "{written}");
         for task in handles.tasks {
@@ -3349,6 +3553,47 @@ mod tests {
         for t in handles.tasks {
             t.abort();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CAM-2823: `finish` returns only once every connection task has stopped. Work a task
+    /// is in the middle of completes first; work after its next await never runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conn_tasks_finish_waits_for_in_flight_work_and_cancels_the_rest() {
+        let dir = std::env::temp_dir().join(format!("astrolabe-conns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conns = ConnTasks::default();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let in_flight = dir.join("in-flight");
+        // Mid-write when shutdown comes: a blocking stretch with no await, then the write.
+        conns.spawn({
+            let path = in_flight.clone();
+            async move {
+                started_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(&path, "done").unwrap();
+            }
+        });
+        let late = dir.join("late");
+        // Waiting at an await when shutdown comes: its write must never happen.
+        conns.spawn({
+            let path = late.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                std::fs::write(&path, "late").unwrap();
+            }
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(conns.len(), 2);
+        conns.finish().await;
+        assert!(
+            in_flight.exists(),
+            "the write in progress finished before finish returned"
+        );
+        assert!(conns.is_empty());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!late.exists(), "no write landed after finish returned");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

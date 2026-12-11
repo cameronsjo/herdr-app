@@ -1,6 +1,7 @@
 // Astrolabe's context menus: cloned from menu at 1397d95; re-port upstream menu changes on merge
 // (scripts/fork-mods.test.ts records the hash it came from and fails when it moves).
-// Adds "Move to…" (the move-pane dialog) and an agent's Pin or Unpin to the pane menu. Opened as a popup with
+// Adds "Move to…" (the move-pane dialog), an agent's Pin or Unpin, and Dismiss (FORK(attention):
+// the sidebar's target says `dismissable` for an error or attention note) to the pane menu. Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
 // Upstream's checkout entries (New, Open and Remove worktree) are left out on purpose:
@@ -29,6 +30,8 @@ function items(p) {
         ? term.labels["astrolabe.session"].trim()
         : null;
       return [
+        // FORK(attention): put away an error the person can't answer in the agent (agent.dismiss refuses the rest).
+        ...(term && tg.dismissable === true ? [["Dismiss", "agent.dismiss", { terminal: term.address }]] : []),
         ...(inTab
           ? [
               ["Rename", "pane.rename", { pane: tg.pane }],
@@ -80,7 +83,7 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "move-pane" ? "layers" : command === "terminal.pin" ? (args?.pinned ? "pin" : "pin-off") : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "move-pane" ? "layers" : command === "agent.dismiss" ? "circle-check" : command === "terminal.pin" ? (args?.pinned ? "pin" : "pin-off") : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -177,7 +180,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || list[i - 1][1] === "agent.dismiss" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)

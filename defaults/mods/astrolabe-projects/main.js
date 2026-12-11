@@ -20,17 +20,21 @@
 // Everything visible acts only on a layout with the `work-main` stack and the
 // astrolabe terminal menu.
 
-import { Background, PathBuilder, View, div } from "gpui-kit";
+import { Background, PathBuilder, View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
-import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf } from "./firstopen.js";
-import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { agents, appHome, checking, closeOverlay, exec, focused, home, layout, machines, nextCommand, notify, panes, pickFolder, props, readTextFile, run, setShared, shared, spaces, terminals, theme, watchFolder, window, writeTextFile } from "herdr";
+import { MASCOT, STARS, dotOf, finishedWords, lastText, lookAt, markOf, parseLast, sessionOf, skySteps } from "./firstopen.js";
+import { FOLDER_PROBE, HARNESSES, PLAN_PROBE, PROBE_MS, append, belongs, captureCommand, captureMessage, clipCheck, clipCommand, clipMessage, clipPath, covering, expandHome, grant, handoffCheck, handoffCommand, handoffMessage, modeShown, orderMoves, parse, planInside, planPath, probeOf, shownField, startArgv, startCommand, thoughtCheck, thoughtText, tildeHome } from "./projects.js";
+import { TEXT, RADIUS, fade, riseSoon } from "./tokens.js";
+import { LEDGER_KEY, pace, sessionToday, spentToday } from "./cost.js";
+import { cards, needsWords, stats } from "./home.js";
 
 const KEY = "astrolabe.projects";
 // A thought the Capture box hands to a new agent ({terminal, thought, at}), used once within CAPTURED_MS.
 const CAPTURED = "astrolabe.capture.handoff";
 const CAPTURED_MS = 30000;
+// A web page the browser saved for a new agent ({path, at}), used once within CAPTURED_MS.
+const CLIPPED = "astrolabe.clip.handoff";
 // The last finished session on this computer, for the first-open view (Linear CAM-2612).
 const LAST = "astrolabe.lastSession";
 const LAST_FILE = "last-session.json";
@@ -86,9 +90,13 @@ function astrolabeStack(lay) {
 const roleOf = (p) => (p?.background === true ? "background" : p?.part === "handoff" ? "handoff" : "block");
 
 // What a command asks: {action: "start", name, grant}, {action: "handoff", ...handoffCommand},
-// {action: "capture", terminal, grant, check, name}, or null.
+// {action: "capture", terminal, grant, check, name}, {action: "clip", name, grant, shown, check}, or null.
 function commandOf(text) {
   const s = String(text ?? "");
+  if (s.startsWith("clip:")) {
+    const c = clipCommand(s.slice("clip:".length));
+    return c && { action: "clip", ...c };
+  }
   if (s.startsWith("capture:")) {
     const c = captureCommand(s.slice("capture:".length));
     return c && { action: "capture", ...c };
@@ -102,19 +110,28 @@ function commandOf(text) {
     const h = handoffCommand(s.slice("handoff:".length));
     return h && { action: "handoff", ...h };
   }
+  // The home view (CAM-2799): "home" shows it and holds it until the person picks a pane or
+  // tab; "main" lets go and shows the tabs.
+  if (s === "home" || s === "main") return { action: s };
   if (!s.startsWith("start:")) return null;
   const c = startCommand(s.slice("start:".length));
   return c && { action: "start", ...c };
 }
 
-// The stack child the tabs call for: `main` once any space has a tab, `first-open`
-// after `noTabTicks` looks in a row with none, else null (wait).
-function wantedChild(anyTab, noTabTicks) {
-  if (anyTab) return "main";
+// The stack child the tabs call for: `first-open` (the home view) while it is held, `main`
+// once any space has a tab, `first-open` after `noTabTicks` looks in a row with none, else
+// null (wait).
+function wantedChild(anyTab, noTabTicks, held = false) {
+  if (anyTab) return held ? "first-open" : "main";
   return noTabTicks >= 2 ? "first-open" : null;
 }
 
 const anyTab = (sp) => sp.some((s) => (s.tabs ?? []).length > 0);
+// `held` set by the Home command: hold at the next focus seen (the palette that sent it may
+// still have the keyboard).
+const HOLD_NEXT = "next";
+// Where the keyboard is, as one string: a change means the person picked a pane or tab.
+const focusKey = (f) => `${f?.space ?? ""}/${f?.tab ?? ""}/${f?.pane ?? ""}`;
 
 // The record shared state carries for one project (display only).
 function record(p, homeDir, exists) {
@@ -181,13 +198,6 @@ const inOrder = (order, wanted) => {
   return at.every((v, i) => i === 0 || at[i - 1] < v);
 };
 
-// The enter move (Linear CAM-2392). The hand-off dialog fills its overlay, so moving it would bare a
-// strip: it only fades in, over 200 ms. `risen` turns true on a timer just after the first render,
-// and `transition` eases the change natively.
-const RISE_MS = 200;
-const fadeIn = (el, risen) => el.opacity(risen ? 1 : 0).transition("opacity", RISE_MS);
-const RISE_TIMER = (view, cx) => (cx.timer ? cx.timer.after(16, (cx) => { view.risen = true; cx.notify(); }) : (view.risen = true));
-
 export default class Projects extends View {
   init(_props, cx) {
     this.role = roleOf(props());
@@ -203,6 +213,7 @@ export default class Projects extends View {
     this.sent = null;
     this.started = Date.now();
     this.noTabTicks = 0;
+    this.held = undefined; // the focus the home view was held at (undefined: not looked yet; null: let go)
     this.pending = null; // {wanted, at, tries}: moves that may not have taken yet
     cx.spawn(async () => {
       for (;;) {
@@ -239,6 +250,7 @@ export default class Projects extends View {
     });
     // A thought left in the saved shared store by an earlier run is never handed over.
     setShared(CAPTURED, null);
+    setShared(CLIPPED, null);
     this.seen = null; // {address: session} at the last look
     this.last = null; // the newest finished session known, as in LAST_FILE
     this.lastFileText = undefined;
@@ -298,12 +310,10 @@ export default class Projects extends View {
   // Whether each local project's folder exists (true/false), null when unknown or remote.
   async folders(projects) {
     if (window()?.platform === "windows") return projects.map(() => null);
-    const out = [];
-    for (const p of projects) {
-      if (!p.openable || p.machine !== null) { out.push(null); continue; }
-      try { out.push((await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0); } catch { out.push(null); }
-    }
-    return out;
+    return Promise.all(projects.map(async (p) => {
+      if (!p.openable || p.machine !== null) return null;
+      try { return (await exec("test", ["-d", expandHome(p.folder, this.homeDir)])).code === 0; } catch { return null; }
+    }));
   }
 
   // A bad or missing file: the last good list stays, with one message.
@@ -395,13 +405,24 @@ export default class Projects extends View {
     const stack = astrolabeStack(layout());
     if (!stack || Date.now() - this.started < START_MS) {
       this.noTabTicks = 0;
+      // Home is where launch lands: a window that starts on another layout never holds it.
+      if (!stack && Date.now() - this.started >= START_MS && this.held === undefined) this.held = null;
       return;
     }
     const local = (machines() ?? []).find((m) => m.name == null);
     if (local && local.layout !== "ready") return;
     const tab = anyTab(spaces() ?? []);
     this.noTabTicks = tab ? 0 : this.noTabTicks + 1;
-    const want = wantedChild(tab, this.noTabTicks);
+    // Launch lands on home (CAM-2799); it stays until the focused pane or tab changes (a click in
+    // the sidebar, a new tab) or a home button lets go.
+    // No focus yet (a restart, an overlay open): wait for one rather than hold an empty one.
+    const f = focused();
+    const at = f && (f.tab || f.pane) ? focusKey(f) : null;
+    if (at !== null) {
+      if (this.held === undefined || this.held === HOLD_NEXT) this.held = at;
+      else if (this.held !== null && this.held !== at) this.held = null;
+    }
+    const want = wantedChild(tab, this.noTabTicks, this.held !== null);
     // Asked once per change of `active`: a layout whose stack lacks the child never takes it.
     const ask = `${stack.active}>${want}`;
     if (!want || stack.active === want) this.asked = null;
@@ -437,15 +458,21 @@ export default class Projects extends View {
     for (const m of orderMoves(order, wanted)) run("space.move", m);
   }
 
-  // astrolabe-projects.<command>: start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
-  // and capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model>.
+  // astrolabe-projects.<command>: home, main, open:<name>, start:<name>:<grant>[:<shown>], handoff:<terminal>:<grant>:<check>:<name>[:<shown>][:<plan>]
+  // capture:<terminal>:<grant>:<check>:<name>:<harness>:<mode>:<model> and clip:<name>:<grant>:<shown>:<check>.
   async command(text) {
     const c = commandOf(text);
     if (c?.action === "start") await this.start(c.name, c.grant, c.shown);
     else if (c?.action === "handoff") await this.handoff(c);
     else if (c?.action === "capture") await this.capture(c);
-    else if (c?.action === "open") this.openNamed(c.name);
-    else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
+    else if (c?.action === "clip") await this.clip(c);
+    else if (c?.action === "open") { this.held = null; this.openNamed(c.name); }
+    else if (c?.action === "home") { this.held = HOLD_NEXT; this.asked = null; }
+    else if (c?.action === "main") { this.held = null; this.asked = null; }
+    else if (String(text ?? "").startsWith("clip:")) {
+      setShared(CLIPPED, null);
+      notify({ title: "Send to agent", body: "Can't start an agent with the page: the command is not one the browser sends. Nothing started; the page is in the clips folder.", level: "error" });
+    } else if (String(text ?? "").startsWith("handoff:")) notify({ title: "Hand off", body: "Can't hand off: the command is not one the hand-off dialog sends. Nothing started.", level: "error" });
     else if (String(text ?? "").startsWith("start:")) notify({ title: "Projects", body: "Can't start: the command is not one the palette sends (start:<name>:<grant>[:<shown>]). Nothing started.", level: "error" });
   }
 
@@ -516,6 +543,41 @@ export default class Projects extends View {
     notify({ title: "Capture", body: `Started ${HARNESSES[p.harness].label} (${p.name}) in a new tab in ${clip(a.space_name, 40)}, with your thought as its first message.` });
   }
 
+  // Hands a web page the browser saved as markdown to a new agent (Linear CAM-2836): the
+  // browser's markdown menu showed the project's name, harness, mode and model, the window
+  // saved the page, put its path in shared CLIPPED and sent this command with the path's
+  // digest. Only a local project from this process's own parse, with the grant and shown
+  // fields (harness, mode, model, folder) unchanged; its allowlisted argv, in its own
+  // folder. The path rides as the first-message argument after fixed words, never typed
+  // into a terminal. No running agent is touched. One send at a time: a second page sent
+  // within the same moment replaces the first, whose command then fails its digest.
+  async clip(c) {
+    const fail = (why) => notify({ title: "Send to agent", body: `Can't start an agent with the page: ${why}`, level: "error" });
+    const held = shared(CLIPPED);
+    // Used once, whatever happens next.
+    setShared(CLIPPED, null);
+    const path = clipPath(held?.path);
+    const age = Date.now() - Number(held?.at);
+    if (!path || clipCheck(path) !== c.check || !(age >= 0 && age <= CAPTURED_MS)) return fail("the command doesn't match a page the browser just saved. Nothing started.");
+    const saved = `The page is saved as ${clip(path, 300)}.`;
+    if (!this.parsed) return fail(`projects.json has not been read since Herdr started. ${saved}`);
+    const p = this.parsed.projects.find((x) => x.openable && x.name === c.name);
+    if (!p || p.machine != null) return fail(`no project of that name on this computer in projects.json. ${saved}`);
+    if (!p.startable) return fail(`${clip(p.reason, 160)}. ${saved}`);
+    if (grant(p) !== c.grant || shownField(p) !== c.shown) return fail(`${p.name} in projects.json is not what the menu showed. ${saved}`);
+    let argv;
+    try { argv = startArgv(p); } catch (e) { return fail(`${String(e?.message ?? e)}. ${saved}`); }
+    const folder = expandHome(p.folder, this.homeDir);
+    if (window()?.platform !== "windows" && (await exec("test", ["-d", folder])).code !== 0) return fail(`${p.name}'s folder is not found. ${saved}`);
+    const task = clipMessage(path);
+    const there = (spaces() ?? []).find((s) => belongs(s, p, panes() ?? [], this.homeDir));
+    if (there) run("tab.new", { space: there.id, folder, name: "Clipped page", argv, task });
+    else run("space.new", { name: p.name, folder, tab: "Clipped page", argv, task });
+    selectMain();
+    const file = path.split("/").pop();
+    notify({ title: "Send to agent", body: `Started ${HARNESSES[p.harness].label} in ${p.name} with ${clip(file, 120)}.` });
+  }
+
   // Starts a project's harness: only from this process's own parse of the file,
   // only when the palette's grant digest still matches it, only an allowlisted argv.
   // `seen`: what the palette row showed (shownField), compared exactly; null from a key binding.
@@ -544,7 +606,7 @@ export default class Projects extends View {
     const p = props() ?? {};
     this.terminal = typeof p.terminal === "string" ? p.terminal : "";
     this.opened = Date.now();
-    RISE_TIMER(this, cx);
+    riseSoon(this, cx);
     this.sel = 0;
     this.cover = null; // {start, projects} once the folders are probed
     this.problem = null;
@@ -712,88 +774,143 @@ export default class Projects extends View {
   render(_props, cx) {
     const t = theme();
     if (this.role === "background") return div();
-    if (this.role === "handoff") return fadeIn(this.renderHandoff(t), this.risen);
+    // The hand-off dialog fills its overlay, so rising would bare a strip: it only fades in.
+    if (this.role === "handoff") return fade(this.renderHandoff(t), this.risen);
+    return this.renderHome(t);
+  }
+
+  // ---- the home view (Linear CAM-2799): the day's top line, then one card per project ----
+
+  renderHome(t) {
     const data = shared(KEY);
     const projects = Array.isArray(data?.projects) ? data.projects : [];
     const last = parseLast(JSON.stringify(shared(LAST) ?? null));
+    const now = Date.now();
     const line = (text, color, size = TEXT.meta) => div().text_size(size).text_color(color).truncate().child(text);
     const mono = "JetBrains Mono";
-    // One project: its color dot and name on top, where it lives below (Linear CAM-2612, screen 2).
-    const pane = (id, onClick, enabled) =>
-      v_flex()
-        .id(id)
-        .h(88)
-        .min_w(0)
-        .p(16)
-        .justify_between()
-        .rounded(RADIUS.card)
-        .bg(t.surface)
-        .border_1()
-        .border_color(t.border)
-        .when(enabled, (el) => el.cursor_pointer().hover((s) => s.border_color(t.accent)).active((s) => s.bg("#0000001f")).on_click(onClick))
-        .when(!enabled, (el) => el.opacity(0.7));
-    const named = (p) =>
-      h_flex()
-        .gap(8)
-        .items_center()
-        .min_w(0)
-        .child(div().size(9).rounded(RADIUS.mark).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
-        .child(div().text_size(TEXT.body).font_weight(600).text_color(t.foreground).truncate().child(p.name ? clip(p.name, 40) : `Project ${p.position}`));
-    const project = (p) => {
-      const el = pane(`project-${p.position}`, () => this.open(p), p.openable).child(named(p));
-      if (!p.name || (!p.openable && p.exists !== false)) return el.child(line(clip(p.reason, 160), t.blocked));
-      if (p.exists === false) return el.child(line("Folder not found", t.blocked));
-      return el.child(line(clip(p.machine ? p.machine : p.shownFolder ?? p.folder ?? "", 120), t.dim));
+    // First run (no project yet) keeps the full poster; after that the brand is a 96 px band.
+    const poster = projects.length === 0;
+    const ledger = shared(LEDGER_KEY);
+    const ag = agents() ?? [];
+    const all = terminals() ?? [];
+    const top = stats(ag, spentToday(ledger, now), pace(all, now)?.pct ?? null);
+    const pending = shared("astrolabe.state")?.pendingCount;
+    const homeDir = home();
+    const list = cards({
+      projects, spaces: spaces() ?? [], agents: ag, panes: panes() ?? [], chats: shared("astrolabe.sessions"), terminals: all,
+      homeDir, now, spendOf: (address) => sessionToday(ledger, address, now), last,
+    });
+    // Gold and filled when it is the row's one action (Review); else a plain text link.
+    const button = (id, label, onClick, gold = false) =>
+      div().id(id).flex_none().h(26).flex().items_center().rounded(RADIUS.control).text_size(TEXT.meta)
+        .when(gold, (el) => el.px(12).bg(t.accent).text_color(t.accent_foreground).font_weight(600).hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75)))
+        .when(!gold, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)))
+        .cursor_pointer()
+        .on_click((_e, cx) => { cx.stop_propagation(); onClick(); })
+        .child(label);
+    // A row or button that goes somewhere also lets go of the home view, so the tabs show.
+    const go = (c) => { if (!c) return; run(c.command, c.args ?? {}); run("astrolabe-projects.main", {}); };
+    // The sidebar's status marks: a spinner while working, a dot when done, a ring when idle, gold when it needs you.
+    const mark = (status) => {
+      if (status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
+      if (status === "idle") return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).border(1.5).border_color(t.idle ?? t.dim);
+      return div().size(7).mx(3).flex_none().rounded(RADIUS.pill).bg(status === "blocked" ? t.blocked : t[status] ?? t.dim);
     };
-    const other = pane("project-other", () => void this.other(), true)
-      .border_dashed()
-      .child(div().text_size(TEXT.body).font_weight(600).text_color(t.foreground).child("Other…"))
-      .child(line("Any folder", t.dim));
-    const cells = [...projects.map(project), other];
-    const rows = [];
-    for (let i = 0; i < cells.length; i += 4) {
-      const row = cells.slice(i, i + 4).map((c) => c.flex_1().flex_basis(0));
-      while (row.length < 4) row.push(div().flex_1().flex_basis(0));
-      rows.push(h_flex().id(`projects-row-${i / 4}`).gap(16).children(row));
+    const row = (cardId, r) =>
+      h_flex().id(`${cardId}-${r.key}`).h(30).px(8).gap(9).items_center().rounded(RADIUS.control).min_w(0)
+        .when(r.needs, (el) => el.bg(t.raised))
+        .when(Boolean(r.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover ?? t.raised)).active((s) => s.bg("#0000001f")).on_click(() => go(r.click)))
+        .child(mark(r.status))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.foreground).child(r.why ? `${r.name} · ${r.why}` : r.name))
+        .when(r.needs && Boolean(r.click), (el) => el.child(button(`${cardId}-${r.key}-review`, "Review", () => go(r.click), true)))
+        .when(!r.needs && Boolean(r.meta), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(r.meta)));
+    const card = (c) => {
+      const p = c.project;
+      const id = `home-card-${p.position}`;
+      const where = p.machine ? clip(p.machine, 64) : clip(p.shownFolder ?? p.folder ?? "", 120);
+      const problem = !p.openable ? (p.exists === false ? "Folder not found" : clip(p.reason, 160)) : "";
+      const act = (a) => () => {
+        if (a.id === "resume") return this.reopen(c.last);
+        if (a.run) return go(a.run);
+        openFromFile(p.name);
+      };
+      return v_flex().id(id).min_w(0).p(12).gap(2).rounded(RADIUS.card).bg(t.surface).border_1().border_color(t.border)
+        .child(
+          h_flex().id(`${id}-head`).gap(9).px(8).pb(8).items_center().min_w(0)
+            .when(p.openable, (el) => el.cursor_pointer().on_click(() => openFromFile(p.name)))
+            .child(div().size(9).rounded(RADIUS.mark).flex_none().bg(t[dotOf(p.position)] ?? t.accent))
+            .child(div().flex_none().text_size(TEXT.body).font_weight(600).text_color(t.foreground).child(clip(p.name, 40)))
+            .child(div().flex_1())
+            .child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(problem ? t.blocked : t.dim).child(problem || where)),
+        )
+        .children(c.rows.map((r) => row(id, r)))
+        .when(c.more > 0, (el) => el.child(line(`+${c.more} more`, t.dim).px(8).py(4)))
+        .when(Boolean(c.last), (el) => el.child(line(`Last session ${finishedWords(c.last.at, now)}`, t.dim, TEXT.body).px(8).py(6)))
+        .when(c.rows.length === 0 && !c.last && !problem, (el) => el.child(line("Nothing running here.", t.dim, TEXT.body).px(8).py(6)))
+        .when(c.actions.length > 0 && p.openable, (el) =>
+          el.child(h_flex().id(`${id}-actions`).mt(8).pt(6).px(8).gap(18).border_t_1().border_color(t.border).flex_wrap()
+            .children(c.actions.map((a) => button(`${id}-${a.id}`, a.label, act(a))))));
+    };
+    // A plain link under the cards, not a dashed placeholder card.
+    // With no project listed it is the view's one action, so it reads at the body size in the text color.
+    const other = div().id("home-other").self_start().px(4).text_size(poster ? TEXT.body : TEXT.meta).text_color(poster ? t.foreground : t.muted).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
+      .on_click(() => void this.other())
+      .child("Open another folder…");
+    const cells = list.map(card);
+    const grid = [];
+    for (let i = 0; i < cells.length; i += 2) {
+      const pair = cells.slice(i, i + 2).map((c) => c.flex_1().flex_basis(0));
+      while (pair.length < 2) pair.push(div().flex_1().flex_basis(0));
+      grid.push(h_flex().id(`home-row-${i / 2}`).gap(16).items_start().children(pair));
     }
-    // The band: a night sky over the sheet, the wordmark and the mascot asleep in its helmet.
-    const art = (lines, color, bold) =>
-      v_flex().absolute().top(0).left(0).children(lines.map((l) => div().h(26).whitespace_nowrap().text_color(color).when(bold, (el) => el.font_weight(700)).child(l || " ")));
-    const mascot = div()
+    // The sky: a night sky (a dusk on a light sheet) behind the top of the view, fading into the
+    // sheet with no edge, a few faint stars, and the mascot asleep in its helmet at the right.
+    const art = (lines, color, bold, h) =>
+      v_flex().absolute().top(0).left(0).children(lines.map((l) => div().h(h).whitespace_nowrap().text_color(color).when(bold, (el) => el.font_weight(700)).child(l || " ")));
+    const mascot = (rowH, size, width) => div()
       .id("first-open-mascot")
       .relative()
-      .w(16 * 12.1)
-      .h(5 * 26)
+      .flex_none()
+      .w(width)
+      .h(5 * rowH)
+      .opacity(0.75)
       .font_family(mono)
-      .text_size(TEXT.title)
-      .line_height("26px")
-      .child(art(MASCOT.body, t.accent, true))
-      .child(art(MASCOT.snore, t.muted, false))
-      .child(art(MASCOT.helmet, t.muted, false));
+      .text_size(size)
+      .line_height(`${rowH}px`)
+      .child(art(MASCOT.body, t.accent, true, rowH))
+      .child(art(MASCOT.snore, t.muted, false, rowH))
+      .child(art(MASCOT.helmet, t.muted, false, rowH));
+    const bandH = poster ? 360 : 230;
     const band = div()
       .id("first-open-band")
-      .relative()
-      .h(310)
-      .flex_none()
+      .absolute()
+      .top(0)
+      .left(0)
+      .w_full()
+      .h(bandH)
       .overflow_hidden()
+      // Each step in whole pixels, one over the next, so no seam shows between them.
       // `window` here is herdr's `window()` import; the painter is the global one.
-      .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, NIGHT, t.canvas)).absolute().top(0).left(0).size_full())
-      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y}%`).size(size).rounded(RADIUS.pill).bg(t.foreground).opacity(o)))
-      .child(
-        h_flex()
-          .absolute()
-          .top(0)
-          .left(0)
-          .size_full()
-          .px(64)
-          .items_end()
-          .justify_between()
-          .child(div().id("first-open-wordmark").pb(48).font_family(mono).font_weight(700).text_size(TEXT.wordmark).line_height("70px").text_color(t.accent).child("astrolabe."))
-          .child(mascot),
-      );
-    const lastRow = last?.name
+      .children(skySteps(t.canvas).map(([at, h, from, to], i) => div().id(`sky-${i}`).absolute().left(0).top(Math.floor(at * bandH / 100)).w_full().h(Math.ceil(h * bandH / 100) + 1)
+        .child(globalThis.window.paint_path(RECT(), Background.linear_gradient(180, from, to)).size_full())))
+      .children(STARS.map(([x, y, size, o], i) => div().id(`star-${i}`).absolute().left(`${x}%`).top(`${y * 0.35}%`).size(Math.min(size, 2)).rounded(RADIUS.pill).bg(t.foreground).opacity(o * 0.5)));
+    const n = Number.isFinite(pending) && pending > 0 ? Math.min(Math.floor(pending), 999) : 0;
+    const stat = (id, text) => div().id(id).flex_none().child(text);
+    const sep = () => div().flex_none().child("·");
+    // The top: what needs you, the counts under it, and the mascot on the sky at the right.
+    const head = h_flex().id("home-top").gap(16).items_start().min_w(0)
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(div().id("home-needs").min_w(0).truncate().text_size(TEXT.title).font_weight(600).text_color(t.foreground).child(needsWords(n)))
+        .child(h_flex().gap(6).min_w(0).text_size(TEXT.meta).text_color(t.dim)
+          .child(stat("home-agents", top.agents))
+          .when(top.spend !== null, (el) => el.child(sep()).child(stat("home-spend", `${top.spend} today`)))
+          .when(top.limit !== null, (el) => el.child(sep()).child(stat("home-limit", `${top.limit} of limit`)))))
+      .child(poster ? mascot(26, TEXT.title, 16 * 12.1) : mascot(13, TEXT.meta, 16 * 7.4));
+    // The last session row stays at the foot only when no card shows it.
+    const lastRow = last?.name && !list.some((c) => c.last)
       ? (() => {
-          const mark = markOf(last.key, last.program || last.name);
+          const m = markOf(last.key, last.program || last.name);
           return h_flex()
             .id("first-open-last")
             .p(16)
@@ -802,9 +919,9 @@ export default class Projects extends View {
             .rounded(RADIUS.card)
             .border_1()
             .border_color(t.border)
-            .child(div().size(18).rounded(RADIUS.control).flex_none().flex().items_center().justify_center().bg(mark.color ? t[mark.color] ?? t.raised : t.raised).text_color(mark.color ? t.accent_foreground : t.foreground).text_size(TEXT.meta).font_weight(700).child(mark.letter))
+            .child(div().size(18).rounded(RADIUS.control).flex_none().flex().items_center().justify_center().bg(m.color ? t[m.color] ?? t.raised : t.raised).text_color(m.color ? t.accent_foreground : t.foreground).text_size(TEXT.meta).font_weight(700).child(m.letter))
             .child(div().flex_none().font_weight(600).text_color(t.foreground).child(clip(last.name, 40)))
-            .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, Date.now())].filter(Boolean).join(" · ")))
+            .child(div().min_w(0).truncate().text_color(t.dim).child([clip(last.program, 40), finishedWords(last.at, now)].filter(Boolean).join(" · ")))
             .child(div().flex_1())
             .when(Boolean(last.folder), (el) =>
               el.child(div().id("first-open-reopen").flex_none().cursor_pointer().text_color(t.accent).hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f")).tooltip(`Opens a shell in ${clip(last.folder, 200)}`).on_click(() => this.reopen(last)).child("Reopen")),
@@ -813,6 +930,7 @@ export default class Projects extends View {
       : null;
     return v_flex()
       .id("first-open")
+      .relative()
       .size_full()
       .min_h(0)
       .bg(t.canvas)
@@ -823,16 +941,19 @@ export default class Projects extends View {
           .id("first-open-body")
           .flex_1()
           .min_h(0)
-          .px(64)
-          .py(32)
-          .gap(24)
+          .px(48)
+          .pt(poster ? 120 : 40)
+          .pb(24)
+          .gap(20)
           .overflow_y_scrollbar()
+          .child(head)
           .child(
             v_flex()
               .gap(8)
-              .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.muted).child("PROJECTS"))
+              .child(div().id("first-open-heading").text_size(TEXT.meta).font_weight(500).text_color(t.dim).child("Projects"))
               .when(Boolean(data?.message), (el) => el.child(div().id("first-open-message").text_size(TEXT.meta).text_color(t.blocked).child(clip(data.message, 400))))
-              .child(v_flex().gap(16).children(rows)),
+              .child(v_flex().gap(16).children(grid))
+              .child(other.mt(10)),
           )
           .child(div().flex_1())
           .when(Boolean(lastRow), (el) => el.child(lastRow)),
@@ -840,8 +961,6 @@ export default class Projects extends View {
   }
 }
 
-// The band's sky color at its top (the design's night purple); it fades into the sheet.
-const NIGHT = "#221d32";
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
 
 // ---- hand-off helpers ----
@@ -917,8 +1036,13 @@ async function planFound(start, plan) {
   }
 }
 
+// Opens a project by name through the background copy, which reads it from its own parse of the
+// file (as the sidebar's row does): never a folder from shared state.
+const openFromFile = (name) => run(`astrolabe-projects.open:${name}`, {}); // the open lets go of home
+
 // Shows `main` in the work-main stack, when the astrolabe layout shows first-open.
 function selectMain() {
+  run("astrolabe-projects.main", {}); // the background copy lets go of the home view
   const stack = astrolabeStack(layout());
   if (stack && stack.active === "first-open") run("layout.select", { stack: STACK, child: "main" });
 }

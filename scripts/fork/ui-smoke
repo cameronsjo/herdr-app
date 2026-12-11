@@ -156,11 +156,13 @@ step first-open-dark app.theme '{"name":"artificer-dark"}'                    # 
 step agent-working space.new "{\"name\":\"alpha\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"login fix\"]}"
 setup tab.rename '{"name":"login fix"}'                                        # a bare tab reads "1"
 step two-agents-one-tab pane.split "{\"direction\":\"right\",\"argv\":[\"pi\",\"@blocked:kind=permission\",\"rate limit\"]}"  # 16
-setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"argv\":[\"codex\",\"@done\",\"release notes\"]}"
+setup tab.new "{\"name\":\"release notes\",\"folder\":\"$alpha\",\"focus\":false,\"argv\":[\"codex\",\"@done\",\"release notes\"]}"  # unseen finish: done
 setup space.new "{\"name\":\"beta\",\"folder\":\"$beta\",\"argv\":[\"pi\",\"@idle\",\"api docs\"]}"
+sleep 2  # the release notes stand-in works 1.5 s before it finishes (fake-agent)
 step busy-day                                                                  # 1
 step sidebar-by-state - click 230 65
 step sidebar-by-project - click 181 65
+step home astrolabe-projects.home                                              # the home view with the agents above (the next split lets go)
 step doc-pane pane.split "$(pane_mod astrolabe-doc ",\"file\":\"$beta/plan.md\"")"   # 7
 setup pane.close
 step diff-pane pane.split "$(pane_mod astrolabe-diff)"                          # 8
@@ -189,6 +191,19 @@ step settings app.settings
 close_overlays
 # The chat pane (no relay socket in CI, so it shows its frame: header, empty timeline, composer).
 step chat-pane tab.new '{"mod":"astrolabe-session","props":{"session":"cc-2b3c4d5e"}}'
+# The Timeline pane beside a Claude stand-in whose `transcript_path` label names a fixture transcript.
+transcript=$user/.claude/projects/-work-alpha/0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718.jsonl
+mkdir -p "$(dirname "$transcript")"
+python3 "$fixtures/transcript.py" "$transcript"
+# A saved recap for that session, so the shot shows the pinned card (asks after 13:45 count as since).
+mkdir -p "$root/home/astrolabe/recaps"
+printf '{"at":%s,"lead":"Retry is in; one review finding fixed and one question filed.","items":[{"label":"Yours","text":"the 401 question, filed"},{"label":"Found","text":"a missing backoff"}]}\n' \
+  "$(date -u -d 2026-12-11T13:45:00Z +%s)000" >"$root/home/astrolabe/recaps/$(basename "$transcript" .jsonl).json"
+setup tab.new "{\"name\":\"login fix\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"--transcript=$transcript\",\"login fix\"]}"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 0.5; done
+# Without the label the pane shows a note, not an error: count it here so the run fails.
+[[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
+step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
 
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true

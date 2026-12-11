@@ -9,7 +9,7 @@ use astrolabe_protocol::{
     OperatorResponse, SessionMode, ShownText, tool_input_sha256,
 };
 use astrolabe_relay::approvals::{ApprovalBinding, approval_response_frame, deny_response_frame};
-use astrolabe_relay::peer_auth::ApproverPolicy;
+use astrolabe_relay::peer_auth::{ApproverPolicy, PeerIdentity};
 use astrolabe_relay::relay::{self, PreSpawnBarrier, RelayConfig, SharedRelay};
 use astrolabe_relay::runtime::{HarnessBins, QueuedLine, SpawnPath};
 use astrolabe_relay::sessions::{HarnessIdentity, SessionState, TrackedSession};
@@ -336,6 +336,8 @@ impl Live {
     }
 
     fn state_json(&self) -> Value {
+        // The relay writes state.json on its own thread: wait for the last change to land.
+        assert!(relay::flush_writes(&self.state, Duration::from_secs(5)));
         serde_json::from_str(&fs::read_to_string(self.dir.join("state.json")).unwrap()).unwrap()
     }
 
@@ -839,6 +841,44 @@ async fn allow_that_misses_its_ack_deadline_is_never_written() {
         live.answers().is_empty(),
         "a frame recorded as undelivered was written: {:?}",
         live.answers()
+    );
+    live.finish().await;
+}
+
+#[tokio::test]
+async fn an_approve_cancelled_mid_ack_at_shutdown_is_recorded_once() {
+    // The child reads nothing for 3 s behind a prompt larger than a pipe buffer, so the
+    // allow frame waits on its ack. Shutdown aborts the operator's task mid-wait (as
+    // `ConnTasks::finish` does): the claimed item must still get one resolution.
+    let mut case = Case::claude("stall");
+    case.stall_secs = 3;
+    case.prompt = "x".repeat(512 * 1024);
+    let live = Live::start("cancel", case).await;
+    let ids = live.wait_for_pending(1).await;
+    let req = approve_request(&ids[0], "allow", Some(live.shown_for(&ids[0], "allow")));
+    let me = PeerIdentity {
+        pid: std::process::id(),
+        exe: std::env::current_exe().unwrap().canonicalize().unwrap(),
+    };
+    let state = Arc::clone(&live.state);
+    let task = tokio::spawn(async move {
+        relay::handle_operator_request(&state, me.pid, Ok(me), req).await
+    });
+    wait_until(|| live.pending_ids().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!task.is_finished(), "the ack wait should still be running");
+    task.abort();
+    let _ = task.await;
+    relay::shutdown(&live.state).await;
+    let events = live.resolved_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["id"], ids[0].as_str());
+    assert_eq!(
+        (
+            events[0]["decision"].as_str(),
+            events[0]["resolvedBy"].as_str()
+        ),
+        (Some("deny"), Some("child_exit"))
     );
     live.finish().await;
 }

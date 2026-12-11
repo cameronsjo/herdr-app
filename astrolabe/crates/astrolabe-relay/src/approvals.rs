@@ -5,10 +5,7 @@ use astrolabe_protocol::{
 use serde_json::{Value, json};
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -429,15 +426,10 @@ impl ApprovalQueue {
     }
 
     fn drain_where(&mut self, pred: impl Fn(&ApprovalBinding) -> bool) -> Vec<PendingApproval> {
-        let ids: Vec<String> = self
+        let mut out: Vec<PendingApproval> = self
             .pending
-            .iter()
-            .filter(|(_, p)| p.binding.as_ref().is_some_and(&pred))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut out: Vec<PendingApproval> = ids
-            .iter()
-            .filter_map(|id| self.pending.remove(id))
+            .extract_if(|_, p| p.binding.as_ref().is_some_and(&pred))
+            .map(|(_, p)| p)
             .collect();
         out.sort_by(|a, b| a.item.id.cmp(&b.item.id));
         out
@@ -446,15 +438,10 @@ impl ApprovalQueue {
     /// Removes and returns every item whose monotonic awake TTL has elapsed. The caller
     /// writes the deny for each one (fail closed).
     pub fn sweep_expired(&mut self, now: Instant) -> Vec<PendingApproval> {
-        let expired_ids: Vec<String> = self
+        let mut out: Vec<PendingApproval> = self
             .pending
-            .iter()
-            .filter(|(_, p)| p.expired_at(now))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut out: Vec<PendingApproval> = expired_ids
-            .iter()
-            .filter_map(|id| self.pending.remove(id))
+            .extract_if(|_, p| p.expired_at(now))
+            .map(|(_, p)| p)
             .collect();
         out.sort_by(|a, b| a.item.id.cmp(&b.item.id));
         out
@@ -516,24 +503,7 @@ pub fn state_bytes(snapshot: &StateSnapshot) -> std::io::Result<Vec<u8>> {
 
 /// Atomically writes already-serialized `state.json` bytes with mode `0600`.
 pub fn write_state_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    crate::writer::write_atomic(path, bytes)
 }
 
 #[cfg(test)]

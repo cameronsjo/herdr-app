@@ -5,6 +5,9 @@
 #![cfg_attr(not(all(target_os = "macos", feature = "browser-pane")), allow(dead_code))]
 
 use serde::Deserialize;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 /// How agent access turns on for `--profile agent` browser panes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -46,6 +49,9 @@ pub struct BrowserPrefs {
     pub block_trackers: bool,
     /// On WebKit (macOS 15.4+), unpacked WebExtensions loaded on the person profile only.
     pub extensions: Vec<ExtensionEntry>,
+    /// Where `browser.markdown` saves pages (`to: "file"` or `"doc"`); `~/` is the
+    /// account's home. None: `~/Documents/Clips`.
+    pub clips_folder: Option<String>,
 }
 
 impl Default for BrowserPrefs {
@@ -56,6 +62,7 @@ impl Default for BrowserPrefs {
             persistent_agent_profile: true,
             block_trackers: true,
             extensions: Vec::new(),
+            clips_folder: None,
         }
     }
 }
@@ -71,11 +78,52 @@ pub fn parse(text: &str) -> BrowserPrefs {
     serde_json::from_value(section.clone()).unwrap_or_default()
 }
 
-/// Reads the current fork browser preferences from `settings.json`.
+const STAT_TTL: Duration = Duration::from_millis(250);
+
+struct CachedPrefs {
+    path: PathBuf,
+    stamp: Option<(SystemTime, u64)>,
+    checked_at: Instant,
+    prefs: BrowserPrefs,
+}
+
+static CACHE: Mutex<Option<CachedPrefs>> = Mutex::new(None);
+
+/// Reads the current fork browser preferences from `settings.json`, cached by `(path, mtime, len)`
+/// with a short stat TTL so per-frame UI checks do not hit the disk or re-parse JSON.
 pub fn get() -> BrowserPrefs {
-    std::fs::read_to_string(crate::settings::path())
-        .map(|text| parse(&text))
-        .unwrap_or_default()
+    let path = crate::settings::path();
+    let now = Instant::now();
+    if let Some(hit) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && hit.path == path
+        && now.duration_since(hit.checked_at) < STAT_TTL
+    {
+        return hit.prefs.clone();
+    }
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+    {
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.as_mut()
+            && hit.path == path
+            && hit.stamp == stamp
+        {
+            hit.checked_at = now;
+            return hit.prefs.clone();
+        }
+    }
+    let prefs = match stamp {
+        None => BrowserPrefs::default(),
+        Some(_) => std::fs::read_to_string(&path).map(|text| parse(&text)).unwrap_or_default(),
+    };
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedPrefs {
+        path,
+        stamp,
+        checked_at: now,
+        prefs: prefs.clone(),
+    });
+    prefs
 }
 
 #[cfg(test)]
@@ -90,6 +138,8 @@ mod tests {
         assert!(p.persistent_agent_profile);
         assert!(p.block_trackers);
         assert!(p.extensions.is_empty());
+        assert_eq!(p.clips_folder, None);
+        assert_eq!(parse(r#"{ "browser": { "clips_folder": "~/Vault/Clips" } }"#).clips_folder.as_deref(), Some("~/Vault/Clips"));
     }
 
     #[test]

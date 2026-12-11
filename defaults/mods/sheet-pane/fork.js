@@ -126,7 +126,7 @@ export function workingMark(t) {
 // browsers and mod panes keep upstream's name.
 // A mod pane's header otherwise shows the mod's id ("astrolabe-doc"). The words of the tab-row chips
 // (astrolabe-tabs/toggles.js), except the queue, which reads as its mod.json title.
-const MOD_TITLES = { "astrolabe-doc": "Doc", "astrolabe-diff": "Diff", "astrolabe-queue": "Work queue", files: "Files" };
+const MOD_TITLES = { "astrolabe-doc": "Doc", "astrolabe-diff": "Diff", "astrolabe-queue": "Work queue", "astrolabe-timeline": "Timeline", files: "Files" };
 
 export function sessionName(p, shown = layout(), all = terminals, list = spaces) {
   if (!stillMarks(shown)) return null;

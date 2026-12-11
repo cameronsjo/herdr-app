@@ -90,7 +90,7 @@ export function playSound(sound: string): null;
  *   browser.navigate {browser, url}, browser.back|forward|reload|close {browser}, browser.devtools {browser, open?},
  *   browser.open_external {browser?} (the page in the default web browser; http and https only),
  *   browser.copy_url {} (the focused browser's whole address to the clipboard; its key or the palette only; the socket and another mod's plain run() are refused, a guard against accidents, not against a mod that replaces a shared builtin: docs/browser-prototype.md, the copy's R3),
- *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection"} (the page as markdown onto the clipboard, WebKit only; the socket converts only agent-profile pages),
+ *   browser.markdown {pane?, browser?, scope?: "main" | "page" | "selection", to?: "copy" | "file" | "doc" | "agent", project?, grant?, shown?} (the page as markdown onto the clipboard, into a new file in the clips folder, that file in the Doc pane, or that file handed to a new agent in a projects.json project (project, grant, shown as the markdown menu's row gives them; never from the socket); WebKit only; the socket converts only agent-profile pages),
  *   browser.agent_browser_setup {} (adds Herdr's provider to ~/.agent-browser/config.json for terminals older than this Herdr),
  *   browser.agent_access {browser, on: false} (only the person's click in the pane turns it on).
  * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
@@ -218,6 +218,8 @@ export interface AgentInfo {
   attention?: string | null;
   /** Working, with no new screen or report for `stall_minutes` (fork.json). */
   stalled?: boolean;
+  /** An error the person put away with `agent.dismiss`: shown idle until an error in a later turn. */
+  dismissed?: boolean;
 }
 
 /** Terminals whose program reports a status (agents), in space, tab, pane order. Live. */
@@ -435,17 +437,20 @@ export function themes(): { name: string; light: boolean; colors: Record<string,
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 
-/** Herdr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
- *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
- *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful
- *  check; null before success or after a failed check.
- *  `checks`: anything is checked at all (not in a build from source); `checking`: looking now
- *  (`app.check_updates` starts a look). */
+/** Herdr's and herdr-core's versions and what's waiting. `app.available` can be downloaded and
+ *  `app.ready` is staged for restart. `app.updates` indicates that this installation can update
+ *  itself. `core.managed` names the package manager that owns the core, if there is one.
+ *  `mode` is the setting. `off_because` names the environment override when set.
+ *  `checks` indicates that a manual check is supported. `checking` indicates a check in progress.
+ *  `checked` records the last successful check in unix seconds and clears on failure. */
 export function updates(): {
-  app: { version: string; ready: string | null; updates: boolean };
+  app: { version: string; available: string | null; ready: string | null; updates: boolean; downloading: boolean; error: string | null };
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
+  mode: "auto" | "notify" | "off";
+  off_because: "HERDR_APP_NO_UPDATE" | null;
   checked: number | null;
+  check_failed: boolean;
   checks: boolean;
   checking: boolean;
 };
@@ -485,7 +490,8 @@ export function sendFeedback(body: import("gpui-kit").HostValue, images?: string
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
  *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
- *  settings.json. On Windows, `wsl` is the active WSL distribution name when
+ *  settings.json.
+ *  On Windows, `wsl` is the active WSL distribution name when
  *  Herdr is using WSL. The field is omitted otherwise. */
 export function settings(): Record<string, unknown>;
 

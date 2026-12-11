@@ -206,6 +206,13 @@ pub fn last_assistant_text(path: &Path) -> Vec<String> {
     }
     let text = String::from_utf8_lossy(&buf);
     for line in text.lines().rev() {
+        // Cheap pre-filter before full JSON Value parsing: only non-sidechain
+        // `assistant` or `user` lines can produce text or stop the scan.
+        if (!line.contains("\"assistant\"") && !line.contains("\"user\""))
+            || line.contains("\"isSidechain\":true")
+        {
+            continue;
+        }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };

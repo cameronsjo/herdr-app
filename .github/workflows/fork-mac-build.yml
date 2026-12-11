@@ -4,7 +4,11 @@
 # locally), signs and notarizes it with the fork's Developer ID, attests where
 # it was built, and publishes it as the prerelease `browser-<sha>`.
 # daily-update downloads it, checks the attestation and the signature, and
-# installs it as is. Fork-only file: upstream syncs never conflict on it.
+# installs it as is. FORK(app-update): each build has its own version
+# (scripts/fork/stamp-version), and a signed build's release also holds a
+# tarball and app-latest.json for the app's built-in updater, which
+# fork-app-latest.yml points the app at once CI passed.
+# Fork-only file: upstream syncs never conflict on it.
 #
 #   build    compiles; holds no secret and no write token
 #   sign     the only job on the apple-signing environment; runs no repo code
@@ -48,6 +52,8 @@ jobs:
       cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -66,8 +72,22 @@ jobs:
           # key shared with release.yml's `build` job, and that cache's
           # packages and objects end up in the notarized binary.
           use-cache: false
+      # This build's own version (x.y.z-fork.NNNNNN, the run number), so the
+      # app's updater can tell it from the last one. Not committed.
+      - name: Stamp the version
+        id: stamp
+        run: |
+          set -euo pipefail
+          version=$(scripts/fork/stamp-version "$GITHUB_RUN_NUMBER")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build the WebKit bundle
         run: scripts/browser-dev-bundle --webkit
+      - name: Check the version
+        env:
+          WANT: ${{ steps.stamp.outputs.version }}
+        run: |
+          got=$("target/browser-dev-webkit/Herdr Dev.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "target/browser-dev-webkit/Herdr Dev.app/Contents/Info.plist")" --version)
+          [[ $got == "herdr-app $WANT" ]] || { echo "::error::the bundle says '$got', not herdr-app $WANT"; exit 1; }
       - name: Pack
         run: |
           mkdir -p dist
@@ -163,6 +183,7 @@ jobs:
       contents: read
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
+      tar_sha256: ${{ steps.pack.outputs.tar_sha256 }}
       signed: ${{ steps.sign.outputs.signed }}
     defaults:
       run:
@@ -273,6 +294,16 @@ jobs:
           shasum -a 256 herdr-browser-webkit.zip > herdr-browser-webkit.zip.sha256
           cat herdr-browser-webkit.zip.sha256
           echo "sha256=$(cut -d' ' -f1 herdr-browser-webkit.zip.sha256)" >> "$GITHUB_OUTPUT"
+          # FORK(app-update): the same app for the built-in updater, which
+          # unpacks a tar.gz holding Herdr.app (src/update.rs). The folder's
+          # name is not sealed by the signature; no extended attributes or
+          # AppleDouble files go in.
+          ditto --norsrc --noextattr "$APP" "$RUNNER_TEMP/tar/Herdr.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/tar/Herdr.app"
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -czf herdr-browser-webkit.tar.gz -C "$RUNNER_TEMP/tar" Herdr.app
+          shasum -a 256 herdr-browser-webkit.tar.gz > herdr-browser-webkit.tar.gz.sha256
+          cat herdr-browser-webkit.tar.gz.sha256
+          echo "tar_sha256=$(cut -d' ' -f1 herdr-browser-webkit.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: herdr-browser-webkit
@@ -283,7 +314,7 @@ jobs:
   # Attests and publishes what sign made, plus this commit's
   # scripts/fork/daily-update as a file; runs none of the repo's code.
   publish:
-    needs: [sign, relay]
+    needs: [build, sign, relay]
     # Runs when sign passed, whatever relay did (see relay).
     if: ${{ !cancelled() && needs.sign.result == 'success' }}
     concurrency:
@@ -308,12 +339,16 @@ jobs:
       - name: Check the download
         env:
           WANT: ${{ needs.sign.outputs.sha256 }}
+          WANT_TAR: ${{ needs.sign.outputs.tar_sha256 }}
         run: |
           set -euo pipefail
           cd dist
           sha256sum -c herdr-browser-webkit.zip.sha256
           got=$(sha256sum herdr-browser-webkit.zip | cut -d' ' -f1)
           [[ -n $WANT && $got == "$WANT" ]] || { echo "::error::zip sha256 $got is not the one sign made ($WANT)"; exit 1; }
+          sha256sum -c herdr-browser-webkit.tar.gz.sha256
+          got=$(sha256sum herdr-browser-webkit.tar.gz | cut -d' ' -f1)
+          [[ -n $WANT_TAR && $got == "$WANT_TAR" ]] || { echo "::error::tar.gz sha256 $got is not the one sign made ($WANT_TAR)"; exit 1; }
       # The updater script, for a Mac with no checkout (daily-update
       # --download-only stages it; a person adopts it). Taken from this commit
       # only, never from build or sign, and never run here.
@@ -325,6 +360,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             scripts/fork/daily-update
+            /Cargo.toml
       - name: Add the updater script
         run: |
           set -euo pipefail
@@ -399,6 +435,7 @@ jobs:
         with:
           subject-path: |
             dist/herdr-browser-webkit.zip
+            dist/herdr-browser-webkit.tar.gz
             dist/daily-update
       # Its own attestation, so the one above never depends on relay;
       # daily-update looks attestations up by the file's digest either way.
@@ -416,19 +453,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ needs.sign.outputs.signed }}
           RELAY_ATTESTED: ${{ steps.relay-attest.outcome }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAR_SHA: ${{ needs.sign.outputs.tar_sha256 }}
         run: |
+          set -euo pipefail
           tag="browser-$GITHUB_SHA"
+          # The version build reported must be the one this commit and run
+          # make: build runs every build script, so its outputs are not
+          # trusted on their own (a forged high version would stall the feed).
+          base=$(awk '/^\[package\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' src/Cargo.toml)
+          want="$base-fork.$(printf %06d "$GITHUB_RUN_NUMBER")"
+          [[ $VERSION == "$want" ]] || { echo "::error::build reported version '$VERSION', not $want"; exit 1; }
           if [ "$SIGNED" = true ]; then
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Developer ID signed, notarized and stapled, bundle id dev.herdr.app.browser-daily; daily-update installs it as is."
           else
             notes="The WebKit browser build of $GITHUB_SHA, for scripts/fork/daily-update. Ad hoc signed; daily-update re-signs it on install."
           fi
-          files=(dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256 dist/daily-update)
+          files=(dist/herdr-browser-webkit.zip dist/herdr-browser-webkit.zip.sha256
+            dist/herdr-browser-webkit.tar.gz dist/herdr-browser-webkit.tar.gz.sha256 dist/daily-update)
           if [ -n "${RELAY_TARBALL:-}" ] && [ "$RELAY_ATTESTED" = success ]; then
             files+=(dist/astrolabe-macos-aarch64.tar.gz dist/astrolabe-macos-aarch64.tar.gz.sha256)
             notes="$notes astrolabe-macos-aarch64.tar.gz: the Astrolabe relay (astrolabe-relay, astrolabe-ctl, astrolabe-hook) built from this commit, attested; daily-update installs it into ~/.local/bin."
           else
             echo "::warning::no relay files: the relay job, its checks or its attestation did not pass"
+          fi
+          # FORK(app-update): the manifest the app's updater reads, in
+          # upstream's latest.json shape. Only a Developer ID build gets one;
+          # fork-app-latest.yml copies it to app-latest once CI passed.
+          if [ "$SIGNED" = true ]; then
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/herdr-browser-webkit.tar.gz"
+            jq -n --arg v "$want" --arg u "$url" --arg s "$TAR_SHA" \
+              '{version: $v, targets: {"macos-aarch64": {url: $u, sha256: $s}}}' > dist/app-latest.json
+            cat dist/app-latest.json
+            files+=(dist/app-latest.json)
+            notes="$notes $want; herdr-browser-webkit.tar.gz and app-latest.json are for the app's built-in updater."
           fi
           if [ -n "${CORE_VERSION:-}" ]; then
             files+=(dist/herdr-core-macos-aarch64.tar.gz dist/herdr-core-macos-aarch64.tar.gz.sha256
@@ -438,7 +496,16 @@ jobs:
             echo "::warning::no herdr-core files: the Add herdr-core step did not complete"
           fi
           if draft=$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [ "$draft" != true ]; then echo "$tag is already published"; exit 0; fi
+            if [ "$draft" != true ]; then
+              # Only when this run (an earlier attempt of it re-signs, so the
+              # tarball differs) made it: a release someone else made under
+              # this tag would otherwise pass as this build.
+              got=$(gh release download "$tag" -R "$GITHUB_REPOSITORY" -p app-latest.json -O - 2>/dev/null | jq -r '.version // ""' || true)
+              if [ "$SIGNED" = true ] && [ "$got" != "$want" ]; then
+                echo "::error::$tag is already published with version '${got:-none}', not this run's $want"; exit 1
+              fi
+              echo "$tag is already published"; exit 0
+            fi
             # An earlier run stopped part-way: start that release again.
             gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes
           fi
@@ -452,6 +519,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # FORK(app-update): never the build app-latest points the app at;
+          # when app-latest exists but can't be read, prune nothing this time.
+          keep=''
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/app-latest" --jq .id >/dev/null 2>"$RUNNER_TEMP/err"; then
+            keep=$(gh release download app-latest -R "$GITHUB_REPOSITORY" -p latest.json -O - 2>/dev/null |
+              jq -r '.targets["macos-aarch64"].url // ""' | sed -n 's|.*/releases/download/\(browser-[0-9a-f]*\)/.*|\1|p' || true)
+            [ -n "$keep" ] || { echo "::warning::app-latest's latest.json is unreadable; pruning nothing"; exit 0; }
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/err"; then
+            echo "::warning::could not tell whether app-latest exists; pruning nothing"; exit 0
+          fi
           gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,publishedAt,isDraft \
             --jq "[.[] | select((.tagName | startswith(\"browser-\")) and (.isDraft | not))] | sort_by(.publishedAt) | reverse | .[$KEEP:] | .[].tagName" |
-            while read -r old; do gh release delete "$old" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes; done
+            while read -r old; do
+              if [ -n "$keep" ] && [ "$old" = "$keep" ]; then echo "keeping $old: app-latest points at it"; continue; fi
+              gh release delete "$old" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            done

@@ -4,11 +4,12 @@
 //! Zero GPUI dependencies — 100% unit-testable and benchmarkable directly.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::diff::{DiffSummary, diff_from_tool_input};
-use super::markdown::{MarkdownChunks, split_markdown_chunks};
+use super::markdown::{IncrementalMarkdownScanner, MarkdownChunks};
 use super::protocol::{
     LoggedEvent, RelayEvent, SessionSocketFrame, SlashCommandInfo, TodoItem,
 };
@@ -72,8 +73,8 @@ pub enum BlockKind {
         message_id: String,
         block_index: usize,
         text: String,
-        /// Byte offset of the already-frozen completed prefix in `text`.
-        frozen_bytes: usize,
+        /// Incremental line scanner cursor keeping per-token Markdown chunking O(delta).
+        scanner: IncrementalMarkdownScanner,
         chunks: MarkdownChunks,
         complete: bool,
     },
@@ -118,7 +119,7 @@ pub struct ToolCallNode {
     pub is_error: bool,
     pub complete: bool,
     pub duration_ms: Option<u64>,
-    pub diff: Option<DiffSummary>,
+    pub diff: Option<Arc<DiffSummary>>,
     pub approval_id: Option<String>,
     pub approval_status: Option<String>,
     /// Isolated child blocks routed strictly via `parent_tool_use_id`.
@@ -128,7 +129,16 @@ pub struct ToolCallNode {
 
 impl ToolCallNode {
     pub fn new(tool_use_id: String, name: String, input: Value) -> Self {
-        let diff = diff_from_tool_input(&name, &input);
+        let diff = diff_from_tool_input(&name, &input).map(Arc::new);
+        Self::new_with_diff(tool_use_id, name, input, diff)
+    }
+
+    pub fn new_with_diff(
+        tool_use_id: String,
+        name: String,
+        input: Value,
+        diff: Option<Arc<DiffSummary>>,
+    ) -> Self {
         Self {
             tool_use_id,
             name,
@@ -271,7 +281,7 @@ pub struct FileEntry {
     pub edit_count: usize,
     pub added: usize,
     pub removed: usize,
-    pub latest_diff: Option<DiffSummary>,
+    pub latest_diff: Option<Arc<DiffSummary>>,
 }
 
 /// Extracted Files tab state.
@@ -281,7 +291,7 @@ pub struct FilesState {
 }
 
 impl FilesState {
-    pub fn record_tool(&mut self, name: &str, input: &Value, diff: Option<&DiffSummary>) {
+    pub fn record_tool(&mut self, name: &str, input: &Value, diff: Option<&Arc<DiffSummary>>) {
         let Some(obj) = input.as_object() else { return };
         let Some(path) = obj
             .get("file_path")
@@ -472,12 +482,23 @@ impl ThreadStore {
         self.prompt_suggestions.clear();
     }
 
-    /// Notes a message the client refused (offline queue full); the text stays
+    /// The connection ended for good (a version mismatch): retrying won't help.
+    fn connection_closed(&self) -> bool {
+        matches!(self.connection, ConnectionState::Error(_))
+    }
+
+    /// Notes a message the client refused (offline queue full, or the connection
+    /// ended for good); the text stays
     /// in the composer.
     pub fn record_not_sent(&mut self) {
+        let message = if self.connection_closed() {
+            "Not sent: this chat can't reach the relay (see the error under the box). Your text is still in the box."
+        } else {
+            "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box."
+        };
         self.push_block(BlockKind::SystemNotice {
             subtype: "error".into(),
-            message: "Not sent: the relay is offline or busy, and too many messages are waiting. Your text is still in the box.".into(),
+            message: message.into(),
             detail: None,
         });
         self.reproject_incremental();
@@ -486,7 +507,11 @@ impl ThreadStore {
     /// Notes a Stop or Interrupt the client could not send (relay offline or
     /// the request queue full).
     pub fn record_control_not_sent(&mut self, what: &str, discarded_waiting: bool) {
-        let mut message = format!("{what} not sent: the relay is offline or busy. Try again in a moment.");
+        let mut message = if self.connection_closed() {
+            format!("{what} not sent: this chat can't reach the relay (see the error under the box).")
+        } else {
+            format!("{what} not sent: the relay is offline or busy. Try again in a moment.")
+        };
         if discarded_waiting {
             message.push_str(" Any messages still waiting to send were discarded.");
         }
@@ -547,8 +572,12 @@ impl ThreadStore {
                 SessionSocketFrame::Ack { .. } => {
                     self.last_error = None;
                 }
-                SessionSocketFrame::Error { op, error } => {
-                    self.last_error = Some(format!("{op}: {error}"));
+                // The client reads the hello itself (CAM-2821); none reaches the store.
+                SessionSocketFrame::Hello { .. } => {}
+                SessionSocketFrame::Error { op, error, hint, .. } => {
+                    let what = if op == "send" { format!("Not sent: {error}") } else { format!("{op}: {error}") };
+                    let hint = hint.as_deref().map(str::trim).filter(|h| !h.is_empty());
+                    self.last_error = Some(crate::fork::astrolabe::with_hint(what, hint));
                 }
             }
         }
@@ -697,7 +726,7 @@ impl ThreadStore {
                         message_id: message_id.clone(),
                         block_index,
                         text: String::new(),
-                        frozen_bytes: 0,
+                        scanner: IncrementalMarkdownScanner::default(),
                         chunks: MarkdownChunks::default(),
                         complete: false,
                     }),
@@ -780,7 +809,7 @@ impl ThreadStore {
                             message_id: mid.clone(),
                             block_index: bix,
                             text: String::new(),
-                            frozen_bytes: 0,
+                            scanner: IncrementalMarkdownScanner::default(),
                             chunks: MarkdownChunks::default(),
                             complete: false,
                         })
@@ -796,9 +825,9 @@ impl ThreadStore {
                         BlockKind::Thinking { text: buf, .. } => {
                             buf.push_str(&text);
                         }
-                        BlockKind::AssistantText { text: buf, frozen_bytes, chunks, .. } => {
+                        BlockKind::AssistantText { text: buf, scanner, chunks, .. } => {
                             buf.push_str(&text);
-                            update_incremental_markdown(buf, frozen_bytes, chunks);
+                            scanner.push_delta(buf, &text, chunks);
                         }
                         _ => {}
                     }
@@ -812,7 +841,7 @@ impl ThreadStore {
                     self.ingest_subagent_tool_call(&parent_id, tool_use_id, name, input);
                     return;
                 }
-                let diff = diff_from_tool_input(&name, &input);
+                let diff = diff_from_tool_input(&name, &input).map(Arc::new);
                 self.files.record_tool(&name, &input, diff.as_ref());
 
                 if let Some(&idx) = self.tool_index.get(&tool_use_id) {
@@ -829,7 +858,7 @@ impl ThreadStore {
                         }
                     }
                 }
-                let node = ToolCallNode::new(tool_use_id.clone(), name, input);
+                let node = ToolCallNode::new_with_diff(tool_use_id.clone(), name, input, diff);
                 let idx = self.push_block(BlockKind::ToolCall(node));
                 self.tool_index.insert(tool_use_id, idx);
             }
@@ -847,7 +876,6 @@ impl ThreadStore {
                                 node.duration_ms = elapsed_ms;
                             }
                             b.version += 1;
-                            self.mark_dirty(idx);
                         }
                     }
                 }
@@ -1077,7 +1105,7 @@ impl ThreadStore {
                     message_id,
                     block_index,
                     text: String::new(),
-                    frozen_bytes: 0,
+                    scanner: IncrementalMarkdownScanner::default(),
                     chunks: MarkdownChunks::default(),
                     complete: false,
                 },
@@ -1147,7 +1175,7 @@ impl ThreadStore {
                         message_id: message_id.unwrap_or_default().to_owned(),
                         block_index: block_index.unwrap_or(0),
                         text: String::new(),
-                        frozen_bytes: 0,
+                        scanner: IncrementalMarkdownScanner::default(),
                         chunks: MarkdownChunks::default(),
                         complete: false,
                     }
@@ -1157,15 +1185,14 @@ impl ThreadStore {
             if let Some(last) = parent.child_blocks.last_mut() {
                 match &mut last.kind {
                     BlockKind::Thinking { text: buf, .. } => buf.push_str(text),
-                    BlockKind::AssistantText { text: buf, frozen_bytes, chunks, .. } => {
+                    BlockKind::AssistantText { text: buf, scanner, chunks, .. } => {
                         buf.push_str(text);
-                        update_incremental_markdown(buf, frozen_bytes, chunks);
+                        scanner.push_delta(buf, text, chunks);
                     }
                     _ => {}
                 }
                 last.version += 1;
             }
-            self.mark_dirty(parent_idx);
         }
     }
 
@@ -1177,7 +1204,7 @@ impl ThreadStore {
                 if let Some(b) = parent.child_blocks.get_mut(cidx) {
                     if let BlockKind::ToolCall(node) = &mut b.kind {
                         node.name = name;
-                        node.diff = diff_from_tool_input(&node.name, &input);
+                        node.diff = diff_from_tool_input(&node.name, &input).map(Arc::new);
                         node.input = input;
                         b.version += 1;
                         self.mark_dirty(parent_idx);
@@ -1260,7 +1287,7 @@ impl ThreadStore {
         }
 
         // Re-project only the live tail starting at `settled_block_count`.
-        let tail = project_slice(&self.blocks, self.settled_block_count);
+        let mut tail = project_slice(&self.blocks, self.settled_block_count);
 
         // Promote settled rows from the front of `tail` into `settled_rows`,
         // keeping the last 2 rows in `live_rows` so trailing thinking/read-only
@@ -1270,30 +1297,12 @@ impl ThreadStore {
             for row in &tail[..promote] {
                 self.settled_block_count = row_end_block_index(row);
             }
-            self.settled_rows.extend(tail.iter().take(promote).cloned());
-            self.live_rows = tail.into_iter().skip(promote).collect();
+            self.settled_rows.extend(tail.drain(..promote));
+            self.live_rows = tail;
         } else {
             self.live_rows = tail;
         }
     }
-}
-
-/// Incrementally updates `chunks` by only scanning `text[*frozen_bytes..]`.
-/// This keeps per-delta Markdown chunking O(delta + active_chunk_len) instead
-/// of O(entire_message_len), even for 20KB code fences.
-fn update_incremental_markdown(text: &str, frozen_bytes: &mut usize, chunks: &mut MarkdownChunks) {
-    let tail = &text[*frozen_bytes..];
-    let tail_chunks = split_markdown_chunks(tail);
-    if !tail_chunks.completed.is_empty() {
-        let base_idx = chunks.completed.len();
-        for (i, mut c) in tail_chunks.completed.into_iter().enumerate() {
-            c.index = base_idx + i;
-            chunks.completed.push(c);
-        }
-        // Advance `frozen_bytes` to the start of the remaining streaming suffix.
-        *frozen_bytes = text.len().saturating_sub(tail_chunks.streaming.len());
-    }
-    chunks.streaming = tail_chunks.streaming;
 }
 
 fn row_first_block_index(row: &TimelineRow) -> usize {
@@ -1462,6 +1471,27 @@ mod tests {
         // A repeated end (seq 0 skips the dedupe) adds nothing.
         store.apply_frame(end(0));
         assert_eq!(store.timeline_len(), 2);
+    }
+
+    #[test]
+    fn a_relay_error_carries_its_next_step() {
+        let mut store = ThreadStore::new("s1");
+        let frame: SessionSocketFrame = serde_json::from_value(serde_json::json!({
+            "frame": "error", "op": "send", "error": "the relay is stopping; send the message again",
+            "code": "stopping", "hint": "Try again in a few seconds."
+        }))
+        .unwrap();
+        store.apply_frame(frame);
+        let shown = store.last_error.clone().unwrap();
+        assert_eq!(
+            crate::fork::astrolabe::split_hint(&shown),
+            ("Not sent: the relay is stopping; send the message again", Some("Try again in a few seconds."))
+        );
+        // An older relay sends neither field: the error alone.
+        let old: SessionSocketFrame =
+            serde_json::from_value(serde_json::json!({"frame": "error", "op": "handoff", "error": "unknown session"})).unwrap();
+        store.apply_frame(old);
+        assert_eq!(store.last_error.as_deref(), Some("handoff: unknown session"));
     }
 
     #[test]
