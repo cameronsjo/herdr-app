@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# FORK(app-update): points the app's built-in updater at fork build <sha>
+# once it is safe to install. The app reads one file, latest.json on the
+# release `app-latest` (src/fork/update.rs); this moves it forward.
+#
+#   scripts/fork/app-latest <sha>
+#
+# <sha> moves app-latest only when all of these hold (daily-update's gate,
+# moved into CI so every Mac gets it without gh or a token):
+#   - it is the merge commit of a PR merged into master;
+#   - ci.yml, fork-browser.yml and fork-mac-build.yml each succeeded on that
+#     push to master, and no run of them failed;
+#   - its `browser-<sha>` release is published and holds app-latest.json
+#     (fork-mac-build writes it only for a Developer ID signed build);
+#   - that manifest names this release's tarball with a sha256, and its
+#     version is newer than the one app-latest holds (never backwards).
+# Run by .github/workflows/fork-app-latest.yml after each of those workflows
+# finishes, so whichever finishes last moves it. Needs GH_TOKEN with
+# contents: write and actions: read, and REPO (owner/name).
+# Exit: 0 moved, or not ready yet (says why); 1 a check or call failed.
+set -euo pipefail
+
+sha=${1:-}
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "app-latest: expected a full commit sha (got '$sha')" >&2; exit 1; }
+: "${REPO:?app-latest: REPO (owner/name) is not set}"
+required=(.github/workflows/ci.yml .github/workflows/fork-browser.yml .github/workflows/fork-mac-build.yml)
+tag="browser-$sha" latest_tag=app-latest
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+wait_for() { echo "app-latest: ${sha:0:8} not ready: $*"; exit 0; }
+
+prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq ".[] | select(.merged_at != null and .base.ref == \"master\" and .merge_commit_sha == \"$sha\") | .number")
+[[ -n $prs ]] || wait_for "not the merge commit of a PR merged into master"
+
+runs=$(gh api "repos/$REPO/actions/runs?head_sha=$sha&event=push&branch=master&per_page=100" --jq '.workflow_runs[] | "\(.path) \(.status) \(.conclusion)"')
+for wf in "${required[@]}"; do
+  ok='' bad=''
+  while IFS= read -r line; do
+    case $line in
+      "$wf completed success") ok=1 ;;
+      "$wf completed failure" | "$wf completed cancelled" | "$wf completed timed_out") bad=1 ;;
+    esac
+  done <<<"$runs"
+  [[ -z $bad ]] || wait_for "a run of $wf failed"
+  [[ -n $ok ]] || wait_for "$wf has not succeeded on master yet"
+done
+
+draft=$(gh api "repos/$REPO/releases/tags/$tag" --jq .draft 2>/dev/null) || wait_for "no release $tag"
+[[ $draft == false ]] || wait_for "$tag is still a draft"
+gh release download "$tag" -R "$REPO" -p app-latest.json -D "$work/new" >/dev/null 2>&1 ||
+  wait_for "$tag has no app-latest.json (an ad hoc signed build, or one from before it)"
+
+new="$work/new/app-latest.json"
+version=$(jq -r '.version // ""' "$new")
+url=$(jq -r '.targets["macos-aarch64"].url // ""' "$new")
+want=$(jq -r '.targets["macos-aarch64"].sha256 // ""' "$new")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-fork\.[0-9]{6}$ ]] || { echo "app-latest: $tag's version '$version' is not x.y.z-fork.NNNNNN" >&2; exit 1; }
+[[ $url == "https://github.com/$REPO/releases/download/$tag/herdr-browser-webkit.tar.gz" ]] || { echo "app-latest: $tag's manifest points at '$url', not its own tarball" >&2; exit 1; }
+[[ $want =~ ^[0-9a-f]{64}$ ]] || { echo "app-latest: $tag's manifest has no sha256" >&2; exit 1; }
+
+have=''
+if gh release download "$latest_tag" -R "$REPO" -p latest.json -D "$work/old" >/dev/null 2>&1; then
+  have=$(jq -r '.version // ""' "$work/old/latest.json")
+fi
+if [[ -n $have ]]; then
+  [[ $have != "$version" ]] || { echo "app-latest: already at $version"; exit 0; }
+  top=$(printf '%s\n%s\n' "$have" "$version" | sort -V | tail -1)
+  [[ $top == "$version" ]] || { echo "app-latest: $latest_tag holds $have, newer than ${sha:0:8}'s $version; left as is"; exit 0; }
+fi
+
+cp "$new" "$work/latest.json"
+if ! gh api "repos/$REPO/releases/tags/$latest_tag" --jq .id >/dev/null 2>&1; then
+  gh release create "$latest_tag" -R "$REPO" --target "$sha" --prerelease --latest=false \
+    --title "App updater feed" \
+    --notes "latest.json for the app's built-in updater (fork builds): the newest browser-<sha> build that passed CI. Moved by scripts/fork/app-latest; do not edit by hand."
+fi
+gh release upload "$latest_tag" "$work/latest.json" -R "$REPO" --clobber
+echo "app-latest: now $version (${sha:0:8})"
