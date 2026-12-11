@@ -405,10 +405,13 @@ impl SessionView {
     }
 
     fn send_interrupt(&mut self, cancel_queued: bool, cx: &mut Context<Self>) {
-        // Clear the tray either way: a cancel discards the client's unsent
-        // messages even when the Interrupt itself can't be sent.
+        // Clear the tray and any optimistic user bubbles either way: a cancel
+        // discards the client's unsent messages even when the Interrupt itself can't be sent.
         if cancel_queued {
             self.store.queued_messages.clear();
+            if self.store.discard_optimistic_users() {
+                self.sync_list_state();
+            }
         }
         if !self.client.send(SessionSocketRequest::Interrupt {
             session_id: self.store.session_id.clone(),
@@ -421,8 +424,11 @@ impl SessionView {
     }
 
     fn send_stop(&mut self, cx: &mut Context<Self>) {
-        // Stop discards the client's unsent messages either way.
+        // Stop discards the client's unsent messages and optimistic bubbles either way.
         self.store.queued_messages.clear();
+        if self.store.discard_optimistic_users() {
+            self.sync_list_state();
+        }
         if !self.client.send(SessionSocketRequest::Stop {
             session_id: self.store.session_id.clone(),
         }) {
@@ -718,6 +724,12 @@ fn apply_ordered_client_events(store: &mut ThreadStore, batch: Vec<ClientEvent>)
                 }
                 store.connection = ConnectionState::Error(e);
                 clear_pending_perm = true;
+            }
+            ClientEvent::Notice(msg) => {
+                if !frames.is_empty() {
+                    store.apply_frames(std::mem::take(&mut frames));
+                }
+                store.push_error_notice(msg);
             }
         }
     }
