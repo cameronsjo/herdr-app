@@ -13,7 +13,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -109,7 +109,7 @@ export default class Toast extends View {
     const line = quietLine(p);
     return div().id("toast").size_full().flex().items_center().justify_center()
       .child(h_flex().id("toast-card")
-        .relative().top(this.shown ? 0 : RISE_PX).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
+        .relative().top(this.shown || calm() ? 0 : RISE_PX).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
         .transition("top", MOTION.base).transition("opacity", MOTION.base)
         .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 6 : 12).gap(10).items_center()
         .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()

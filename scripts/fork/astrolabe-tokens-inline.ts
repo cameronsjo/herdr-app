@@ -6,7 +6,9 @@ import { readFileSync } from "node:fs";
 
 const TOKENS = readFileSync(new URL("../../defaults/mods/astrolabe-asks/tokens.js", import.meta.url), "utf8");
 const EXPORTED = [...TOKENS.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]);
-const BODY = TOKENS.replace(/^export /gm, "");
+// tokens.js reads one shared value from "herdr"; a stripped source gets `shared` from the test's
+// own stand-ins, or none (calm() then reads false).
+const BODY = TOKENS.replace(/^import [^;]*;[^\n]*\n/gm, "").replace(/^export /gm, "");
 const IMPORT = /^import \{ ([\w, ]+) \} from "\.\/tokens\.js";[^\n]*\n/m;
 
 export function inlineTokens(source: string): string {
