@@ -12,7 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, calm } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
 function find(node, id) {
@@ -305,11 +305,11 @@ export default class Agents extends View {
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
-    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().when(!calm(), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // Needs you, as gold words like the footer's Needs you row, not a tinted pill; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).when(!calm(), (el) => el.loop("opacity", BREATHE)).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
@@ -936,7 +936,7 @@ export default class Agents extends View {
 const INDENT = 12;
 
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
-// Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
+// Astrolabe layout loops (scripts/fork-mods.test.ts pins it). Reduce motion holds it still.
 const BREATHE = { from: 1, to: 0.6, period: 3200 };
 
 // FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16), in
