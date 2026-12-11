@@ -166,7 +166,7 @@ export default class Menu extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(5)
+      .p(4)
       .bg(t.popover)
       .text_size(TEXT.meta)
       .on_key_down((e, cx) => {
@@ -180,12 +180,12 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || list[i - 1][1] === "agent.dismiss" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || list[i - 1][1] === "agent.dismiss" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(8).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
             .px(8)
-            .gap(9)
+            .gap(8)
             .rounded(RADIUS.card)
             .items_center()
             .justify_between()

@@ -236,9 +236,9 @@ export default class Tabs extends View {
       const ink = c.active ? sheetInk ?? t.foreground : t.muted;
       const squeeze = c.active && narrowTab;
       const marks = agentMarks(allPanes, c.id, t);
-      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 13).gap(squeeze ? 4 : 7).rounded_t(9).items_center().flex_none().text_size(TEXT.meta)
+      const tab = h_flex().id(`tab-${c.id}`).h(TAB_HEIGHT).px(squeeze ? 4 : 12).gap(squeeze ? 4 : 8).rounded_t(9).items_center().flex_none().text_size(TEXT.meta)
         .when(c.active, el => el.bg(sheetColor ?? t.background).font_medium()
-          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 18))).tooltip(name)))
+          .when(Number.isFinite(tabWidth), tab => tab.max_w(Math.max(0, tabWidth - (compact ? 0 : 16))).tooltip(name)))
         .when(!programSheet, el => el.hover(lift(t)).active(sink))
         .text_color(ink)
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
@@ -248,13 +248,13 @@ export default class Tabs extends View {
           else { run("astrolabe-projects.main", {}); run("tab.select", { id: c.id }); } // a tab click leaves the home view (CAM-2799)
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
-        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(3).opacity(c.active ? 1 : 0.7)
+        .when(marks.length > 0, el => el.child(h_flex().id(`tab-marks-${c.id}`).flex_none().gap(4).opacity(c.active ? 1 : 0.7)
           .children(marks.map((mark, n) => div().id(`tab-sq-${c.id}-${n}`).size(7).rounded(RADIUS.mark).bg(mark.color)))))
         // No status mark on a tab (CAM-2613, as the design draws the row): the sidebar and the pane
         // headers say which agent needs you.
         .child(div().min_w(0).max_w(170).truncate().child(name));
       return h_flex().id(`tab-slot-${c.id}`).relative().h(TAB_HEIGHT).items_start().flex_none()
-        .when(c.active && !compact, el => el.px(9))
+        .when(c.active && !compact, el => el.px(8))
         // A rename on this or an earlier tab can push the active one out.
         // Any tab that appears or changes width can tip the row into overflow or out of it.
         .on_size_change((_size, cx) => {
@@ -271,7 +271,7 @@ export default class Tabs extends View {
       const on = lit.includes(toggle.key);
       const last = on && lonePane(onSheet, selected);
       const tip = last ? `${toggle.label}: the last pane in this tab; right-click the tab to close it` : toggle.label;
-      return h_flex().id(`toggle-${toggle.key}`).h(28).px(9).gap(6).flex_none().items_center().rounded(RADIUS.control)
+      return h_flex().id(`toggle-${toggle.key}`).h(28).px(8).gap(8).flex_none().items_center().rounded(RADIUS.control)
         .accessibility_label(last ? tip : on ? `${toggle.label}, open` : toggle.label).when(!toggleLabels || last, el => el.tooltip(tip))
         .text_size(TEXT.meta).when(on, el => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
         .when(last, el => el.opacity(0.55))
@@ -301,7 +301,7 @@ export default class Tabs extends View {
           .children(shown.map(item)))
         .when(shown.length > 0, el => el.child(Scrollbar.horizontal("tab-scroll").viewport_from_layout().absolute().top(6).left(0).right(0).h(9))))
       .when(overflow, el => el.child(h_flex().id("all-tabs-slot").h(TAB_HEIGHT).self_end().flex_none().items_center().pl(4)
-        .child(h_flex().id("all-tabs").h(28).px(6).gap(2).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
+        .child(h_flex().id("all-tabs").h(28).px(8).gap(2).flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.meta).text_color(t.muted)
           .hover(liftText(t)).active(sink)
           .tooltip("Go to a tab").accessibility_label(`Go to a tab: ${shown.length} tabs`).on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "picker", kind: "popup", at: "top", offset: 40, width: 640, height: 0.8 }))

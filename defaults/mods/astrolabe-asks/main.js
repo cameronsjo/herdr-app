@@ -263,7 +263,7 @@ export default class Asks extends View {
     // The row's words beyond the count: an approval times out as a deny, so it is named.
     const why = relay.unreadable ? "relay state unreadable" : apr > 0 ? `${apr} ${apr === 1 ? "approval" : "approvals"} waiting` : !relay.read ? "reading…" : !known && n > 0 ? "partly read" : "";
     const ink = t.accent_foreground ?? t.background;
-    const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(7).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
+    const pill = (el) => el.child(div().id("asks-count").flex_none().h(18).px(8).rounded(RADIUS.card).flex().items_center().bg(t.accent).text_color(ink).text_size(TEXT.meta).font_semibold().child(String(n)));
 
     if (narrow) {
       const tip = `Needs you: ${n}${why ? `, ${why}` : known && n === 0 ? ", all clear" : ""}`;
@@ -277,7 +277,7 @@ export default class Asks extends View {
     }
 
     const dot = (on) => div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border);
-    const row = h_flex().id("asks-row").h(34).px(10).rounded(RADIUS.card).items_center().gap(9).cursor_pointer()
+    const row = h_flex().id("asks-row").h(34).px(12).rounded(RADIUS.card).items_center().gap(8).cursor_pointer()
       .text_size(TEXT.body)
       .hover(lift(t)).active(sink)
       .on_click(() => togglePanel());
@@ -470,7 +470,7 @@ export default class Asks extends View {
 
   // A disabled button: drawn, not clickable, with why in its tooltip.
   quiet(t, id, label, why) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+    return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.dim).text_size(TEXT.meta).font_medium().tooltip(why).child(label);
   }
 
@@ -494,10 +494,10 @@ export default class Asks extends View {
     const mono = settings()?.font ?? "JetBrains Mono";
 
     const frame = docked
-      ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(10)
+      ? v_flex().id("asks-dock-body").size_full().min_w(0).p(16).gap(12)
         .bg(t.background).border_1().border_color(t.border).rounded(RADIUS.card).text_size(TEXT.body).text_color(t.foreground)
       // The popup fits its body, so the panel is as tall as its rows, up to PANEL_H.
-      : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).px(22).py(20).gap(10)
+      : v_flex().id("asks-panel").w(PANEL_W).max_h(PANEL_H).px(24).py(24).gap(12)
         .bg(t.canvas).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
         .text_size(TEXT.body).text_color(t.foreground)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation());
@@ -510,7 +510,7 @@ export default class Asks extends View {
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
     // "Needs you  4 things · oldest 12 min": the one count, the same as the sidebar row's.
-    const header = (line) => h_flex().flex_none().items_center().gap(10)
+    const header = (line) => h_flex().flex_none().items_center().gap(12)
       .child(div().flex_none().text_size(TEXT.title).font_semibold().child("Needs you"))
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).child(line))
       .when(!docked, (el) => el.child(close));
@@ -535,7 +535,7 @@ export default class Asks extends View {
     const firstRows = lines.length > 0 ? FIRST_ROWS - 1 : FIRST_ROWS;
     const first = this.all ? shown : shown.slice(0, firstRows);
     const hidden = this.all ? [] : shown.slice(firstRows);
-    const section = (text) => div().flex_none().mt(6).text_size(TEXT.meta).text_color(t.muted).child(text);
+    const section = (text) => div().flex_none().mt(8).text_size(TEXT.meta).text_color(t.muted).child(text);
 
     return placed(frame
       .child(header(inboxLine(n, [...waiting, ...rows])))
@@ -545,7 +545,7 @@ export default class Asks extends View {
       .when(n > 0 && (lines.length > 0 || chips.length > 0), (el) => el.child(section("Waiting on you")))
       .when(n === 0 && !(known && relay.read), (el) => el.child(div().flex_none().text_color(t.muted).child(data ? "The asks could not be read." : "Reading the asks…")))
       .when(!relay.read, (el) => el.child(div().id("asks-relay-reading").flex_none().text_size(TEXT.meta).text_color(t.muted).child("Reading the relay's approvals…")))
-      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(18).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
+      .when(chips.length > 0, (el) => el.child(h_flex().flex_none().gap(16).flex_wrap().border_b(1).border_color(t.border).children(chips.map((c) => this.chipEl(t, c, c.n)))))
       // In the dock the list fills its block; in the panel it takes its rows' height and
       // scrolls once the panel reaches PANEL_H.
       .child(v_flex().id("asks-rows").when(docked, (el) => el.flex_1()).when(!docked, (el) => el.flex_shrink(1)).min_h(0).overflow_y_scrollbar()
@@ -554,7 +554,7 @@ export default class Asks extends View {
         .when(docked && lines.length > 0, (el) => el.child(this.recap(t, recap, lines)))
         .children(first.map((r) => this.rowEl(t, r, docked)))
         .when(hidden.length > 0, (el) => el.child(
-          h_flex().id("asks-more").flex_none().py(10).gap(12).items_center()
+          h_flex().id("asks-more").flex_none().py(12).gap(12).items_center()
             .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(moreLine(hidden)))
             .child(this.quietButton(t, "asks-show", "Show all", (_e, cx) => { this.all = true; cx.notify(); })))))
       .children(notes.map((note, i) => div().id(`asks-note-${i}`).flex_none().text_size(TEXT.meta).text_color(t.muted).child(note))));
@@ -566,7 +566,7 @@ export default class Asks extends View {
   // relay's file won't parse.
   relayEls(t, relay, docked) {
     const out = [];
-    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(6).child(approvalCard(a.id)));
+    for (const a of relay.approvals) out.push(div().id(`asks-apr-${a.id}`).w_full().min_w(0).flex_none().my(8).child(approvalCard(a.id)));
     for (const f of relay.forms) {
       const row = { key: `form-${f.id}`, label: "Form", title: f.title, detail: "the relay's form" };
       out.push(this.rowEl(t, row, docked, f.session ? { label: "Fill in", click: () => { this.closePanel(); run(`astrolabe-needs-you.form:${f.session}`); } } : { label: "Fill in", why: "The relay named no session for this form." }));
@@ -583,14 +583,14 @@ export default class Asks extends View {
   // A row's verb (Review, Fill in, Answer): a neutral outline, 12/500, radius 6. Gold is kept for
   // needs-you marks; the native approval card draws its own Review, so a list of verbs reads calm.
   button(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+    return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.foreground).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover(lift(t)).active(sink).on_click(click).child(label);
   }
 
   // A secondary action (See result, Show all): a quiet outline.
   quietButton(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+    return h_flex().id(id).flex_none().h(28).px(12).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.muted).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover(lift(t)).active(sink).on_click(click).child(label);
   }
@@ -598,7 +598,7 @@ export default class Asks extends View {
   chipEl(t, c, n) {
     const on = this.chip === c.id;
     // A tab, not a pill: the chosen one is underlined in the text color.
-    return div().id(`asks-chip-${c.id}`).flex_none().pb(6).border_b(2).cursor_pointer()
+    return div().id(`asks-chip-${c.id}`).flex_none().pb(8).border_b(2).cursor_pointer()
       .border_color(on ? t.foreground : "#00000000")
       .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
       .hover(brighten(t)).active(dimMore)
@@ -645,13 +645,13 @@ export default class Asks extends View {
     const spend = spendShown(recap.spend);
     const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().my(6).gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
+    return v_flex().flex_none().my(8).gap(8).px(16).py(12).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
-      .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(10).items_center()
+      .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(12).items_center()
         .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(dotColor[l.status] ?? t.border))
-        .child(h_flex().flex_1().min_w(0).gap(6)
+        .child(h_flex().flex_1().min_w(0).gap(8)
           .child(div().flex_none().font_medium().child(l.name))
           .child(div().min_w(0).truncate().text_color(t.muted).child(l.text))
           .when(Boolean(l.wait), (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.muted).child(l.wait))))
