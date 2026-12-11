@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# FORK(app-update): gives one fork build its own app version, so the app's
+# built-in updater (src/update.rs, which compares versions) can tell fork
+# builds apart. Upstream's version 0.1.21 and build number 412 make
+# 0.1.21-fork.000412: a semver prerelease, so it sorts below upstream's own
+# 0.1.21, above any earlier fork build of 0.1.21 (the number is zero-padded
+# because the updater compares prerelease tags as text), and below every
+# fork build of the next upstream version.
+#
+#   scripts/fork/stamp-version <build-number>
+#
+# Rewrites the herdr-app version in Cargo.toml and Cargo.lock (both, so
+# `cargo build --locked` still passes) and prints the new version. CI only
+# (fork-mac-build.yml's build job); never commit the result.
+# Exit: 0 stamped; 2 bad input or a file not in the expected shape.
+set -euo pipefail
+
+n=${1:-}
+[[ $n =~ ^[0-9]{1,6}$ ]] || { echo "stamp-version: build number must be 1 to 6 digits (got '$n')" >&2; exit 2; }
+root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+toml="$root/Cargo.toml" lock="$root/Cargo.lock"
+
+# The version line right under [package]'s name = "herdr-app".
+base=$(awk '/^\[package\]$/ { p = 1; next } /^\[/ { p = 0 } p && /^version = "/ { gsub(/^version = "|"$/, ""); print; exit }' "$toml")
+[[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "stamp-version: Cargo.toml [package] version is '$base', not a plain x.y.z" >&2; exit 2; }
+version=$(printf '%s-fork.%06d' "$base" "$((10#$n))")
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+awk -v base="$base" -v v="$version" '
+  /^\[package\]$/ { p = 1 } /^\[/ && !/^\[package\]$/ { p = 0 }
+  p && !done && $0 == "version = \"" base "\"" { $0 = "version = \"" v "\""; done = 1 }
+  { print } END { exit !done }' "$toml" > "$tmp" || { echo "stamp-version: no [package] version line in Cargo.toml" >&2; exit 2; }
+cat "$tmp" > "$toml"
+awk -v base="$base" -v v="$version" '
+  prev == "name = \"herdr-app\"" && $0 == "version = \"" base "\"" { $0 = "version = \"" v "\""; n++ }
+  { prev = $0; print } END { exit n != 1 }' "$lock" > "$tmp" || { echo "stamp-version: Cargo.lock has no single herdr-app $base entry" >&2; exit 2; }
+cat "$tmp" > "$lock"
+echo "$version"
