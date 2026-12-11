@@ -186,15 +186,48 @@ export function recentDocs(stdout, limit = 40) {
 // it). Past `max` tabs the oldest other than the new one closes (the pane saved the shown one
 // before calling). Pure, so the pane and tests agree.
 export const MAX_TABS = 8;
-export function placeTab(tabs, active, file, where, max = MAX_TABS) {
+// A `pinned` tab (the session's journal) is never replaced or closed by the cap.
+export function placeTab(tabs, active, file, where, max = MAX_TABS, pinned = null) {
   const next = tabs.slice();
   const have = next.indexOf(file);
   if (have > -1) return { tabs: next, active: have };
-  if (where === "here" && active >= 0 && active < next.length) { next[active] = file; return { tabs: next, active }; }
+  if (where === "here" && active >= 0 && active < next.length && next[active] !== pinned) { next[active] = file; return { tabs: next, active }; }
   next.push(file);
   let at = next.length - 1;
-  while (next.length > max) { const drop = next.findIndex((_f, i) => i !== at); next.splice(drop, 1); if (drop < at) at--; }
+  while (next.length > max) {
+    const drop = next.findIndex((f, i) => i !== at && f !== pinned);
+    if (drop < 0) break;
+    next.splice(drop, 1); if (drop < at) at--;
+  }
   return { tabs: next, active: at };
+}
+
+// The journal a Claude Code session keeps (the cadence journaling skill), from the transcript path
+// its terminal's `transcript_path` label names: `<config>/projects/<folder>/<session>.jsonl` gives
+// `<config>/cadence/sessions/<session>/journal.md`. The label is any process's text, so a path that
+// isn't absolute, climbs with "..", or doesn't end in a session id under `projects/` gives null.
+// The Timeline pane's `sessionOf` checks, for POSIX paths only (macOS and Linux, where Claude
+// Code and this pane's agents run); mods can't import across folders.
+export function journalOf(transcript) {
+  if (typeof transcript !== "string") return null;
+  const path = transcript.trim();
+  if (!path.startsWith("/") || path.includes("\n")) return null;
+  const parts = path.split("/");
+  if (parts.includes("..") || parts.length < 5 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
+  if (!m) return null;
+  return `${parts.slice(0, -3).join("/")}/cadence/sessions/${m[1]}/journal.md`;
+}
+
+// Puts the journal first among the tabs (once), keeping the shown tab shown.
+export function withJournal(tabs, active, journal, max = MAX_TABS) {
+  if (!journal || tabs[0] === journal) return { tabs, active };
+  const rest = tabs.filter((f) => f !== journal);
+  const shownFile = tabs[active];
+  const next = [journal, ...rest];
+  // Over the cap, the oldest tab that isn't shown closes.
+  while (next.length > max) { const drop = next.findIndex((f, i) => i > 0 && f !== shownFile); if (drop < 0) break; next.splice(drop, 1); }
+  return { tabs: next, active: shownFile === undefined ? -1 : next.indexOf(shownFile) };
 }
 
 // Closing tab `i`: the tab to its right shows next, else the one to its left; -1 when none is left.
