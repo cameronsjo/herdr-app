@@ -5927,8 +5927,8 @@ test("astrolabe-queue: the pane reaches the app only through its allowed imports
   const commands = [...new Set([...main.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
   expect(commands).toEqual(["browser.open", "pane.focus", "tab.new"]);
   // No key, token or fetch here: the tracker is read by the person's own command. The design
-  // tokens' import (sizes and radii, CAM-2798) is the one allowed use of the word.
-  expect(main.replace('import { TEXT, RADIUS } from "./tokens.js";', "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
+  // tokens' import (sizes, radii and states, CAM-2798) is the one allowed use of the word.
+  expect(main.replace(/^import \{ [\w, ]+ \} from "\.\/tokens\.js";$/m, "")).not.toMatch(/\bfetch\(|api_key|token|hc\(/i);
   // Every exec is git's rev-parse or an argv that went through fill() on the line that names it.
   const execs = [...main.matchAll(/\bexec\(([^,]+),/g)].map((m) => m[1].trim());
   expect(execs.length).toBe(4);

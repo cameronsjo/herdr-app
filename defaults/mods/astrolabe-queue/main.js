@@ -14,7 +14,7 @@ import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -127,13 +127,13 @@ export default class Queue extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).truncate().cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).truncate().cursor_pointer().text_color(t.muted).hover(brighten(t)).active(dimMore).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, enabled, onClick, tip) {
     return h_flex().id(id).when(Boolean(tip), (el) => el.tooltip(tip)).h(32).px(12).flex_none().items_center().rounded(RADIUS.control).border_1().border_color(t.border).text_size(TEXT.meta).font_medium()
-      .text_color(t.foreground).when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => onClick(cx)))
+      .text_color(t.foreground).when(!enabled, (el) => el.opacity(STATE.disabled))
+      .when(enabled, (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 
