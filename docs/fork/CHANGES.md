@@ -31,7 +31,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 - `defaults/mods/astrolabe-menu/mod.json` (JSON): fork-only mod overlay height (`342` px) fitting the `Flip to Chat` pane menu entry.
-- `assets/icons/` (binary): the app icon is the Astrolabe mark, not Herdr's ram (§ App icon). On a sync that changes any of the four files, keep the fork's.
+- `assets/icons/Herdr.icns`, `assets/icons/herdr-app.ico`, `assets/icons/herdr-ui-icon-clean.png`, `assets/icons/herdr-ui-icon-clean.svg` (binary or generated): the app icon is the Astrolabe mark, not Herdr's ram (§ App icon). On a sync that changes any of them, keep the fork's.
 
 ## Widened upstream types
 
@@ -192,7 +192,7 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 
 ## App icon (`FORK(icon)`)
 
-The app's icon is an astrolabe (outer ring, ticks, offset rete, star pointer) in gold on a dusk tile, picked by Cameron on 2026-12-11. The fork overwrites upstream's four icon files in place, so every script and build step that names them (`build.rs`, `src/setup.rs`, `scripts/install-*`, `scripts/package`, `scripts/mac-dmg`, `scripts/browser-dev-bundle`) needs no change: `herdr-ui-icon-clean.svg` (the source, 1024 canvas, upstream's tile shape), `herdr-ui-icon-clean.png` (1024), `herdr-app.ico` (16 to 256) and `Herdr.icns` (16 to 1024). Sizes 32 px and under use a simpler mark (ring, rete, hub) so they stay legible. The file names still say Herdr; renaming them would put a seam in every script. macOS caches Dock icons: after installing, the new icon may need a Dock restart to show.
+The app's icon is an astrolabe (outer ring, ticks, offset rete, star pointer) in gold on a dusk tile, picked by Cameron on 2026-12-11. The fork overwrites upstream's four icon files in place, so every script and build step that names them (`build.rs`, `src/setup.rs`, `scripts/install-*`, `scripts/package`, `scripts/mac-dmg`, `scripts/browser-dev-bundle`) needs no change: `herdr-ui-icon-clean.svg` (the source, 1024 canvas, upstream's tile shape), `herdr-ui-icon-clean.png` (1024), `herdr-app.ico` (16, 24, 32, 48, 64, 256) and `Herdr.icns` (16@2x up to 512@2x). Sizes 32 px and under use a simpler mark (ring, rete, hub) so they stay legible; its source is the fork-only `assets/icons/astrolabe-icon-small.svg`. To rebuild: render both SVGs at 1024, downscale (the small mark for 32 px and under), and write the ico and icns with Pillow. The file names still say Herdr; renaming them would put a seam in every script. macOS caches Dock icons: after installing, the new icon may need a Dock restart to show.
 
 ## Toasts hang from the top (`FORK(toasts)`)
 
