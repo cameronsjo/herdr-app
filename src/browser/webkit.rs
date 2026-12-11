@@ -1332,20 +1332,35 @@ fn screenshot(id: &str, web: &WKWebView, shot: Shot, done: impl FnOnce(Result<Va
             return done(Err(format!("WebKit took no snapshot: {}", e.localizedDescription())));
         }
         let Some(image) = (unsafe { image.as_ref() }) else { return done(Err("WebKit took no snapshot".into())) };
-        done(encode(image, shot.jpeg).map(|data| json!({ "data": data })));
+        let Some(tiff) = image.TIFFRepresentation() else { return done(Err("the snapshot has no bitmap".into())) };
+        let tiff_bytes = tiff.to_vec();
+        let jpeg = shot.jpeg;
+        let executors = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone()));
+        if let Some((fg, bg)) = executors {
+            fg.spawn(async move {
+                let encoded = bg.spawn(async move { encode_tiff(&tiff_bytes, jpeg) }).await;
+                done(encoded.map(|data| json!({ "data": data })));
+            })
+            .detach();
+        } else {
+            done(encode_tiff(&tiff_bytes, jpeg).map(|data| json!({ "data": data })));
+        }
     });
     // SAFETY: a main-thread call on a live view.
     unsafe { web.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block) };
 }
 
-/// An image as base64 PNG (or JPEG).
-fn encode(image: &NSImage, jpeg: bool) -> Result<String, String> {
-    let tiff = image.TIFFRepresentation().ok_or("the snapshot has no bitmap")?;
-    let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
-    let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
-    // SAFETY: an empty properties dictionary of the declared type.
-    let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
-    Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+/// Encodes raw TIFF snapshot bytes as base64 PNG (or JPEG). Safe to run on a background thread
+/// so PNG/JPEG compression and base64 encoding never stall the GPUI main UI thread.
+fn encode_tiff(tiff_bytes: &[u8], jpeg: bool) -> Result<String, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let tiff = NSData::with_bytes(tiff_bytes);
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
+        let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
+        // SAFETY: an empty properties dictionary of the declared type.
+        let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
+        Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+    })
 }
 
 // ---- WebKit's callbacks ----------------------------------------------------------------------

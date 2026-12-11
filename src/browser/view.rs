@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use gpui::{App, FocusHandle, Focusable as _, NativeView, Pixels, Size, Window};
+use gpui::{App, FocusHandle, Focusable as _, Hsla, NativeView, Pixels, Size, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -93,6 +93,8 @@ struct Container {
     native: NativeView,
     /// The size its page was last fitted to.
     size: Option<NSSize>,
+    /// The background color last applied to `native`.
+    surface: Option<Hsla>,
 }
 
 thread_local! {
@@ -123,13 +125,25 @@ pub fn container(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Result<
     // state and order from here, and nothing here touches them again.
     let native = unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) }?;
     let ns: Retained<NSView> = view.clone().into_super();
-    VIEWS.with_borrow_mut(|v| v.insert(id.to_owned(), Container { view, native, size: None }));
+    VIEWS.with_borrow_mut(|v| v.insert(id.to_owned(), Container { view, native, size: None, surface: None }));
     Ok(ns)
 }
 
-/// The native view that shows a browser's container.
-pub fn native(id: &str) -> Option<NativeView> {
-    VIEWS.with_borrow(|v| v.get(id).map(|c| c.native.clone()))
+/// The native view that shows a browser's container, updating its background color only when
+/// `surface` actually changed so steady-state frames skip redundant layer updates.
+pub fn native_with_surface(id: &str, surface: Hsla, cx: &mut App) -> Option<NativeView> {
+    let (native, changed) = VIEWS.with_borrow_mut(|v| {
+        let c = v.get_mut(id)?;
+        let changed = c.surface != Some(surface);
+        if changed {
+            c.surface = Some(surface);
+        }
+        Some((c.native.clone(), changed))
+    })?;
+    if changed {
+        native.set_background(surface, cx);
+    }
+    Some(native)
 }
 
 /// The block shows the page at `size` this frame: the engine fits the page to
