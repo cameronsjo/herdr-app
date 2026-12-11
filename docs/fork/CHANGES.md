@@ -43,6 +43,7 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 Open upstream PRs the fork took before upstream merged them, each with `git cherry-pick -x`. The lines are upstream's code, so they carry no `FORK(` marker. When a sync brings upstream's own version of one, take upstream's and drop its line here.
 
+- 2026-12-11, `exec` (`src/mods.rs`, `src/spawn.rs`): herdrdev/herdr-app#1849 (exec returns 2 s after the child exits even when a grandchild keeps the pipes, and the limit kills the whole process group) and #1533 (without a terminal, commands start by posix_spawn and lead their own process group, which #1849's group kill needs). Astrolabe mods run git and gh through `exec`.
 - 2026-12-11, macOS display sleep (`vendor/gpui-pre-apple`, `vendor/gpui-pre-macos`, patches A6 and M12 in `vendor/PATCHES.md`): herdrdev/herdr-app#1879, a backport of zed-industries/zed#67878. When a window turns visible again, its view display link is rebuilt, so a window no longer stops drawing after the display sleeps and wakes (herdrdev/herdr-app#1768).
 
 ## Upstream syncs
@@ -229,6 +230,10 @@ Changed 2026-12-11 (polish pass, item 1): every `astrolabe-*` mod's `tokens.js` 
 ## Reduce motion for mods (`FORK(reduce-motion)`)
 
 Changed 2026-12-11 (polish pass, item 2): the app publishes macOS Reduce motion (Accessibility > Display) as the shared value `a11y.reduceMotion` (`true`/`false`; always `false` off macOS), read again every 5 s from the window's tick (`publish_reduce_motion` in `src/fork/a11y.rs`, called from `fork_attention_tick` in the fork-only `src/window/fork_attention.rs`, so `src/window.rs` gains no seam). Every astrolabe `tokens.js` reads it through `calm()`, its only `herdr` import and only shared key: with it on, `rise` keeps the fade and drops the 4 px travel, the quiet toast card doesn't drop in, and the sidebar's Needs you chip and the rail's "!" stop breathing. Spinners keep turning (they say an agent is working). The approval modal already read the setting itself. Tests: `scripts/fork/astrolabe-tokens.test.ts` (`calm()` and `rise` for each value, and that `tokens.js` imports and reads nothing else).
+
+## One state recipe (`FORK(astrolabe-tokens)`)
+
+Changed 2026-12-11 (polish pass, item 3): `tokens.js` gains the interaction states every astrolabe control uses: quiet rows and buttons `.hover(lift(t))` or `.hover(liftText(t))` (theme `hover`, plus the label brightened) and `.active(sink)` (`PRESS`, `#00000033`, was `#0000001f`); filled buttons `.hover(dim).active(dimMore)` (90 % then 75 %; three used 85 % or 80 %, one 65 %); text links `.hover(brighten(t)).active(dimMore)` (six sank a fill under bare text); disabled controls draw at `STATE.disabled` (45 %). Two hovers stay their own on purpose: a selected row and the open tab keep `selected` on hover. The agent row's task line (`astrolabe-agents/fork.js`) keeps its old hover with no press, because that file must stay equal to upstream's `agents/fork.js`. The tokens test fails a migrated mod whose press isn't `sink` or `dimMore`, a lift that doesn't sink, a dim or brighten that sinks, or a hover with its own number or color. Keyboard focus is not here: most astrolabe rows take no focus at all, so a focus ring needs keyboard navigation first.
 
 ## Session timeline (`FORK(session-timeline)`)
 

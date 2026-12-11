@@ -25,7 +25,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, closeOverlay, exec, layout, nextCommand, openOverlay, panes, props, run, settings, setShared, shared, spaces, theme, window } from "herdr";
 import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseAttention, asksFrom, complete, sourceNotes, filterRows, chipCounts, moreLine, snapshot, recapLines, recapLine, awayLabel, scriptView, skipArgv, askTarget, deskName, prPane, awaySpend, spendShown, relayAsks, relayCount, waitingRows, inboxCount, inboxLine } from "./rows.js";
 import { LEDGER_KEY, spentToday } from "./cost.js";
-import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, sink, liftText, brighten, dimMore } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -279,7 +279,7 @@ export default class Asks extends View {
     const dot = (on) => div().size(8).rounded(RADIUS.pill).flex_none().bg(on ? t.accent : t.border);
     const row = h_flex().id("asks-row").h(34).px(10).rounded(RADIUS.card).items_center().gap(9).cursor_pointer()
       .text_size(TEXT.body)
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(() => togglePanel());
     let styled;
     if (n > 0 || changes > 0) {
@@ -390,7 +390,7 @@ export default class Asks extends View {
           const on = r.open.name === this.sel;
           return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(RADIUS.card).cursor_pointer()
             .bg(on ? t.selected ?? t.hover : t.popover).border_1().border_color(on ? faintAccent(t) : "#00000000")
-            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+            .hover(lift(t)).active(sink)
             .on_click((_e, cx) => this.select(r.open.name, cx))
             .child(div().font_family(mono).truncate().child(r.title))
             .when(Boolean(r.detail), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim).truncate().child(r.detail)));
@@ -505,7 +505,7 @@ export default class Asks extends View {
     // Close is a plain ✕, not a boxed button: Esc closes the panel too.
     const close = div().id("asks-close").flex_none().size(24).flex().items_center().justify_center().rounded(RADIUS.control)
       .text_size(TEXT.body).text_color(t.muted).cursor_pointer().tooltip("Close (Esc)")
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+      .hover(liftText(t)).active(sink)
       .on_click(() => this.closePanel()).child("✕");
     // The dock sits right of the sheet's 8 px margin, on the chrome; its own 8 px keeps it off the window's edge.
     const placed = (el) => (docked ? v_flex().id("asks-dock").size_full().min_w(0).pr(8).pb(8).child(el) : el);
@@ -585,14 +585,14 @@ export default class Asks extends View {
   button(t, id, label, click) {
     return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.foreground).text_size(TEXT.meta).font_medium().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
+      .hover(lift(t)).active(sink).on_click(click).child(label);
   }
 
   // A secondary action (See result, Show all): a quiet outline.
   quietButton(t, id, label, click) {
     return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.muted).text_size(TEXT.meta).font_medium().cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
+      .hover(lift(t)).active(sink).on_click(click).child(label);
   }
 
   chipEl(t, c, n) {
@@ -601,7 +601,7 @@ export default class Asks extends View {
     return div().id(`asks-chip-${c.id}`).flex_none().pb(6).border_b(2).cursor_pointer()
       .border_color(on ? t.foreground : "#00000000")
       .text_size(TEXT.meta).text_color(on ? t.foreground : t.muted)
-      .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
+      .hover(brighten(t)).active(dimMore)
       .on_click((_e, cx) => { this.chip = c.id; this.all = false; cx.notify(); })
       .child(`${c.label} ${n}`);
   }
