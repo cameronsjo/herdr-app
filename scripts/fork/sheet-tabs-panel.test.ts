@@ -13,7 +13,7 @@ async function tabs(saved: Record<string, string>) {
   const data = new Map<string, string>(Object.entries(saved));
   const actions: unknown[][] = [];
   const globals = {
-    View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
+    View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) }, props: () => ({}),
     localStorage: { getItem: (key: string) => data.get(key), setItem: (key: string, value: string) => data.set(key, value) },
     run: (...args: unknown[]) => actions.push(args),
   };

@@ -200,6 +200,8 @@ function sheetTabs(tabIds: string[], hidden?: string[]) {
     PathBuilder: { fill: () => path }, Background: { linear_gradient() {} },
     globalThis: { window: { paint_path: element } },
     SIDEBAR: { id: "sidebar" }, findNode: () => null, rememberWidth() {}, sidebarMode: () => "rail",
+    // FORK(test-harness): fork-needs-you.js's imports, stubbed as the panel a layout without it shows (none).
+    needsYouShown: () => false, needsYouWidth: () => 0, needsYouCount: () => 0, needsYouButton: () => null,
   };
   const SheetTabs = new Function(...Object.keys(globals), sheetSource.replace(/^import .*;\n/gm, "").replace("export default class Tabs", "return class Tabs"))(...Object.values(globals));
   const view = new SheetTabs();
