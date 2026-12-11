@@ -2388,8 +2388,10 @@ test("sheet-pane: the browser bar and move button use only their allowed imports
 const CLONED_FROM: Record<string, { from: string; sha256: string }> = {
   "astrolabe-menu/main.js": { from: "menu/main.js", sha256: "de4076fc42cbef479d459efa2200b4dcdb72dd13b166095c792b00e6458fdf9c" },
   // A change upstream makes only in a part astrolabe-tabs cut (the +, close, status dot, tab icons,
-  // panel buttons and Needs you button) needs no port: re-pin the hash.
-  "astrolabe-tabs/main.js": { from: "sheet-tabs/main.js", sha256: "c4c2f9932a8237dab321c437243e2114d2dd73857bf75f15613625821c4378f4" },
+  // panel buttons and Needs you button) needs no port: re-pin the hash. Upstream's hidden-tab
+  // counts (‹ n / n › and their popup, 2026-12-11 sync) are not ported: astrolabe-tabs keeps its
+  // own all-tabs button for overflow.
+  "astrolabe-tabs/main.js": { from: "sheet-tabs/main.js", sha256: "94b461ca2930bbdfb65451aa6292b4a3ca4b760c7892bf6120b97dcc5dcd8bfe" },
   // CAM-2392: the astrolabe layout's toast, plus the fade-in and the 3.6 s close.
   "astrolabe-toast/main.js": { from: "toast/main.js", sha256: "4be29bedfe89622626f16284e93c8cc1323c8aef0ca648f23a5b6ace128267c6" },
 };

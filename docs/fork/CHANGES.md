@@ -31,6 +31,7 @@ Upstream files the fork changes that can't carry a `FORK(` comment. A sync resol
 - `defaults/keys.json` and `defaults/keys.macos.json` (JSON): `global` `ctrl-shift-j` / `cmd-shift-j` → `astrolabe-needs-you.oldest-ask` (Linear CAM-2380), and `ctrl-shift-i` / `cmd-shift-k` → `mod.open:astrolabe-capture` (Linear CAM-2387).
 - `api/herdr.d.ts`: upstream's mod API lock (since 2026-11-30), regenerated from the fork's `defaults/herdr.d.ts` by `scripts/fork/sync-upstream` (what `just api-update` writes), so it carries the fork's declarations. `api/released/` stays upstream's: the fork's additions are additive, which `scripts/api-lock.test.ts` checks.
 - `defaults/mods/astrolabe-menu/mod.json` (JSON): fork-only mod overlay height (`342` px) fitting the `Flip to Chat` pane menu entry.
+- `assets/icons/Herdr.icns`, `assets/icons/herdr-app.ico`, `assets/icons/herdr-ui-icon-clean.png`, `assets/icons/herdr-ui-icon-clean.svg` (binary or generated): the app icon is the Astrolabe mark, not Herdr's ram (§ App icon). On a sync that changes any of them, keep the fork's.
 
 ## Widened upstream types
 
@@ -51,6 +52,28 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 - Offline sends (`client.rs`): a message waits for the reconnect (at most 32); any other request goes out only on the connection it was made on. A Stop or cancel-queued Interrupt discards messages not yet written.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
+
+### 2026-12-11: `a5b0c75` → `97a21d5` (18 commits, 0.1.21)
+
+Supply-chain review: **HELD (workflow change only)**. `ci.yml` adds one Windows-only step that runs the new `scripts/test-install-windows.ps1` and `scripts/test-uninstall-windows.ps1`; no action pin changed, so `fork-browser.yml` needs no copy. `scripts/package` ships `distribution/uninstall.ps1` in the Windows archive. `scripts/sandbox` refuses a sandbox directory that is a git checkout. Vendor patch M11/A5 (`vendor/gpui-pre-macos`, `vendor/gpui-pre-apple`) draws `CADisplayLink` ticks from the main queue (upstream's fix for a macOS freeze), no new `unsafe`. Lock changes: `serde_json` 1.0.157, `p521` 0.14.1 and its `ecdsa`/`elliptic-curve` deps, all crates.io with checksums; the fork already had these versions. `src/update.rs` adds automatic, notify-only and off update modes; app updates still need `HERDR_APP_RELEASE` at build time, which the fork's builds don't set, so the fork's Mac build still never swaps itself for an upstream release. In fork builds the new Updates setting therefore governs only the core check (the fork's `checks_core` line), and core updates stay offered, not automatic. New process spawns and a local TCP server in `update.rs` are test-only. No `build.rs`, signing, agent-configuration or credential change.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `defaults/AGENTS.md` | Your herd settings text after "Other unreachable machines don't offer this." | The astrolabe footer machines menu sentence on the same line | Both: the fork sentence, then upstream's paragraph |
+| `defaults/frame/settings/main.js` | `openOverlay` added to the `herdr` import | `fontRows` import (`FORK(font-picker)`) | Upstream's import line plus the fork's import line |
+| `defaults/mods/sheet-side/menus.js` | `hc` import; herd entries ("Invite a device…", "Add SSH machine", "Your herd settings") replace "Add machine" and "Manage machines" | `layout` import; `withMachineState(this, [...], names)` wraps the list (`FORK(astrolabe-machines)`) | Upstream's imports and entries, inside the fork's wrapper. The machine rows still come first, so `machines-fork.js` needs no change |
+| `src/mods/render_tests.rs` | Fixtures for `hc --json network status` and `server status` | Fixtures for `forgectl` and the palette's `ls` | Both |
+| `Cargo.lock` | Upstream's (see above) | Fork-only crates | Upstream's, then `ureq` 3.5.2, `ureq-proto` 0.7.1, `console` 0.16.6 and `cookie` 0.18.3 pinned back to the pre-sync versions (`cargo update --precise`), so the sync adds no fork-only crate (the regenerated lock had pulled in `aws-lc-rs`/`aws-lc-sys`). A side effect: `tempfile` now resolves `getrandom` 0.3.4 instead of 0.4.3 (both already in the lock; `tempfile` 3.27.0 accepts either). `THIRD-PARTY-NOTICES` regenerated to match |
+
+Beyond the conflicts:
+
+- `scripts/tabs.test.ts` (upstream's new `sheetTabs` tests): the fork's `fork-needs-you.js` imports are stubbed in its globals (`FORK(test-harness)`), as the panel a layout without it shows. Inlining the file instead redeclares `findNode`/`SIDEBAR`.
+- `scripts/fork/sheet-tabs-panel.test.ts`: `props` added to its globals; upstream's `init` now reads `props()` to open as the hidden-tabs popup.
+- `astrolabe-tabs` is not given upstream's hidden-tab counts (‹ n / n › and their popup, which replace the tab scrollbar in `sheet-tabs`): it keeps its own all-tabs button. `CLONED_FROM` re-pinned.
+
+No `Content::Mod` or `ShellRuntime` change upstream (one context line in a `window.rs` hunk). The `log_safe`/`log_escaped`/`public_url` count is 186 before and after.
+
+Footprint: 1740 lines in 57 upstream files, against 1753 lines in 57 files for the pre-sync tip `35581e9` measured against `a5b0c75`.
 
 ### 2026-12-07: `5878172` → `a5b0c75` (2 commits)
 
@@ -188,6 +211,10 @@ No upstream renames or deletions of fork-touched files. 18 conflict hunks in 10 
 | `defaults/herdr.d.ts` | `terminal.scroll` | browser commands | both |
 | `Cargo.lock` | | | upstream's, then `cargo metadata` |
 | `THIRD-PARTY-NOTICES` | | | upstream's, then `bun scripts/notices.ts` (cargo-about 0.9.3 needs `--features cli` to install the binary) |
+
+## App icon (`FORK(icon)`)
+
+The app's icon is an astrolabe (outer ring, ticks, offset rete, star pointer) in gold on a dusk tile, picked by Cameron on 2026-12-11. The fork overwrites upstream's four icon files in place, so every script and build step that names them (`build.rs`, `src/setup.rs`, `scripts/install-*`, `scripts/package`, `scripts/mac-dmg`, `scripts/browser-dev-bundle`) needs no change: `herdr-ui-icon-clean.svg` (the source, 1024 canvas, upstream's tile shape), `herdr-ui-icon-clean.png` (1024), `herdr-app.ico` (16, 24, 32, 48, 64, 256) and `Herdr.icns` (16@2x up to 512@2x). Sizes 32 px and under use a simpler mark (ring, rete, hub) so they stay legible; its source is the fork-only `assets/icons/astrolabe-icon-small.svg`. To rebuild: render both SVGs at 1024, downscale (the small mark for 32 px and under), and write the ico and icns with Pillow. The file names still say Herdr; renaming them would put a seam in every script. macOS caches Dock icons: after installing, the new icon may need a Dock restart to show.
 
 ## Session timeline (`FORK(session-timeline)`)
 
