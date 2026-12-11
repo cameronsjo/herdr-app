@@ -34,7 +34,8 @@ pub fn requirement() -> String {
 }
 
 /// This app is the fork's installed daily build, so it updates from the
-/// fork's feed. Read once. Off for an isolated dev run (its own app home),
+/// fork's feed. Read once: `root` counts only on the first call (every caller
+/// passes `update::root()`, itself read once). Off for an isolated dev run (its own app home),
 /// as `checks_core` does.
 pub fn enabled(root: Option<&Path>) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -102,7 +103,12 @@ pub fn check_download(root: Option<&Path>, app: &Path) -> Result<(), String> {
         .arg(app)
         .output()
         .map_err(|e| format!("spctl: {e}"))?;
-    let verdict = String::from_utf8_lossy(&out.stderr);
+    // spctl prints its verdict on stderr; read both, as the scripts' 2>&1 do.
+    let verdict = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     if notarized(out.status.success(), &verdict) {
         Ok(())
     } else {
