@@ -157,36 +157,66 @@ fn read_backfill_events_with_cap(
         return Vec::new();
     }
 
-    let to_read = (file_len - start_offset) as usize;
-    let mut buf = Vec::with_capacity(to_read);
-    if file.take(to_read as u64).read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
+    let to_read = file_len - start_offset;
+    // Stream line-by-line via BufReader instead of allocating up to 16 MiB contiguously,
+    // and pre-filter ignored record types with a zero-DOM borrowed header before parsing Value.
+    use std::io::{BufRead as _, BufReader};
+    let mut reader = BufReader::new(file.take(to_read));
+    let mut line_buf = Vec::new();
+    const MAX_RETAINED_LINE_CAP: usize = 64 * 1024;
 
-    // Only parse complete `\n`-terminated lines; ignore any trailing incomplete line.
-    let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
-        return Vec::new();
-    };
-    let mut slice = &buf[..=last_nl];
-
-    // If we jumped into the middle of the file due to the byte cap, drop the partial first line.
     if skip_partial_first_line {
-        let Some(first_nl) = slice.iter().position(|&b| b == b'\n') else {
+        let Ok(n) = reader.read_until(b'\n', &mut line_buf) else {
             return Vec::new();
         };
-        slice = &slice[first_nl + 1..];
+        if n == 0 || !line_buf.ends_with(b"\n") {
+            return Vec::new();
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BackfillPeek<'a> {
+        #[serde(rename = "type", borrow)]
+        typ: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        subtype: Option<std::borrow::Cow<'a, str>>,
     }
 
     let mut out = Vec::new();
-    for raw_line in slice.split(|&b| b == b'\n') {
-        if raw_line.is_empty() {
-            continue;
+    loop {
+        if line_buf.capacity() > MAX_RETAINED_LINE_CAP {
+            line_buf = Vec::new();
+        } else {
+            line_buf.clear();
         }
-        let Ok(line) = std::str::from_utf8(raw_line) else {
+        let Ok(n) = reader.read_until(b'\n', &mut line_buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        // Only parse complete `\n`-terminated lines; ignore any trailing incomplete line.
+        if !line_buf.ends_with(b"\n") {
+            break;
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else {
             continue;
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(peek) = serde_json::from_str::<BackfillPeek<'_>>(trimmed) else {
+            continue;
+        };
+        let relevant = match harness {
+            HarnessKind::ClaudeCode => matches!(
+                (peek.typ.as_deref(), peek.subtype.as_deref()),
+                (Some("user" | "assistant"), _) | (Some("system"), Some("compact_boundary"))
+            ),
+            HarnessKind::Pi => matches!(peek.typ.as_deref(), Some("message" | "compaction")),
+        };
+        if !relevant {
             continue;
         }
         let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
