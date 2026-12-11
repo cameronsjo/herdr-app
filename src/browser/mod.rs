@@ -795,6 +795,9 @@ impl RunCaller {
 /// calls runs its own code in the palette's frame, with this grant (the
 /// isolation follow-up; `known_gap_a_builtin_replaced_by_a_mod_borrows_the_palettes_grant`).
 pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str> {
+    // `run` takes the `name:value` shorthand (`session.start:claude-code`) and
+    // splits it only after this check, so compare the name before the colon.
+    let command = command.split_once(':').map_or(command, |(name, _)| name);
     if command == "browser.copy_url" {
         if caller.name == COPY_URL_MOD && caller.shipped_palette {
             return Ok(());
@@ -1255,6 +1258,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_shorthand_form_is_gated_like_the_plain_name() {
+        assert_eq!(mod_may_run(&caller("frame-palette", true), "session.start:claude-code"), Ok(()));
+        assert!(mod_may_run(&caller("my-mod", true), "session.start:claude-code").is_err());
+        assert!(mod_may_run(&caller("my-mod", false), "browser.copy_url:x").is_err());
+        assert_eq!(mod_may_run(&caller("my-mod", false), "mod.open:files"), Ok(()));
     }
 
     /// The bytes check: the shipped set, exactly. An edited byte, a file of
