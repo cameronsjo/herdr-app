@@ -128,6 +128,10 @@ impl SessionView {
 
 }
 
+/// Cap full-diff preview lines in the Files tab so large `Write` tool diffs do not
+/// build thousands of unvirtualized GPUI `div()` elements in a single frame.
+const MAX_FULL_DIFF_LINES: usize = 400;
+
 pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui::Div {
     let fg = crate::settings::color("foreground");
     let dim = crate::settings::color("dim");
@@ -135,7 +139,13 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
     let done = crate::settings::color("done");
     let blocked = crate::settings::color("blocked");
 
-    let lines = if inline_cap { diff.inline_lines() } else { diff.lines.as_slice() };
+    let (lines, full_truncated) = if inline_cap {
+        (diff.inline_lines(), 0)
+    } else if diff.lines.len() > MAX_FULL_DIFF_LINES {
+        (&diff.lines[..MAX_FULL_DIFF_LINES], diff.lines.len() - MAX_FULL_DIFF_LINES)
+    } else {
+        (diff.lines.as_slice(), 0)
+    };
     let mut box_el = div()
         .w_full()
         .p(px(6.))
@@ -160,6 +170,13 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
                 .pt(px(2.))
                 .text_color(dim)
                 .child(SharedString::from(format!("… +{} more lines (see Files tab)", diff.truncated_inline))),
+        );
+    } else if full_truncated > 0 {
+        box_el = box_el.child(
+            div()
+                .pt(px(2.))
+                .text_color(dim)
+                .child(SharedString::from(format!("… +{full_truncated} more lines (truncated for display)"))),
         );
     }
     box_el
