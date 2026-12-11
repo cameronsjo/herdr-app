@@ -157,10 +157,6 @@ impl Reader {
         self.behind
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn timeline(&self) -> &Timeline {
         &self.timeline
     }

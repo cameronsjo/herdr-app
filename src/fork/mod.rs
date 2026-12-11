@@ -19,8 +19,7 @@ pub mod attention;
 pub mod bold;
 pub mod keys_fill;
 pub mod proxy;
-// The pane that reads it is the next PR; drop this allow then.
-#[allow(dead_code)]
 pub mod session_timeline;
+pub mod session_timeline_view;
 pub mod spaces;
 pub mod untrusted;

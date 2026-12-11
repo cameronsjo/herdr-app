@@ -1508,7 +1508,7 @@ pub(super) mod tests {
         let catalog = crate::browser::element::components();
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
-        assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView"]);
+        assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::session_timeline_view::COMPONENT]);
         for d in catalog.descriptors() {
             assert!(d.methods().is_empty(), "{} has methods", d.name());
         }
