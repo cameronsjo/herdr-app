@@ -35,7 +35,7 @@ impl SessionView {
                                     return;
                                 };
                                 let text = match &block.kind {
-                                    BlockKind::UserMessage { text, .. } => text.clone(),
+                                    BlockKind::User { text, .. } => text.clone(),
                                     BlockKind::AssistantText { text, .. } => strip_invisible(text),
                                     _ => return,
                                 };
