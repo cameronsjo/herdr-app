@@ -424,7 +424,10 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             let text = node.text().unwrap_or_default().to_ascii_lowercase();
             // A backslash is a CSS escape (`u\72l(`), which a textual check can't see through.
             if in_style
-                && (text.contains("@import") || text.contains('\\') || !local_urls_only(&text))
+                && (text.contains("@import")
+                    || text.contains('\\')
+                    || text.contains("/*")
+                    || !local_urls_only(&text))
             {
                 return refuse("a style that loads something outside it");
             }
@@ -474,7 +477,8 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             {
                 return refuse("a link to something outside it");
             }
-            if value.contains('\\') || !local_urls_only(&value) {
+            // `/*` is a CSS comment, which can hide a property name from the checks below.
+            if value.contains('\\') || value.contains("/*") || !local_urls_only(&value) {
                 return refuse("a style that loads something outside it");
             }
         }
@@ -506,9 +510,14 @@ fn isolates(node: roxmltree::Node) -> bool {
             ISOLATING.iter().any(|p| {
                 name == *p
                     || (name == "style"
-                        && value
-                            .split(';')
-                            .any(|decl| decl.split(':').next().unwrap_or_default().trim() == *p))
+                        && value.split(';').any(|decl| {
+                            decl.split(':')
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                                .trim_start_matches('*')
+                                == *p
+                        }))
             })
         })
 }
@@ -708,7 +717,10 @@ mod tests {
             "flowchart LR\n  A --> B\n  style A fill:url(#p;\"/><style>g{opacity:.5}</style><rect x=\"0\n",
         ] {
             let err = svg(source, &colors).unwrap_err();
-            assert!(err.contains("style value") || err.contains("can't carry"), "{err}");
+            assert!(
+                err.contains("style value") || err.contains("can't carry"),
+                "{err}"
+            );
         }
         assert!(
             svg(
@@ -856,23 +868,33 @@ mod tests {
         assert!(check_markup("<svg><style>*{filter:blur(4px)}</style></svg>").is_err());
         assert!(check_markup("<svg><style>*{transform :scale(9)}</style></svg>").is_err());
         assert!(check_markup("<svg><style>*{font-family:Filter Sans}</style></svg>").is_ok());
+        // A comment or `*` before the name can't hide a property.
+        assert!(check_markup("<svg><style>*{opacity/**/:.5}</style></svg>").is_err());
+        let hidden = "<svg><g style=\"opacity/**/:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
+        assert!(check_markup(hidden).is_err());
+        let star = "<svg><g style=\"*opacity:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
+        assert!(check_markup(star).unwrap_err().contains("see-through"));
         // Only a see-through property counts; `fill-opacity` is not one.
         let fills = "<svg><g style=\"fill-opacity:.5\"><g opacity=\".5\"><rect/></g></g></svg>";
         assert!(check_markup(fills).is_ok());
         let between = "<svg><g opacity=\".5\"><g><g style=\"opacity:.5\"/></g></g></svg>";
         assert!(check_markup(between).unwrap_err().contains("see-through"));
         // Tiny dashes are refused before drawing; ordinary ones draw.
-        assert!(svg(
-            "flowchart TD\n  A --> B\n  style A stroke-dasharray:0.02 0.02\n",
-            &colors
-        )
-        .unwrap_err()
-        .contains("dash"));
-        assert!(svg(
-            "flowchart TD\n  A --> B\n  style A stroke-dasharray:5 5\n",
-            &colors
-        )
-        .is_ok());
+        assert!(
+            svg(
+                "flowchart TD\n  A --> B\n  style A stroke-dasharray:0.02 0.02\n",
+                &colors
+            )
+            .unwrap_err()
+            .contains("dash")
+        );
+        assert!(
+            svg(
+                "flowchart TD\n  A --> B\n  style A stroke-dasharray:5 5\n",
+                &colors
+            )
+            .is_ok()
+        );
     }
 
     #[test]
