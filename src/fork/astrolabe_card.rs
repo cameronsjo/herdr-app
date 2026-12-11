@@ -1492,7 +1492,7 @@ pub(super) mod tests {
     /// Mod JavaScript has no function that sends an approval. The herdr
     /// module registers exactly what DECLARATIONS declares
     /// (`HostModule::validate`, run by `mod_policy`), so its exports are read
-    /// here; herdr-native's components have no methods.
+    /// here; herdr-native's components have no method but the Timeline's `since`.
     #[test]
     fn no_js_api_sends_an_approval() {
         let exports: Vec<&str> = crate::mods::DECLARATIONS
@@ -1509,8 +1509,12 @@ pub(super) mod tests {
         let mut names: Vec<_> = catalog.descriptors().map(|d| d.name()).collect();
         names.sort_unstable();
         assert_eq!(names, [COMPONENT, crate::fork::astrolabe_session::COMPONENT, "NativeView", crate::fork::session_timeline_view::COMPONENT]);
+        // The only method is the Timeline's `since`, which pins a recap card's time; any other
+        // method needs a look here first.
         for d in catalog.descriptors() {
-            assert!(d.methods().is_empty(), "{} has methods", d.name());
+            let methods: Vec<_> = d.methods().iter().map(|m| m.name()).collect();
+            let allowed: &[&str] = if d.name() == crate::fork::session_timeline_view::COMPONENT { &["since"] } else { &[] };
+            assert_eq!(methods, allowed, "{} methods", d.name());
         }
         // A tripwire, not a proof: the mod host's sources never name this code.
         // A comment that mentions it there turns this red too; reword the comment.
