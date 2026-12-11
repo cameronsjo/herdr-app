@@ -343,12 +343,18 @@ impl Reader {
         } else {
             output.lines().map(str::trim).filter(|l| github_url(l, pending.kind)).map(str::to_owned).collect()
         };
+        // A pull request the session opened counts in the facts as Claude Code's own link does,
+        // whether or not a row asked for it.
+        if pending.kind == MadeKind::PullRequest {
+            for reference in &references {
+                if !self.timeline.facts.prs.contains(reference) {
+                    self.timeline.facts.prs.push(reference.clone());
+                    self.dirty = true;
+                }
+            }
+        }
         let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
         for reference in references {
-            // A pull request the session opened counts in the facts as Claude Code's own link does.
-            if pending.kind == MadeKind::PullRequest && !self.timeline.facts.prs.contains(&reference) {
-                self.timeline.facts.prs.push(reference.clone());
-            }
             if !ask.made.iter().any(|m| m.reference == reference) {
                 ask.made.push(Made { kind: pending.kind, reference, title: pending.title.clone() });
                 self.dirty = true;
@@ -477,12 +483,16 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     Some(&s[start..start + len])
 }
 
-/// A peer message's text inside its wrapper (`<hc from="t3">text</hc>` → `text`), or the
-/// message as it is when it has no closing `>`.
+/// A peer message's text inside its wrapper (`<hc from="t3">text</hc>` → `text`, up to the
+/// first `</hc>`), or the message as it is when its opening tag doesn't end on its first line.
 fn peer_body(raw: &str) -> &str {
-    let Some(open) = raw.strip_prefix('<').and_then(|r| r.find('>').map(|i| &r[i + 1..])) else { return raw };
-    let body = match open.rfind("</") {
-        Some(i) if open[i..].trim_end().ends_with('>') => &open[..i],
+    let Some(rest) = raw.strip_prefix('<') else { return raw };
+    let first = rest.split('\n').next().unwrap_or_default();
+    let Some(end) = first.find('>') else { return raw };
+    let name = &first[..first.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(end)];
+    let open = &rest[end + 1..];
+    let body = match open.find(&format!("</{name}>")) {
+        Some(i) if !name.is_empty() => &open[..i],
         _ => open,
     };
     if body.trim().is_empty() { raw } else { body }
@@ -734,6 +744,11 @@ mod tests {
         assert_eq!(asks(&t)[0].made[0].reference, "https://github.com/o/r/pull/3");
         assert_eq!(asks(&t)[0].made[0].title, None);
         assert_eq!(t.facts.prs, ["https://github.com/o/r/pull/3"], "an opened PR counts in the facts");
+        let early = read(&[
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "gh pr create --fill"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "https://github.com/o/r/pull/4"}]}}),
+        ]);
+        assert_eq!(early.facts.prs, ["https://github.com/o/r/pull/4"], "with no row before it too");
     }
 
     #[test]
@@ -743,6 +758,10 @@ mod tests {
         assert_eq!(peer_body("<hc>open only"), "open only");
         assert_eq!(peer_body("<hc from=t3"), "<hc from=t3");
         assert_eq!(peer_body("<hc></hc>"), "<hc></hc>");
+        assert_eq!(peer_body("<hc>a</hc>\n<hc>b</hc>"), "a");
+        assert_eq!(peer_body("<hc>use <b>x</b></hc>"), "use <b>x</b>");
+        assert_eq!(peer_body("<hc>日本語</hc>"), "日本語");
+        assert_eq!(peer_body("<hc from=t3 long\ntext > more"), "<hc from=t3 long\ntext > more");
     }
 
     #[test]
