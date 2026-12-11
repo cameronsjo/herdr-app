@@ -5539,8 +5539,10 @@ test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops th
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
     exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
-  const ui = { View: class {}, div: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
-  const env = { ...ui, ...herdr, ...doc };
+  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+  const store = new Map<string, string>();
+  const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
+  const env = { ...ui, ...herdr, ...doc, localStorage };
   const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
   const view = new Doc();
   let released = 0;
@@ -5554,6 +5556,15 @@ test("astrolabe-doc: show() opens the next doc in Read, keeps Back, and drops th
   // A relative path never opens.
   view.open("notes.md", cx);
   expect(view.file).toBe("/r/a.md");
+  // The rail folds away and stays folded for this pane; a new view reads the same choice.
+  expect(view.railOpen).toBe(true);
+  view.toggleRail(cx);
+  expect([view.railOpen, store.get("rail")]).toEqual([false, "closed"]);
+  const again = new Doc();
+  again.init({}, cx);
+  expect(again.railOpen).toBe(false);
+  again.toggleRail(cx);
+  expect([again.railOpen, store.has("rail")]).toEqual([true, false]);
 });
 
 // Upstream enrolls any mod with link rules into personal layouts; the fork keeps astrolabe-doc out.
