@@ -39,6 +39,12 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 - `Snapshot.browsers` (`src/mods.rs`): the mods' `browsers()` list. `Snapshot` is the one store every mod read goes through, and a parallel fork store would duplicate its revision tracking.
 
+## Upstream cherry-picks
+
+Open upstream PRs the fork took before upstream merged them, each with `git cherry-pick -x`. The lines are upstream's code, so they carry no `FORK(` marker. When a sync brings upstream's own version of one, take upstream's and drop its line here.
+
+- 2026-12-11, QuickJS mod runtime (`crates/herdr-shell/src/engine/quickjs/`, `scope.rs`, `watch.rs`): herdrdev/herdr-app#1918 (a reload closes a socket whose read sits in a nested async function), #1954 (pending microtasks stay under their own mod generation across a reload), #1579 (every job drain keeps the next garbage collection below the memory limit, so reference cycles keep being freed). Astrolabe mods hold the relay socket and run for hours.
+
 ## Upstream syncs
 
 ### Astrolabe native session pane (`FORK(astrolabe-session)`)
