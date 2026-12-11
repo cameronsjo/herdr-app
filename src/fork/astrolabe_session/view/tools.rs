@@ -41,13 +41,13 @@ impl SessionView {
                     d.child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(tokens::text::META)
                             .text_color(done)
                             .child(SharedString::from(format!("+{} −{}", diff.added, diff.removed))),
                     )
                 })
                 .when_some(node.duration_ms.filter(|ms| *ms >= 1000), |d, ms| {
-                    d.child(div().flex_none().text_size(px(11.)).text_color(dim).child(SharedString::from(format!("{}s", ms / 1000))))
+                    d.child(div().flex_none().text_size(tokens::text::META).text_color(dim).child(SharedString::from(format!("{}s", ms / 1000))))
                 })
                 .child(step_mark(state)),
         );
@@ -63,7 +63,7 @@ impl SessionView {
             } else if let Some(status) = &node.approval_status {
                 body = body.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(tokens::text::META)
                         .text_color(dim)
                         .child(SharedString::from(format!("Approval: {}", vis(status)))),
                 );
@@ -93,11 +93,11 @@ impl SessionView {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(dim).child("Subagent"));
+                    .child(div().text_size(tokens::text::META).font_weight(FontWeight::SEMIBOLD).text_color(dim).child("Subagent"));
                 for child in &node.child_blocks {
                     match &child.kind {
                         BlockKind::AssistantText { text, .. } => {
-                            sub = sub.child(div().text_size(px(11.5)).text_color(fg).child(SharedString::from(text.clone())));
+                            sub = sub.child(div().text_size(tokens::text::META).text_color(fg).child(SharedString::from(text.clone())));
                         }
                         BlockKind::ToolCall(ct) => {
                             let ctarget = ct.target_summary().unwrap_or_default();
@@ -106,7 +106,7 @@ impl SessionView {
                                     .flex()
                                     .flex_row()
                                     .gap(px(6.))
-                                    .text_size(px(11.))
+                                    .text_size(tokens::text::META)
                                     .text_color(dim)
                                     .child(SharedString::from(vis(&ct.name)))
                                     .child(SharedString::from(vis(&ctarget))),
@@ -149,12 +149,12 @@ pub(super) fn render_diff_preview(diff: &DiffSummary, inline_cap: bool) -> gpui:
     let mut box_el = div()
         .w_full()
         .p(px(6.))
-        .rounded(px(5.))
+        .rounded(tokens::radius::CONTROL)
         .bg(bg)
         .flex()
         .flex_col()
         .gap(px(1.))
-        .text_size(px(11.));
+        .text_size(tokens::text::META);
 
     for line in lines {
         let (prefix, color) = match line.kind {
@@ -197,9 +197,9 @@ pub(super) fn render_output_box(text: &str, is_error: bool) -> gpui::Div {
     div()
         .w_full()
         .p(px(6.))
-        .rounded(px(5.))
+        .rounded(tokens::radius::CONTROL)
         .bg(bg)
-        .text_size(px(11.))
+        .text_size(tokens::text::META)
         .text_color(if is_error { blocked } else { dim })
         .child(SharedString::from(preview))
 }

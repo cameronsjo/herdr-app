@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::fork::tokens;
 use gpui::{
     AnyElement, App, ClipboardEntry, Context, ElementId, Entity, FocusHandle, Focusable,
     FontWeight, FollowMode, HighlightStyle, ImageFormat, IntoElement, KeyDownEvent, ListAlignment,
@@ -606,11 +607,11 @@ impl Render for SessionView {
                                 .right(px(14.))
                                 .px(px(10.))
                                 .py(px(5.))
-                                .rounded(px(12.))
+                                .rounded(tokens::radius::PILL)
                                 .bg(accent)
                                 .text_color(bg)
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(tokens::text::META)
                                 .font_weight(FontWeight::MEDIUM)
                                 .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
                                 .child("↓ Jump to latest"),

@@ -42,12 +42,13 @@ pub(super) fn step_row(id: ElementId, open: bool, icon: &'static str, label: Sha
         .flex_row()
         .items_center()
         .gap(px(9.))
-        .rounded(px(7.))
+        .rounded(tokens::radius::CONTROL)
         .cursor_pointer()
         .hover(|h| h.bg(hover))
-        .child(div().flex_none().w(px(12.)).text_size(px(11.)).text_color(dim).child(if open { "⌄" } else { "›" }))
-        .child(div().flex_none().w(px(14.)).text_size(px(12.)).text_color(dim).child(icon))
-        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(12.)).text_color(label_color).child(label))
+        .active(|s| s.bg(tokens::press()))
+        .child(div().flex_none().w(px(12.)).text_size(tokens::text::META).text_color(dim).child(if open { "⌄" } else { "›" }))
+        .child(div().flex_none().w(px(14.)).text_size(tokens::text::META).text_color(dim).child(icon))
+        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(label_color).child(label))
 }
 
 /// The end-of-row mark, added after any trailing children.

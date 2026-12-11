@@ -96,15 +96,31 @@ mod tests {
         assert!(JS.contains("export const PRESS = \"#00000033\";"), "tokens.js PRESS changed: change press() too");
     }
 
-    /// The native views on the tokens draw no text size or corner radius of their own.
+    /// The native views on the tokens draw no text size or corner radius of their own,
+    /// and every hover in the session chat has a press state.
     #[test]
     fn migrated_native_views_use_only_the_tokens() {
         for (name, src) in [
             ("astrolabe_card.rs", include_str!("astrolabe_card.rs")),
             ("astrolabe_modal.rs", include_str!("astrolabe_modal.rs")),
             ("session_timeline_view.rs", include_str!("session_timeline_view.rs")),
+            ("astrolabe_session/mod.rs", include_str!("astrolabe_session/mod.rs")),
+            ("astrolabe_session/view/composer.rs", include_str!("astrolabe_session/view/composer.rs")),
+            ("astrolabe_session/view/header.rs", include_str!("astrolabe_session/view/header.rs")),
+            ("astrolabe_session/view/message_actions.rs", include_str!("astrolabe_session/view/message_actions.rs")),
+            ("astrolabe_session/view/mod.rs", include_str!("astrolabe_session/view/mod.rs")),
+            ("astrolabe_session/view/rows.rs", include_str!("astrolabe_session/view/rows.rs")),
+            ("astrolabe_session/view/tabs.rs", include_str!("astrolabe_session/view/tabs.rs")),
+            ("astrolabe_session/view/timeline.rs", include_str!("astrolabe_session/view/timeline.rs")),
+            ("astrolabe_session/view/tools.rs", include_str!("astrolabe_session/view/tools.rs")),
         ] {
-            for (i, line) in src.lines().enumerate() {
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                // The chat's controls also sink when pressed, as the mods' do (`tokens.js` `sink`).
+                if name.starts_with("astrolabe_session/") && line.contains(".hover(") {
+                    let next = lines.get(i + 1).copied().unwrap_or("");
+                    assert!(line.contains(".active(") || next.trim_start().starts_with(".active("), "{name}:{}: a hover with no press state", i + 1);
+                }
                 for bad in ["text_size(px(", "rounded(px(", "text_xs()", "text_sm()", "text_base()", "text_lg()"] {
                     assert!(!line.contains(bad), "{name}:{}: {bad} (use tokens::text or tokens::radius)", i + 1);
                 }
