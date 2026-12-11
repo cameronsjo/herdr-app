@@ -2544,7 +2544,46 @@ test("astrolabe-timeline: the heading names the agent like the Doc pane, and the
 test("astrolabe-timeline: the list is Herdr's native view; no transcript text passes through the mod", async () => {
   const main = await Bun.file(new URL("../defaults/mods/astrolabe-timeline/main.js", import.meta.url)).text();
   expect(main).toContain('import { sessionTimeline } from "herdr-native";');
-  for (const word of ["readTextFile", "watchFolder", "exec(", "fs/promises"]) expect(main).not.toContain(word);
+  for (const word of ["watchFolder", "fs/promises"]) expect(main).not.toContain(word);
+  // The mod reads only its own files: timeline.json and the saved recaps, never the transcript.
+  const reads = [...main.matchAll(/readTextFile\((.*?)\)\.catch/g)].map((m) => m[1]);
+  expect(reads.length).toBeGreaterThan(0);
+  for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
+  // One program runs: the recap command, with the time limit.
+  expect([...main.matchAll(/\bexec\(/g)].length).toBe(1);
+  expect(main).toContain("timeout: RECAP_TIMEOUT");
+});
+
+test("astrolabe-timeline: the recap runs a throwaway copy of the session, from timeline.json when it names one", async () => {
+  const { RECAP_DEFAULT, parseConfig, fillArgv, sessionOf, recapFiles } = await timelineModule();
+  expect(RECAP_DEFAULT.slice(0, 6)).toEqual(["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence"]);
+  expect(parseConfig(null)).toEqual({ argv: RECAP_DEFAULT });
+  expect(parseConfig("{}")).toEqual({ argv: RECAP_DEFAULT });
+  expect(parseConfig('{"recap": ["claude", "-p", "/recap"]}')).toEqual({ argv: ["claude", "-p", "/recap"] });
+  for (const bad of ["nope", '{"recap": []}', '{"recap": "claude"}', '{"recap": [1]}', '{"recap": [" "]}']) expect(parseConfig(bad).error, bad).toBeTruthy();
+  const id = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
+  const path = `/u/.claude/projects/-w/${id}.jsonl`;
+  expect(sessionOf(path)).toBe(id);
+  expect(sessionOf("C:\\u\\projects\\w\\" + id + ".jsonl")).toBe(id);
+  for (const bad of ["", `/u/${id}.json`, `/u/x${id}.jsonl/`, "/u/../x.jsonl", null]) expect(sessionOf(bad), String(bad)).toBeNull();
+  expect(fillArgv(["c", "--resume", "{transcript}", "s={session}"], { transcript: path, session: id })).toEqual(["c", "--resume", path, `s=${id}`]);
+  expect(recapFiles("/h", id)).toEqual({ record: `/h/astrolabe/recaps/${id}.json`, full: `/h/astrolabe/recaps/${id}.md` });
+});
+
+test("astrolabe-timeline: a recap's answer becomes a lead line and up to four labelled bullets", async () => {
+  const { parseRecap, readRecord } = await timelineModule();
+  const text = "## Recap\n\n**Yes, one side quest**; one detour.\n\n- **Yours:** PR link in the toast\n* Found: the check never ran\n1. plain item\n- four\n- five\n";
+  expect(parseRecap(text)).toEqual({
+    lead: "Yes, one side quest; one detour.",
+    items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }],
+  });
+  expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "bullets", items: [{ label: "", text: "two" }] });
+  expect(parseRecap("")).toBeNull();
+  expect(parseRecap("# Heading only")).toBeNull();
+  expect(parseRecap("a\u202eb\u0007c")?.lead).toBe("a b c");
+  expect(parseRecap("x".repeat(300))?.lead.length).toBe(200);
+  expect(readRecord(JSON.stringify({ at: 5, lead: "L", items: [{ label: "a", text: "b" }, { label: 1 }] }))).toEqual({ at: 5, lead: "L", items: [{ label: "a", text: "b" }] });
+  for (const bad of ["{", "null", '{"at": -1, "lead": "L", "items": []}', '{"at": 1, "lead": "", "items": []}', '{"at": 1, "lead": "L"}']) expect(readRecord(bad), bad).toBeNull();
 });
 
 test("astrolabe-tabs: Web opens a blank person browser with only url, place and pane", async () => {
