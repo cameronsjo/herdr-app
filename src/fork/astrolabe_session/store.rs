@@ -2031,16 +2031,19 @@ mod tests {
     #[test]
     fn discard_optimistic_users_removes_unsent_bubbles_and_preserves_confirmed_blocks() {
         let mut store = ThreadStore::new("cc-1");
-        store.apply_frame(SessionSocketFrame::Live {
-            seq: 1,
-            ts_ms: 1,
-            event: RelayEvent::TurnDelta {
+        store.apply_frame(SessionSocketFrame::Event {
+            event: LoggedEvent {
+                seq: 1,
+                ts_ms: 1,
                 session_id: "cc-1".into(),
-                message_id: Some("m-1".into()),
-                channel: "text".into(),
-                text: "confirmed reply".into(),
-                block_index: Some(0),
-                parent_tool_use_id: None,
+                event: RelayEvent::TurnDelta {
+                    session_id: "cc-1".into(),
+                    message_id: Some("m-1".into()),
+                    channel: "text".into(),
+                    text: "confirmed reply".into(),
+                    block_index: Some(0),
+                    parent_tool_use_id: None,
+                },
             },
         });
         store.record_local_send("c-1".into(), "unsent prompt".into(), None);
