@@ -819,6 +819,8 @@ pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str
 /// person, and any mod can post a toast with any action. The click no longer
 /// passes through the toast mod's own `run()`, which [`mod_may_run`] gates, so
 /// the same gate applies here, as for a mod that is not the shipped palette.
+/// The caller has no name: this holds while `mod_may_run`'s rules key only on
+/// the shipped palette.
 pub fn notification_may_run(command: &str) -> bool {
     let caller = RunCaller { name: String::new(), shipped_palette: false };
     mod_may_run(&caller, command).is_ok()

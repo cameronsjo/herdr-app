@@ -60,7 +60,7 @@ Supply-chain review: **CLEAN**. No workflow, `build.rs`, `Cargo.toml`, lock, sig
 
 | File | Upstream | Fork | Kept |
 |---|---|---|---|
-| `defaults/frame/settings/main.js` | Rewritten: the font picker moved to `pages/look.js` | `FORK(font-picker)`: no 200-font cap, rows from `fork-font-list.js` | Upstream's `main.js`; the three font-picker lines re-applied in `pages/look.js`. `fork-font-list.js` uses `t.rowHover`, the new palette's name for `t.hover`. The font-picker seam now lives in `pages/look.js`. |
+| `defaults/frame/settings/main.js` | Rewritten: the font picker moved to `pages/look.js` | `FORK(font-picker)`: no 200-font cap, rows from `fork-font-list.js` | Upstream's `main.js`; the three font-picker lines re-applied in `pages/look.js`. `fork-font-list.js` uses `t.rowHover`, the new palette's name for `t.hover`. |
 | `scripts/settings.test.ts` | Now imports the real modules under `mock.module` | `inlineForkImports` for the eval'd source | Upstream's; the `gpui-kit` mock adds `uniform_list` for the fork's font list (`FORK(font-picker)`). |
 | `defaults/mods/sheet-side/menus.js` | Machines menu: herd items only with the herd on, else "Add a machine" and "Manage machines"; "Add SSH machine" removed | `withMachineState(...)` wrapper (`FORK(astrolabe-machines)`) | Upstream's items inside the fork's wrapper. |
 | `defaults/AGENTS.md` | `toast` paragraph reworded for In-app mode; new System notifications bullet | Fork sentences on toasts, approvals, the sidebar, Doc, Queue, Timeline | Upstream's text, then every fork sentence and bullet; the fork's copy of the `notify()` action line is replaced by upstream's. |
@@ -69,7 +69,7 @@ Supply-chain review: **CLEAN**. No workflow, `build.rs`, `Cargo.toml`, lock, sig
 Two more fork lines for upstream's System delivery (found in review):
 
 - `post_desktop_notice` (`src/window/fork_desktop_notices.rs`) posts nothing when Settings > Alerts is System, since upstream already posts the toast; otherwise a "needs you" alert would post twice.
-- A system notification click runs a toast's action as the person, and any mod can post a toast with any action. In-app, that action ran through the toast mod's own `run()`, which `mod_may_run` gates. The click now checks `crate::browser::notification_may_run` first (one `FORK(browser)` line in `follow_notification_clicks`), so `session.start` and `browser.copy_url` stay with the shipped palette.
+- A system notification click runs a toast's action as the person, and any mod can post a toast with any action. In-app, that action ran through the toast mod's own `run()`, which `mod_may_run` gates. The click now checks `crate::browser::notification_may_run` first (one `FORK(browser)` line in `follow_notification_clicks`), the same check a mod's own `run()` gets. (That check compares the exact name, so the `session.start:<harness>` shorthand passes it from either route; a separate fix.)
 
 ### 2026-12-11: `a5b0c75` → `97a21d5` (18 commits, 0.1.21)
 
@@ -340,7 +340,7 @@ Added 2026-11-18 (Linear CAM-945). `README.md` opens with a fork section: what t
 
 Added 2026-11-17 (Linear CAM-923). Upstream's settings font picker lists only the first 200 font families (`.slice(0, 200)`), so on a Mac with more families than that, fonts late in the alphabet never show unless you search for them. The fork lists every family through a `uniform_list`, which draws only the rows on screen; each row is drawn in its own font, which is why a plain scroll area of every font would be slow to open. Rows live in the fork-only `defaults/frame/settings/fork-font-list.js`, called from `pages/look.js` (from `main.js` before 2026-12-11).
 
-- Seams: `defaults/frame/settings/main.js` the `fontRows` import, the `matches` line (no cap) and the `fontRows(...)` call that replaces upstream's scroll area (upstream's `item` helper, used only there, is removed); `src/mods/render_tests.rs` `font_pickers_contain_scroll_on_the_wrapper` expects `uniform_list` in place of `overflow_y_scrollbar`, plus the fork test `font_picker_lists_every_installed_font`. All marked `FORK(font-picker)`.
+- Seams: `defaults/frame/settings/pages/look.js` (`main.js` before 2026-12-11) the `fontRows` import, the `matches` line (no cap) and the `fontRows(...)` call that replaces upstream's scroll area (upstream's `item` helper, used only there, is removed); `src/mods/render_tests.rs` `font_pickers_contain_scroll_on_the_wrapper` expects `uniform_list` in place of `overflow_y_scrollbar`, plus the fork test `font_picker_lists_every_installed_font`. All marked `FORK(font-picker)`.
 - If upstream lifts the cap or virtualizes its list, drop the fork file and take upstream's.
 
 ## Attention queue
