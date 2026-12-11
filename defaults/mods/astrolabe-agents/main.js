@@ -291,9 +291,9 @@ export default class Agents extends View {
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
     if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
-      // The Needs you chip; the row says why before it. A click focuses the agent's pane, as the row does.
+      // Needs you, as gold words (the one color for needs you), not a tinted pill; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_semibold().text_color(t.blocked).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
