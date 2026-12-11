@@ -4,10 +4,14 @@
 # interpreter, so herdr-core names the terminal by this script's name. A first word that starts
 # with "@" is the status it reports over OSC 7501 (`@working`, `@blocked:kind=permission`,
 # `@done`, `@idle`), so the sidebar shows it as an agent in that state (`@done` after 1.5 s
-# of work). It prints a few lines and waits.
-import os, sys, time
+# of work). `--transcript=<path>` sets the terminal's `transcript_path` label to <path>, as a
+# Claude Code status line does, and writes the terminal's id to <path>.terminal for the script.
+# It prints a few lines and waits.
+import os, subprocess, sys, time
 APPS = {"claude": "claude-code", "codex": "codex", "pi": "pi"}
 args = sys.argv[1:]
+transcript = next((a.split("=", 1)[1] for a in args if a.startswith("--transcript=")), None)
+args = [a for a in args if not a.startswith("--transcript=")]
 state = args.pop(0)[1:] if args and args[0].startswith("@") else ""
 task = " ".join(args) or "a fixture task"
 def report(word, rest=""):
@@ -24,6 +28,11 @@ if state:
         report("working")
         time.sleep(1.5)
     report(first, rest)
+if transcript:
+    terminal = os.environ.get("HC_TERMINAL_ID", "")
+    subprocess.run(["hc", "label", terminal, f"transcript_path={transcript}"], check=False)
+    with open(transcript + ".terminal", "w") as f:
+        f.write(terminal)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
 print("  - ran the tests")

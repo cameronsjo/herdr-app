@@ -8,7 +8,7 @@ import { TEXT, RADIUS } from "../../defaults/mods/astrolabe-asks/tokens.js";
 const mods = new URL("../../defaults/mods/", import.meta.url);
 
 // The mods moved onto the tokens so far. Every astrolabe-* mod joins as it moves.
-const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff"];
+const MIGRATED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-doc", "astrolabe-menu", "astrolabe-needs-you", "astrolabe-projects", "astrolabe-status", "astrolabe-toast", "astrolabe-trouble", "astrolabe-agents", "astrolabe-tabs", "astrolabe-cost", "astrolabe-queue", "astrolabe-diff", "astrolabe-timeline"];
 
 // Files that are byte-for-byte copies of another mod's file, checked by that file's own test.
 // astrolabe-agents/fork.js is agents/fork.js byte for byte, and the main layout draws that one.
