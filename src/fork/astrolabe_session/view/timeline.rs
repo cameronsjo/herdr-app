@@ -55,7 +55,7 @@ impl SessionView {
                     .rounded_bl(px(12.))
                     .rounded_br(px(4.))
                     .bg(hover)
-                    .text_size(px(13.))
+                    .text_size(tokens::text::BODY)
                     .text_color(fg)
                     .child(SharedString::from(text.clone())),
             );
@@ -145,7 +145,7 @@ impl SessionView {
                     .child(step_mark(state)),
             )
             .when(open && !text.is_empty(), |d| {
-                d.child(step_body().text_size(px(11.5)).text_color(dim).child(SharedString::from(text.clone())))
+                d.child(step_body().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())))
             })
             .into_any_element()
     }
@@ -190,7 +190,7 @@ impl SessionView {
             if let Some(tidx) = preceding_thinking {
                 if let Some(BlockKind::Thinking { text, .. }) = self.store.blocks.get(tidx).map(|b| &b.kind) {
                     if !text.is_empty() {
-                        body = body.child(div().text_size(px(11.)).text_color(dim).child(SharedString::from(text.clone())));
+                        body = body.child(div().text_size(tokens::text::META).text_color(dim).child(SharedString::from(text.clone())));
                     }
                 }
             }
@@ -203,7 +203,7 @@ impl SessionView {
                         .items_center()
                         .gap(px(8.))
                         .h(px(22.))
-                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(px(11.5)).text_color(dim).child(SharedString::from(title)))
+                        .child(div().flex_1().min_w(px(0.)).truncate().text_size(tokens::text::META).text_color(dim).child(SharedString::from(title)))
                         .child(step_mark(StepState::of(node.complete, node.is_error))),
                 );
             }
@@ -232,7 +232,7 @@ impl SessionView {
         } else {
             (format!("Approval resolved: {}", resolved.as_deref().unwrap_or("done")), dim)
         };
-        div().w_full().text_size(px(11.5)).text_color(color).child(SharedString::from(msg)).into_any_element()
+        div().w_full().text_size(tokens::text::META).text_color(color).child(SharedString::from(msg)).into_any_element()
     }
 
     /// A quiet line under a finished turn: "Done in 1m 12s", or the failure in red.
@@ -250,7 +250,7 @@ impl SessionView {
             .items_center()
             .gap(px(8.))
             .child(step_mark(if *is_error { StepState::Failed } else { StepState::Done }))
-            .child(div().text_size(px(11.)).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
+            .child(div().text_size(tokens::text::META).text_color(color).child(SharedString::from(turn_end_text(*duration_ms, *is_error))))
             .into_any_element()
     }
 
@@ -276,10 +276,10 @@ impl SessionView {
             .w_full()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(5.))
+            .rounded(tokens::radius::CONTROL)
             .border_1()
             .border_color(if is_err { blocked } else { border })
-            .text_size(px(11.))
+            .text_size(tokens::text::META)
             .text_color(if is_err { blocked } else { dim })
             .child(SharedString::from(text))
             .into_any_element()
