@@ -26,8 +26,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-daily="$HOME/Applications/Herdr Browser.app"
-daily_id=dev.herdr.app.browser-daily
+daily="$HOME/Applications/Astrolabe.app"
+daily_id=com.artificermade.astrolabe
 stock="/Applications/Herdr.app"
 # The real home and core: none of the dev runner's overrides.
 unset HERDR_APP_HOME XDG_STATE_HOME HC_SESSION HERDR_APP_ID
