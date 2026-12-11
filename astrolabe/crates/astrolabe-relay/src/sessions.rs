@@ -568,10 +568,16 @@ pub fn topic_from_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(TOPIC_MAX_CHARS).collect())
 }
 
+#[derive(Serialize)]
+struct RegistryFileRef<'a> {
+    version: u32,
+    sessions: &'a [TrackedSession],
+}
+
 fn registry_bytes(sessions: &[TrackedSession]) -> serde_json::Result<Vec<u8>> {
-    serde_json::to_vec_pretty(&RegistryFile {
+    serde_json::to_vec_pretty(&RegistryFileRef {
         version: REGISTRY_VERSION,
-        sessions: sessions.to_vec(),
+        sessions,
     })
 }
 
