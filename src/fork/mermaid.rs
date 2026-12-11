@@ -22,9 +22,17 @@ pub const MAX_SOURCE: usize = 16 * 1024;
 pub const MAX_LINES: usize = 200;
 /// The most shapes and links drawn. Layout time grows fast with links: a dense
 /// 100-link graph takes about 3 s, 150 links about 7 s, and a drawing can't be
-/// cancelled once started. 80 links keeps the worst case near 2 s.
+/// cancelled once started. At 80 links typical diagrams draw in 1-3 s; the worst
+/// found (every-to-every labelled links) takes about 7 s, on the one worker.
 pub const MAX_NODES: usize = 300;
 pub const MAX_EDGES: usize = 80;
+/// The most label text across all shapes and links. Long labels slow layout as
+/// much as links do.
+pub const MAX_LABEL_BYTES: usize = 4 * 1024;
+/// The most `&` on one line. `a & b --> c & d` makes every pairing a link, each
+/// with its own copy of the label, while parsing: unchecked, one line can ask
+/// for gigabytes before any count after parsing runs.
+pub const MAX_FANOUT: usize = 8;
 /// The largest SVG handed back.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Diagrams waiting for the worker; more are refused rather than queued forever.
@@ -133,6 +141,12 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.lines().count() > MAX_LINES {
         return Err(format!("the diagram is over {MAX_LINES} lines"));
     }
+    if source
+        .lines()
+        .any(|line| line.matches('&').count() > MAX_FANOUT)
+    {
+        return Err(format!("a line joins over {MAX_FANOUT} shapes with &"));
+    }
     let theme = colors.theme();
     let draw = || {
         let parsed = parse_mermaid_strict(source).map_err(|e| first_line(&e.to_string()))?;
@@ -141,6 +155,19 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
         if graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES {
             return Err(format!(
                 "the diagram has over {MAX_NODES} shapes or {MAX_EDGES} links"
+            ));
+        }
+        let labels: usize = graph.nodes.values().map(|n| n.label.len()).sum::<usize>()
+            + graph
+                .edges
+                .iter()
+                .flat_map(|e| [&e.label, &e.start_label, &e.end_label])
+                .map(|l| l.as_ref().map_or(0, String::len))
+                .sum::<usize>();
+        if labels > MAX_LABEL_BYTES {
+            return Err(format!(
+                "the diagram's labels are over {} KB",
+                MAX_LABEL_BYTES / 1024
             ));
         }
         let layout_config = LayoutConfig::default();
@@ -192,12 +219,18 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
         return refuse("markup that doesn't parse");
     };
     for node in doc.descendants() {
+        if node.is_pi() {
+            return refuse("a processing instruction");
+        }
         if node.is_text() {
             let in_style = node
                 .parent()
                 .is_some_and(|p| p.tag_name().name().eq_ignore_ascii_case("style"));
             let text = node.text().unwrap_or_default().to_ascii_lowercase();
-            if in_style && (text.contains("@import") || !local_urls_only(&text)) {
+            // A backslash is a CSS escape (`u\72l(`), which a textual check can't see through.
+            if in_style
+                && (text.contains("@import") || text.contains('\\') || !local_urls_only(&text))
+            {
                 return refuse("a style that loads something outside it");
             }
             continue;
@@ -223,7 +256,7 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             {
                 return refuse("a link to something outside it");
             }
-            if !local_urls_only(&value) {
+            if value.contains('\\') || !local_urls_only(&value) {
                 return refuse("a style that loads something outside it");
             }
         }
@@ -374,7 +407,18 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" & ");
         let dense = format!("flowchart TD\n  {a} --> {b}\n");
-        assert!(svg(&dense, &Colors::default())
+        assert!(svg(&dense, &Colors::default()).unwrap_err().contains("&"));
+        // Within the & limit, a long label shared by many links counts once per link.
+        let label = "x".repeat(400);
+        let shared =
+            format!("flowchart TD\n  a0 & a1 & a2 & a3 -- {label} --> b0 & b1 & b2 & b3\n");
+        assert!(svg(&shared, &Colors::default())
+            .unwrap_err()
+            .contains("labels"));
+        let edges: String = (0..=MAX_EDGES)
+            .map(|i| format!("  n{i} --> n{}\n", i + 1))
+            .collect();
+        assert!(svg(&format!("flowchart TD\n{edges}"), &Colors::default())
             .unwrap_err()
             .contains("links"));
     }
@@ -401,6 +445,22 @@ mod tests {
     }
 
     #[test]
+    fn links_other_than_web_links_are_refused() {
+        let colors = Colors::default();
+        assert!(svg(
+            "flowchart TD\n  A --> B\n  click A \"https://example.com\"\n",
+            &colors
+        )
+        .is_ok());
+        let err = svg(
+            "flowchart TD\n  A --> B\n  click A \"/docs/a.md\"\n",
+            &colors,
+        )
+        .unwrap_err();
+        assert!(err.contains("link"), "{err}");
+    }
+
+    #[test]
     fn markup_check_allows_drawing_and_refuses_the_rest() {
         assert!(check_markup(r##"<svg xmlns="http://www.w3.org/2000/svg"><style>svg{font-family:Inter}</style><g><a href="https://x.dev"><rect fill="url(#grad)" marker-end="url( '#arrow')"/></a><text>on=1 url(x) &lt;image&gt;</text></g></svg>"##).is_ok());
         for bad in [
@@ -416,6 +476,9 @@ mod tests {
             r#"<svg><rect style="fill:url(file:///x)"/></svg>"#,
             r#"<svg><SCRIPT>x</SCRIPT></svg>"#,
             r#"<svg><style>@import "x";</style></svg>"#,
+            r#"<svg><?xml-stylesheet href="file:///x"?><rect/></svg>"#,
+            r#"<svg><rect fill="u\72l(file:///x)"/></svg>"#,
+            r#"<svg><style>rect{fill:u\72l(file:///x)}</style></svg>"#,
         ] {
             assert!(check_markup(bad).is_err(), "{bad}");
         }
