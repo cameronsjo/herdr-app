@@ -13,9 +13,18 @@ import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
 } from "./doc.js";
+import { toHtml } from "./html.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const LIMIT = 400000;
+// Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
+const COPY_LIMIT = 500000;
+// The text Read draws back to the doc's markdown: highlights and wikilinks as written.
+const fromView = (text) => text.replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
+  .replace(/\[([^\]]*)\]\(<wikilink:([^>]*)>\)/g, (_m, shown, note) => {
+    let name = note; try { name = decodeURIComponent(note); } catch { /* as is */ }
+    return shown === name ? `[[${name}]]` : `[[${name}|${shown}]]`;
+  });
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
@@ -37,6 +46,7 @@ export default class Doc extends View {
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
     this.menuTab = null; // the tab whose right-click menu is open
+    this.copyOpen = false; // the Copy menu
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
@@ -208,6 +218,7 @@ export default class Doc extends View {
 
   setMode(mode, cx) {
     if (mode === this.mode) return;
+    this.selection = null;
     if (this.dirty) { this.save(cx); this.preview(this.editor.value()); }
     this.mode = mode;
     if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
@@ -360,6 +371,41 @@ export default class Doc extends View {
     if (i === this.active) this.afterSave(cx, drop); else drop();
   }
 
+  // What Copy takes: the highlighted part's markdown when something is highlighted in Read, else
+  // the whole doc (as it is now in the editor, when it is being edited).
+  copySource() {
+    if (this.selection?.range && this.view && this.mode !== "Edit") {
+      const part = this.view.slice(this.selection.range.start, this.selection.range.end);
+      if (part.trim()) return { markdown: fromView(part), part: true };
+    }
+    return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
+  }
+
+  // Copy as markdown, as HTML source (both plain text), or as formatted text: the HTML turned
+  // into rich text by macOS `textutil` and put on the clipboard by `pbcopy`, so a paste into
+  // mail or a document keeps headings, emphasis and tables. Formatted copy is macOS only.
+  copy(how, cx) {
+    const { markdown, part } = this.copySource();
+    const what = part ? "The highlighted part" : "The doc";
+    if (how === "markdown") { cx.write_to_clipboard(markdown); this.status = { level: "info", text: `${what} is on the clipboard as markdown.` }; return; }
+    const html = toHtml(markdown);
+    if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
+    if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
+    cx.spawn(async (cx) => {
+      let ok = false, why = "";
+      try {
+        const page = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${html}</body></html>`;
+        // textutil runs first and alone (-noload: no images or other files fetched), so a failure
+        // leaves the clipboard as it was.
+        const r = await exec("sh", ["-c", 'command -v textutil >/dev/null && command -v pbcopy >/dev/null || { echo "needs macOS (textutil and pbcopy)" >&2; exit 3; }; rtf=$(printf "%s" "$1" | textutil -noload -stdin -format html -convert rtf -stdout) || exit 4; printf "%s" "$rtf" | pbcopy -Prefer rtf', "doc", page], { timeout: 10000 });
+        ok = r.code === 0; why = (r.stderr || "").trim() || `exit ${r.code}`;
+      } catch (e) { why = String(e?.message ?? e); }
+      this.status = ok ? { level: "info", text: `${what} is on the clipboard as formatted text.` }
+        : { level: "error", text: `Not copied as formatted text: ${why.slice(0, 160)}` };
+      cx.notify();
+    });
+  }
+
   // A second Doc pane beside this one, on the same doc and agent: two docs side by side.
   // The split goes beside the focused pane, which is this one after the click that asked.
   openBeside(file) {
@@ -427,6 +473,21 @@ export default class Doc extends View {
       .when(journal, (el) => el.pr(6));
   }
 
+  // The Copy menu in the pane's row.
+  copyMenu(t) {
+    const item = (id, text, how) => div().id(`doc-copy-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
+      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
+    return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
+      .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
+      .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
+        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+        .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
+      .content(v_flex().id("doc-copy-items").w(210).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
+        .child(item("markdown", "Copy as markdown", "markdown"))
+        .child(item("formatted", "Copy as formatted text", "formatted"))
+        .child(item("html", "Copy as HTML source", "html")));
+  }
+
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
@@ -461,6 +522,7 @@ export default class Doc extends View {
       .child(div().flex_1())
       .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(this.copyMenu(t)))
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.children(MODES.map((m) => m === this.mode
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)))));
