@@ -323,12 +323,18 @@ export default class Doc extends View {
       try { text = await readTextFile(path, { on: this.on }); } catch { /* none yet */ }
       this.seeking = false;
       if (typeof text !== "string" || path === this.journal) return;
-      const old = this.journal, oldShown = Boolean(old) && this.file === old;
-      this.journal = path;
-      if (old) { this.tabs = this.tabs.filter((f) => f !== old); this.active = this.tabs.indexOf(this.file); }
-      ({ tabs: this.tabs, active: this.active } = withJournal(this.tabs, this.active, path));
-      if (oldShown || (!this.file && !this.userPicked && !this.error)) this.open(path, cx);
-      cx.notify();
+      // Read again when it runs: a save may finish after the person picked another doc or a third session began.
+      const swap = () => {
+        if (path === this.journal) return;
+        const old = this.journal, oldShown = Boolean(old) && this.file === old;
+        this.journal = path;
+        if (old) { this.tabs = this.tabs.filter((f) => f !== old); this.active = this.tabs.indexOf(this.file); }
+        ({ tabs: this.tabs, active: this.active } = withJournal(this.tabs, this.active, path));
+        if (oldShown || (!this.file && !this.userPicked && !this.error)) this.open(path, cx);
+        cx.notify();
+      };
+      // The old journal on screen saves first; a failed save keeps it (and its tab), and a later poll tries again.
+      if (this.journal && this.file === this.journal) this.afterSave(cx, swap); else swap();
     });
   }
 

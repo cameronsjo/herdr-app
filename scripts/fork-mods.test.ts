@@ -5649,6 +5649,11 @@ test("astrolabe-doc: a new session in the terminal swaps the journal tab", async
   // The old journal on screen gives way to the new session's.
   view.open(ja, cx); await settle();
   label = `/h/.claude/projects/r/${B}.jsonl`;
+  // An unsaved edit to it that fails to save keeps it and its tab; the next poll tries again.
+  view.dirty = true; view.save = async () => false;
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([ja, [ja, "/r/a.md"], ja]);
+  view.dirty = false;
   view.findJournal(cx); await settle();
   expect([view.journal, view.tabs, view.file]).toEqual([jb, [jb, "/r/a.md"], jb]);
 });
