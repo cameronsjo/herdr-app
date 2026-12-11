@@ -5564,9 +5564,10 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   const read = (p: string) => readFile(new URL("../defaults/mods/astrolabe-doc/" + p, import.meta.url), "utf8");
   const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const files: Record<string, string> = {};
-  for (const f of ["main.js", "doc.js", "link.js"]) files[f] = code(await read(f));
+  for (const f of ["main.js", "doc.js", "link.js", "html.js"]) files[f] = code(await read(f));
   const imports = (src: string) => [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g)].map((m) => [m[2], m[1].split(",").map((x) => x.trim()).filter(Boolean)]);
   expect(imports(files["doc.js"])).toEqual([]);
+  expect(imports(files["html.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
   expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
@@ -5628,6 +5629,35 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
   expect(forReading("[l](http://a?x==1&y==2) ==m==").text).toBe("[l](http://a?x==1&y==2) <mark>m</mark>");
   expect(forReading("    code ==y==").text).toBe("    code ==y==");
   expect(forReading("---\r\nk: v\r\n---\r\n# T").props).toEqual([{ key: "k", value: "v" }]);
+});
+
+test("astrolabe-doc: Copy as HTML turns the doc into safe HTML", async () => {
+  const { toHtml, inline } = await import(new URL("../defaults/mods/astrolabe-doc/html.js", import.meta.url).href);
+  const doc = ["---", "a: 1", "---", "# Plan *one*", "", "Some **bold**, _it_, ~~gone~~, ==hot== and `x<y`.", "next line", "",
+    "- one", "  - nested", "- [x] done", "", "1. first", "2. second", "", "> [!warning] Careful", "> body", "",
+    "| a | b |", "|---|:-:|", "| 1 | 2 |", "", "```js", "if (a < b) {}", "```", "", "---", "", "<script>alert(1)</script>",
+    "[ok](https://x.dev/a?b=1&c=2) [bad](javascript:alert(1)) [[Note|shown]] ![i](img.png) https://auto.dev"].join("\n");
+  expect(toHtml(doc).split("\n")).toEqual([
+    "<h1>Plan <em>one</em></h1>",
+    "<p>Some <strong>bold</strong>, <em>it</em>, <del>gone</del>, <mark>hot</mark> and <code>x&lt;y</code>.<br>",
+    "next line</p>",
+    "<ul><li>one<ul><li>nested</li></ul></li><li><input type=\"checkbox\" disabled checked> done</li></ul>",
+    "<ol><li>first</li><li>second</li></ol>",
+    "<blockquote><p><strong>Careful</strong></p>",
+    "<p>body</p></blockquote>",
+    "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>",
+    "<pre><code class=\"language-js\">if (a &lt; b) {}</code></pre>",
+    "<hr>",
+    "<p>&lt;script&gt;alert(1)&lt;/script&gt;<br>",
+    "<a href=\"https://x.dev/a?b=1&amp;c=2\">ok</a> bad shown <img src=\"img.png\" alt=\"i\"> <a href=\"https://auto.dev\">https://auto.dev</a></p>",
+  ]);
+  expect(inline('a "q" & b')).toBe("a &quot;q&quot; &amp; b");
+  // Emphasis never reaches inside an address or a tag; an image's alt can't open markup.
+  expect(inline("[f](/p/__init__.py) and https://x.dev/__tests__/a")).toBe('<a href="/p/__init__.py">f</a> and <a href="https://x.dev/__tests__/a">https://x.dev/__tests__/a</a>');
+  expect(inline("![ https://x/onerror=alert;// ](https://e.invalid/a.png)")).toBe('<img src="https://e.invalid/a.png" alt=" https://x/onerror=alert;// ">');
+  expect(inline("it's")).toBe("it&#39;s");
+  expect(toHtml("| a | b |\n|---|---|\n| `x|y` | c\\|d |")).toBe("<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td><code>x|y</code></td><td>c|d</td></tr></tbody></table>");
+  expect(toHtml("")).toBe("");
 });
 
 test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighbor", async () => {

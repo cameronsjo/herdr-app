@@ -138,3 +138,16 @@ fn the_doc_pane_tab_menu_offers_open_beside(cx: &mut TestAppContext) {
     let journal = doc(cx, "t2", "this.journal = '/fixture/j/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1; this.menuTab = 0;");
     assert!(journal.contains("doc-tab-menu-0-beside") && !journal.contains("doc-tab-menu-0-close"), "{journal}");
 }
+
+/// The row's Copy menu: markdown, formatted text and HTML source.
+#[gpui::test]
+fn the_doc_pane_copy_menu_offers_three_forms(cx: &mut TestAppContext) {
+    let shut = doc(cx, "t2", "");
+    // The menu's content is always in the tree; the popover shows it only while open.
+    assert!(shut.contains("doc-copy-pop") && !shut.contains(":open[Bool(true)]"), "{shut}");
+    let open = doc(cx, "t2", "this.copyOpen = true;");
+    for want in ["doc-copy-markdown", "\"Copy as markdown\"", "doc-copy-formatted", "\"Copy as formatted text\"", "doc-copy-html", "\"Copy as HTML source\""] {
+        assert!(open.contains(want), "missing {want}: {open}");
+    }
+    assert!(open.contains(":open[Bool(true)]"), "{open}");
+}
