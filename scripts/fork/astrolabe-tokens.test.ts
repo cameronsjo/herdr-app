@@ -135,3 +135,24 @@ test("tokens: the state recipe: lift and sink for quiet controls, dim for filled
   expect(run(dim)).toEqual([["opacity", 0.9]]);
   expect(run(dimMore)).toEqual([["opacity", 0.75]]);
 });
+
+// Spacing moves onto the 4 px grid a few mods at a time (polish pass, item 7); every mod joins.
+const SPACED = ["astrolabe-asks", "astrolabe-capture", "astrolabe-menu", "astrolabe-toast", "astrolabe-status", "astrolabe-timeline", "astrolabe-trouble", "astrolabe-queue", "astrolabe-tabs"];
+
+test("tokens: a spaced mod pads, spaces and gaps only on the grid", async () => {
+  const SPACE = new Function(`${TOKENS_BODY}; return SPACE;`)();
+  expect(SPACE).toEqual([0, 1, 2, 4, 8, 12, 16, 24, 32, 48]);
+  const bad: string[] = [];
+  for (const m of SPACED) {
+    for (const f of (await readdir(new URL(`${m}/`, mods))).filter((f) => f.endsWith(".js") && !COPIES.has(f))) {
+      const src = await readFile(new URL(`${m}/${f}`, mods), "utf8");
+      src.split("\n").forEach((line, i) => {
+        // A literal, or either arm of a literal ternary, in a padding, margin or gap.
+        for (const hit of line.matchAll(/\.(p|px|py|pt|pb|pl|pr|gap|gap_x|gap_y|m|mx|my|mt|mb|ml|mr)\(([^()]*)\)/g)) {
+          for (const n of hit[2].matchAll(/(?<![\w.])(\d+)(?![\w.])/g)) if (!SPACE.includes(Number(n[1]))) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
+        }
+      });
+    }
+  }
+  expect(bad).toEqual([]);
+});
