@@ -321,26 +321,45 @@ export function spacelessProjects(shown, spaces, panes, homeDir) {
   const sp = Array.isArray(spaces) ? spaces : [];
   const ps = Array.isArray(panes) ? panes : [];
   const home = String(homeDir ?? "").replace(/\/+$/, "");
-  const has = (p) => {
-    const local = (p.machine ?? null) === null;
-    const norm = (f) => {
-      const s = String(f);
-      const full = local && (s === "~" || s.startsWith("~/")) ? `${home}${s.slice(1)}` : s;
-      return full.replace(/\/+$/, "") || "/";
-    };
-    if (typeof p.folder !== "string" || !p.folder) return false;
-    const want = norm(p.folder);
-    return sp.some((s) => {
-      if ((s?.machine ?? null) !== (p.machine ?? null)) return false;
-      if (typeof s.folder === "string" && s.folder && norm(s.folder) === want) return true;
-      const tabs = new Set((s.tabs ?? []).map((t) => t?.id));
-      const cwd = ps.find((x) => tabs.has(x?.tab) && x?.cwd)?.cwd;
-      return typeof cwd === "string" && norm(cwd) === want;
-    });
+  const norm = (f, local) => {
+    const s = String(f);
+    const full = local && (s === "~" || s.startsWith("~/")) ? `${home}${s.slice(1)}` : s;
+    return full.replace(/\/+$/, "") || "/";
   };
+  // Single O(S + P) pass: record each space's first pane cwd (in panes() order) and occupied folders.
+  const tabToSpace = new Map();
+  for (let i = 0; i < sp.length; i++) {
+    for (const t of sp[i]?.tabs ?? []) if (t?.id !== undefined && !tabToSpace.has(t.id)) tabToSpace.set(t.id, i);
+  }
+  const spaceFirstCwd = new Map();
+  for (const x of ps) {
+    if (!x?.cwd) continue;
+    const idx = tabToSpace.get(x.tab);
+    if (idx !== undefined && !spaceFirstCwd.has(idx)) spaceFirstCwd.set(idx, x.cwd);
+  }
+  const occupied = new Map(); // machine (string | null) -> Set<normalizedFolder>
+  const addOccupied = (machine, folder) => {
+    let set = occupied.get(machine);
+    if (!set) { set = new Set(); occupied.set(machine, set); }
+    set.add(folder);
+  };
+  for (let i = 0; i < sp.length; i++) {
+    const s = sp[i];
+    const machine = s?.machine ?? null;
+    const local = machine === null;
+    if (typeof s?.folder === "string" && s.folder) {
+      addOccupied(machine, norm(s.folder, local));
+    }
+    const cwd = spaceFirstCwd.get(i);
+    if (typeof cwd === "string" && cwd) addOccupied(machine, norm(cwd, local));
+  }
   return list
     .filter((p) => p?.openable === true && typeof p.name === "string" && PROJECT_NAME.test(p.name) && p.name.trim() === p.name)
-    .filter((p) => !has(p))
+    .filter((p) => {
+      if (typeof p.folder !== "string" || !p.folder) return true;
+      const machine = p.machine ?? null;
+      return !occupied.get(machine)?.has(norm(p.folder, machine === null));
+    })
     .map((p) => ({ name: p.name }));
 }
 

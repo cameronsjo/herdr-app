@@ -34,8 +34,18 @@ const bare = (address) => String(address ?? "").replace(/^[^/]*\//, "");
 // One row per session: the agents that are not another agent's helper, with their helper count.
 export function sessions(agentList, terminalList, ledger, now) {
   const all = Array.isArray(terminalList) ? terminalList : [];
-  const byAddress = new Map(all.map((t) => [t.address, t]));
-  const helpers = (address) => all.filter((t) => t.parent && (t.parent === address || t.parent === bare(address))).length;
+  const byAddress = new Map();
+  const helperCounts = new Map();
+  for (const t of all) {
+    if (!t) continue;
+    byAddress.set(t.address, t);
+    if (t.parent) helperCounts.set(t.parent, (helperCounts.get(t.parent) ?? 0) + 1);
+  }
+  const helpers = (address) => {
+    const b = bare(address);
+    const exact = helperCounts.get(address) ?? 0;
+    return b === address ? exact : exact + (helperCounts.get(b) ?? 0);
+  };
   return (Array.isArray(agentList) ? agentList : [])
     .filter((a) => a && !byAddress.get(a.address)?.parent)
     .map((a) => {

@@ -237,16 +237,18 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // `byParent` is a Map<parentAddr, Terminal[]> pre-filtered to live, non-looped terminals.
   // keep(k): whether k draws under this tree; the walk doesn't go past one that doesn't, so a
   // worker in another project takes its own helpers with it (CAM-2593).
-  tree(all, addr, lead = [], keep = () => true) {
-    // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
-    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address) && keep(k));
+  tree(byParent, addr, lead = [], keep = () => true) {
+    const raw = byParent.get(addr);
+    if (!raw) return [];
+    const kids = raw.filter(keep);
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], keep),
+        ...this.tree(byParent, k.address, [...lead, last ? "" : "│"], keep),
       ];
     });
   }
@@ -360,8 +362,17 @@ export default class Agents extends View {
       const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
+    // Pre-index live, non-looped terminals by parent once per render so tree() is O(T) not O(A*T).
+    const byParent = new Map();
+    for (const k of all) {
+      if (k.parent && k.state === "live" && !this.looped.has(k.address)) {
+        let arr = byParent.get(k.parent);
+        if (!arr) { arr = []; byParent.set(k.parent, arr); }
+        arr.push(k);
+      }
+    }
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address, [], (k) => under(a, k))]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
@@ -382,7 +393,7 @@ export default class Agents extends View {
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
     // A crashed agent keeps its own row in its tab, so it is never a stray too.
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
-    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -402,7 +413,12 @@ export default class Agents extends View {
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
     // The walk follows what is drawn: in the state view, section by section.
     const walked = sections ? [{ groups: sections.flatMap((sec) => sec.items.map((x) => x.group)) }] : tree;
-    setAgentOrder(treeOrder(walked, listedKids).filter((x) => this.listed.has(x)));
+    const order = treeOrder(walked, listedKids).filter((x) => this.listed.has(x));
+    const orderKey = order.join("\0");
+    if (orderKey !== this.lastOrderKey) {
+      this.lastOrderKey = orderKey;
+      setAgentOrder(order);
+    }
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
