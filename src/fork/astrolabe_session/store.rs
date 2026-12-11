@@ -4,6 +4,7 @@
 //! Zero GPUI dependencies — 100% unit-testable and benchmarkable directly.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -118,7 +119,7 @@ pub struct ToolCallNode {
     pub is_error: bool,
     pub complete: bool,
     pub duration_ms: Option<u64>,
-    pub diff: Option<DiffSummary>,
+    pub diff: Option<Arc<DiffSummary>>,
     pub approval_id: Option<String>,
     pub approval_status: Option<String>,
     /// Isolated child blocks routed strictly via `parent_tool_use_id`.
@@ -128,7 +129,16 @@ pub struct ToolCallNode {
 
 impl ToolCallNode {
     pub fn new(tool_use_id: String, name: String, input: Value) -> Self {
-        let diff = diff_from_tool_input(&name, &input);
+        let diff = diff_from_tool_input(&name, &input).map(Arc::new);
+        Self::new_with_diff(tool_use_id, name, input, diff)
+    }
+
+    pub fn new_with_diff(
+        tool_use_id: String,
+        name: String,
+        input: Value,
+        diff: Option<Arc<DiffSummary>>,
+    ) -> Self {
         Self {
             tool_use_id,
             name,
@@ -271,7 +281,7 @@ pub struct FileEntry {
     pub edit_count: usize,
     pub added: usize,
     pub removed: usize,
-    pub latest_diff: Option<DiffSummary>,
+    pub latest_diff: Option<Arc<DiffSummary>>,
 }
 
 /// Extracted Files tab state.
@@ -281,7 +291,7 @@ pub struct FilesState {
 }
 
 impl FilesState {
-    pub fn record_tool(&mut self, name: &str, input: &Value, diff: Option<&DiffSummary>) {
+    pub fn record_tool(&mut self, name: &str, input: &Value, diff: Option<&Arc<DiffSummary>>) {
         let Some(obj) = input.as_object() else { return };
         let Some(path) = obj
             .get("file_path")
@@ -831,7 +841,7 @@ impl ThreadStore {
                     self.ingest_subagent_tool_call(&parent_id, tool_use_id, name, input);
                     return;
                 }
-                let diff = diff_from_tool_input(&name, &input);
+                let diff = diff_from_tool_input(&name, &input).map(Arc::new);
                 self.files.record_tool(&name, &input, diff.as_ref());
 
                 if let Some(&idx) = self.tool_index.get(&tool_use_id) {
@@ -848,7 +858,7 @@ impl ThreadStore {
                         }
                     }
                 }
-                let node = ToolCallNode::new(tool_use_id.clone(), name, input);
+                let node = ToolCallNode::new_with_diff(tool_use_id.clone(), name, input, diff);
                 let idx = self.push_block(BlockKind::ToolCall(node));
                 self.tool_index.insert(tool_use_id, idx);
             }
@@ -866,7 +876,6 @@ impl ThreadStore {
                                 node.duration_ms = elapsed_ms;
                             }
                             b.version += 1;
-                            self.mark_dirty(idx);
                         }
                     }
                 }
@@ -1196,7 +1205,7 @@ impl ThreadStore {
                 if let Some(b) = parent.child_blocks.get_mut(cidx) {
                     if let BlockKind::ToolCall(node) = &mut b.kind {
                         node.name = name;
-                        node.diff = diff_from_tool_input(&node.name, &input);
+                        node.diff = diff_from_tool_input(&node.name, &input).map(Arc::new);
                         node.input = input;
                         b.version += 1;
                         self.mark_dirty(parent_idx);
@@ -1279,7 +1288,7 @@ impl ThreadStore {
         }
 
         // Re-project only the live tail starting at `settled_block_count`.
-        let tail = project_slice(&self.blocks, self.settled_block_count);
+        let mut tail = project_slice(&self.blocks, self.settled_block_count);
 
         // Promote settled rows from the front of `tail` into `settled_rows`,
         // keeping the last 2 rows in `live_rows` so trailing thinking/read-only
@@ -1289,8 +1298,8 @@ impl ThreadStore {
             for row in &tail[..promote] {
                 self.settled_block_count = row_end_block_index(row);
             }
-            self.settled_rows.extend(tail.iter().take(promote).cloned());
-            self.live_rows = tail.into_iter().skip(promote).collect();
+            self.settled_rows.extend(tail.drain(..promote));
+            self.live_rows = tail;
         } else {
             self.live_rows = tail;
         }

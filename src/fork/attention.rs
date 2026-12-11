@@ -138,6 +138,53 @@ fn hash_of(v: &impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
+/// Hashes an optional `serde_json::Value` directly without allocating a serialized `String`.
+fn hash_json_opt(v: Option<&Value>) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    fn walk(h: &mut impl std::hash::Hasher, v: &Value) {
+        std::mem::discriminant(v).hash(h);
+        match v {
+            Value::Null => {}
+            Value::Bool(b) => b.hash(h),
+            Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    0u8.hash(h);
+                    u.hash(h);
+                } else if let Some(i) = n.as_i64() {
+                    1u8.hash(h);
+                    i.hash(h);
+                } else if let Some(f) = n.as_f64() {
+                    2u8.hash(h);
+                    f.to_bits().hash(h);
+                }
+            }
+            Value::String(s) => s.hash(h),
+            Value::Array(arr) => {
+                arr.len().hash(h);
+                for item in arr {
+                    walk(h, item);
+                }
+            }
+            Value::Object(map) => {
+                map.len().hash(h);
+                for (k, val) in map {
+                    k.hash(h);
+                    walk(h, val);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match v {
+        None => 0u8.hash(&mut h),
+        Some(val) => {
+            1u8.hash(&mut h);
+            walk(&mut h, val);
+        }
+    }
+    h.finish()
+}
+
 /// The queue's memory between ticks: one per window ([`queue`]); tests make
 /// their own.
 #[derive(Default)]
@@ -262,7 +309,7 @@ impl Queue {
             if !working(rec) {
                 continue;
             }
-            let report = hash_of(&rec.get("report").map(Value::to_string));
+            let report = hash_json_opt(rec.get("report"));
             let w = self.watches.entry(addr.clone()).or_insert(Watch { screen: 0, report, changed: now, read: 0, shown: false });
             if w.report != report {
                 w.report = report;
