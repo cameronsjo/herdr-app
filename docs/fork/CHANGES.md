@@ -53,6 +53,28 @@ Exceptions to `CLAUDE.md` rule 4, each with its reason.
 
 Conflict decisions per sync, under a dated heading: file, what each side changed, what was kept and why.
 
+### 2026-12-11: `a5b0c75` → `97a21d5` (18 commits, 0.1.21)
+
+Supply-chain review: **HELD (workflow change only)**. `ci.yml` adds one Windows-only step that runs the new `scripts/test-install-windows.ps1` and `scripts/test-uninstall-windows.ps1`; no action pin changed, so `fork-browser.yml` needs no copy. `scripts/package` ships `distribution/uninstall.ps1` in the Windows archive. `scripts/sandbox` refuses a sandbox directory that is a git checkout. Vendor patch M11/A5 (`vendor/gpui-pre-macos`, `vendor/gpui-pre-apple`) draws `CADisplayLink` ticks from the main queue (upstream's fix for a macOS freeze), no new `unsafe`. Lock changes: `serde_json` 1.0.157, `p521` 0.14.1 and its `ecdsa`/`elliptic-curve` deps, all crates.io with checksums; the fork already had these versions. `src/update.rs` adds automatic, notify-only and off update modes; app updates still need `HERDR_APP_RELEASE` at build time, which the fork's builds don't set, so the fork's Mac build still never swaps itself for an upstream release. In fork builds the new Updates setting therefore governs only the core check (the fork's `checks_core` line), and core updates stay offered, not automatic. New process spawns and a local TCP server in `update.rs` are test-only. No `build.rs`, signing, agent-configuration or credential change.
+
+| File | Upstream | Fork | Kept |
+|---|---|---|---|
+| `defaults/AGENTS.md` | Your herd settings text after "Other unreachable machines don't offer this." | The astrolabe footer machines menu sentence on the same line | Both: the fork sentence, then upstream's paragraph |
+| `defaults/frame/settings/main.js` | `openOverlay` added to the `herdr` import | `fontRows` import (`FORK(font-picker)`) | Upstream's import line plus the fork's import line |
+| `defaults/mods/sheet-side/menus.js` | `hc` import; herd entries ("Invite a device…", "Add SSH machine", "Your herd settings") replace "Add machine" and "Manage machines" | `layout` import; `withMachineState(this, [...], names)` wraps the list (`FORK(astrolabe-machines)`) | Upstream's imports and entries, inside the fork's wrapper. The machine rows still come first, so `machines-fork.js` needs no change |
+| `src/mods/render_tests.rs` | Fixtures for `hc --json network status` and `server status` | Fixtures for `forgectl` and the palette's `ls` | Both |
+| `Cargo.lock` | Upstream's (see above) | Fork-only crates | Upstream's, then `ureq` 3.5.2, `ureq-proto` 0.7.1, `console` 0.16.6 and `cookie` 0.18.3 pinned back to the pre-sync versions (`cargo update --precise`), so the sync adds no fork-only crate (the regenerated lock had pulled in `aws-lc-rs`/`aws-lc-sys`). A side effect: `tempfile` now resolves `getrandom` 0.3.4 instead of 0.4.3 (both already in the lock; `tempfile` 3.27.0 accepts either). `THIRD-PARTY-NOTICES` regenerated to match |
+
+Beyond the conflicts:
+
+- `scripts/tabs.test.ts` (upstream's new `sheetTabs` tests): the fork's `fork-needs-you.js` imports are stubbed in its globals (`FORK(test-harness)`), as the panel a layout without it shows. Inlining the file instead redeclares `findNode`/`SIDEBAR`.
+- `scripts/fork/sheet-tabs-panel.test.ts`: `props` added to its globals; upstream's `init` now reads `props()` to open as the hidden-tabs popup.
+- `astrolabe-tabs` is not given upstream's hidden-tab counts (‹ n / n › and their popup, which replace the tab scrollbar in `sheet-tabs`): it keeps its own all-tabs button. `CLONED_FROM` re-pinned.
+
+No `Content::Mod` or `ShellRuntime` change upstream (one context line in a `window.rs` hunk). The `log_safe`/`log_escaped`/`public_url` count is 186 before and after.
+
+Footprint: 1740 lines in 57 upstream files, against 1753 lines in 57 files for the pre-sync tip `35581e9` measured against `a5b0c75`.
+
 ### 2026-12-07: `5878172` → `a5b0c75` (2 commits)
 
 Supply-chain review: **CLEAN**. Two commits, `src/hc.rs`, `src/terminal.rs`, `src/vt.rs` and `src/window.rs` only: a pane shows when another client controls it, and panes fit from the core's streamed size control. `vt.rs` drops the terminal's own size reports (`CSI 48;…t`) when the core reports sizes; its one `unsafe` block is the existing `from_raw_parts` read, now bound to a name. The only new process spawn is in a `hc.rs` test (the test binary runs itself with `--help` as a stand-in child). No dependency, `build.rs`, script, workflow, signing, agent-configuration, network or credential change.
