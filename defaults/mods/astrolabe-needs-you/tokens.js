@@ -62,3 +62,20 @@ export function rise(el, risen, ms = MOTION.base) {
 export function fade(el, shown, ms = MOTION.base) {
   return el.opacity(shown ? 1 : 0).transition("opacity", { duration: ms, easing: "ease-out" });
 }
+
+// Interaction states: one recipe, so every control answers the hand the same way. Hover and press
+// are instant style swaps (mods can't ease a color, and instant hover is the norm). Chain them as
+// `.hover(lift(t)).active(sink)`; scripts/fork-mods.test.ts holds every hover to a press.
+//   Quiet rows and buttons lift to theme `hover` (liftText also brightens the label) and sink to
+//   PRESS while pressed.
+//   Filled (accent) buttons dim on hover and dim further while pressed; text links brighten on
+//   hover and dim while pressed.
+//   A disabled control draws at STATE.disabled, with no hover, press or click.
+export const PRESS = "#00000033";
+export const STATE = Object.freeze({ hover: 0.9, press: 0.75, disabled: 0.45 });
+export const lift = (t) => (s) => s.bg(t.hover);
+export const liftText = (t) => (s) => s.bg(t.hover).text_color(t.foreground);
+export const brighten = (t) => (s) => s.text_color(t.foreground);
+export const sink = (s) => s.bg(PRESS);
+export const dim = (s) => s.opacity(STATE.hover);
+export const dimMore = (s) => s.opacity(STATE.press);

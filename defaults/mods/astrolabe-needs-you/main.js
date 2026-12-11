@@ -14,7 +14,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { approvalCard } from "herdr-native";
 import { agents, checking, exec, focused, home, layout, nextCommand, notify, panes, props, readTextFile, run, setBadge, setShared, shared, theme, watchFolder } from "herdr";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dim, dimMore } from "./tokens.js";
 
 const KIND_LABELS = {
   tool: "Tool",
@@ -621,7 +621,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.accent_foreground ?? t.background)
                 .cursor_pointer()
-                .hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
+                .hover(dim).active(dimMore)
                 .on_click(() => void this.openSessionPane(item.sessionId))
                 .child("Open form"),
             ),
@@ -649,7 +649,7 @@ export default class NeedsYou extends View {
                 .font_medium()
                 .text_color(t.foreground)
                 .cursor_pointer()
-                .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+                .hover(lift(t)).active(sink)
                 .on_click(() => run(focusCmd.command, focusCmd.args))
                 .child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none().text_color(t.muted))
                 .child("Jump to terminal"),

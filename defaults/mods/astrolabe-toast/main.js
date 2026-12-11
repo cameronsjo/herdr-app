@@ -13,7 +13,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS, MOTION, RISE_PX, calm } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX, calm, lift, sink, dim, dimMore } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -84,7 +84,7 @@ export default class Toast extends View {
       .items_center()
       .bg(t.popover)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .relative()
       .on_click(go)
       .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
@@ -98,7 +98,7 @@ export default class Toast extends View {
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(TEXT.meta).text_color(t.muted).child(command))
             .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(RADIUS.control).bg(t.raised)
-              .text_size(TEXT.meta).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              .text_size(TEXT.meta).text_color(t.foreground).cursor_pointer().hover(lift(t)).active(sink)
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
       );
@@ -113,7 +113,7 @@ export default class Toast extends View {
         .transition("top", MOTION.base).transition("opacity", MOTION.base)
         .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 6 : 12).gap(10).items_center()
         .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()
-        .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .cursor_pointer().hover(lift(t)).active(sink)
         .on_click(go)
         .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(t[dotColor(p)]))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center().text_size(TEXT.body)
@@ -122,7 +122,7 @@ export default class Toast extends View {
           .when(Boolean(line.note), (el) => el.child(div().min_w(0).truncate().text_size(TEXT.meta).text_color(t.dim).child(line.note))))
         .when(needs && Boolean(p.verb), (el) => el.child(div().id("toast-verb").flex_none().px(9).py(3).rounded(RADIUS.control).text_size(TEXT.meta)
           .bg(t.accent).text_color(t.accent_foreground ?? t.background).font_weight(600)
-          .cursor_pointer().hover((s) => s.opacity(0.85)).active((s) => s.opacity(0.75))
+          .cursor_pointer().hover(dim).active(dimMore)
           .on_click((_e, cx) => { cx.stop_propagation(); go(); })
           .child(p.verb))));
   }

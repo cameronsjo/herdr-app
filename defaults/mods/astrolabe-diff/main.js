@@ -7,7 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, brighten, sink, dimMore } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -512,7 +512,7 @@ export default class Diff extends View {
     return h_flex().id(`r${i}`).w_full().h(height).flex_none().gap(10).px(4)
       .when(add, (e) => e.bg(t.ansi2 + "22").text_color(t.ansi2))
       .when(del, (e) => e.bg(t.ansi1 + "22").text_color(t.ansi1).line_through())
-      .when(row.number !== undefined, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.startNote(row, cx)))
+      .when(row.number !== undefined, (e) => e.cursor_pointer().hover(lift(t)).active(sink).on_click((_e, cx) => this.startNote(row, cx)))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(row.number === undefined ? "" : String(row.number)))
       // No ellipsis: a cut-off tail would hide code. The row's box is sized to the widest line.
       .child(div().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().child(row.text));
@@ -525,10 +525,10 @@ export default class Diff extends View {
         .child(h_flex().gap(6).min_w(0).child(div().flex_none().font_semibold().child(`Your note on ${where}`)).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(n.text)))
         .child(h_flex().gap(14)
           .child(n.sent ? div().text_color(t.dim).child(`Sent to ${agentName(owner)}`)
-            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f")))
+            : div().id(`send-${n.id}`).text_color(block ? t.dim : t.accent).when(!block, (e) => e.cursor_pointer().hover(brighten(t)).active(dimMore))
               .when(Boolean(block), (e) => e.tooltip(block)).when(!block, (e) => e.on_click((_e, cx) => this.send(noteMessage(n, this.pr), [n], cx)))
               .child(owner ? `Send to ${agentName(owner)}` : "Send to the agent"))
-          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .child(div().id(`drop-${n.id}`).text_color(t.dim).cursor_pointer().hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => { this.notes = this.notes.filter((m) => m !== n); cx.notify(); }).child("Remove"))));
   }
 
@@ -547,7 +547,7 @@ export default class Diff extends View {
     return div().id(id).h(36).px(14).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
       .border_color(primary && on ? t.solid : t.border)
       .when(primary && on, (e) => e.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary && on, (e) => e.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+      .when(!primary && on, (e) => e.text_color(t.foreground).hover(lift(t)).active(sink))
       .when(!on, (e) => e.text_color(t.dim).tooltip(block))
       .when(on, (e) => e.cursor_pointer().on_click((_e, cx) => onClick(cx)))
       .child(label);
@@ -574,19 +574,19 @@ export default class Diff extends View {
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
               h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover(lift(t)).active(sink)
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))
             .child(Scrollbar.vertical("diff-files").absolute().inset_0()))
           .child(div().mt(8).text_color(t.muted).child("Review by"))
           .children(MODES.map((m) => div().id(`mode-${m.key}`).py(2).cursor_pointer().text_color(this.mode === m.key ? t.foreground : t.muted)
-            .when(this.mode === m.key, (e) => e.font_medium()).hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .when(this.mode === m.key, (e) => e.font_medium()).hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => this.setMode(m.key, cx)).child(modeLabel(m))))
           .when(this.mode === "commits" && (this.commits?.length ?? 0) > 0, (e) => e.child(h_flex().mt(4).gap(8).items_center()
-            .child(div().id("commit-prev").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
+            .child(div().id("commit-prev").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex > 0 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(-1, cx)).child("‹"))
             .child(div().text_color(t.muted).child(`${this.commitIndex + 1} of ${this.commits.length}${this.commits.length >= MAX_COMMITS ? " (the newest)" : ""}`))
-            .child(div().id("commit-next").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.step(1, cx)).child("›"))))
+            .child(div().id("commit-next").px(6).rounded(RADIUS.control).cursor_pointer().text_color(this.commitIndex < this.commits.length - 1 ? t.foreground : t.dim).hover(lift(t)).active(sink).on_click((_e, cx) => this.step(1, cx)).child("›"))))
           .when(Boolean(commit), (e) => e.child(div().text_color(t.dim).truncate().child(visible(commit.subject)))))
         .child(v_flex().flex_1().min_w(DIFF_MIN).min_h(0).h_full() // h_flex centers its children: without h_full the bar floats mid-pane
           // The open file's whole path, wrapped (gpui breaks a long word where it must): the list
