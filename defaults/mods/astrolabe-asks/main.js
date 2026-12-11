@@ -27,6 +27,9 @@ import { FIRST_ROWS, chipsShown, rowVerb, deskTab, AWAY_MS, RECAP_TTL_MS, parseA
 import { LEDGER_KEY, spentToday } from "./cost.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
+
 const ASKS = "astrolabe.asks";
 const RECAP = "astrolabe.recap";
 const OPEN = "astrolabe.asks.open";
@@ -392,7 +395,7 @@ export default class Asks extends View {
         .children(list.map((r) => {
           const on = r.open.name === this.sel;
           return v_flex().id(`script-${r.key}`).flex_none().p(12).gap(2).rounded(RADIUS.card).cursor_pointer()
-            .bg(on ? t.selected ?? t.hover : t.popover)
+            .bg(on ? t.selected ?? t.hover : t.popover).border_1().border_color(on ? faintAccent(t) : "#00000000")
             .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
             .on_click((_e, cx) => this.select(r.open.name, cx))
             .child(div().font_family(mono).truncate().child(r.title))
@@ -643,12 +646,12 @@ export default class Asks extends View {
     return { label, click: () => { this.closePanel(); openRow(r); } };
   }
 
-  // Since you left: a quiet card above the list; each line has its own verb.
+  // Since you left: a card with a faint gold outline above the list; each line has its own verb.
   recap(t, recap, lines) {
     const spend = spendShown(recap.spend);
     const label = `${awayLabel(recap.leftAt, recap.backAt)}${spend !== null ? ` · spent $${spend.toFixed(2)}` : ""}`;
     const dotColor = { blocked: t.accent, done: t.done ?? t.ansi2, working: t.accent, gone: t.blocked };
-    return v_flex().flex_none().my(6).gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface)
+    return v_flex().flex_none().my(6).gap(6).px(14).py(10).rounded(RADIUS.card).bg(t.surface).border_1().border_color(faintAccent(t))
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
         .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))

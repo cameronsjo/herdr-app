@@ -9,6 +9,9 @@ import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settin
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
+
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie), and a path is
 // always a literal path, never a pattern, `refs/replace` swaps no object, and git reaches no
 // remote (NO_FETCH, review.js). From changes, plus the rest. Local objects still decide only what
@@ -550,8 +553,8 @@ export default class Diff extends View {
           .child(div().mb(4).text_color(t.muted).child(`${this.files.length} ${this.files.length === 1 ? "file" : "files"} · +${add} -${del}`))
           .child(div().flex_1().min_h(0).relative()
             .child(v_flex().id("diff-files").absolute().inset_0().overflow_y_scroll().gap(2).children(this.files.map((f) =>
-              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
-                .when(this.open === f.path, (e) => e.bg(t.selected).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+              h_flex().id(`file-${f.path}`).px(8).py(4).gap(6).rounded(RADIUS.control).border_1().border_color("#00000000").cursor_pointer().font_family(settings().font_family ?? "JetBrains Mono")
+                .when(this.open === f.path, (e) => e.bg(t.selected).border_color(faintAccent(t)).font_medium()).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
                 .on_click((_e, cx) => this.pick(f.path, cx)).tooltip(visible(f.path))
                 .child(div().flex_1().min_w(0).truncate().child(visible(f.path)))
                 .child(div().flex_none().text_color(t.muted).child(f.binary ? "bin" : `+${f.add} -${f.del}`)))))

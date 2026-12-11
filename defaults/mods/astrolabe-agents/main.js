@@ -15,6 +15,9 @@ import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-tro
 import { TEXT, RADIUS } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -461,7 +464,7 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
+    // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
@@ -485,7 +488,7 @@ export default class Agents extends View {
         .rounded(RADIUS.card)
         .items_center()
         .gap(9)
-        .when(edge, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+        .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
@@ -535,7 +538,7 @@ export default class Agents extends View {
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
     };
 
-    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
+    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
     const groupRow = (g, depth = 1, folded = false) => h_flex()
@@ -549,7 +552,7 @@ export default class Agents extends View {
       .gap(6)
       .text_size(TEXT.meta)
       .cursor_pointer()
-      .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+      .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
@@ -669,7 +672,7 @@ export default class Agents extends View {
         .items_center()
         .gap(9)
         .cursor_pointer()
-        .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+        .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))

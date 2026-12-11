@@ -150,7 +150,7 @@ fn the_sidebar_tree_draws_projects_tab_groups_and_agents(cx: &mut TestAppContext
 fn the_sidebar_tree_marks_the_shown_tab_and_lists_elsewhere_last(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let tree = tree_scene(cx, r#"[{"id":"cm1","name":"cmux-agent","status":"working"}]"#, 268);
-    // The shown tab's group row carries the fill and the gold left edge; another tab's doesn't.
+    // The shown tab's group row carries the fill and a faint gold outline; another tab's doesn't.
     let shown = node(&tree, "grp-two");
     let other = node(&tree, "grp-mix");
     assert!(shown.lines().next().unwrap().contains("border"), "{shown}");
