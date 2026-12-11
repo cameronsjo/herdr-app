@@ -306,6 +306,23 @@ impl WarmPool {
         self.retry_at = Some(now + refill_backoff(self.failures));
     }
 
+    /// Duration until the warm pool next needs attention (`WARM_IDLE_TTL` expiry, `retry_at`
+    /// backoff deadline, or `Duration::ZERO` if an immediate refill is wanted). Returns `None`
+    /// when disabled or already spawning.
+    pub fn next_wake_delay(&self, now: Instant) -> Option<Duration> {
+        if !self.enabled || self.spawning {
+            return None;
+        }
+        if let Some(wp) = &self.warm {
+            let expires_at = wp.spawned_at + WARM_IDLE_TTL;
+            return Some(expires_at.saturating_duration_since(now));
+        }
+        if let Some(retry_at) = self.retry_at {
+            return Some(retry_at.saturating_duration_since(now));
+        }
+        Some(Duration::ZERO)
+    }
+
     /// Stops refilling and drops the warm process (relay shutdown).
     pub fn close(&mut self) {
         self.enabled = false;

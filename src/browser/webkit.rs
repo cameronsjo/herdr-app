@@ -119,6 +119,9 @@ struct Wk {
     js_dialogs_shown: u32,
     /// User checked "Prevent this page from creating additional dialogs" on this document.
     js_dialogs_suppressed: bool,
+    /// Last container size fitted by `place_page_in`; cleared when zoom/viewport changes so
+    /// steady-state GPUI paint frames skip redundant ObjC `superview`/`pageZoom`/`frame` calls.
+    last_fit_room: Option<NSSize>,
 }
 
 /// An in-flight person-profile download. `WKDownload.delegate` is weak, so we
@@ -556,6 +559,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 growing: false,
                 js_dialogs_shown: 0,
                 js_dialogs_suppressed: false,
+                last_fit_room: None,
             },
         )
     });
@@ -772,12 +776,22 @@ pub fn set_viewport(id: &str, viewport: Option<Viewport>) -> Result<(), String> 
 
 /// The block shows `id`'s container at `size` this frame (view.rs). GPUI
 /// sizes the container itself, after the frame, so the page goes by `size`.
-pub fn fit(id: &str, size: NSSize, _resized: bool) {
+pub fn fit(id: &str, size: NSSize, resized: bool) {
+    if !resized
+        && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.last_fit_room == Some(size)))
+    {
+        return;
+    }
     place_page_in(id, Some(size));
 }
 
 /// Puts the page in its container: filling it, or at its viewport's size.
 fn place_page(id: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = None;
+        }
+    });
     place_page_in(id, None);
 }
 
@@ -801,6 +815,11 @@ fn place_page_in(id: &str, room: Option<NSSize>) {
     if had.origin != frame.origin || had.size != frame.size {
         web.setFrame(frame);
     }
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = Some(room);
+        }
+    });
 }
 
 fn clips(view: &NSView) -> bool {
@@ -817,22 +836,41 @@ fn set_clips(view: &NSView) {
     }
 }
 
-/// An agent's connection to `id` ended: the page reopens at its url in a new
-/// view, so nothing the agent set (a user agent, a viewport, object handles
-/// in the isolated world) stays. The agent profile's cookies and storage do.
+/// An agent's connection to `id` ended: clear every agent-side override in place
+/// (custom user agent, emulated viewport, pressed mouse buttons, pending navigate waiters,
+/// and isolated-world object handles) WITHOUT destroying or reloading the `WKWebView`, so
+/// live DOM state, forms, and open chats survive agent disconnects (herdr-app#231).
 pub fn agent_gone(id: &str) {
-    let Some((url, agent_profile)) = STATE.with_borrow(|s| s.pages.get(id).map(|p| (p.page.url.clone(), p.agent_profile))) else { return };
-    let Some(parent) = view::existing(id) else { return };
-    tracing::info!("browser: {id}'s agent session ended; reopening it at {} so nothing the agent set stays", agent::loggable(&url), id = super::log_safe(id));
-    open(id, parent, url, agent_profile);
+    let Some((web, generation, had_viewport)) = STATE.with_borrow_mut(|s| {
+        let p = s.pages.get_mut(id)?;
+        p.buttons_down = false;
+        p.waiting.clear();
+        let had_viewport = p.size.take().is_some() || p.page.viewport.take().is_some();
+        Some((p.web.clone(), p.generation, had_viewport))
+    }) else {
+        return;
+    };
+    tracing::info!(
+        "browser: {id}'s agent session ended; resetting agent overrides in place without reloading",
+        id = super::log_safe(id)
+    );
+    // SAFETY: main-thread call on a live view; clears any Emulation.setUserAgentOverride.
+    unsafe { web.setCustomUserAgent(None) };
+    user_agent(id, generation, &web);
+    if had_viewport {
+        changed(id, |p| p.viewport = None);
+        place_page(id);
+    }
+    in_world(&web, "releaseObjectGroup", &json!({}), |_| {});
 }
 
-/// Records a page change and tells the window.
+/// Records a page change and tells the window only when a field actually changed.
 fn changed(id: &str, change: impl FnOnce(&mut Page)) {
     let page = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id)?;
+        let before = p.page.clone();
         change(&mut p.page);
-        Some(p.page.clone())
+        (p.page != before).then(|| p.page.clone())
     });
     if let Some(page) = page {
         send(Event::Page { browser: id.to_owned(), page });
@@ -1332,20 +1370,35 @@ fn screenshot(id: &str, web: &WKWebView, shot: Shot, done: impl FnOnce(Result<Va
             return done(Err(format!("WebKit took no snapshot: {}", e.localizedDescription())));
         }
         let Some(image) = (unsafe { image.as_ref() }) else { return done(Err("WebKit took no snapshot".into())) };
-        done(encode(image, shot.jpeg).map(|data| json!({ "data": data })));
+        let Some(tiff) = image.TIFFRepresentation() else { return done(Err("the snapshot has no bitmap".into())) };
+        let tiff_bytes = tiff.to_vec();
+        let jpeg = shot.jpeg;
+        let executors = STATE.with_borrow(|s| s.fg.clone().zip(s.bg.clone()));
+        if let Some((fg, bg)) = executors {
+            fg.spawn(async move {
+                let encoded = bg.spawn(async move { encode_tiff(&tiff_bytes, jpeg) }).await;
+                done(encoded.map(|data| json!({ "data": data })));
+            })
+            .detach();
+        } else {
+            done(encode_tiff(&tiff_bytes, jpeg).map(|data| json!({ "data": data })));
+        }
     });
     // SAFETY: a main-thread call on a live view.
     unsafe { web.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block) };
 }
 
-/// An image as base64 PNG (or JPEG).
-fn encode(image: &NSImage, jpeg: bool) -> Result<String, String> {
-    let tiff = image.TIFFRepresentation().ok_or("the snapshot has no bitmap")?;
-    let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
-    let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
-    // SAFETY: an empty properties dictionary of the declared type.
-    let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
-    Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+/// Encodes raw TIFF snapshot bytes as base64 PNG (or JPEG). Safe to run on a background thread
+/// so PNG/JPEG compression and base64 encoding never stall the GPUI main UI thread.
+fn encode_tiff(tiff_bytes: &[u8], jpeg: bool) -> Result<String, String> {
+    objc2::rc::autoreleasepool(|_| {
+        let tiff = NSData::with_bytes(tiff_bytes);
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or("the snapshot has no bitmap")?;
+        let kind = if jpeg { NSBitmapImageFileType::JPEG } else { NSBitmapImageFileType::PNG };
+        // SAFETY: an empty properties dictionary of the declared type.
+        let data: Retained<NSData> = unsafe { rep.representationUsingType_properties(kind, &NSDictionary::new()) }.ok_or("the snapshot didn't encode")?;
+        Ok(data.base64EncodedStringWithOptions(NSDataBase64EncodingOptions::empty()).to_string())
+    })
 }
 
 // ---- WebKit's callbacks ----------------------------------------------------------------------
@@ -2446,6 +2499,16 @@ impl Delegate {
 
         if !is_person_page(id, *generation, *agent_profile) {
             if url.is_empty() {
+                tracing::warn!(
+                    "browser: {} popup with empty url dropped on agent pane",
+                    super::log_safe(id)
+                );
+                send(Event::Notice {
+                    browser: id.clone(),
+                    title: "Popup blocked".into(),
+                    body: "A script tried to open a blank popup window in an agent pane.".into(),
+                    error: false,
+                });
                 return None;
             }
             if agent::popup_allowed(&url, &frame_url, &main_url, is_main, gesture) {
@@ -2462,6 +2525,12 @@ impl Delegate {
                     "browser: {} popup to {} dropped (link click {gesture}, main frame {is_main}): only http, https and about:blank, and a cross-origin frame needs a click",
                     super::log_safe(id), agent::loggable(&url)
                 );
+                send(Event::Notice {
+                    browser: id.clone(),
+                    title: "Popup blocked".into(),
+                    body: "Blocked a popup window in an agent pane (use a direct link click or open in a person pane).".into(),
+                    error: false,
+                });
             }
             return None;
         }
@@ -2554,12 +2623,26 @@ impl Delegate {
             return;
         }
         let text = error.localizedDescription().to_string();
+        let domain = error.domain().to_string();
+        let code = error.code();
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
-        if error.code() == -999 && error.domain().to_string() == "NSURLErrorDomain" {
+        if code == -999 && domain == "NSURLErrorDomain" {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
         } else {
             // The domain and code, never the description: it can quote the failing url.
-            tracing::warn!("{}", super::agent::webkit_load_error_line(id, &error.domain().to_string(), error.code()));
+            tracing::warn!("{}", super::agent::webkit_load_error_line(id, &domain, code));
+            let reason = if domain == "NSURLErrorDomain" && (-1206..=-1200).contains(&code) {
+                format!("untrusted TLS certificate ({domain} {code})")
+            } else {
+                format!("{domain} error {code}")
+            };
+            proxy::set_load_error(id, &reason);
+            send(Event::Notice {
+                browser: id.to_owned(),
+                title: "Page failed to load".into(),
+                body: reason,
+                error: true,
+            });
         }
         emit(id, &json!({ "method": "Page.frameStoppedLoading", "params": { "frameId": translate::FRAME } }));
         answer_navigations(id, *generation, None, Some(&text));

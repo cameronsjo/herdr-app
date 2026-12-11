@@ -15,7 +15,7 @@ import {
   mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS,
 } from "./doc.js";
 import { toHtml } from "./html.js";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE } from "./tokens.js";
 
 const LIMIT = 400000;
 // Formatted copy passes the HTML as one argument, in bytes; macOS allows about 1 MB for all of them.
@@ -44,7 +44,7 @@ export default class Doc extends View {
     this.text = null; this.error = null; this.reads = 0;
     this.selection = null; this.status = null; this.sending = false;
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
-    this.editor = null; this.saved = null; this.dirty = false;
+    this.editor = null; this.saved = null; this.dirty = false; this.previewGen = 0; this.watching = false;
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
@@ -65,7 +65,13 @@ export default class Doc extends View {
     if (checking()) return;
     this.findJournal(cx);
     // The poll also catches a save made before the folder watch started, and a journal started later.
-    cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); this.findJournal(cx); });
+    // While a local folder watch is active, only run the fallback file read every 6th tick (60 s).
+    this.pollTicks = 0;
+    cx.timer.every(this.on ? 5000 : 10000, (cx) => {
+      this.pollTicks = (this.pollTicks + 1) % 6;
+      if (this.file && (this.on || !this.watching || this.pollTicks === 0)) this.load(cx);
+      this.findJournal(cx);
+    });
   }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
@@ -93,7 +99,7 @@ export default class Doc extends View {
     ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
-    this.watch?.cancel?.(); this.watch = null;
+    this.watch?.cancel?.(); this.watch = null; this.watching = false;
     this.load(cx);
     if (checking()) return;
     this.locate(cx);
@@ -101,19 +107,33 @@ export default class Doc extends View {
     cx.notify();
   }
 
-  // A save often replaces the file, so watch its folder; load skips a re-render when nothing changed.
+  // A save often replaces the file, so watch its folder; filter batches to this file's basename
+  // (or the watched folder itself on overflow) so sibling edits don't re-read the whole doc.
   follow(cx) {
     const folder = this.file.replace(/\/[^/]*$/, "") || "/";
     const file = this.file;
+    const plain = (p) => String(p ?? "").replace(/^\\\\\?\\/, "").replace(/[\\/]+/g, "/").replace(/(.)\/+$/, "$1");
+    const dir = plain(folder);
+    const target = plain(file);
+    const name = target.slice(target.lastIndexOf("/") + 1);
+    const touchesFile = (changed) => changed.some((raw) => {
+      if (typeof raw !== "string" || !raw) return true;
+      const p = plain(raw);
+      const base = p.slice(p.lastIndexOf("/") + 1);
+      return p === dir || p === target || base === name;
+    });
+    this.watching = true;
     cx.spawn(async (cx) => {
       try {
         while (this.file === file) {
           this.watch = watchFolder(folder);
           const changed = await this.watch;
           if (!changed.length || this.file !== file) return;
+          if (!touchesFile(changed)) continue;
           this.load(cx);
         }
       } catch { /* the poll carries on */ }
+      finally { if (this.file === file) this.watching = false; }
     });
   }
 
@@ -250,11 +270,27 @@ export default class Doc extends View {
     const t = theme();
     const state = EditorState.new({ language: "md", readonly: Boolean(this.on || this.truncated), value: this.text ?? "", font_family: settings().font_family, font_size: 13, soft_wrap: true, line_numbers: false,
       syntax: { heading: t.accent, strong: t.foreground, emphasis: t.foreground, code: t.ansi2, quote: t.dim, list: t.accent, link: t.ansi4 } });
-    // Split shows the edit as it is typed; the outline follows it too.
+    // Split shows the edit as it is typed; debounce the full markdown/outline scan so rapid
+    // typing on large docs stays responsive.
     state.on("change", (_e, cx) => {
       const value = state.value();
+      const wasDirty = this.dirty;
       this.dirty = value !== this.saved;
-      if (this.mode === "Split") { this.typedAt = Date.now(); this.preview(value, cx); this.selection = null; }
+      if (this.mode === "Split") {
+        this.selection = null;
+        this.typedAt = Date.now();
+        if (cx?.timer?.after) {
+          const gen = ++this.previewGen;
+          if (wasDirty !== this.dirty) cx.notify();
+          cx.timer.after(150, (cx) => {
+            if (gen !== this.previewGen || this.mode !== "Split" || !this.editor) return;
+            this.preview(this.editor.value(), cx);
+            cx.notify();
+          });
+          return;
+        }
+        this.preview(value, cx);
+      }
       cx.notify();
     });
     state.on("blur", (_e, cx) => { if (this.dirty) this.save(cx); });
@@ -489,14 +525,14 @@ export default class Doc extends View {
   // ---- drawing ----
 
   link(t, id, text, onClick) {
-    return div().id(id).cursor_pointer().text_color(t.muted).hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)).child(text);
+    return div().id(id).cursor_pointer().text_color(t.muted).hover(brighten(t)).active(dimMore).on_click((_e, cx) => onClick(cx)).child(text);
   }
 
   button(t, id, text, primary, enabled, onClick) {
     return h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
       .border_color(primary ? t.solid : t.border).when(primary, (el) => el.bg(t.solid)).text_color(primary ? t.solid_foreground : t.foreground)
-      .when(!enabled, (el) => el.opacity(0.45))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75)).on_click((_e, cx) => onClick(cx)))
+      .when(!enabled, (el) => el.opacity(STATE.disabled))
+      .when(enabled, (el) => el.cursor_pointer().hover(dim).active(dimMore).on_click((_e, cx) => onClick(cx)))
       .child(text);
   }
 
@@ -507,7 +543,7 @@ export default class Doc extends View {
     const name = journal ? "Journal" : file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
       .child(Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
         // A right-click opens the menu; a press outside or Escape closes it.
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
@@ -517,18 +553,18 @@ export default class Doc extends View {
           .child(div().min_w(0).truncate().child(name)))
         .content(this.tabMenu(t, file, i, journal)))
       .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
+        .hover(liftText(t)).active(sink).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
       .when(journal, (el) => el.pr(6));
   }
 
   // The Copy menu in the pane's row.
   copyMenu(t) {
     const item = (id, text, how) => div().id(`doc-copy-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
       .content(v_flex().id("doc-copy-items").w(210).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
         .child(item("markdown", "Copy as markdown", "markdown"))
@@ -539,7 +575,7 @@ export default class Doc extends View {
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
     return v_flex().id(`doc-tab-menu-${i}`).w(170).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
       .child(item("beside", "Open beside", () => this.openBeside(file)))
       .child(item("path", "Copy path", (cx) => cx.write_to_clipboard(file)))
@@ -555,11 +591,11 @@ export default class Doc extends View {
   header(t) {
     const where = this.where();
     const railButton = h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
-      .when(this.railOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .when(this.railOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .on_click((_e, cx) => this.toggleRail(cx))
       .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
     const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
-      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
       .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
     return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
       .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
@@ -624,7 +660,7 @@ export default class Doc extends View {
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(TEXT.body).overflow_y_scrollbar()
       .child(div().text_color(t.dim).text_size(TEXT.meta).child(head))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, "new"))
+        .hover(lift(t)).active(sink).on_click((_e, cx) => this.open(f, cx, "new"))
         .child(div().truncate().text_color(t.foreground).child(shown(f, this.pickFolder ?? this.folder)))));
   }
 

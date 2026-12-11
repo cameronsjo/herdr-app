@@ -199,10 +199,14 @@ pub fn session_entries(
     children: &[LiveChild],
     ledger: &NetworkLedger,
 ) -> BTreeMap<String, SessionEntry> {
+    let mut children_by_sid: HashMap<&str, &LiveChild> = HashMap::with_capacity(children.len());
+    for c in children {
+        children_by_sid.entry(c.session_id.as_str()).or_insert(c);
+    }
     registry
         .iter()
         .map(|s| {
-            let child = children.iter().find(|c| c.session_id == s.session_id);
+            let child = children_by_sid.get(s.session_id.as_str()).copied();
             let reason = unknown_reason(s, child, ledger);
             let session_grants = match (reason, child) {
                 (None, Some(c)) => ledger

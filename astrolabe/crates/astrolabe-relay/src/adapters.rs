@@ -57,16 +57,30 @@ pub fn pi_dialog_timeout_ms(frame: &Value) -> Option<u64> {
 
 /// Empty-file guard (Workaround #3): Pi mints a fresh `sessionId` if `--session <path>` has no
 /// flushed JSONL header yet. Only allow handoff once the file is a non-symlink with >= 1 line.
+/// Scans in bounded 4 KiB chunks so multi-hundred-MiB transcripts are never loaded into RAM.
 pub fn is_session_file_ready_for_handoff(path: &Path) -> bool {
+    use std::io::Read as _;
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
     if meta.file_type().is_symlink() || meta.len() == 0 {
         return false;
     }
-    fs::read(path)
-        .map(|bytes| bytes.contains(&b'\n'))
-        .unwrap_or(false)
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 4096];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return false,
+            Ok(n) => {
+                if buf[..n].contains(&b'\n') {
+                    return true;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 /// The option id the relay gives the `index`th choice of a Pi `select`. Pi's choices are
@@ -415,12 +429,14 @@ pub fn normalize_pi_frame(
             let Some(ev_type) = ev.get("type").and_then(Value::as_str) else {
                 return out;
             };
-            let message_id = frame
-                .pointer("/message/id")
-                .or_else(|| frame.get("messageId"))
-                .and_then(Value::as_str)
-                .unwrap_or("pi-stream")
-                .to_string();
+            let message_id_str = || {
+                frame
+                    .pointer("/message/id")
+                    .or_else(|| frame.get("messageId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("pi-stream")
+                    .to_string()
+            };
             let block_index = ev
                 .get("contentIndex")
                 .and_then(Value::as_u64)
@@ -428,7 +444,7 @@ pub fn normalize_pi_frame(
             match ev_type {
                 "text_start" => out.push(RelayEvent::BlockStart {
                     session_id: session_id.into(),
-                    message_id,
+                    message_id: message_id_str(),
                     block_index: block_index.unwrap_or(0),
                     kind: "text".into(),
                     tool_use_id: None,
@@ -441,7 +457,7 @@ pub fn normalize_pi_frame(
                     {
                         out.push(RelayEvent::TurnDelta {
                             session_id: session_id.into(),
-                            message_id,
+                            message_id: message_id_str(),
                             kind: "text".into(),
                             delta: delta.into(),
                             block_index,
@@ -451,14 +467,14 @@ pub fn normalize_pi_frame(
                 }
                 "text_end" => out.push(RelayEvent::BlockStop {
                     session_id: session_id.into(),
-                    message_id,
+                    message_id: message_id_str(),
                     block_index: block_index.unwrap_or(0),
                     duration_ms: None,
                     parent_tool_use_id: None,
                 }),
                 "thinking_start" => out.push(RelayEvent::BlockStart {
                     session_id: session_id.into(),
-                    message_id,
+                    message_id: message_id_str(),
                     block_index: block_index.unwrap_or(0),
                     kind: "thinking".into(),
                     tool_use_id: None,
@@ -471,7 +487,7 @@ pub fn normalize_pi_frame(
                     {
                         out.push(RelayEvent::TurnDelta {
                             session_id: session_id.into(),
-                            message_id,
+                            message_id: message_id_str(),
                             kind: "thinking".into(),
                             delta: delta.into(),
                             block_index,
@@ -481,7 +497,7 @@ pub fn normalize_pi_frame(
                 }
                 "thinking_end" => out.push(RelayEvent::BlockStop {
                     session_id: session_id.into(),
-                    message_id,
+                    message_id: message_id_str(),
                     block_index: block_index.unwrap_or(0),
                     duration_ms: None,
                     parent_tool_use_id: None,
@@ -500,7 +516,7 @@ pub fn normalize_pi_frame(
                         .map(String::from);
                     out.push(RelayEvent::BlockStart {
                         session_id: session_id.into(),
-                        message_id,
+                        message_id: message_id_str(),
                         block_index: block_index.unwrap_or(0),
                         kind: "tool_use".into(),
                         tool_use_id,
@@ -514,7 +530,7 @@ pub fn normalize_pi_frame(
                     {
                         out.push(RelayEvent::TurnDelta {
                             session_id: session_id.into(),
-                            message_id,
+                            message_id: message_id_str(),
                             kind: "input_json".into(),
                             delta: delta.into(),
                             block_index,
@@ -524,7 +540,7 @@ pub fn normalize_pi_frame(
                 }
                 "toolcall_end" => out.push(RelayEvent::BlockStop {
                     session_id: session_id.into(),
-                    message_id,
+                    message_id: message_id_str(),
                     block_index: block_index.unwrap_or(0),
                     duration_ms: None,
                     parent_tool_use_id: None,

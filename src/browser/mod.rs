@@ -814,6 +814,28 @@ pub fn mod_may_run(caller: &RunCaller, command: &str) -> Result<(), &'static str
     Ok(())
 }
 
+/// Whether a system notification's click may run `command`. With Settings >
+/// Alerts on System, upstream runs a toast's action from the click as the
+/// person, and any mod can post a toast with any action. The click no longer
+/// passes through the toast mod's own `run()`, which [`mod_may_run`] gates, so
+/// the same gate applies here, as for a mod that is not the shipped palette.
+/// The caller has no name: this holds while `mod_may_run`'s rules key only on
+/// the shipped palette.
+pub fn notification_may_run(command: &str) -> bool {
+    let caller = RunCaller { name: String::new(), shipped_palette: false };
+    mod_may_run(&caller, command).is_ok()
+}
+
+#[cfg(test)]
+mod notification_gate_tests {
+    #[test]
+    fn a_notification_click_keeps_the_mod_run_gate() {
+        assert!(!super::notification_may_run("session.start"));
+        assert!(!super::notification_may_run("browser.copy_url"));
+        assert!(super::notification_may_run("agent.focus"));
+    }
+}
+
 /// What a refused `run("browser.copy_url")` throws, so a mod's author can tell
 /// why without reading the source: another mod, or a `frame-palette` that did
 /// not load as the shipped one (the warning at its load says how it differs).

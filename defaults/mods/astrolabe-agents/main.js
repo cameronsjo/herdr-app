@@ -12,8 +12,11 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
+
+// The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
+const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -163,6 +166,27 @@ export default class Agents extends View {
     if (!this.sections || typeof this.sections !== "object" || Array.isArray(this.sections)) this.sections = { stale: true };
     try { this.tabsOpen = new Set(JSON.parse(localStorage.getItem("tabsOpen") ?? "[]").filter((x) => typeof x === "string")); } catch { this.tabsOpen = new Set(); }
     cx.timer.every(30000, (cx) => cx.notify());
+    // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: when any
+    // chip's breath ends, one more render stills it (render can't start a timer of its own).
+    this.breaths = new Set();
+    cx.timer.every(1000, (cx) => {
+      const now = Date.now();
+      let ended = false;
+      for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
+      if (ended) cx.notify();
+    });
+  }
+
+  // Whether this blocked agent's chip still breathes: for BREATHE_FOR after its state changed,
+  // never with Reduce motion. Notes when the breath ends, so the timer above stills it (a render
+  // side effect, as track's stamps are).
+  breathing(a) {
+    if (calm()) return false;
+    const since = Number(a.since) || this.since(a);
+    const ends = since ? since + BREATHE_FOR : 0;
+    if (ends <= Date.now()) return false;
+    this.breaths.add(ends);
+    return true;
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -253,16 +277,18 @@ export default class Agents extends View {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
+  // `byParent` is a Map<parentAddr, Terminal[]> pre-filtered to live, non-looped terminals.
   // keep(k): whether k draws under this tree; the walk doesn't go past one that doesn't, so a
   // worker in another project takes its own helpers with it (CAM-2593).
-  tree(all, addr, lead = [], keep = () => true) {
-    // A terminal in a parent loop is no one's sub-agent (tree.js looped), so the walk ends.
-    const kids = all.filter((k) => k.parent === addr && k.state === "live" && !this.looped.has(k.address) && keep(k));
+  tree(byParent, addr, lead = [], keep = () => true) {
+    const raw = byParent.get(addr);
+    if (!raw) return [];
+    const kids = raw.filter(keep);
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], keep),
+        ...this.tree(byParent, k.address, [...lead, last ? "" : "│"], keep),
       ];
     });
   }
@@ -285,7 +311,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(TEXT.meta)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -297,19 +323,20 @@ export default class Agents extends View {
 
   // One status per row. compact: a ! for blocked on the narrow rail. Working spins, as in the Agents
   // view (Cameron asked for it back over the design's still dot, 2026-12-08); `spin` runs on the
-  // host's spinner layer, as upstream's. The Needs you chip breathes (BREATHE, CAM-2392): `loop` runs
-  // natively too, but the host redraws the view about 30 times a second while a chip is on screen.
+  // host's spinner layer, as upstream's. A new Needs you chip breathes (BREATHE, CAM-2392) for
+  // BREATHE_FOR, then holds: `loop` runs natively too, but the host redraws the view about 30 times
+  // a second while a chip breathes.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
-    if (a.status === "blocked" && compact) return div().loop("opacity", BREATHE).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().when(this.breathing(a), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // Needs you, as gold words like the footer's Needs you row, not a tinted pill; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).loop("opacity", BREATHE).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).when(this.breathing(a), (el) => el.loop("opacity", BREATHE)).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
@@ -335,7 +362,7 @@ export default class Agents extends View {
       .items_center()
       .gap(9)
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
-      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
+      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => {
         const c = chat.click;
         run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
         run(c.command, c.args);
@@ -376,8 +403,17 @@ export default class Agents extends View {
       const own = byAddress.get(k.address);
       return !own || (!own.pinned && own.space === a.space);
     };
+    // Pre-index live, non-looped terminals by parent once per render so tree() is O(T) not O(A*T).
+    const byParent = new Map();
+    for (const k of all) {
+      if (k.parent && k.state === "live" && !this.looped.has(k.address)) {
+        let arr = byParent.get(k.parent);
+        if (!arr) { arr = []; byParent.set(k.parent, arr); }
+        arr.push(k);
+      }
+    }
     // Each agent's live sub-agents, walked once per render.
-    const kids = new Map(list.map((a) => [a.address, this.tree(all, a.address, [], (k) => under(a, k))]));
+    const kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address, [], (k) => under(a, k))]));
     // The rail draws no helper rows, so there a kept sub-agent keeps its own numbered row.
     const nested = new Set(collapsed ? [] : [...kids.values()].flat().map((s) => s.t.address));
     // Tabs whose agents now draw under a parent elsewhere: emptied by nesting, they draw no name row.
@@ -398,7 +434,7 @@ export default class Agents extends View {
     const reached = new Set([...kids.values()].flat().map((s) => s.t.address));
     // A crashed agent keeps its own row in its tab, so it is never a stray too.
     const rowed = new Set([...this.listed.keys(), ...crashed.map((c) => c.address)]);
-    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(all, r.address, [], (k) => !rowed.has(k.address))] }));
+    const strays = collapsed ? [] : strayRoots(all, rowed, reached, this.looped).map((r) => ({ root: r, subs: [{ t: r, lines: [] }, ...this.tree(byParent, r.address, [], (k) => !rowed.has(k.address))] }));
     // The rail's own mark: only a blocked helper with no pane, which has no numbered row of its own there.
     const railUrgent = new Set(list.filter((a) => blockedKids(a).some((s) => !this.listed.has(s.t.address))).map((a) => a.address));
 
@@ -419,7 +455,12 @@ export default class Agents extends View {
     // The walk follows what is drawn: in the state view, run by run, skipping a folded Stale run. A
     // folded tab's agents are still walked, as a folded project's are.
     const walked = sections ? [{ groups: sections.filter((r) => r.status !== "stale" || this.sections.stale === false).flatMap((r) => r.items.map((x) => x.group)) }] : tree;
-    setAgentOrder(treeOrder(walked, listedKids).filter((x) => this.listed.has(x)));
+    const order = treeOrder(walked, listedKids).filter((x) => this.listed.has(x));
+    const orderKey = order.join("\0");
+    if (orderKey !== this.lastOrderKey) {
+      this.lastOrderKey = orderKey;
+      setAgentOrder(order);
+    }
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
     const agentTitles = new Map(all.map((x) => [x.address, typeof x?.labels?.["agent-title"] === "string" ? x.labels["agent-title"].trim() : ""]));
@@ -449,7 +490,7 @@ export default class Agents extends View {
         .text_size(TEXT.meta)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(open ? "Fold its helpers" : `${hidden} helper${hidden === 1 ? "" : "s"}`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -461,7 +502,7 @@ export default class Agents extends View {
     };
 
     // An agent's row. edge: it stands for the shown tab (a one-agent tab), so it takes the group's fill
-    // and gold edge; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
+    // and faint gold outline; depth: its level (1 under its project, 2 under a tab's group row; one more in the State view).
     const agentRow = (a, { edge = false, depth = 0, folded = false, project = null } = {}) => {
       const pic = icon(a.program, 16, t.foreground);
       const alone = tabCounts.get(a.tab) === 1;
@@ -485,10 +526,10 @@ export default class Agents extends View {
         .rounded(RADIUS.card)
         .items_center()
         .gap(9)
-        .when(edge, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
+        .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
@@ -513,7 +554,7 @@ export default class Agents extends View {
             .text_size(TEXT.meta)
             .text_color(t.dim)
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .hover(liftText(t)).active(sink)
             .tooltip(chat.label)
             .on_click((_e, cx) => {
               cx.stop_propagation();
@@ -535,7 +576,7 @@ export default class Agents extends View {
       return [block, ...helpers(a, folded).map((s) => this.subRow(t, s, shown, false, depth))];
     };
 
-    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a gold edge.
+    // A tab with two or more agents, or none: the tab's name; the shown tab has a fill and a faint gold outline.
     // depth: its level. A tab of two or more agents has a chevron that folds it; folded, it shows how
     // many agents it holds and their most urgent mark.
     const groupRow = (g, depth = 1, folded = false) => h_flex()
@@ -549,8 +590,8 @@ export default class Agents extends View {
       .gap(6)
       .text_size(TEXT.meta)
       .cursor_pointer()
-      .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
+      .hover(lift(t)).active(sink)
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
       .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
@@ -564,7 +605,7 @@ export default class Agents extends View {
         .justify_center()
         .rounded(RADIUS.control)
         .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(folded ? "Open" : "Fold")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -596,7 +637,7 @@ export default class Agents extends View {
       .items_center()
       .gap(8)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       // Showing a project opens it; it never folds another.
       .on_click((_e, cx) => {
         if (!p.open) {
@@ -624,7 +665,7 @@ export default class Agents extends View {
         .justify_center()
         .rounded(RADIUS.control)
         .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(p.open ? "Fold" : "Open")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -648,7 +689,7 @@ export default class Agents extends View {
         .items_center()
         .gap(4)
         .when(a.focused, (el) => el.bg(t.selected))
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
@@ -669,8 +710,8 @@ export default class Agents extends View {
         .items_center()
         .gap(9)
         .cursor_pointer()
-        .when(g.shown, (el) => el.bg(t.selected).border_l(2).border_color(t.accent))
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .child(h_flex().flex_none().items_center().gap(2).children([...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean)))
@@ -686,7 +727,7 @@ export default class Agents extends View {
           .justify_center()
           .rounded(RADIUS.control)
           .text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .hover(liftText(t)).active(sink)
           .tooltip(open ? "Fold" : "Show agents")
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -710,7 +751,7 @@ export default class Agents extends View {
             .items_center()
             .rounded(RADIUS.card)
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+            .hover(lift(t)).active(sink)
             .on_click((_e, cx) => {
               this.sections.stale = !folded;
               localStorage.setItem("sections", JSON.stringify(this.sections));
@@ -762,7 +803,7 @@ export default class Agents extends View {
           .items_center()
           .gap(8)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+          .hover(lift(t)).active(sink)
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
           .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
@@ -788,7 +829,7 @@ export default class Agents extends View {
         .text_size(TEXT.meta)
         .text_color(t.muted)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .tooltip(open ? "Fold these helpers" : "Helpers whose parent session is gone")
         .on_click((_e, cx) => {
           this.straysOpen = !open;
@@ -849,7 +890,7 @@ export default class Agents extends View {
               .text_size(TEXT.meta)
               .text_color(t.dim)
               .cursor_pointer()
-              .hover((s) => s.bg(t.selected).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+              .hover((s) => s.bg(t.selected).text_color(t.foreground)).active(sink)
               .on_click(() => run("app.palette"))
               .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
@@ -881,7 +922,7 @@ export default class Agents extends View {
             .cursor_pointer()
             .when(this.view === view, (el) => el.bg(t.selected).text_color(t.foreground))
             .when(this.view !== view, (el) => el.text_color(t.dim))
-            .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .hover(brighten(t)).active(dimMore)
             .tooltip(view === "state" ? "Group agents by state" : "Group agents by project")
             .on_click((_e, cx) => {
               this.setView(view);
@@ -906,7 +947,7 @@ export default class Agents extends View {
           .text_size(TEXT.meta)
           .text_color(t.muted)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .hover(liftText(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
           .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
@@ -923,7 +964,7 @@ export default class Agents extends View {
                 .id("collapse")
                 .text_size(TEXT.body)
                 .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+                .hover(brighten(t)).active(dimMore)
                 .on_click(toggleSidebar)
                 .child("»"),
             ),
@@ -936,8 +977,12 @@ export default class Agents extends View {
 const INDENT = 12;
 
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
-// Astrolabe layout loops (scripts/fork-mods.test.ts pins it).
+// Astrolabe layout loops (scripts/fork-mods.test.ts pins it). It stops after BREATHE_FOR, and
+// Reduce motion holds it still.
 const BREATHE = { from: 1, to: 0.6, period: 3200 };
+// How long a new chip breathes: three breaths, then it holds still. A chip that breathes forever
+// pulls at the eye from the edge of the screen; the color alone keeps saying "needs you".
+const BREATHE_FOR = 3 * BREATHE.period;
 
 // FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16), in
 // words, or null when it gave none. Drawn before the Needs you chip.
