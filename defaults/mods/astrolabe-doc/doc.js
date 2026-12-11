@@ -284,18 +284,19 @@ export function forReading(markdown) {
 
 // Mermaid diagrams. Read shows each ```mermaid block as the drawing the app makes of it
 // (`mermaidSvg`), as an inline SVG image; a block that didn't draw keeps its text and says why.
-// Other fences, and mermaid blocks inside them, are left alone.
+// Fences open and close as `forReading` and `withWikilinks` read them (a fence line of the same
+// character closes), so all three agree on which lines are code.
 export const DIAGRAM_ALT = "Mermaid diagram";
 export const MAX_DIAGRAMS = 32;
 function fences(lines, each) {
-  let open = null; // { char, len, start, mermaid }
+  let open = null; // { char, start, mermaid }
   lines.forEach((line, i) => {
     const f = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/.exec(line);
     if (!open) {
-      if (f) open = { char: f[1][0], len: f[1].length, start: i, mermaid: f[2].toLowerCase() === "mermaid" };
+      if (f) open = { char: f[1][0], start: i, mermaid: f[2].toLowerCase() === "mermaid" };
       return;
     }
-    if (f && f[1][0] === open.char && f[1].length >= open.len && !f[2]) {
+    if (f && f[1][0] === open.char) {
       if (open.mermaid) each(open.start, i, lines.slice(open.start + 1, i).join("\n"));
       open = null;
     }

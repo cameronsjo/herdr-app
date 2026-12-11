@@ -5653,12 +5653,15 @@ test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why 
   expect(diagramColors({ surface: "#fafafa" }).dark).toBe(false);
 });
 
-test("astrolabe-doc: copied HTML keeps a diagram drawing as an inline SVG image, and no other data image", async () => {
-  const { inline } = await import(new URL("../defaults/mods/astrolabe-doc/html.js", import.meta.url).href);
+test("astrolabe-doc: copied HTML keeps only the pane’s own diagram drawings as inline SVG images", async () => {
+  const { toHtml, inline } = await import(new URL("../defaults/mods/astrolabe-doc/html.js", import.meta.url).href);
   const svg = "data:image/svg+xml;utf8,%3Csvg%2F%3E";
-  expect(inline(`![d](${svg})`)).toBe(`<img src="${svg}" alt="d">`);
-  // Any other data address is no image and no link: only its text is kept.
-  for (const other of ["data:image/png;base64,AAAA", "data:text/html,x"]) expect(inline(`![d](${other})`)).not.toContain("data:");
+  const mine = (u: string) => u === svg;
+  expect(toHtml(`![d](${svg})`, mine)).toBe(`<p><img src="${svg}" alt="d"></p>`);
+  // A data image the doc wrote itself, any other data address, and any data image outside a
+  // conversion that names drawings, are no image and no link: only text is kept.
+  for (const other of ["data:image/svg+xml;utf8,%3Csvg%20x%2F%3E", "data:image/png;base64,AAAA", "data:text/html,x"]) expect(toHtml(`![d](${other})`, mine)).not.toContain("data:");
+  expect(inline(`![d](${svg})`)).not.toContain("data:");
 });
 
 test("astrolabe-doc: Copy as HTML turns the doc into safe HTML", async () => {

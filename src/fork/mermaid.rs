@@ -197,6 +197,8 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
             return Err("the drawing is too large".to_owned());
         }
         check_markup(&svg)?;
+        // Only a checked drawing may show as a `data:` image in a mod's TextView.
+        herdr_shell::allow_drawing(svg.as_bytes());
         Ok(svg)
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw))
@@ -210,7 +212,8 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
 /// the input, with a real XML parser (entities resolved, quotes respected).
 /// Output that doesn't parse is refused too.
 pub fn check_markup(svg: &str) -> Result<(), String> {
-    const ELEMENTS: [&str; 13] = [
+    const ELEMENTS: [&str; 14] = [
+        "filter",
         "script",
         "foreignobject",
         "image",
@@ -529,6 +532,7 @@ mod tests {
             r#"<svg><rect style="fill:url(file:///x)"/></svg>"#,
             r#"<svg><SCRIPT>x</SCRIPT></svg>"#,
             r#"<svg><style>@import "x";</style></svg>"#,
+            r#"<svg><filter id="f"><feFlood/></filter></svg>"#,
             r#"<svg><?xml-stylesheet href="file:///x"?><rect/></svg>"#,
             r#"<svg><rect fill="u\72l(file:///x)"/></svg>"#,
             r#"<svg><style>rect{fill:u\72l(file:///x)}</style></svg>"#,

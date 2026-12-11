@@ -171,10 +171,15 @@ export default class Doc extends View {
     const key = this.diagramKey();
     this.view = withDiagrams(read.text, (source) => this.diagrams.get(key + source));
     this.heads = outline(this.view);
-    if (cx && mermaidBlocks(read.text).some((source) => !this.diagrams.has(key + source))) this.drawDiagrams(cx);
+    if (cx && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
   }
 
-  // Diagrams follow the theme: a theme change draws them again.
+  // The first of the doc's diagrams (at most MAX_DIAGRAMS of them) not drawn yet.
+  wantedDiagram(text, key) {
+    return [...new Set(mermaidBlocks(text))].slice(0, MAX_DIAGRAMS).find((s) => !this.diagrams.has(key + s));
+  }
+
+  // Diagrams follow the theme: a theme change draws them again at the next preview.
   diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
 
   // Draws the doc's mermaid blocks one at a time, each once (by source and colors). Split
@@ -182,24 +187,35 @@ export default class Doc extends View {
   drawDiagrams(cx) {
     if (this.drawingDiagrams) return;
     this.drawingDiagrams = true;
+    const file = this.file;
     cx.spawn(async (cx) => {
       try {
         for (;;) {
           if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
-          if (this.previewed == null) return;
-          const key = this.diagramKey();
-          const source = mermaidBlocks(forReading(withWikilinks(this.previewed)).text).find((s) => !this.diagrams.has(key + s));
+          if (this.previewed == null || this.file !== file || this.mode === "Edit") return;
+          const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
+          const source = this.wantedDiagram(text, key);
           if (source == null) return;
           let entry;
           try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
-          catch (e) { entry = { error: String(e?.message ?? e) }; }
+          catch (e) {
+            const why = String(e?.message ?? e);
+            // A busy or stopped drawer is not this diagram's fault: leave it undrawn, try at the next change.
+            if (/waiting to be drawn|worker/.test(why)) return;
+            entry = { error: why };
+          }
           this.diagrams.set(key + source, entry);
           if (entry.url) this.diagramSources.set(entry.url, source);
-          while (this.diagrams.size > MAX_DIAGRAMS) {
-            const [oldest, gone] = this.diagrams.entries().next().value;
-            this.diagrams.delete(oldest);
-            if (gone.url) this.diagramSources.delete(gone.url);
+          // Forget drawings this doc no longer shows, oldest first; the doc's own stay.
+          const shown = new Set(mermaidBlocks(text).map((s) => key + s));
+          for (const [k, old] of this.diagrams) {
+            if (this.diagrams.size <= MAX_DIAGRAMS) break;
+            if (shown.has(k)) continue;
+            this.diagrams.delete(k);
+            if (old.url) this.diagramSources.delete(old.url);
           }
+          // The view's text changed under any highlight: its range no longer points at the same words.
+          this.selection = null;
           this.preview(this.previewed);
           cx.notify();
         }
@@ -304,6 +320,7 @@ export default class Doc extends View {
     if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
     if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
+    if (mode !== "Edit" && this.previewed != null) this.preview(this.previewed, cx); // draws what Edit skipped
     cx.notify();
   }
 
@@ -470,10 +487,14 @@ export default class Doc extends View {
     const { markdown, part } = this.copySource();
     const what = part ? "The highlighted part" : "The doc";
     if (how === "markdown") { cx.write_to_clipboard(markdown); this.status = { level: "info", text: `${what} is on the clipboard as markdown.` }; return; }
-    // HTML and formatted copies carry the drawings; markdown keeps the diagram text.
+    // HTML and formatted copies carry the drawings (formatted only while it fits); markdown keeps
+    // the diagram text.
     const key = this.diagramKey();
-    const html = toHtml(withDiagrams(markdown, (source) => this.diagrams.get(key + source)?.url ? this.diagrams.get(key + source) : null));
+    const drawn = (source) => { const d = this.diagrams.get(key + source); return d?.url ? d : null; };
+    const isDrawing = (url) => this.diagramSources.has(url);
+    let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
+    if (new TextEncoder().encode(html).length > COPY_LIMIT) html = toHtml(markdown);
     if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
     cx.spawn(async (cx) => {
       let ok = false, why = "";
