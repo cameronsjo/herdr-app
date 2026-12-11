@@ -5493,7 +5493,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["doc.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -5551,13 +5551,35 @@ test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighb
   expect(dropTab(["/a"], 0, 3)).toEqual({ tabs: ["/a"], active: 0 });
 });
 
+test("astrolabe-doc: the session journal comes from the transcript label, sits first and is never capped away", async () => {
+  const { journalOf, withJournal, placeTab, MAX_TABS } = await docModule();
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  expect(journalOf(`/Users/c/.claude/projects/-Users-c-repo/${id}.jsonl`)).toBe(`/Users/c/.claude/cadence/sessions/${id}/journal.md`);
+  expect(journalOf(` /h/.claude/projects/x/${id}.jsonl\n`)).toBe(`/h/.claude/cadence/sessions/${id}/journal.md`);
+  for (const bad of [null, 7, "", `relative/projects/x/${id}.jsonl`, `/h/projects/../x/${id}.jsonl`, `/h/.claude/sessions/x/${id}.jsonl`,
+    `/h/.claude/projects/x/not-a-session.jsonl`, `/h/.claude/projects/x/${id}.json`, `/projects/x/${id}.jsonl`, `/h/projects/x/${id}.jsonl\n/evil`])
+    expect(`${bad}: ${journalOf(bad)}`).toBe(`${bad}: null`);
+  const j = "/j/journal.md";
+  expect(withJournal(["/a", "/b"], 1, j)).toEqual({ tabs: [j, "/a", "/b"], active: 2 });
+  expect(withJournal([], -1, j)).toEqual({ tabs: [j], active: -1 });
+  expect(withJournal(["/a", j], 0, j)).toEqual({ tabs: [j, "/a"], active: 1 });
+  expect(withJournal([j, "/a"], 1, j)).toEqual({ tabs: [j, "/a"], active: 1 });
+  const eight = Array.from({ length: MAX_TABS }, (_v, i) => `/${i}`);
+  expect(withJournal(eight, 0, j)).toEqual({ tabs: [j, "/0", ...eight.slice(2)], active: 1 });
+  // The cap closes the oldest other tab, never the journal; "here" never replaces it.
+  const full = [j, ...Array.from({ length: MAX_TABS - 1 }, (_v, i) => `/${i}`)];
+  const placed = placeTab(full, 0, "/x", "new", MAX_TABS, j);
+  expect([placed.tabs[0], placed.tabs.includes("/0"), placed.tabs.length, placed.active]).toEqual([j, false, MAX_TABS, MAX_TABS - 1]);
+  expect(placeTab([j], 0, "/x", "here", MAX_TABS, j)).toEqual({ tabs: [j, "/x"], active: 1 });
+});
+
 // The Doc pane's state: opening another doc drops the editor and goes back to Read.
 test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the editor", async () => {
   const doc = await docModule();
   const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
     .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
   const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
-    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
   const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
   const store = new Map<string, string>();
   const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
@@ -5600,6 +5622,35 @@ test("astrolabe-doc: show() opens the next doc in Read, in a tab, and drops the 
   expect(again.railOpen).toBe(false);
   again.toggleRail(cx);
   expect([again.railOpen, store.has("rail")]).toEqual([true, false]);
+});
+
+test("astrolabe-doc: a new session in the terminal swaps the journal tab", async () => {
+  const A = "0f8fad5b-d9cb-469f-a165-70867728950e", B = "1f8fad5b-d9cb-469f-a165-70867728950e";
+  const doc = await docModule();
+  const source = inlineTokens(await readFile(new URL("../defaults/mods/astrolabe-doc/main.js", import.meta.url), "utf8"))
+    .replace(/^import [^;]*;\n/gm, "").replace(/export default class (\w+)/, "class $1");
+  let label = `/h/.claude/projects/r/${A}.jsonl`;
+  const herdr = { props: () => ({}), home: () => "/h", readTextFile: async () => "", writeTextFile: async () => null, watchFolder: () => new Promise(() => {}),
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }), hc: async () => ({ code: 0 }), agents: () => [], terminals: () => [{ address: "t1", labels: { transcript_path: label } }], theme: () => ({}), settings: () => ({}), checking: () => true, run: () => null };
+  const ui = { View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}), Editor: {}, EditorState: {}, TextView: {}, InputState: { new: () => ({ on() {} }) }, Input: {} };
+  const store = new Map<string, string>();
+  const localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v), removeItem: (k: string) => store.delete(k) };
+  const env = { ...ui, ...herdr, ...doc, localStorage };
+  const Doc = new Function(...Object.keys(env), `${source}; return Doc;`)(...Object.values(env));
+  const view = new Doc();
+  const pending: Promise<unknown>[] = [];
+  const cx = { spawn: (f: any) => { pending.push(f(cx)); }, notify: () => {}, timer: { every: () => {} } };
+  view.init({}, cx);
+  Object.assign(view, { agent: "t1", file: "/r/a.md", text: "# A", tabs: ["/r/a.md"], active: 0 });
+  const settle = async () => { while (pending.length) await pending.shift(); };
+  view.findJournal(cx); await settle();
+  const ja = `/h/.claude/cadence/sessions/${A}/journal.md`, jb = `/h/.claude/cadence/sessions/${B}/journal.md`;
+  expect([view.journal, view.tabs, view.active, view.file]).toEqual([ja, [ja, "/r/a.md"], 1, "/r/a.md"]);
+  // The old journal on screen gives way to the new session's.
+  view.open(ja, cx); await settle();
+  label = `/h/.claude/projects/r/${B}.jsonl`;
+  view.findJournal(cx); await settle();
+  expect([view.journal, view.tabs, view.file]).toEqual([jb, [jb, "/r/a.md"], jb]);
 });
 
 // Upstream enrolls any mod with link rules into personal layouts; the fork keeps astrolabe-doc out.

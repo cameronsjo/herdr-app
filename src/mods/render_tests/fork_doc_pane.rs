@@ -102,3 +102,13 @@ fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
         assert!(!tree.contains(gone), "{gone}: {tree}");
     }
 }
+
+/// The session's journal is the first tab, named Journal, with no close mark.
+#[gpui::test]
+fn the_doc_pane_pins_the_session_journal_first(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.journal = '/fixture/.claude/cadence/sessions/s1/journal.md'; this.tabs = [this.journal, this.file]; this.active = 1;");
+    for want in ["doc-tab-0", "\"Journal\"", "journal.svg", "doc-tab-1", "doc-tab-close-1"] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    assert!(!tree.contains("doc-tab-close-0"), "{tree}");
+}

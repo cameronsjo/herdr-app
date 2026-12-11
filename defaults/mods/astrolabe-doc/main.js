@@ -8,14 +8,15 @@
 // terminal (link.js) open it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from "gpui-base";
-import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
+import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
-  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal,
 } from "./doc.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
 const LIMIT = 400000;
+const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
 
@@ -34,6 +35,8 @@ export default class Doc extends View {
     this.editor = null; this.saved = null; this.dirty = false;
     // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
     this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
+    this.journal = null; // the agent's session journal, once found: the first tab, never closed
+    this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
@@ -44,8 +47,9 @@ export default class Doc extends View {
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
-    // The poll also catches a save made before the folder watch started.
-    cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); });
+    this.findJournal(cx);
+    // The poll also catches a save made before the folder watch started, and a journal started later.
+    cx.timer.every(this.on ? 5000 : 10000, (cx) => { if (this.file) this.load(cx); this.findJournal(cx); });
   }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
@@ -70,7 +74,7 @@ export default class Doc extends View {
   }
 
   show(file, cx, where = "here") {
-    ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where));
+    ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where, undefined, this.journal));
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null;
@@ -305,6 +309,29 @@ export default class Doc extends View {
     this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
   }
 
+  // The journal of the agent's Claude Code session, named by its terminal's `transcript_path`
+  // label (set by the person's status line). Found, it becomes the first tab; a pane that opened
+  // on the doc list shows it instead. Checked on every poll: when the terminal moves to another
+  // session (`/clear`, a resume), the new journal takes the old one's place.
+  findJournal(cx) {
+    const label = terminals().find((x) => x.address === this.agent)?.labels?.[TRANSCRIPT_LABEL];
+    const path = journalOf(label);
+    if (!path || path === this.journal || this.seeking) return;
+    this.seeking = true;
+    cx.spawn(async (cx) => {
+      let text = null;
+      try { text = await readTextFile(path, { on: this.on }); } catch { /* none yet */ }
+      this.seeking = false;
+      if (typeof text !== "string" || path === this.journal) return;
+      const old = this.journal, oldShown = Boolean(old) && this.file === old;
+      this.journal = path;
+      if (old) { this.tabs = this.tabs.filter((f) => f !== old); this.active = this.tabs.indexOf(this.file); }
+      ({ tabs: this.tabs, active: this.active } = withJournal(this.tabs, this.active, path));
+      if (oldShown || (!this.file && !this.userPicked && !this.error)) this.open(path, cx);
+      cx.notify();
+    });
+  }
+
   // Closes tab `i`. The shown tab saves first; the next tab shows, or the folder's docs when none is left.
   closeTab(i, cx) {
     const leaving = this.tabs[i];
@@ -328,6 +355,7 @@ export default class Doc extends View {
 
   // The + button: the folder's docs, newest first; a pick opens in a tab of its own.
   addTab(cx) {
+    this.userPicked = true;
     this.picking = !this.picking;
     if (this.picking) this.pick(cx);
     cx.notify();
@@ -368,15 +396,18 @@ export default class Doc extends View {
   // One tab: the file's name, its path on hover, and a close mark.
   tab(t, file, i) {
     const on = i === this.active && !this.picking;
-    const name = file.split("/").pop();
+    const journal = file === this.journal;
+    const name = journal ? "Journal" : file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
       .child(div().id(`doc-tab-open-${i}`).min_w(0).h_full().pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
         .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
+        .when(journal, (el) => el.child(svg("mods/astrolabe-doc/journal.svg").size(12).flex_none().mr(6).text_color(t.accent)))
         .child(div().min_w(0).truncate().child(name)))
-      .child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕"));
+      .when(!journal, (el) => el.child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕")))
+      .when(journal, (el) => el.pr(6));
   }
 
   // Where the doc sits and who it reports to: the rail's top line, or the row's when the rail is shut.
