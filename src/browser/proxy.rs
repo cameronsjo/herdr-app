@@ -380,7 +380,7 @@ fn serve(stream: TcpStream, port: u16, slot: Slot<'static>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Some(head) = peek_head(&stream) else { return };
     let Ok(socket) = stream.try_clone() else { return };
-    let (browser, id, rx, queued) = {
+    let conn_init = {
         let mut h = hub();
         let checked = agent::check_upgrade(&agent::read_upgrade(&head), port, &h.tokens, |b| h.conns.contains_key(b));
         let browser = match checked {
