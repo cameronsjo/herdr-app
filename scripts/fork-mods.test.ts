@@ -5568,6 +5568,26 @@ test("astrolabe-doc: a click on a local markdown path splits a Doc pane beside i
   expect(calls.length).toBe(1);
 });
 
+test("astrolabe-doc: Read lifts front matter into chips, titles callouts and marks ==highlights==", async () => {
+  const { forReading, MAX_PROPS } = await docModule();
+  const doc = ["---", "status: in progress", 'date: "2026-12-11"', "tags:", "  - a", "---", "# T", "", "> [!warning]- Mind the gap", "> body", "",
+    "> [!tip]", "", "a ==hot== b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"].join("\n");
+  const r = forReading(doc);
+  expect(r.props).toEqual([{ key: "status", value: "in progress" }, { key: "date", value: "2026-12-11" }]);
+  expect(r.text.split("\n")).toEqual(["# T", "", "> **⚠ Mind the gap**", ">", "> body", "", "> **✦ Tip**", ">", "",
+    "a <mark>hot</mark> b `==code==` c ==", "```", "==fence==", "> [!note] in code", "```"]);
+  // No front matter, or an unclosed one, is left alone; the chips stop at the cap.
+  expect(forReading("---\nx: 1").props).toEqual([]);
+  expect(forReading("---\nx: 1").text).toBe("---\nx: 1");
+  const many = ["---", ...Array.from({ length: MAX_PROPS + 3 }, (_v, i) => `k${i}: v`), "---"].join("\n");
+  expect(forReading(many).props.length).toBe(MAX_PROPS);
+  expect(forReading("---\nlong: " + "x".repeat(80) + "\n---").props[0].value.length).toBe(60);
+  // Addresses, indented code and CRLF files.
+  expect(forReading("[l](http://a?x==1&y==2) ==m==").text).toBe("[l](http://a?x==1&y==2) <mark>m</mark>");
+  expect(forReading("    code ==y==").text).toBe("    code ==y==");
+  expect(forReading("---\r\nk: v\r\n---\r\n# T").props).toEqual([{ key: "k", value: "v" }]);
+});
+
 test("astrolabe-doc: tabs open, come forward, cap at eight and close to a neighbor", async () => {
   const { placeTab, dropTab, MAX_TABS } = await docModule();
   expect(placeTab([], -1, "/a", "here")).toEqual({ tabs: ["/a"], active: 0 });
