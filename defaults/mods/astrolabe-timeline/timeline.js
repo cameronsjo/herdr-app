@@ -56,9 +56,10 @@ export const RECAP_DEFAULT = [
 const MAX_ARGS = 32;
 const MAX_ARG = 8192;
 
-// The session id: the transcript file's stem (a UUID), or null. The same shape the native list
-// takes (`transcript_from_label`): an absolute `.../projects/<folder>/<uuid>.jsonl` with no `..`,
-// so the path can't read as a command-line option where the recap command puts it.
+// The session id: the transcript file's stem (a UUID), or null. The native list's shape
+// (`transcript_from_label`): an absolute `.../projects/<folder>/<uuid>.jsonl` with no `..`, so the
+// path can't read as a command-line option where the recap command puts it. Either separator
+// counts, as on Windows; elsewhere a `\` path passes here and the list shows its note instead.
 export function sessionOf(path) {
   if (typeof path !== "string" || !/^(\/|[A-Za-z]:[\\/])/.test(path)) return null;
   const parts = path.split(/[\\/]/);
