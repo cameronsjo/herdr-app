@@ -2546,7 +2546,7 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
   expect(main).toContain('import { sessionTimeline } from "herdr-native";');
   for (const word of ["watchFolder", "fs/promises"]) expect(main).not.toContain(word);
   // The mod reads only its own files: timeline.json and the saved recaps, never the transcript.
-  const reads = [...main.matchAll(/readTextFile\((.*?)\)\.catch/g)].map((m) => m[1]);
+  const reads = [...main.matchAll(/readTextFile\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)].map((m) => m[1]);
   expect(reads.length).toBeGreaterThan(0);
   for (const arg of reads) expect(arg, arg).toMatch(/^(configPath\(appHome\(\)\)|recapFiles\(appHome\(\), session\)\.record|file)$/);
   // One program runs: the recap command, with the time limit.
@@ -2567,6 +2567,8 @@ test("astrolabe-timeline: the recap runs a throwaway copy of the session, from t
   expect(sessionOf("C:\\u\\projects\\w\\" + id + ".jsonl")).toBe(id);
   for (const bad of ["", `/u/${id}.json`, `/u/x${id}.jsonl/`, `/u/projects/../w/${id}.jsonl`, `/u/other/w/${id}.jsonl`, `--settings=/u/projects/w/${id}.jsonl`, `u/projects/w/${id}.jsonl`, null]) expect(sessionOf(bad), String(bad)).toBeNull();
   expect(fillArgv(["c", "--resume", "{transcript}", "s={session}"], { transcript: path, session: id })).toEqual(["c", "--resume", path, `s=${id}`]);
+  // A value is inserted as is: no `$&` pattern, no second pass over an inserted value.
+  expect(fillArgv(["{transcript}|{session}"], { transcript: "/a/$&{session}", session: "s$1" })).toEqual(["/a/$&{session}|s$1"]);
   expect(recapFiles("/h", id)).toEqual({ record: `/h/astrolabe/recaps/${id}.json`, full: `/h/astrolabe/recaps/${id}.md` });
 });
 

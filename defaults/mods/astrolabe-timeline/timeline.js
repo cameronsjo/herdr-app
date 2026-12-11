@@ -89,7 +89,7 @@ export function parseConfig(text) {
 
 // The command with `{transcript}` and `{session}` filled in.
 export const fillArgv = (argv, { transcript, session }) =>
-  argv.map((a) => a.replaceAll("{transcript}", transcript).replaceAll("{session}", session));
+  argv.map((a) => a.replace(/\{(transcript|session)\}/g, (_, k) => (k === "transcript" ? transcript : session)));
 
 // The answer as saved for the Doc pane, which loads a remote image as soon as it shows; the
 // answer is model-written from the session. Escaping every `<` and every `![` leaves no image

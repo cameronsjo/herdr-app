@@ -38,8 +38,8 @@ export default class Timeline extends View {
     this.session = session;
     this.record = null;
     this.error = null;
-    if (!session) return;
     const load = ++this.loads;
+    if (!session) return;
     cx.spawn(async (cx) => {
       const text = await readTextFile(recapFiles(appHome(), session).record).catch(() => null);
       if (this.loads !== load) return;
@@ -57,7 +57,7 @@ export default class Timeline extends View {
       try {
         // Only the session still shown hears how its recap went.
         const fail = (text) => { if (this.session === session) this.error = text; };
-        const config = parseConfig(await readTextFile(configPath(appHome())).catch(() => null));
+        const config = parseConfig(await readTextFile(configPath(appHome())));
         if (config.error) { fail(config.error); return; }
         const argv = fillArgv(config.argv, { transcript, session });
         const at = Date.now();

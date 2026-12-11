@@ -39,6 +39,8 @@ const POLL_BYTES: u64 = 16 * 1024 * 1024;
 const LINE_BYTES: usize = 32 * 1024 * 1024;
 /// Envelopes that mark a message from another session or agent, not the person.
 const PEER_OPENINGS: &[&str] = &["<hc ", "<hc>", "<relay", "<teammate-message", "<cross-session-message", "<agent-message"];
+/// Wrapper tags around a peer's text; only these come off a peer row.
+const PEER_TAGS: &[&str] = &["hc", "relay", "teammate-message", "cross-session-message", "agent-message"];
 /// Text Claude Code writes as a user row that nobody typed.
 const INJECTED: &[&str] = &[
     "This session is being continued",
@@ -490,6 +492,9 @@ fn peer_body(raw: &str) -> &str {
     let first = rest.split('\n').next().unwrap_or_default();
     let Some(end) = first.find('>') else { return raw };
     let name = &first[..first.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(end)];
+    if !PEER_TAGS.contains(&name) {
+        return raw;
+    }
     let open = &rest[end + 1..];
     let body = match open.find(&format!("</{name}>")) {
         Some(i) if !name.is_empty() => &open[..i],
@@ -707,6 +712,9 @@ mod tests {
         assert_eq!(a[1].text, "review findings");
         assert_eq!(a[3].text, "also fix the test");
         assert!(!a[3].from_peer);
+        // A peer's text that only starts with an ordinary tag keeps it.
+        let t = read(&[json!({"type": "user", "origin": {"kind": "peer"}, "message": {"content": "<Button disabled> remains clickable"}})]);
+        assert_eq!(asks(&t)[0].text, "<Button disabled> remains clickable");
     }
 
     #[test]
@@ -762,6 +770,8 @@ mod tests {
         assert_eq!(peer_body("<hc>use <b>x</b></hc>"), "use <b>x</b>");
         assert_eq!(peer_body("<hc>日本語</hc>"), "日本語");
         assert_eq!(peer_body("<hc from=t3 long\ntext > more"), "<hc from=t3 long\ntext > more");
+        assert_eq!(peer_body("<Button disabled> remains clickable"), "<Button disabled> remains clickable");
+        assert_eq!(peer_body("<b>bold</b> text"), "<b>bold</b> text");
     }
 
     #[test]
