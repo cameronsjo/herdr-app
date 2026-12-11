@@ -3203,6 +3203,17 @@ test("astrolabe-agents: a tab of two or more agents folds to its row and keeps t
   expect(state.ids).not.toContain("ag-w1");
 });
 
+test("astrolabe-agents tree.js: a tab split by a pin counts only its own agents for a fold", async () => {
+  const { buildTree, stateSections } = await treeJs();
+  const spaces = [{ id: "a", active: true, tabs: [{ id: "t1", active: true }] }];
+  const ag = (address: string, extra = {}) => ({ address, space: "a", tab: "t1", status: "idle", ...extra });
+  const secs = stateSections(buildTree(spaces, [ag("1", { status: "blocked", pinned: true }), ag("2"), ag("3")]));
+  const rest = secs.find((s: any) => s.status === "idle").items[0].group;
+  expect([rest.members.length, rest.top, rest.needing]).toEqual([2, "idle", []]);
+  const pins = secs.find((s: any) => s.status === "pinned").items[0].group;
+  expect([pins.top, pins.needing.map((a: any) => a.address)]).toEqual(["blocked", ["1"]]);
+});
+
 test("astrolabe-agents: tabs of one state sort by the agent's own status time when agents() gives one", async () => {
   // o1 (blocked) and a blocked worker in its own tab of Other: the newer status time sorts first,
   // though the sidebar first saw both at once.

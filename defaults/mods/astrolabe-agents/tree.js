@@ -113,13 +113,20 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 export const SECTIONS = [["pinned", "Pinned"], ["blocked", "Needs you"], ["done", "Done"], ["working", "Working"], ["idle", "Idle"]];
 export function stateSections(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => []) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
+  // A split group's own top and needing, so a folded tab describes only the agents it holds here.
+  const part = (whole, members) => ({
+    ...whole,
+    members,
+    top: members.map(statusOf).reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null),
+    needing: members.filter((a) => needsYou(a, urgent)),
+  });
   const items = [];
   const pinned = [];
   for (const project of Array.isArray(tree) ? tree : []) {
     for (const whole of project.groups) {
       const pins = whole.members.filter((a) => a.pinned === true);
-      if (pins.length) pinned.push({ project, group: { ...whole, members: pins } });
-      const group = pins.length ? { ...whole, members: whole.members.filter((a) => a.pinned !== true) } : whole;
+      if (pins.length) pinned.push({ project, group: part(whole, pins) });
+      const group = pins.length ? part(whole, whole.members.filter((a) => a.pinned !== true)) : whole;
       if (!group.members.length) continue;
       const { rank, at } = groupKey(group, statusOf, sinceOf, kidsOf);
       items.push({ project, group, rank: Math.max(rank, RANK.idle), at, i: items.length });
