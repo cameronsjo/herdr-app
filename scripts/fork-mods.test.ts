@@ -6091,9 +6091,20 @@ test("astrolabe motion: spinners only as the sidebar's working mark, no frames; 
     }
   }
   expect(loops).toBe(2); // the full chip and the rail's "!"
-  const { BREATHE } = await load("astrolabe-agents", ["BREATHE"], Object.fromEntries(
+  const { BREATHE, BREATHE_FOR, Agents } = await load("astrolabe-agents", ["BREATHE", "BREATHE_FOR", "Agents"], Object.fromEntries(
     ["h_flex", "v_flex", "svg", "img", "props", "theme", "run", "shared", "setShared", "terminals", "spaces", "panes", "layout", "machines", "keys", "focused", "agents", "openOverlay", "notify", "window"].map((k) => [k, () => null])));
   expect(BREATHE).toEqual({ from: 1, to: 0.6, period: 3200 });
+  // Three breaths when a chip appears, then it holds still (polish pass, item 4).
+  expect(BREATHE_FOR).toBe(9600);
+  const view = Object.assign(Object.create(Agents.prototype), { changed: {}, breaths: new Set() });
+  const now = Date.now();
+  expect(view.breathing({ address: "a", since: now - 1000 })).toBe(true);
+  expect([...view.breaths]).toEqual([now - 1000 + 9600]);
+  expect(view.breathing({ address: "b", since: now - 9601 })).toBe(false);
+  expect(view.breathing({ address: "c", since: null })).toBe(false);
+  // A second chip that started later keeps its own end, so the first still stops on time.
+  expect(view.breathing({ address: "d", since: now - 500 })).toBe(true);
+  expect([...view.breaths].sort()).toEqual([now - 1000 + 9600, now - 500 + 9600]);
 });
 
 test("astrolabe press: every hover on an astrolabe mod has a press state", async () => {

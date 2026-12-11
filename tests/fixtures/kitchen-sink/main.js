@@ -121,6 +121,9 @@ import {
   window as herdrWindow,
   setWindowTitle,
   setBadge,
+  systemNotify,
+  withdrawSystemNotification,
+  nextSystemNotificationClick,
   placement,
   theme as herdrTheme,
   themes,
@@ -450,6 +453,8 @@ export default class KitchenSink extends View {
     void herdrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
+    withdrawSystemNotification("ks");
     void placement();
     void herdrTheme();
     void themes();
@@ -494,6 +499,7 @@ export default class KitchenSink extends View {
       await feedbackPickImages();
       await sendFeedback(preview.body, []);
       await nextCommand();
+      await nextSystemNotificationClick();
       await localStorage.flush();
       this.events.push("async-done");
       acx.notify(this.childEntity);

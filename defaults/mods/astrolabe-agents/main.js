@@ -166,6 +166,27 @@ export default class Agents extends View {
     if (!this.sections || typeof this.sections !== "object" || Array.isArray(this.sections)) this.sections = { stale: true };
     try { this.tabsOpen = new Set(JSON.parse(localStorage.getItem("tabsOpen") ?? "[]").filter((x) => typeof x === "string")); } catch { this.tabsOpen = new Set(); }
     cx.timer.every(30000, (cx) => cx.notify());
+    // A Needs you chip breathes for BREATHE_FOR after it appears, then holds still: when any
+    // chip's breath ends, one more render stills it (render can't start a timer of its own).
+    this.breaths = new Set();
+    cx.timer.every(1000, (cx) => {
+      const now = Date.now();
+      let ended = false;
+      for (const end of this.breaths) if (end <= now) { this.breaths.delete(end); ended = true; }
+      if (ended) cx.notify();
+    });
+  }
+
+  // Whether this blocked agent's chip still breathes: for BREATHE_FOR after its state changed,
+  // never with Reduce motion. Notes when the breath ends, so the timer above stills it (a render
+  // side effect, as track's stamps are).
+  breathing(a) {
+    if (calm()) return false;
+    const since = Number(a.since) || this.since(a);
+    const ends = since ? since + BREATHE_FOR : 0;
+    if (ends <= Date.now()) return false;
+    this.breaths.add(ends);
+    return true;
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -302,19 +323,20 @@ export default class Agents extends View {
 
   // One status per row. compact: a ! for blocked on the narrow rail. Working spins, as in the Agents
   // view (Cameron asked for it back over the design's still dot, 2026-12-08); `spin` runs on the
-  // host's spinner layer, as upstream's. The Needs you chip breathes (BREATHE, CAM-2392): `loop` runs
-  // natively too, but the host redraws the view about 30 times a second while a chip is on screen.
+  // host's spinner layer, as upstream's. A new Needs you chip breathes (BREATHE, CAM-2392) for
+  // BREATHE_FOR, then holds: `loop` runs natively too, but the host redraws the view about 30 times
+  // a second while a chip breathes.
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
     if (a.status === "crashed") return div().flex_none().px(compact ? 3 : 6).h(18).rounded(RADIUS.control).bg(t.blocked).text_size(TEXT.meta).font_semibold().text_color(t.chrome).flex().items_center().child(compact ? "!" : "Crashed"); // FORK(astrolabe-trouble)
     if (a.status === "working" && a.stalled && narrow()) return div().size(14).flex_none().rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_bold().text_color(t.muted ?? t.dim).flex().items_center().justify_center().child("…"); // FORK(attention): stalled, in the narrow rail's 14 px slot
     if (a.status === "working" && a.stalled) return div().flex_none().px(6).h(18).rounded(RADIUS.control).bg(t.dim + "26").text_size(TEXT.meta).font_semibold().text_color(t.muted ?? t.dim).flex().items_center().child("Stalled"); // FORK(attention): no sign of life for a while
     if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").id("working").size(12).mx(1).flex_none().text_color(t.working ?? t.dim).spin(900);
-    if (a.status === "blocked" && compact) return div().when(!calm(), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "blocked" && compact) return div().when(this.breathing(a), (el) => el.loop("opacity", BREATHE)).size(14).flex_none().rounded(RADIUS.control).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") {
       // Needs you, as gold words like the footer's Needs you row, not a tinted pill; the row says why before it. A click focuses the agent's pane, as the row does.
       // A relay ask on this row, and the chip opening its review, wait on CAM-2395 (CAM-2541).
-      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).when(!calm(), (el) => el.loop("opacity", BREATHE)).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
+      return div().id(`needs-${a.address ?? a.pane ?? "sub"}`).when(this.breathing(a), (el) => el.loop("opacity", BREATHE)).flex_none().h(18).text_size(TEXT.meta).font_medium().text_color(t.accent).max_w(160).flex().items_center()
         .when(Boolean(a.pane), (el) => el.cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); go({ kind: "chip", pane: a.pane }); }))
         .child(div().truncate().child("Needs you"));
     }
@@ -955,8 +977,12 @@ export default class Agents extends View {
 const INDENT = 12;
 
 // The attention move: 3.2 s there and back, full to 60 % and back. Nothing else on the
-// Astrolabe layout loops (scripts/fork-mods.test.ts pins it). Reduce motion holds it still.
+// Astrolabe layout loops (scripts/fork-mods.test.ts pins it). It stops after BREATHE_FOR, and
+// Reduce motion holds it still.
 const BREATHE = { from: 1, to: 0.6, period: 3200 };
+// How long a new chip breathes: three breaths, then it holds still. A chip that breathes forever
+// pulls at the eye from the edge of the screen; the color alone keeps saying "needs you".
+const BREATHE_FOR = 3 * BREATHE.period;
 
 // FORK(attention): why a blocked agent needs you (agents()'s `reason`, cameronsjo/herdr-app#16), in
 // words, or null when it gave none. Drawn before the Needs you chip.
