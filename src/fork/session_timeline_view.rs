@@ -8,6 +8,11 @@
 //! long backlog remains. It stops reading while nothing draws it (it asks for a redraw
 //! each tick instead, which only a shown view gets), so a closed pane's retained view
 //! costs a timer and nothing else. New rows scroll into view when the list was at its end.
+//!
+//! A recap: `.since(atMs)` and children pin a card above the list. Herdr draws the card's
+//! frame and its "Recap · HH:MM" line with how many asks came after `atMs`; the children
+//! (the recap's text, drawn by the mod) are its body. That line is its own small view that
+//! redraws whenever the list's view does, so the count follows new asks without a mod draw.
 
 use std::{
     cell::RefCell,
@@ -17,10 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Task, Window, WindowId, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::*, px};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
-    ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
+    ComponentRegistry, ConstructorDescriptor, MaterializeRequest, MethodDescriptor, RegistryError,
 };
 
 use super::session_timeline::{Ask, Entry, Made, MadeKind, Reader, Timeline, transcript_from_label};
@@ -53,7 +58,13 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
                 vec![ArgumentDescriptor::new("path", ArgumentSchema::String), ArgumentDescriptor::new("offset", ArgumentSchema::Number)],
                 payload,
             )])
-            .with_methods(Vec::new())
+            .with_methods(vec![
+                MethodDescriptor::new("since", vec![ArgumentDescriptor::new("atMs", ArgumentSchema::Number)], since_payload)
+                    .with_documentation(
+                        "Pins a recap card above the list: Herdr draws \"Recap · HH:MM\" for `atMs` (ms since the epoch) \
+                         and how many asks came after it; the element's children are the card's body.",
+                    ),
+            ])
             .with_documentation(
                 "A Claude Code session's timeline, drawn by Herdr: `sessionTimeline(path, offset)`. `path` is the transcript \
                  (an absolute `.../projects/<folder>/<uuid>.jsonl`, as the terminal's `transcript_path` label gives it; anything \
@@ -68,6 +79,17 @@ pub fn register(registry: &mut ComponentRegistry) -> Result<(), RegistryError> {
 struct Args {
     path: String,
     offset_min: i64,
+}
+
+/// A recap's time, in ms since the epoch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Since(i64);
+
+fn since_payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
+    match args {
+        [ComponentArgument::Number(at)] if at.is_finite() && *at >= 0.0 && *at < 1e15 => Ok(ComponentPayload::new(Since(at.round() as i64))),
+        _ => Err("since(atMs): atMs is a time in ms since the epoch".into()),
+    }
 }
 
 fn payload(args: &[ComponentArgument]) -> Result<ComponentPayload, String> {
@@ -85,8 +107,9 @@ impl ComponentMaterializer for Materializer {
     fn materialize(&self, mut request: MaterializeRequest<'_>) -> anyhow::Result<AnyElement> {
         let args = request.payload().downcast_ref::<Args>().ok_or_else(|| anyhow::anyhow!("sessionTimeline: no arguments"))?;
         let (label, offset_min) = (args.path.clone(), args.offset_min);
+        let since = request.methods().filter(|m| m.name() == "since").filter_map(|m| m.payload().downcast_ref::<Since>().copied()).last();
         let _ = request.take_style();
-        let _ = request.take_children()?;
+        let body = request.take_children()?;
         let Some(path) = transcript_from_label(&label) else {
             let note = if label.trim().is_empty() { "No transcript for this agent yet." } else { "That isn't a Claude Code transcript path." };
             return Ok(note_element(note));
@@ -100,7 +123,7 @@ impl ComponentMaterializer for Materializer {
                         cx.notify();
                     }
                 });
-                return Ok(view.into_any_element());
+                return Ok(with_recap(view, since, body, cx));
             }
             let window_id = key.0;
             if CLOSE_HOOKS.with_borrow(|hooks| !hooks.contains_key(&window_id)) {
@@ -126,9 +149,76 @@ impl ComponentMaterializer for Materializer {
                 }
                 map.insert(key, view.clone());
             });
-            Ok(view.into_any_element())
+            Ok(with_recap(view, since, body, cx))
         })
     }
+}
+
+/// The list, with the recap card pinned above it when the mod gave one.
+fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyElement>, cx: &mut gpui::App) -> AnyElement {
+    let Some(Since(at)) = since else {
+        return view.into_any_element();
+    };
+    // One head per list view, kept on it so it lives and goes with the view.
+    let head = match view.read(cx).head.clone() {
+        Some(head) => {
+            head.update(cx, |h, cx| {
+                if h.at != at {
+                    h.at = at;
+                    cx.notify();
+                }
+            });
+            head
+        }
+        None => {
+            let list = view.clone();
+            let head = cx.new(|cx| RecapHead { _redraw: cx.observe(&list, |_, _, cx| cx.notify()), list: list.downgrade(), at });
+            view.update(cx, |v, _| v.head = Some(head.clone()));
+            head
+        }
+    };
+    let card = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .mx(px(8.))
+        .mt(px(8.))
+        .p(px(10.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(crate::settings::color("border"))
+        .bg(crate::settings::color("raised"))
+        .child(head)
+        .children(body);
+    div().size_full().min_h(px(0.)).flex().flex_col().child(card).child(div().flex_1().min_h(px(0.)).child(view)).into_any_element()
+}
+
+/// The recap card's "Recap · HH:MM" line and how many asks came after it.
+struct RecapHead {
+    list: WeakEntity<TimelineView>,
+    at: i64,
+    /// Redraws this line whenever the list's view redraws (a new ask, a new offset).
+    _redraw: Subscription,
+}
+
+impl Render for RecapHead {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (after, offset_min) = self.list.read_with(cx, |v, _| (asks_after(&v.shown, self.at), v.offset_min)).unwrap_or((0, 0));
+        let mut head = div().flex().flex_row().gap(px(8.)).text_size(px(12.)).text_color(crate::settings::color("dim")).mb(px(6.)).child(
+            div().flex_1().min_w(px(0.)).child(SharedString::from(format!("Recap · {}", clock(self.at, offset_min)))),
+        );
+        if after > 0 {
+            head = head.child(
+                div().flex_none().text_color(crate::settings::color("accent")).child(SharedString::from(format!("{after} {} since", if after == 1 { "ask" } else { "asks" }))),
+            );
+        }
+        head
+    }
+}
+
+/// Asks (typed or sent) whose time is after `at`.
+fn asks_after(t: &Timeline, at: i64) -> usize {
+    t.entries.iter().filter(|e| matches!(e, Entry::Ask(a) if a.at_ms.is_some_and(|ms| ms > at))).count()
 }
 
 /// Drops every retained view for a closed window.
@@ -144,6 +234,8 @@ pub struct TimelineView {
     scroll: ScrollHandle,
     /// When this view last drew: polling pauses after [`IDLE`] without a draw.
     drawn: Instant,
+    /// The recap card's head line, made the first time the mod pins a recap.
+    head: Option<Entity<RecapHead>>,
     _poll: Task<()>,
 }
 
@@ -202,7 +294,7 @@ impl TimelineView {
                 }
             }
         });
-        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), _poll: poll }
+        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), head: None, _poll: poll }
     }
 
     /// The list shows its last row (within a few pixels), or has never been laid out.
@@ -396,6 +488,19 @@ mod tests {
         assert_eq!(chip_text("PR opened", &titled), "PR opened · Add trailers");
         let issue = Made { kind: MadeKind::Issue, reference: "CAM-2731".into(), title: None };
         assert_eq!(chip_text("Filed", &issue), "Filed · CAM-2731");
+    }
+
+    #[test]
+    fn since_takes_a_time_and_counts_later_asks() {
+        let ok = since_payload(&[ComponentArgument::Number(1_000.4)]).unwrap();
+        assert_eq!(ok.downcast_ref::<Since>(), Some(&Since(1_000)));
+        assert!(since_payload(&[ComponentArgument::Number(-1.0)]).is_err());
+        assert!(since_payload(&[ComponentArgument::Number(f64::INFINITY)]).is_err());
+        assert!(since_payload(&[]).is_err());
+        let ask = |at: Option<i64>| Entry::Ask(Ask { at_ms: at, text: "x".into(), from_peer: false, made: Vec::new() });
+        let t = Timeline { entries: vec![ask(Some(500)), Entry::Compacted { at_ms: Some(2_000) }, ask(Some(1_000)), ask(Some(1_500)), ask(None)], ..Default::default() };
+        assert_eq!(asks_after(&t, 1_000), 1);
+        assert_eq!(asks_after(&t, 0), 3);
     }
 
     #[test]

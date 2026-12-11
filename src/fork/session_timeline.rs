@@ -39,6 +39,8 @@ const POLL_BYTES: u64 = 16 * 1024 * 1024;
 const LINE_BYTES: usize = 32 * 1024 * 1024;
 /// Envelopes that mark a message from another session or agent, not the person.
 const PEER_OPENINGS: &[&str] = &["<hc ", "<hc>", "<relay", "<teammate-message", "<cross-session-message", "<agent-message"];
+/// Wrapper tags around a peer's text; only these come off a peer row.
+const PEER_TAGS: &[&str] = &["hc", "relay", "teammate-message", "cross-session-message", "agent-message"];
 /// Text Claude Code writes as a user row that nobody typed.
 const INJECTED: &[&str] = &[
     "This session is being continued",
@@ -343,6 +345,16 @@ impl Reader {
         } else {
             output.lines().map(str::trim).filter(|l| github_url(l, pending.kind)).map(str::to_owned).collect()
         };
+        // A pull request the session opened counts in the facts as Claude Code's own link does,
+        // whether or not a row asked for it.
+        if pending.kind == MadeKind::PullRequest {
+            for reference in &references {
+                if !self.timeline.facts.prs.contains(reference) {
+                    self.timeline.facts.prs.push(reference.clone());
+                    self.dirty = true;
+                }
+            }
+        }
         let Some(Entry::Ask(ask)) = pending.ask.and_then(|i| self.timeline.entries.get_mut(i)) else { return };
         for reference in references {
             if !ask.made.iter().any(|m| m.reference == reference) {
@@ -362,7 +374,7 @@ impl Reader {
             Some(_) => false,
             None => !meta && (command.is_some() || peer || !injected(raw)),
         };
-        let text = command.unwrap_or_else(|| first_line(raw));
+        let text = command.unwrap_or_else(|| first_line(if peer { peer_body(raw) } else { raw }));
         if !typed || text.is_empty() {
             return;
         }
@@ -471,6 +483,24 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = s.find(open)? + open.len();
     let len = s[start..].find(close)?;
     Some(&s[start..start + len])
+}
+
+/// A peer message's text inside its wrapper (`<hc from="t3">text</hc>` → `text`, up to the
+/// first `</hc>`), or the message as it is when its opening tag doesn't end on its first line.
+fn peer_body(raw: &str) -> &str {
+    let Some(rest) = raw.strip_prefix('<') else { return raw };
+    let first = rest.split('\n').next().unwrap_or_default();
+    let Some(end) = first.find('>') else { return raw };
+    let name = &first[..first.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(end)];
+    if !PEER_TAGS.contains(&name) {
+        return raw;
+    }
+    let open = &rest[end + 1..];
+    let body = match open.find(&format!("</{name}>")) {
+        Some(i) if !name.is_empty() => &open[..i],
+        _ => open,
+    };
+    if body.trim().is_empty() { raw } else { body }
 }
 
 fn first_line(s: &str) -> String {
@@ -679,8 +709,12 @@ mod tests {
         assert_eq!(a[0].text, "/go:timeline last hour");
         assert!(!a[0].from_peer);
         assert!(a[1].from_peer && a[2].from_peer);
+        assert_eq!(a[1].text, "review findings");
         assert_eq!(a[3].text, "also fix the test");
         assert!(!a[3].from_peer);
+        // A peer's text that only starts with an ordinary tag keeps it.
+        let t = read(&[json!({"type": "user", "origin": {"kind": "peer"}, "message": {"content": "<Button disabled> remains clickable"}})]);
+        assert_eq!(asks(&t)[0].text, "<Button disabled> remains clickable");
     }
 
     #[test]
@@ -717,6 +751,27 @@ mod tests {
         ]);
         assert_eq!(asks(&t)[0].made[0].reference, "https://github.com/o/r/pull/3");
         assert_eq!(asks(&t)[0].made[0].title, None);
+        assert_eq!(t.facts.prs, ["https://github.com/o/r/pull/3"], "an opened PR counts in the facts");
+        let early = read(&[
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "gh pr create --fill"}}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": "https://github.com/o/r/pull/4"}]}}),
+        ]);
+        assert_eq!(early.facts.prs, ["https://github.com/o/r/pull/4"], "with no row before it too");
+    }
+
+    #[test]
+    fn peer_wrappers_come_off() {
+        assert_eq!(peer_body("<hc from=\"t3\">review found a gap</hc>"), "review found a gap");
+        assert_eq!(peer_body("<relay session=\"x\">\nline one\nline two\n</relay>"), "\nline one\nline two\n");
+        assert_eq!(peer_body("<hc>open only"), "open only");
+        assert_eq!(peer_body("<hc from=t3"), "<hc from=t3");
+        assert_eq!(peer_body("<hc></hc>"), "<hc></hc>");
+        assert_eq!(peer_body("<hc>a</hc>\n<hc>b</hc>"), "a");
+        assert_eq!(peer_body("<hc>use <b>x</b></hc>"), "use <b>x</b>");
+        assert_eq!(peer_body("<hc>日本語</hc>"), "日本語");
+        assert_eq!(peer_body("<hc from=t3 long\ntext > more"), "<hc from=t3 long\ntext > more");
+        assert_eq!(peer_body("<Button disabled> remains clickable"), "<Button disabled> remains clickable");
+        assert_eq!(peer_body("<b>bold</b> text"), "<b>bold</b> text");
     }
 
     #[test]
