@@ -6112,7 +6112,7 @@ test("astrolabe press: every hover on an astrolabe mod has a press state", async
 
 test("astrolabe toast: quiet toasts go at 3.6 s, errors, warnings and timed ones keep the app's timing", async () => {
   const { closesEarly, FADE_IN_MS, GONE_MS } = await load("astrolabe-toast", ["closesEarly", "FADE_IN_MS", "GONE_MS"]);
-  expect([FADE_IN_MS, GONE_MS]).toEqual([200, 3600]);
+  expect([FADE_IN_MS, GONE_MS]).toEqual([180, 3600]);
   expect(closesEarly({})).toBe(true);
   expect(closesEarly({ level: "info" })).toBe(true);
   expect(closesEarly({ level: "success" })).toBe(true);

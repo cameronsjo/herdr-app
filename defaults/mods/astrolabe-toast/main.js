@@ -1,7 +1,7 @@
 // FORK(astrolabe): the astrolabe layout's notifications (its root's "toast").
 // A clone of the shipped toast mod (scripts/fork-mods.test.ts pins the source it
 // came from) plus the design's toast move (Linear CAM-2392): it fades in over
-// 200 ms and an info or success toast is gone after 3.6 s. Errors and warnings,
+// 180 ms (MOTION.base) and an info or success toast is gone after 3.6 s. Errors and warnings,
 // and a toast whose poster set its own timeout, keep the app's timing.
 // An agent's toast (`kind` "needs" or "finished", Linear CAM-2800) is the quiet
 // card: one line, 36 px tall, 300 wide, slightly see-through, with a soft
@@ -13,7 +13,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, MOTION, RISE_PX } from "./tokens.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 // An agent's toast colors by what happened: needing you is the accent (as the
@@ -24,10 +24,10 @@ const KIND_DOT = { needs: "accent", finished: "done" };
 function dotColor(p) {
   return KIND_DOT[p.kind] ?? DOT[p.level] ?? "accent";
 }
-const FADE_IN_MS = 200;
+const FADE_IN_MS = MOTION.base;
 const GONE_MS = 3600;
-// The quiet card (an agent's toast): its size, how far it drops in, and how fast.
-const QUIET = Object.freeze({ w: 300, h: 36, drop: 4, inMs: 160 });
+// The quiet card (an agent's toast): its size. It rises in like every arriving view (tokens.js).
+const QUIET = Object.freeze({ w: 300, h: 36 });
 
 // An agent's card in one line: who (bold), what happened, and a dim note (the
 // program's notice, else the project). The window titles it "<who> needs you"
@@ -109,8 +109,8 @@ export default class Toast extends View {
     const line = quietLine(p);
     return div().id("toast").size_full().flex().items_center().justify_center()
       .child(h_flex().id("toast-card")
-        .relative().top(this.shown ? 0 : QUIET.drop).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
-        .transition("top", QUIET.inMs).transition("opacity", QUIET.inMs)
+        .relative().top(this.shown ? 0 : RISE_PX).opacity(this.shown ? (needs ? 1 : 0.85) : 0)
+        .transition("top", MOTION.base).transition("opacity", MOTION.base)
         .w(QUIET.w).h(QUIET.h).flex_none().pl(12).pr(needs ? 6 : 12).gap(10).items_center()
         .rounded(RADIUS.card).bg(seeThrough(t.popover, "e6")).border(1).border_color(t.border).shadow_sm()
         .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
