@@ -580,10 +580,11 @@ export default class Asks extends View {
     return out;
   }
 
-  // The verb on a row and every other main action: gold outline, 12/500, radius 6.
+  // A row's verb (Review, Fill in, Answer): a neutral outline, 12/500, radius 6. Gold is kept for
+  // needs-you marks; the native approval card draws its own Review, so a list of verbs reads calm.
   button(t, id, label, click) {
-    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.accent)
-      .text_color(t.accent).text_size(TEXT.meta).font_medium().cursor_pointer()
+    return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
+      .text_color(t.foreground).text_size(TEXT.meta).font_medium().cursor_pointer()
       .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(click).child(label);
   }
 
@@ -646,7 +647,7 @@ export default class Asks extends View {
     return v_flex().flex_none().gap(6).px(14).py(10).rounded_r(9).bg(t.surface).border_l(2).border_color(t.accent)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().text_size(TEXT.meta).text_color(t.muted).child(label))
-        .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.accent).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
+        .child(div().id("asks-read").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().on_click(() => setShared(RECAP, null)).child("Mark as read")))
       .children(lines.map((l) => h_flex().id(`asks-recap-${l.address}`).gap(10).items_center()
         .child(div().size(8).rounded(RADIUS.pill).flex_none().bg(dotColor[l.status] ?? t.border))
         .child(h_flex().flex_1().min_w(0).gap(6)

@@ -100,7 +100,7 @@ export default class Timeline extends View {
       .when(!stop, (el) => el.child(h_flex().flex_none().gap(6).items_center().text_size(TEXT.meta).text_color(t.done)
         .child(div().size(6).rounded(RADIUS.pill).bg(t.done)).child("Live")))
       .when(Boolean(session), (el) => el.child(h_flex().id("timeline-recap").flex_none().h(24).px(9).items_center().rounded(RADIUS.control)
-        .border_1().border_color(t.accent).text_size(TEXT.meta).font_medium().text_color(t.accent)
+        .border_1().border_color(t.border).text_size(TEXT.meta).font_medium().text_color(t.foreground)
         .when(busy, (b) => b.opacity(0.6))
         .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
           .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder: typeof p.folder === "string" && p.folder ? p.folder : null })))
@@ -127,7 +127,7 @@ export default class Timeline extends View {
         h_flex().id(`timeline-recap-item-${n}`).gap(6).items_start()
           .child(div().flex_none().text_color(t.dim).child("•"))
           .child(div().flex_1().min_w(0).child(i.label ? `${i.label}: ${i.text}` : i.text))))))
-      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.accent).cursor_pointer().hover((s) => s.opacity(0.8)).active((s) => s.opacity(0.65))
+      .child(div().id("timeline-recap-open").text_size(TEXT.meta).text_color(t.muted).cursor_pointer().hover((s) => s.opacity(0.8)).active((s) => s.opacity(0.65))
         .on_click(() => this.openFull(session, agent)).child("Open full recap"));
   }
 }
