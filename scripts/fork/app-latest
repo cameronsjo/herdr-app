@@ -43,16 +43,15 @@ bad=0
 # really missing (before the first move). A failed read is an error, never
 # "nothing", or the never-backwards check would be skipped.
 have=''
-if assets=$(gh api "repos/$REPO/releases/tags/$latest_tag" --jq '.assets[].name' 2>/dev/null); then
-  if [[ $'\n'$assets$'\n' == *$'\nlatest.json\n'* ]]; then
+if assets=$(gh api "repos/$REPO/releases/tags/$latest_tag" --jq '.assets[].name' 2>"$work/err"); then
+  # The release exists, so it must hold latest.json: one missing (a failed
+  # --clobber upload) must not reset the never-backwards floor.
+  [[ $'\n'$assets$'\n' == *$'\nlatest.json\n'* ]] &&
     gh release download "$latest_tag" -R "$REPO" -p latest.json -D "$work/old" >/dev/null 2>&1 &&
-      have=$(jq -r '.version // ""' "$work/old/latest.json") && [[ -n $have ]] ||
-      { echo "app-latest: could not read $latest_tag's latest.json" >&2; exit 1; }
-  fi
-elif gh api "repos/$REPO/releases?per_page=1" --jq length >/dev/null 2>&1; then
-  : # the API answers and there is no app-latest release yet
-else
-  echo "app-latest: the GitHub API did not answer" >&2; exit 1
+    have=$(jq -r '.version // ""' "$work/old/latest.json") && [[ -n $have ]] ||
+    { echo "app-latest: could not read $latest_tag's latest.json; fix or delete the release $latest_tag" >&2; exit 1; }
+elif ! grep -q 'HTTP 404' "$work/err"; then
+  echo "app-latest: the GitHub API did not answer: $(head -c 300 "$work/err")" >&2; exit 1
 fi
 echo "app-latest: holds ${have:-nothing yet}"
 

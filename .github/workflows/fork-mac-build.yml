@@ -400,9 +400,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # FORK(app-update): never the build app-latest points the app at.
-          keep=$(gh release download app-latest -R "$GITHUB_REPOSITORY" -p latest.json -O - 2>/dev/null |
-            jq -r '.targets["macos-aarch64"].url // ""' | sed -n 's|.*/releases/download/\(browser-[0-9a-f]*\)/.*|\1|p' || true)
+          # FORK(app-update): never the build app-latest points the app at;
+          # when app-latest exists but can't be read, prune nothing this time.
+          keep=''
+          if gh release view app-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            keep=$(gh release download app-latest -R "$GITHUB_REPOSITORY" -p latest.json -O - 2>/dev/null |
+              jq -r '.targets["macos-aarch64"].url // ""' | sed -n 's|.*/releases/download/\(browser-[0-9a-f]*\)/.*|\1|p' || true)
+            [ -n "$keep" ] || { echo "::warning::app-latest's latest.json is unreadable; pruning nothing"; exit 0; }
+          fi
           gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,publishedAt,isDraft \
             --jq "[.[] | select((.tagName | startswith(\"browser-\")) and (.isDraft | not))] | sort_by(.publishedAt) | reverse | .[$KEEP:] | .[].tagName" |
             while read -r old; do

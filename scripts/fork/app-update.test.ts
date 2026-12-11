@@ -65,7 +65,7 @@ if [ "$1" = api ]; then
   path=\${2%%\\?*}; key=\${path//\\//_}
   case $2 in *head_sha=*) h=\${2#*head_sha=}; key="\${key}_\${h%%&*}" ;; esac
   f="$FIX/api/$key.json"
-  [ -f "$f" ] || exit 1
+  [ -f "$f" ] || { [ -n "$API_DOWN" ] && echo "HTTP 502" >&2 || echo "HTTP 404: Not Found" >&2; exit 1; }
   if [ "$3" = --jq ]; then jq -r "$4" "$f"; else cat "$f"; fi
   exit
 fi
@@ -128,7 +128,6 @@ beforeEach(() => {
   mkdirSync(join(dir, "api"));
   writeFileSync(join(dir, "bin/gh"), GH);
   chmodSync(join(dir, "bin/gh"), 0o755);
-  api(`repos/${REPO}/releases`, []);
 });
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
@@ -228,9 +227,10 @@ test.skipIf(skip)("a latest.json it cannot read is an error, never 'holds nothin
   expect(r.code).toBe(1);
   expect(r.out).toContain("could not read app-latest's latest.json");
   expect(calls()).not.toContain("release upload");
-  rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_releases.json`));
   rmSync(join(dir, "api", `repos_${REPO.replace("/", "_")}_releases_tags_app-latest.json`));
-  expect(run().out).toContain("did not answer");
+  expect(run({ API_DOWN: "1" }).out).toContain("did not answer");
+  api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [] });
+  expect(run().out).toContain("could not read app-latest's latest.json");
 });
 
 test.skipIf(skip)("a newest build that fails a check is skipped, an older one moves it, and the run still fails", () => {
