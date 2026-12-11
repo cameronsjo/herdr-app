@@ -1,7 +1,7 @@
 //! FORK(toasts): where the toast stack hangs. On a wide window the upstream
 //! bottom-right corner is far from where people look, so the stack hangs from
-//! the top center of the panes by default. The layout option `toast_position`
-//! picks `top` (the default), `pane` (the top center of the focused pane) or
+//! the top of the panes, centered on the window, by default. The layout option
+//! `toast_position` picks `top` (the default), `pane` (the top center of the focused pane) or
 //! `corner` (upstream's place). `src/window.rs` carries one call site.
 //! FORK(toast-max): the option `toast_max` caps how many show at once; the
 //! "needs you" cards that made room are counted under the stack.
@@ -51,6 +51,9 @@ pub(super) struct Hang {
     pub top: Pixels,
 }
 
+/// A card's width before zoom: the window's toast overlay size (`src/window.rs`).
+const CARD_W: f32 = 340.0;
+
 /// Room between the strip's top and the first card.
 fn drop_by() -> Pixels {
     settings::z(12.0)
@@ -60,13 +63,24 @@ fn drop_by() -> Pixels {
 /// option's value (a missing or unknown value means `top`), `focused` the
 /// focused pane's bounds and `panes` every shown pane's bounds, all as last
 /// painted. With no pane on screen the strip is the whole window.
-pub(super) fn hang(position: Option<&str>, focused: Option<Bounds<Pixels>>, panes: &[Bounds<Pixels>], viewport: Size<Pixels>, inset: Pixels) -> Option<Hang> {
+///
+/// `top` centers the cards on the window, not on the panes: centered on the
+/// panes, the sidebar pushed them half its width right of the window's middle,
+/// which read as off center. The strip stays over the panes, so a card never
+/// covers the sidebar; when the window's middle leaves less than a `card`
+/// width of pane on either side, the cards center on the panes instead.
+pub(super) fn hang(position: Option<&str>, focused: Option<Bounds<Pixels>>, panes: &[Bounds<Pixels>], viewport: Size<Pixels>, inset: Pixels, card: Pixels) -> Option<Hang> {
     let strip = |left: Pixels, right: Pixels, top: Pixels| Hang { left, width: (right - left).max(px(1.0)), top: top + drop_by() };
     let whole = strip(px(0.0), viewport.width, inset - drop_by());
+    let on = |b: Bounds<Pixels>| strip(b.left(), b.right(), b.top());
     match position {
         Some(CORNER) => None,
-        Some(PANE) => Some(focused.map_or_else(|| over(panes).map_or(whole, |b| strip(b.left(), b.right(), b.top())), |b| strip(b.left(), b.right(), b.top()))),
-        _ => Some(over(panes).map_or(whole, |b| strip(b.left(), b.right(), b.top()))),
+        Some(PANE) => Some(focused.or_else(|| over(panes)).map_or(whole, on)),
+        _ => Some(over(panes).map_or(whole, |b| {
+            let middle = viewport.width / 2.0;
+            let half = (middle - b.left()).min(b.right() - middle);
+            if half * 2.0 >= card { strip(middle - half, middle + half, b.top()) } else { on(b) }
+        })),
     }
 }
 
@@ -157,7 +171,7 @@ impl AppWindow {
             .collect();
         let focused = self.model.focused_pane().and_then(|id| shown.iter().find(|(p, _)| *p == id).map(|(_, b)| *b));
         let panes: Vec<_> = shown.into_iter().map(|(_, b)| b).collect();
-        hang(position, focused, &panes, viewport, inset)
+        hang(position, focused, &panes, viewport, inset, settings::z(CARD_W))
     }
 }
 
@@ -217,28 +231,42 @@ mod tests {
         size(px(2560.0), px(1080.0))
     }
 
+    fn card() -> Pixels {
+        px(340.0)
+    }
+
     #[test]
-    fn the_stack_hangs_from_the_top_center_of_the_panes_by_default() {
+    fn the_stack_hangs_from_the_panes_top_centered_on_the_window_by_default() {
         let panes = [b(300.0, 60.0, 1000.0, 1000.0), b(1300.0, 60.0, 1260.0, 500.0), b(1300.0, 560.0, 1260.0, 500.0)];
         for position in [None, Some("top"), Some("something new")] {
-            let at = hang(position, Some(panes[2]), &panes, view(), px(16.0)).expect("hangs");
-            assert_eq!((at.left, at.width), (px(300.0), px(2260.0)), "{position:?}: across every pane, not the sidebar");
+            let at = hang(position, Some(panes[2]), &panes, view(), px(16.0), card()).expect("hangs");
+            assert_eq!(at.left + at.width / 2.0, view().width / 2.0, "{position:?}: centered on the window, not the panes");
+            assert_eq!((at.left, at.width), (px(300.0), px(1960.0)), "{position:?}: inside the panes, clear of the sidebar");
             assert!(at.top > px(60.0), "{position:?}: below the panes' top edge");
         }
     }
 
     #[test]
+    fn a_wide_sidebar_on_a_narrow_window_centers_the_stack_on_the_panes() {
+        // Window middle 400, panes 300..800: 100 px left of the middle, under a card's half.
+        let narrow = size(px(800.0), px(600.0));
+        let panes = [b(300.0, 40.0, 500.0, 560.0)];
+        let at = hang(None, Some(panes[0]), &panes, narrow, px(16.0), card()).expect("hangs");
+        assert_eq!((at.left, at.width), (px(300.0), px(500.0)));
+    }
+
+    #[test]
     fn pane_follows_the_focused_pane_and_corner_keeps_upstream_s_place() {
         let panes = [b(300.0, 60.0, 1000.0, 1000.0), b(1300.0, 560.0, 1260.0, 500.0)];
-        let at = hang(Some("pane"), Some(panes[1]), &panes, view(), px(16.0)).expect("hangs");
+        let at = hang(Some("pane"), Some(panes[1]), &panes, view(), px(16.0), card()).expect("hangs");
         assert_eq!((at.left, at.width), (px(1300.0), px(1260.0)));
         assert!(at.top > px(560.0));
-        assert_eq!(hang(Some("corner"), Some(panes[1]), &panes, view(), px(16.0)), None);
+        assert_eq!(hang(Some("corner"), Some(panes[1]), &panes, view(), px(16.0), card()), None);
     }
 
     #[test]
     fn with_nothing_painted_yet_the_strip_is_the_window() {
-        let at = hang(Some("pane"), None, &[], view(), px(16.0)).expect("hangs");
+        let at = hang(Some("pane"), None, &[], view(), px(16.0), card()).expect("hangs");
         assert_eq!((at.left, at.width, at.top), (px(0.0), view().width, px(16.0)));
     }
 }
