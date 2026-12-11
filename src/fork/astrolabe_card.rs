@@ -25,9 +25,8 @@ use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{AnyElement, App, Bounds, ElementId, FontWeight, Pixels, SharedString, Stateful, Window, div, prelude::*, px};
@@ -416,12 +415,74 @@ struct Status {
     outcome: Option<Result<String, String>>,
 }
 
-/// The last `state.json` read: (path, (mtime, len) or None when missing, text).
-type StateCache = Option<(PathBuf, Option<(SystemTime, u64)>, Rc<str>)>;
+/// Parsed `state.json` snapshot cached across frames so `current(id)` is an O(1)
+/// lookup instead of re-parsing up to 8 MiB of JSON on every card and animation frame.
+#[derive(Clone)]
+enum ParsedState {
+    Empty,
+    Unreadable(String),
+    Parsed(HashMap<String, Lookup>),
+}
+
+impl ParsedState {
+    fn from_text(state_json: &str) -> Self {
+        if state_json.trim().is_empty() {
+            return Self::Empty;
+        }
+        let state: Value = match serde_json::from_str(state_json) {
+            Ok(v) => v,
+            Err(e) => return Self::Unreadable(format!("state.json is not JSON: {e}")),
+        };
+        let Some(items) = state.get("needsYou").and_then(Value::as_array) else {
+            return Self::Unreadable("state.json has no needsYou list".into());
+        };
+        let shown_v3 = state
+            .get("shownVersions")
+            .and_then(Value::as_array)
+            .is_some_and(|vs| vs.iter().any(|v| v.as_u64() == Some(u64::from(astrolabe::SHOWN_V3))));
+        let deny_reason = state.get("denyReason").and_then(Value::as_bool) == Some(true);
+        let mut by_id: HashMap<String, Lookup> = HashMap::with_capacity(items.len());
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if by_id.contains_key(id) {
+                by_id.insert(
+                    id.to_owned(),
+                    Lookup::Malformed(format!("state.json lists approval {id} more than once")),
+                );
+                continue;
+            }
+            let entry = card_from(item, id, shown_v3, deny_reason)
+                .map_or_else(|e| Lookup::Malformed(format!("approval {id}: {e}")), Lookup::Found);
+            by_id.insert(id.to_owned(), entry);
+        }
+        Self::Parsed(by_id)
+    }
+
+    fn get(&self, id: &str) -> Lookup {
+        match self {
+            Self::Empty => Lookup::NotFound,
+            Self::Unreadable(e) => Lookup::Unreadable(e.clone()),
+            Self::Parsed(map) => map.get(id).cloned().unwrap_or(Lookup::NotFound),
+        }
+    }
+}
+
+/// Minimum interval between `std::fs::metadata` checks on `state.json` so 60-120 Hz modal
+/// arming animations do not `stat()` the filesystem on every frame.
+const STAT_TTL: Duration = Duration::from_millis(100);
+
+struct CachedState {
+    path: PathBuf,
+    stamp: Option<(SystemTime, u64)>,
+    checked_at: Instant,
+    parsed: ParsedState,
+}
 
 thread_local! {
     static STATUS: RefCell<HashMap<String, Status>> = RefCell::default();
-    static STATE: RefCell<StateCache> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<CachedState>> = const { RefCell::new(None) };
     /// Tests: the state.json text to use instead of the account's.
     #[cfg(test)]
     pub(super) static TEST_STATE: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -450,41 +511,61 @@ fn state_path() -> Result<PathBuf, String> {
     Err("Astrolabe approvals need macOS or Linux".into())
 }
 
-/// `state.json`'s text, re-read only when its mtime or length changed. A
-/// missing file is empty text.
-fn read_state() -> Result<Rc<str>, String> {
+/// Looks up `id` in the cached parsed `state.json`, re-statting at most every `STAT_TTL`
+/// and re-reading/re-parsing only when `(mtime, len)` changed.
+fn lookup_cached(id: &str) -> Lookup {
     #[cfg(test)]
     if let Some(text) = TEST_STATE.with_borrow(Clone::clone) {
-        return Ok(text.into());
+        return lookup(&text, id);
     }
-    let path = state_path()?;
+    let path = match state_path() {
+        Ok(p) => p,
+        Err(e) => return Lookup::Unreadable(e),
+    };
+    let now = Instant::now();
+    if let Some(hit) = STATE.with_borrow(|s| {
+        s.as_ref()
+            .filter(|c| c.path == path && now.duration_since(c.checked_at) < STAT_TTL)
+            .map(|c| c.parsed.get(id))
+    }) {
+        return hit;
+    }
     let stamp = match std::fs::metadata(&path) {
-        Ok(m) if m.len() > STATE_MAX => return Err(format!("{} is over {STATE_MAX} bytes", path.display())),
+        Ok(m) if m.len() > STATE_MAX => return Lookup::Unreadable(format!("{} is over {STATE_MAX} bytes", path.display())),
         Ok(m) => Some((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+        Err(e) => return Lookup::Unreadable(format!("could not read {}: {e}", path.display())),
     };
-    if let Some(text) = STATE.with_borrow(|s| s.as_ref().filter(|(p, st, _)| *p == path && *st == stamp).map(|(_, _, t)| t.clone())) {
-        return Ok(text);
+    if let Some(hit) = STATE.with_borrow_mut(|s| {
+        let c = s.as_mut().filter(|c| c.path == path && c.stamp == stamp)?;
+        c.checked_at = now;
+        Some(c.parsed.get(id))
+    }) {
+        return hit;
     }
-    let text: Rc<str> = match stamp {
-        None => Rc::from(""),
-        Some(_) => std::fs::read_to_string(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?.into(),
+    let parsed = match stamp {
+        None => ParsedState::Empty,
+        Some(_) => match std::fs::read_to_string(&path) {
+            Ok(text) => ParsedState::from_text(&text),
+            Err(e) => return Lookup::Unreadable(format!("could not read {}: {e}", path.display())),
+        },
     };
     // Forget the status of items that are gone.
-    let live: Vec<String> = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|v| v.get("needsYou").and_then(Value::as_array).map(|items| items.iter().filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_owned)).collect()))
-        .unwrap_or_default();
-    STATUS.with_borrow_mut(|s| s.retain(|id, _| live.contains(id)));
-    STATE.with_borrow_mut(|s| *s = Some((path, stamp, text.clone())));
-    Ok(text)
+    STATUS.with_borrow_mut(|s| match &parsed {
+        ParsedState::Parsed(map) => s.retain(|k, _| map.contains_key(k)),
+        ParsedState::Empty | ParsedState::Unreadable(_) => s.clear(),
+    });
+    let result = parsed.get(id);
+    STATE.with_borrow_mut(|s| {
+        *s = Some(CachedState { path, stamp, checked_at: now, parsed });
+    });
+    result
 }
 
 /// The approval `id` as `state.json` has it now, a hook item's requester
 /// checked against this machine.
 pub fn current(id: &str) -> Lookup {
-    match read_state().map_or_else(Lookup::Unreadable, |text| lookup(&text, id)) {
+    match lookup_cached(id) {
         Lookup::Found(mut card) => {
             card.requester = card.hook.as_ref().map(|hook| super::astrolabe_requester::requester_for(&card.id, hook));
             Lookup::Found(card)
