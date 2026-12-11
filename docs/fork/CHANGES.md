@@ -46,6 +46,7 @@ Open upstream PRs the fork took before upstream merged them, each with `git cher
 
 - 2026-12-11, `exec` (`src/mods.rs`, `src/spawn.rs`): herdrdev/herdr-app#1849 (exec returns 2 s after the child exits even when a grandchild keeps the pipes, and the limit kills the whole process group) and #1533 (without a terminal, commands start by posix_spawn and lead their own process group, which #1849's group kill needs). Astrolabe mods run git and gh through `exec`.
 - 2026-12-11, macOS display sleep (`vendor/gpui-pre-apple`, `vendor/gpui-pre-macos`, patches A6 and M12 in `vendor/PATCHES.md`): herdrdev/herdr-app#1879, a backport of zed-industries/zed#67878. When a window turns visible again, its view display link is rebuilt, so a window no longer stops drawing after the display sleeps and wakes (herdrdev/herdr-app#1768).
+- 2026-12-11, QuickJS mod runtime (`crates/herdr-shell/src/engine/quickjs/`, `watch.rs`): herdrdev/herdr-app#1918 (a reload closes a socket whose read sits in a nested async function), #1579 (every job drain keeps the next garbage collection below the memory limit, so reference cycles keep being freed). Every Astrolabe mod runs on this runtime for as long as the app is open and reloads on each change; the GC fix matters most for that. No fork mod reads a socket yet (the relay client is native Rust), so #1918 is cheap insurance.
 
 ## Upstream syncs
 
@@ -256,6 +257,16 @@ Changed 2026-12-11 (polish pass, item 3): `tokens.js` gains the interaction stat
 ## The Needs you chip settles (`FORK(astrolabe)`)
 
 Changed 2026-12-11 (polish pass, item 4): the sidebar's Needs you chip and the rail's "!" breathe for three breaths (`BREATHE_FOR`, 9.6 s) after the agent's state changed, then hold still at full color; before, they breathed for as long as they showed. A one-second timer in `astrolabe-agents` re-renders once as each chip's breath ends, within a second (render can't start a timer). The 30 fps redraw `loop` costs now lasts those seconds only. Tests: `scripts/fork-mods.test.ts` ("astrolabe motion").
+
+## Native views share the tokens (`FORK(astrolabe-tokens)`)
+
+Changed 2026-12-11 (polish pass, item 4b): `src/fork/tokens.rs` carries `tokens.js`'s text sizes, radii, motion, press fill and state opacities for the fork's GPUI views, and a test reads `defaults/mods/astrolabe-asks/tokens.js` to hold the two equal. The approval card and modal (`astrolabe_card.rs`, `astrolabe_modal.rs`) and the session timeline view move onto it: text that was 10 to 11.5 px is now 12 (meta), 12.5 is 13 (body), the card's 16 px heading is 18 (title); radii 4 to 6 px are 6 (control) and 8 is 9 (card). A second test fails those three files on a literal text size or radius. The session chat (`astrolabe_session/`) moves later, after the performance PRs in flight there.
+
+The session chat (`astrolabe_session/`, polish pass item 4b, second part): its text that was 9.5 to 12 px is now 12 (meta) and 13 stays body; radii 4 to 7 px are 6 (control), the composer box (12) and 8 px boxes are 9 (card), and the suggestion chips and Jump to latest are pills. Each hover gains a press state: a filled hover sinks to `press()`, a text-only hover dims to `state::PRESS`. The test now covers the chat's files and fails a chat hover with no press state.
+
+## One quiet empty, loading and error state (`FORK(astrolabe-tokens)`)
+
+Changed 2026-12-11 (polish pass, item 8, mods part): `tokens.js` gains `quiet(div, t, { id, title, hint, error, action })`, one centered pattern for a pane with nothing to show: a line, a dim hint, at most one button, and for an error a small `blocked` dot. The Work queue (setup, loading, and a failed tracker with "Try again"), the Doc pane (loading and a doc that didn't open) and the Diff pane (loading, a message, "Pick a file", "No changes") use it in place of their own text lines; the words of the queue's setup and errors are kept. Loading has no delay yet (render can't start a timer); the session chat's empty and error states come with its own pass.
 
 ## Mermaid diagrams (`FORK(mermaid)`)
 

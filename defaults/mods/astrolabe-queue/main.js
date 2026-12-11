@@ -14,7 +14,7 @@ import {
   HARNESS_LABEL, HARNESS_MODE, STATES, STATE_LABEL, agentFor, agentWords, counts, fill, handOff, ordered, parseConfig, parseTasks,
   prWords, projectFrom, projectOf, stateWords, tidy,
 } from "./queue.js";
-import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink, dimMore, STATE, brighten, quiet } from "./tokens.js";
 
 // Column widths. A narrow pane shrinks the State and "Hand to" columns (the buttons wrap) before the title,
 // which keeps a floor so it never squeezes to nothing.
@@ -31,7 +31,7 @@ export default class Queue extends View {
     this.project = projectOf(this.folder);
     this.rooted = false;
     this.config = null; this.error = null; this.tasks = null; this.dropped = 0;
-    this.only = null; this.busy = new Set(); this.status = null; this.reading = false;
+    this.only = null; this.busy = new Set(); this.status = null; this.reading = false; this.asked = false;
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(60000, (cx) => this.refresh(cx));
@@ -42,9 +42,12 @@ export default class Queue extends View {
   // Reads queue.json each time, so an edit shows on the next refresh.
   refresh(cx) {
     // No folder, no project: nothing to ask the tracker for, so queue.json isn't read either.
-    if (!this.folder) { this.error = "This pane has no project folder."; return; }
+    if (!this.folder) { this.error = "This pane has no project folder."; this.asked = false; return; }
     if (this.reading) return;
     this.reading = true;
+    // True once the tracker itself is asked: only its failures are worth "Try again". Stored with
+    // the result in `finally`, so a refresh in flight never relabels the error on screen.
+    let asked = false;
     cx.spawn(async (cx) => {
       try {
         const parsed = parseConfig(await readTextFile(this.path()).catch(() => null));
@@ -54,15 +57,17 @@ export default class Queue extends View {
         if (!this.project) { this.error = "This pane has no project folder."; this.tasks = null; return; }
         const argv = fill(this.config.list, { project: this.project });
         if (!argv) { this.error = `The project name "${tidy(this.project, 40)}" can't go in the tracker command.`; return; }
+        asked = true;
         const res = await exec(argv[0], argv.slice(1), { timeout: 30000 });
         if (res.code !== 0) { this.error = `The tracker command failed: ${tidy(res.stderr || res.stdout, 160) || `exit ${res.code}`}`; return; }
         const out = parseTasks(res.stdout);
         if (out.error) { this.error = out.error; return; }
         this.error = null; this.tasks = out.tasks; this.dropped = out.dropped;
       } catch (e) {
-        this.error = `The tracker command didn't start: ${tidy(e?.message ?? e, 160)}`;
+        this.error = `${asked ? "The tracker command didn't start" : "The queue setup didn't read"}: ${tidy(e?.message ?? e, 160)}`;
       } finally {
         this.reading = false;
+        this.asked = asked;
         cx.notify();
       }
     });
@@ -183,13 +188,16 @@ export default class Queue extends View {
   }
 
   empty(t) {
-    if (this.error) return div().id("queue-error").p(16).text_color(t.blocked).child(this.error);
-    if (!this.config) {
-      return v_flex().id("queue-setup").p(16).gap(6).text_color(t.dim)
-        .child(div().child("No tracker on this Mac yet."))
-        .child(div().child(`Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.`));
+    if (this.error) {
+      return quiet(div, t, this.asked
+        ? { id: "queue-error", error: true, title: "The tracker didn't answer", hint: this.error, action: { label: "Try again", onClick: (cx) => this.refresh(cx) } }
+        : { id: "queue-error", error: true, title: "The queue isn't set up", hint: this.error });
     }
-    return div().id("queue-loading").p(16).text_color(t.dim).child("Reading the tracker…");
+    if (!this.config) {
+      return quiet(div, t, { id: "queue-setup", title: "No tracker on this Mac yet.",
+        hint: `Name the command that lists tasks in ${this.path()}: {"tracker": "Linear", "list": ["queue-linear", "list", "{project}"], "start": ["queue-linear", "start", "{id}"]}.` });
+    }
+    return quiet(div, t, { id: "queue-loading", title: "Reading the tracker…" });
   }
 
   render(_cx) {

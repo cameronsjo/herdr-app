@@ -7,7 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
 import { agents, panes, focused, exec, hc, run, shared, setShared, theme, settings, window, props } from "herdr";
 import { diffRows, parseNumstat, parsePr, PR_FIELDS, subtitle, title, mergeBlock, githubUrl, remoteRepo, ownerAgent, sendBlock, agentName, noteMessage, fixMessage, fixBatch, MODES, rangeFor, parseLog, lastLookKey, visible, NO_FETCH, RISKY_CONFIG, configRefusal, headerLines, parseUnified, displayWidth, blankRun, blankColumns, inkColumns, untab, SETTLED } from "./review.js";
-import { TEXT, RADIUS, lift, brighten, sink, dimMore } from "./tokens.js";
+import { TEXT, RADIUS, lift, brighten, sink, dimMore, quiet } from "./tokens.js";
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
 const faintAccent = (t) => (/^#[0-9a-f]{6}$/i.test(t.accent ?? "") ? `${t.accent}47` : t.border);
@@ -602,8 +602,11 @@ export default class Diff extends View {
                 }, (range) => items.slice(range.start, range.end).map((it, k) =>
                   it.note ? this.noteCard(it.note, t, owner, block) : it.edit ? this.editor(t) : this.diffRow(it.row, t, size, range.start + k))).size_full())))
             .child(Scrollbar.vertical("diff-rows").viewport_from_layout().absolute().inset_0())
-            .when(!items.length, (e) => e.child(div().absolute().top(12).px(14).text_size(TEXT.meta).text_color(t.dim).font_family(settings().ui_font ?? "Recursive")
-              .child(this.loading || this.pending > 0 ? "Loading…" : this.message ?? (this.files.length ? "Select a file" : "No changes")))))
+            .when(!items.length, (e) => e.child(div().absolute().inset_0().flex().font_family(settings().ui_font ?? "Recursive")
+              .child(quiet(div, t, this.loading || this.pending > 0 ? { id: "diff-loading", title: "Loading…" }
+                : this.message ? { id: "diff-message", title: this.message }
+                : this.files.length ? { id: "diff-pick", title: "Pick a file", hint: "Its changes show here." }
+                : { id: "diff-none", title: "No changes" })))))
           .child(h_flex().flex_none().flex_wrap().gap(10).px(14).py(10).items_center().border_t(1).border_color(t.border)
             .child(div().flex_1().min_w(STATUS_MIN).truncate().text_size(TEXT.meta).text_color(t.muted).child(this.status ?? (this.cut.length ? `Not all shown: ${this.cut.join("; ")}` : items.length ? this.message ?? "" : "")))
             .child(this.button(t, "ask-fix", "Ask agent to fix", { block: fixOff, onClick: (cx) => this.send(fixMessage(batch, this.pr), batch, cx, unsent.length - batch.length) }))
