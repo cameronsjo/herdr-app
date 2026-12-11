@@ -53,6 +53,8 @@ test("tokens: a migrated mod draws text sizes and radii only from the tokens", a
         // A press drawn any way but the two recipes, or a hover or press with its own number or color.
         for (const hit of line.matchAll(/\.active\((?!sink\)|dimMore\))[^)]*\)?/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         for (const hit of line.matchAll(/\.hover\(\(?\w*\)? => [^;]*?\b\w+\((?:"#[0-9a-fA-F]{3,8}|0?\.[0-9])/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
+        // A lift sinks; a dim or a brighten dims more.
+        for (const hit of line.matchAll(/\.hover\((lift|liftText)\(t\)\)\.active\(dimMore\)|\.hover\((dim|brighten\(t\))\)\.active\(sink\)/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
         // A move timed by a number literal, bare or as a policy's duration.
         for (const hit of line.matchAll(/\.(transition|spring)\(\s*"\w+"\s*,\s*(\{[^}]*duration:\s*)?[0-9]/g)) bad.push(`${m}/${f}:${i + 1} ${hit[0]}`);
       });

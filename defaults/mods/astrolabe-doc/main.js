@@ -494,7 +494,7 @@ export default class Doc extends View {
     const name = journal ? "Journal" : file.split("/").pop();
     // The name and the close mark are siblings, so a click on the mark never also opens the tab.
     return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
-      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(dimMore))
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover(lift(t)).active(sink))
       .child(Popover.new(`doc-tab-pop-${i}`).anchor("top_left").mouse_button("right").open(this.menuTab === i)
         // A right-click opens the menu; a press outside or Escape closes it.
         .on_open_change((open, cx) => { if (open) this.menuTab = i; else if (this.menuTab === i) this.menuTab = null; cx.notify(); })
@@ -511,11 +511,11 @@ export default class Doc extends View {
   // The Copy menu in the pane's row.
   copyMenu(t) {
     const item = (id, text, how) => div().id(`doc-copy-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover(lift(t)).active(dimMore).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.copyOpen = false; this.copy(how, cx); cx.notify(); }).child(text);
     return Popover.new("doc-copy-pop").anchor("top_right").open(this.copyOpen)
       .on_open_change((open, cx) => { this.copyOpen = open; cx.notify(); })
       .trigger(h_flex().id("doc-copy").flex_none().px(8).py(3).gap(4).items_center().rounded(RADIUS.control).cursor_pointer()
-        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(dimMore)
+        .text_color(t.accent).when(this.copyOpen, (el) => el.bg(t.selected)).hover(lift(t)).active(sink)
         .tooltip(this.selection ? "Copy the highlighted part" : "Copy the doc").child("Copy").child(div().text_color(t.dim).child("⌄")))
       .content(v_flex().id("doc-copy-items").w(210).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
         .child(item("markdown", "Copy as markdown", "markdown"))
@@ -526,7 +526,7 @@ export default class Doc extends View {
   // A tab's right-click menu.
   tabMenu(t, file, i, journal) {
     const item = (id, text, act) => div().id(`doc-tab-menu-${i}-${id}`).h(26).px(10).flex().items_center().rounded(RADIUS.control).cursor_pointer()
-      .text_color(t.foreground).hover(lift(t)).active(dimMore).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
+      .text_color(t.foreground).hover(lift(t)).active(sink).on_click((_e, cx) => { this.menuTab = null; act(cx); cx.notify(); }).child(text);
     return v_flex().id(`doc-tab-menu-${i}`).w(170).mt(4).p(4).gap(1).text_size(TEXT.meta).bg(t.popover).border_1().border_color(t.border).rounded(RADIUS.card).shadow_md()
       .child(item("beside", "Open beside", () => this.openBeside(file)))
       .child(item("path", "Copy path", (cx) => cx.write_to_clipboard(file)))
