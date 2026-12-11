@@ -5,8 +5,9 @@
 //! size never passes through mod JavaScript.
 //!
 //! The view polls every [`POLL`] on a background thread, and again at once while a
-//! long backlog remains. It stops polling while nothing draws it, so a closed pane's
-//! retained view costs a timer and nothing else.
+//! long backlog remains. It stops reading while nothing draws it (it asks for a redraw
+//! each tick instead, which only a shown view gets), so a closed pane's retained view
+//! costs a timer and nothing else. New rows scroll into view when the list was at its end.
 
 use std::{
     cell::RefCell,
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, Context, Entity, SharedString, Subscription, Task, Window, WindowId, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Task, Window, WindowId, div, prelude::*, px};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
     ComponentRegistry, ConstructorDescriptor, MaterializeRequest, RegistryError,
@@ -140,6 +141,7 @@ pub struct TimelineView {
     shown: Timeline,
     error: Option<String>,
     offset_min: i64,
+    scroll: ScrollHandle,
     /// When this view last drew: polling pauses after [`IDLE`] without a draw.
     drawn: Instant,
     _poll: Task<()>,
@@ -152,7 +154,16 @@ impl TimelineView {
             let reader = reader.clone();
             async move |weak, cx| {
                 loop {
-                    let Ok(shown_recently) = weak.update(cx, |v: &mut Self, _| v.drawn.elapsed() < IDLE) else { break };
+                    // A view not drawn lately asks to be: a shown one draws and reads again next tick.
+                    let Ok(shown_recently) = weak.update(cx, |v: &mut Self, cx| {
+                        let shown = v.drawn.elapsed() < IDLE;
+                        if !shown {
+                            cx.notify();
+                        }
+                        shown
+                    }) else {
+                        break;
+                    };
                     let mut behind = false;
                     if shown_recently {
                         let reader = reader.clone();
@@ -165,11 +176,15 @@ impl TimelineView {
                                 (polled.err().map(|e| e.to_string()), r.behind(), changed.then(|| r.timeline().clone()))
                             })
                             .await;
-                        behind = read.1;
+                        // After an error, wait a tick rather than retry at once.
+                        behind = read.1 && read.0.is_none();
                         let alive = weak.update(cx, |v, cx| {
                             let mut redraw = v.error != read.0;
                             v.error = read.0;
                             if let Some(t) = read.2 {
+                                if t.entries.len() > v.shown.entries.len() && v.at_end() {
+                                    v.scroll.scroll_to_bottom();
+                                }
                                 v.shown = t;
                                 redraw = true;
                             }
@@ -187,7 +202,13 @@ impl TimelineView {
                 }
             }
         });
-        Self { shown: Timeline::default(), error: None, offset_min, drawn: Instant::now(), _poll: poll }
+        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), _poll: poll }
+    }
+
+    /// The list shows its last row (within a few pixels), or has never been laid out.
+    fn at_end(&self) -> bool {
+        let max = self.scroll.max_offset().y;
+        max <= px(0.) || -self.scroll.offset().y >= max - px(8.)
     }
 
     fn clock(&self, ms: Option<i64>) -> String {
@@ -196,11 +217,11 @@ impl TimelineView {
 }
 
 impl Render for TimelineView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Instant::now();
         let dim = crate::settings::color("dim");
         let fg = crate::settings::color("foreground");
-        let mut list = div().id("timeline-rows").size_full().min_h(px(0.)).flex().flex_col().px(px(8.)).pb(px(8.)).overflow_y_scroll();
+        let mut list = div().id(("timeline-rows", cx.entity_id())).track_scroll(&self.scroll).size_full().min_h(px(0.)).flex().flex_col().px(px(8.)).pb(px(8.)).overflow_y_scroll();
 
         let facts = &self.shown.facts;
         let mut line: Vec<(String, &str)> = Vec::new();
