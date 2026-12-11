@@ -13,7 +13,7 @@ const PLAN: &str = "# Fix the refresh race\\n\\n## Problem\\n\\nTwo refreshes ca
 fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
     cx.update(herdr_shell::init);
     let setup = format!(
-        "this.error = null; this.file = '/fixture/Work/plans/auth-fix.md'; this.adopt('{PLAN}'); this.root = '/fixture/Work'; this.vault = 'Work'; this.agent = '{agent}'; \
+        "this.error = null; this.file = '/fixture/Work/plans/auth-fix.md'; this.tabs = ['/fixture/Notes/ideas.md', this.file]; this.active = 1; this.adopt('{PLAN}'); this.root = '/fixture/Work'; this.vault = 'Work'; this.agent = '{agent}'; \
          this.linksIn = ['/fixture/Work/notes/session-tokens.md', '/fixture/Work/adr/ADR-014 token storage.md']; {extra}"
     );
     let (tree, _, _) = draw_with(cx, "mods/astrolabe-doc", json!({}), 268, &setup, |values| {
@@ -26,7 +26,7 @@ fn doc(cx: &mut TestAppContext, agent: &str, extra: &str) -> String {
 fn the_doc_pane_shows_the_path_vault_agent_views_outline_and_links_in(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "");
     for want in [
-        "\"plans/auth-fix.md\"", "Vault: Work · linked from Done", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
+        "doc-tab-0", "\"ideas.md\"", "doc-tab-1", "\"auth-fix.md\"", "doc-tab-close-1", "doc-tab-add", "Vault: Work · linked from Done", "doc-mode-Read", "doc-mode-Edit", "doc-mode-Split",
         "doc-outline", "\"Outline\"", "\"Fix the refresh race\"", "\"Problem\"", "\"Approach\"", "\"Steps\"",
         "\"Links in\"", "\"session-tokens\"", "\"ADR-014 token storage\"", "doc-text", "doc-approve", "\"Approve plan\"", "doc-send", "Comment to Done",
     ] {
@@ -70,7 +70,7 @@ fn subtree<'a>(tree: &'a str, id: &str) -> Vec<&'a str> {
 fn the_doc_pane_offers_approve_only_on_a_plan_and_lists_docs_when_bare(cx: &mut TestAppContext) {
     let tree = doc(cx, "t2", "this.file = '/fixture/Work/notes/ideas.md';");
     assert!(!tree.contains("doc-approve"), "{tree}");
-    let bare = doc(cx, "t2", "this.file = null; this.folder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md', '/fixture/Work/plans/b.md'];");
+    let bare = doc(cx, "t2", "this.file = null; this.tabs = []; this.active = -1; this.folder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md', '/fixture/Work/plans/b.md'];");
     for want in ["doc-pick", "Markdown in ~/Work, newest first", "\"a.md\"", "\"plans/b.md\""] {
         assert!(bare.contains(want), "missing {want}: {bare}");
     }
@@ -87,4 +87,18 @@ fn the_doc_pane_rail_folds_away(cx: &mut TestAppContext) {
         assert!(!shut.contains(gone), "{gone}: {shut}");
     }
     assert!(shut.contains("doc-text"), "{shut}");
+    // The vault and agent line moves to the row.
+    assert!(shut.contains("Vault: Work · linked from Done"), "{shut}");
+}
+
+/// The + button lists the folder's docs in place of the doc; the tabs stay.
+#[gpui::test]
+fn the_doc_pane_plus_lists_docs_and_keeps_the_tabs(cx: &mut TestAppContext) {
+    let tree = doc(cx, "t2", "this.picking = true; this.pickFolder = '/fixture/Work'; this.recent = ['/fixture/Work/a.md'];");
+    for want in ["doc-tab-0", "doc-tab-1", "doc-pick", "\"a.md\""] {
+        assert!(tree.contains(want), "missing {want}: {tree}");
+    }
+    for gone in ["doc-text", "doc-outline", "doc-mode-Read"] {
+        assert!(!tree.contains(gone), "{gone}: {tree}");
+    }
 }

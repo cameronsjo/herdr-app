@@ -11,7 +11,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input } from
 import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
-  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs,
+  sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab,
 } from "./doc.js";
 import { TEXT, RADIUS } from "./tokens.js";
 
@@ -32,14 +32,15 @@ export default class Doc extends View {
     this.selection = null; this.status = null; this.sending = false;
     this.root = null; this.vault = null; this.linksIn = []; this.recent = null;
     this.editor = null; this.saved = null; this.dirty = false;
-    this.history = [];
+    // The docs open in this pane, one tab each; `active` is the shown one (-1: none).
+    this.tabs = []; this.active = -1; this.picking = false; this.pickFolder = null; this.pickNote = null;
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
     this.comment = InputState.new({ placeholder: "Comment to the agent" });
     this.comment.on("submit", (_e, cx) => this.send(cx));
     const file = typeof p.file === "string" ? p.file : "";
     const start = file === "~" || file.startsWith("~/") ? (this.on ? "" : home() + file.slice(1)) : file;
-    if (start && ABSOLUTE.test(start)) this.open(start, cx, false);
+    if (start && ABSOLUTE.test(start)) this.open(start, cx);
     else if (file) this.error = `Give an absolute path, not "${file}"`;
     else this.pick(cx);
     if (checking()) return;
@@ -48,21 +49,28 @@ export default class Doc extends View {
   }
 
   // Shows another doc in this pane once an unsaved edit is saved; a failed save stays put and
-  // says so. `back` keeps the doc it leaves for the Back link; `popped` takes that link's entry.
-  open(file, cx, back = true, popped = false) {
+  // says so. `where` is "here" (the shown tab now holds it) or "new" (a tab of its own, or the
+  // tab that already holds it). A tab that already shows the file just comes forward.
+  open(file, cx, where = "here") {
     if (typeof file !== "string" || !ABSOLUTE.test(file)) return;
-    if (this.dirty || this.saving) {
-      const pending = this.dirty ? this.save(cx) : this.saving;
-      // A save that left newer typing unsaved (typed during the write) stays put too.
-      cx.spawn(async (cx) => { if (await pending && !this.dirty) this.show(file, cx, back, popped); });
-      return;
-    }
-    this.show(file, cx, back, popped);
+    this.picking = false;
+    if (file === this.file) { cx.notify(); return; }
+    this.afterSave(cx, () => this.show(file, cx, where));
   }
 
-  show(file, cx, back, popped) {
-    if (popped) this.history.pop();
-    if (back && this.file) this.history.push(this.file);
+  // Runs `next` now, or once an unsaved edit is saved; a failed save (or newer typing during
+  // the write) stays put.
+  afterSave(cx, next) {
+    if (this.dirty || this.saving) {
+      const pending = this.dirty ? this.save(cx) : this.saving;
+      cx.spawn(async (cx) => { if (await pending && !this.dirty) next(); });
+      return;
+    }
+    next();
+  }
+
+  show(file, cx, where = "here") {
+    ({ tabs: this.tabs, active: this.active } = placeTab(this.tabs, this.active, file, where));
     this.file = file; this.text = null; this.error = null; this.selection = null; this.status = null; this.mode = "Read";
     this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
     this.watch?.cancel?.(); this.watch = null;
@@ -153,12 +161,17 @@ export default class Doc extends View {
     });
   }
 
-  // A bare Doc pane lists the folder's markdown files, newest first.
+  // A bare Doc pane, or the + button, lists the folder's markdown files, newest first: the pane's
+  // project folder, else the open doc's root or folder. With a doc open, a problem shows in the
+  // list instead of replacing the doc.
   pick(cx) {
-    const folder = this.folder;
-    if (!folder) { this.error = "No folder to look in"; return; }
+    const folder = this.folder ?? this.root ?? (this.file ? this.file.replace(/\/[^/]*$/, "") || "/" : null);
+    const say = (text) => { if (this.file) this.pickNote = text; else this.error = text; };
+    this.pickNote = null;
+    if (!folder) { say("No folder to look in"); return; }
     // A home or root folder is too big to walk: open the pane from a project's terminal.
-    if (folder === "/" || (!this.on && folder.replace(/\/$/, "") === home().replace(/\/$/, ""))) { this.error = "Open the Doc pane from a project's terminal to list its docs"; return; }
+    if (folder === "/" || (!this.on && folder.replace(/\/$/, "") === home().replace(/\/$/, ""))) { say("Open the Doc pane from a project's terminal to list its docs"); return; }
+    if (this.pickFolder !== folder) { this.pickFolder = folder; this.recent = null; }
     if (checking()) { this.recent = []; return; }
     cx.spawn(async (cx) => {
       try {
@@ -166,7 +179,7 @@ export default class Doc extends View {
         // stat once (GNU `stat -f` also succeeds: it means the filesystem). Sorted newest first here.
         const r = await exec("sh", ["-c", 'if stat -c %Y "$1" >/dev/null 2>&1; then set -- "$1" -c "%Y %n"; else set -- "$1" -f "%m %N"; fi; find "$1" -maxdepth 3 \\( -name .git -o -name node_modules -o -name .obsidian \\) -prune -o -type f \\( -iname "*.md" -o -iname "*.markdown" \\) -exec stat "$2" "$3" {} +', "docs", folder], { on: this.on, timeout: 8000 });
         this.recent = recentDocs(r.stdout);
-      } catch (e) { this.recent = []; this.error = `Cannot list ${folder}: ${e}`; }
+      } catch (e) { this.recent = []; say(`Cannot list ${folder}: ${e}`); }
       cx.notify();
     });
   }
@@ -246,7 +259,7 @@ export default class Doc extends View {
       // and a path with a newline is refused, so output lines can't be confused.
       const realRoot = await this.real(root), realHit = await this.real(hit);
       if (!realHit) { this.status = { level: "info", text: `Not opened: ${hit} doesn't exist.` }; cx.notify(); return; }
-      if (realRoot && inside(realHit, realRoot)) this.open(realHit, cx);
+      if (realRoot && inside(realHit, realRoot)) this.open(realHit, cx, "new");
       else { this.status = { level: "info", text: `Not opened: ${hit} is outside ${tilde(root, home())}.` }; cx.notify(); }
     });
   }
@@ -292,6 +305,34 @@ export default class Doc extends View {
     this.deliver(message, cx, () => { this.comment.set_value(""); this.selection = null; });
   }
 
+  // Closes tab `i`. The shown tab saves first; the next tab shows, or the folder's docs when none is left.
+  closeTab(i, cx) {
+    const leaving = this.tabs[i];
+    if (!leaving) return;
+    // Found again by its file when it runs: a save may have finished after other tabs closed.
+    const drop = () => {
+      const at = this.tabs.indexOf(leaving);
+      if (at < 0) return;
+      const wasShown = at === this.active;
+      ({ tabs: this.tabs, active: this.active } = dropTab(this.tabs, this.active, at));
+      if (!wasShown) { cx.notify(); return; }
+      if (this.active >= 0) { this.picking = false; this.show(this.tabs[this.active], cx, "here"); return; }
+      this.file = null; this.text = null; this.error = null; this.status = null; this.selection = null; this.mode = "Read";
+      this.saved = null; this.dirty = false; this.editor?.release(); this.editor = null; this.linksIn = [];
+      this.watch?.cancel?.(); this.watch = null; this.reads++;
+      this.picking = true; this.pick(cx);
+      cx.notify();
+    };
+    if (i === this.active) this.afterSave(cx, drop); else drop();
+  }
+
+  // The + button: the folder's docs, newest first; a pick opens in a tab of its own.
+  addTab(cx) {
+    this.picking = !this.picking;
+    if (this.picking) this.pick(cx);
+    cx.notify();
+  }
+
   toggleRail(cx) {
     this.railOpen = !this.railOpen;
     if (this.railOpen) localStorage.removeItem("rail"); else localStorage.setItem("rail", "closed");
@@ -324,20 +365,45 @@ export default class Doc extends View {
       .child(text);
   }
 
-  header(t) {
+  // One tab: the file's name, its path on hover, and a close mark.
+  tab(t, file, i) {
+    const on = i === this.active && !this.picking;
+    const name = file.split("/").pop();
+    // The name and the close mark are siblings, so a click on the mark never also opens the tab.
+    return h_flex().id(`doc-tab-${i}`).h(26).max_w(200).flex_none().pr(4).gap(2).items_center().rounded(RADIUS.control)
+      .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75)))
+      .child(div().id(`doc-tab-open-${i}`).min_w(0).h_full().pl(10).pr(4).flex().items_center().tooltip(shown(file, this.root))
+        .when(!on, (el) => el.cursor_pointer().on_click((_e, cx) => this.open(file, cx, "new")))
+        .child(div().min_w(0).truncate().child(name)))
+      .child(div().id(`doc-tab-close-${i}`).flex_none().px(4).rounded(RADIUS.control).text_color(t.dim).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.opacity(0.75)).on_click((_e, cx) => this.closeTab(i, cx)).child("✕"));
+  }
+
+  // Where the doc sits and who it reports to: the rail's top line, or the row's when the rail is shut.
+  where() {
     const agent = agentOf(agents(), this.agent);
-    const where = [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
+    return [this.vault ? `Vault: ${this.vault}` : null, agent ? `linked from ${agent.name}` : null].filter(Boolean).join(" · ");
+  }
+
+  header(t) {
+    const where = this.where();
     const railButton = h_flex().id("doc-rail").size(24).flex_none().items_center().justify_center().rounded(RADIUS.control).cursor_pointer()
       .when(this.railOpen, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
       .on_click((_e, cx) => this.toggleRail(cx))
       .child(svg("mods/astrolabe-doc/rail.svg").size(14).text_color(this.railOpen ? t.foreground : t.dim));
-    return h_flex().id("doc-head").h(32).flex_none().pl(10).pr(16).gap(8).items_center().text_size(TEXT.meta).font_medium()
-      .when(Boolean(this.file) && this.text !== null, (el) => el.child(railButton))
-      .when(this.history.length > 0, (el) => el.child(this.link(t, "doc-back", "‹", (cx) => { const prev = this.history[this.history.length - 1]; if (prev) this.open(prev, cx, false, true); })))
-      .child(div().flex_none().truncate().max_w(320).text_color(t.foreground).child(this.file ? this.path() : "Docs"))
-      .child(div().flex_1().min_w(0).truncate().font_normal().text_color(t.dim).child(where))
+    const add = div().id("doc-tab-add").flex_none().px(6).py(2).rounded(RADIUS.control).cursor_pointer()
+      .text_color(this.picking ? t.foreground : t.dim).when(this.picking, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.opacity(0.75))
+      .tooltip("Open another doc").on_click((_e, cx) => this.addTab(cx)).child("+");
+    return h_flex().id("doc-head").h(36).flex_none().pl(10).pr(16).gap(4).items_center().text_size(TEXT.meta).font_medium()
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.child(railButton))
+      .child(h_flex().id("doc-tabs").flex_shrink(1).min_w(0).gap(2).items_center().overflow_hidden()
+        .children(this.tabs.map((f, i) => this.tab(t, f, i))))
+      .when(this.tabs.length > 0, (el) => el.child(add))
+      .when(this.tabs.length === 0, (el) => el.child(div().flex_none().text_color(t.foreground).child("Docs")))
+      .child(div().flex_1())
+      .when(!this.railOpen && Boolean(where) && !this.picking, (el) => el.child(div().id("doc-where").min_w(0).flex_shrink(1).truncate().font_normal().text_color(t.dim).child(where)))
       .when(this.dirty, (el) => el.child(div().flex_none().font_normal().text_color(t.dim).child("Unsaved")))
-      .when(Boolean(this.file) && this.text !== null, (el) => el.children(MODES.map((m) => m === this.mode
+      .when(Boolean(this.file) && this.text !== null && !this.picking, (el) => el.children(MODES.map((m) => m === this.mode
         ? div().id(`doc-mode-${m}`).flex_none().px(8).py(3).rounded(RADIUS.control).bg(t.selected).text_color(t.foreground).child(m)
         : this.link(t, `doc-mode-${m}`, m, (cx) => this.setMode(m, cx)))));
   }
@@ -345,12 +411,14 @@ export default class Doc extends View {
   nav(t) {
     const heads = this.heads ?? [];
     const top = Math.min(...heads.map((h) => h.level), 6);
+    const where = this.where();
     return v_flex().id("doc-outline").w(190).flex_none().h_full().border_r(1).border_color(t.border).p(14).gap(8).text_size(TEXT.meta).overflow_y_scrollbar()
+      .when(Boolean(where), (el) => el.child(div().id("doc-where").text_color(t.dim).child(where)).child(div().h(4)))
       .child(div().text_color(t.dim).child("Outline"))
       .children(heads.length ? heads.map((h, i) => div().id(`doc-h-${i}`).truncate().pl((h.level - top) * 10)
         .when(h.level === top, (el) => el.font_semibold()).text_color(t.foreground).child(h.text)) : [div().text_color(t.dim).child("No headings")])
       .when(this.linksIn.length > 0, (el) => el.child(div().mt(12).text_color(t.dim).child("Links in"))
-        .children(this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx)).truncate())));
+        .children(this.linksIn.map((f, i) => this.link(t, `doc-in-${i}`, f.split("/").pop().replace(/\.(md|markdown)$/i, ""), (cx) => this.open(f, cx, "new")).truncate())));
   }
 
   reader(t) {
@@ -377,18 +445,21 @@ export default class Doc extends View {
   }
 
   picker(t) {
-    const rows = this.recent;
+    const rows = this.pickNote ? [] : this.recent;
+    const folder = tilde(this.pickFolder ?? this.folder ?? "", home());
+    const head = this.pickNote ?? (rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${folder}, newest first` : `No markdown files in ${folder}`);
     return v_flex().id("doc-pick").flex_1().min_h(0).p(20).gap(6).text_size(TEXT.body).overflow_y_scrollbar()
-      .child(div().text_color(t.dim).text_size(TEXT.meta).child(rows === null ? "Looking for docs…" : rows.length ? `Markdown in ${tilde(this.folder, home())}, newest first` : `No markdown files in ${tilde(this.folder, home())}`))
+      .child(div().text_color(t.dim).text_size(TEXT.meta).child(head))
       .children((rows ?? []).map((f, i) => h_flex().id(`doc-pick-${i}`).h(28).px(8).gap(8).items_center().rounded(RADIUS.control).cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, false))
-        .child(div().truncate().text_color(t.foreground).child(shown(f, this.folder)))));
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click((_e, cx) => this.open(f, cx, "new"))
+        .child(div().truncate().text_color(t.foreground).child(shown(f, this.pickFolder ?? this.folder)))));
   }
 
   render(_cx) {
     const t = theme();
     const root = v_flex().id("astrolabe-doc").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(TEXT.body).child(this.header(t));
     if (!this.file) return root.child(this.error ? div().p(16).text_color(t.dim).child(this.error) : this.picker(t));
+    if (this.picking) return root.child(this.picker(t));
     if (this.text === null) return root.child(div().p(16).text_color(t.dim).child(this.error || "Loading…"));
     const editing = this.mode !== "Read" && this.editor;
     const body = this.mode === "Edit" && editing
