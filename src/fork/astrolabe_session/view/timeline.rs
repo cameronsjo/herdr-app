@@ -128,7 +128,7 @@ impl SessionView {
             .flex()
             .flex_col()
             .child(
-                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "✦", label.into(), state)
+                step_row(ElementId::Name(format!("as-think-{row_key}").into()), open, "…", label.into(), state)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.toggle_row(&key_owned, false, false);
                         if ix < this.rendered_row_count {
