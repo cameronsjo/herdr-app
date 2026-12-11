@@ -860,7 +860,8 @@ export default class Projects extends View {
             .children(c.actions.map((a) => button(`${id}-${a.id}`, a.label, act(a))))));
     };
     // A plain link under the cards, not a dashed placeholder card.
-    const other = div().id("home-other").px(4).text_size(TEXT.meta).text_color(t.muted).cursor_pointer()
+    // With no project listed it is the view's one action, so it reads at the body size in the text color.
+    const other = div().id("home-other").self_start().px(4).text_size(poster ? TEXT.body : TEXT.meta).text_color(poster ? t.foreground : t.muted).cursor_pointer()
       .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
       .on_click(() => void this.other())
       .child("Open another folder…");
