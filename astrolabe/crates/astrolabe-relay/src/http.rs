@@ -213,9 +213,10 @@ async fn doc_page(
 }
 
 type AssetStamp = (SystemTime, u64);
+type AssetCache = Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>>;
 
-fn asset_cache() -> &'static Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (AssetStamp, Vec<u8>)>>> = OnceLock::new();
+fn asset_cache() -> &'static AssetCache {
+    static CACHE: OnceLock<AssetCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
