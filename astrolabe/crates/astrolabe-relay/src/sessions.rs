@@ -412,21 +412,32 @@ impl SessionManager {
         let Some(s) = self.sessions.get_mut(session_id) else {
             return false;
         };
-        let before = s.clone();
+        let mut changed = false;
         match id.harness_session_id {
-            Some(hid) if is_uuid(&hid) => s.harness_session_id = Some(hid),
+            Some(hid) if is_uuid(&hid) => {
+                if s.harness_session_id.as_deref() != Some(hid.as_str()) {
+                    s.harness_session_id = Some(hid);
+                    changed = true;
+                }
+            }
             Some(hid) => eprintln!(
                 "[astrolabe-relay] harness session id is not a UUID; not recorded. SessionId: {session_id}, HarnessSessionId: {hid:?}"
             ),
             None => {}
         }
-        if id.session_file.is_some() {
-            s.session_file = id.session_file;
+        if let Some(file) = id.session_file
+            && s.session_file.as_ref() != Some(&file)
+        {
+            s.session_file = Some(file);
+            changed = true;
         }
-        if id.model.is_some() {
-            s.model = id.model;
+        if let Some(model) = id.model
+            && s.model.as_deref() != Some(model.as_str())
+        {
+            s.model = Some(model);
+            changed = true;
         }
-        if *s != before {
+        if changed {
             self.save();
         }
         true

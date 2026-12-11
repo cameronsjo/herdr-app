@@ -426,15 +426,10 @@ impl ApprovalQueue {
     }
 
     fn drain_where(&mut self, pred: impl Fn(&ApprovalBinding) -> bool) -> Vec<PendingApproval> {
-        let ids: Vec<String> = self
+        let mut out: Vec<PendingApproval> = self
             .pending
-            .iter()
-            .filter(|(_, p)| p.binding.as_ref().is_some_and(&pred))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut out: Vec<PendingApproval> = ids
-            .iter()
-            .filter_map(|id| self.pending.remove(id))
+            .extract_if(|_, p| p.binding.as_ref().is_some_and(&pred))
+            .map(|(_, p)| p)
             .collect();
         out.sort_by(|a, b| a.item.id.cmp(&b.item.id));
         out
@@ -443,15 +438,10 @@ impl ApprovalQueue {
     /// Removes and returns every item whose monotonic awake TTL has elapsed. The caller
     /// writes the deny for each one (fail closed).
     pub fn sweep_expired(&mut self, now: Instant) -> Vec<PendingApproval> {
-        let expired_ids: Vec<String> = self
+        let mut out: Vec<PendingApproval> = self
             .pending
-            .iter()
-            .filter(|(_, p)| p.expired_at(now))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut out: Vec<PendingApproval> = expired_ids
-            .iter()
-            .filter_map(|id| self.pending.remove(id))
+            .extract_if(|_, p| p.expired_at(now))
+            .map(|(_, p)| p)
             .collect();
         out.sort_by(|a, b| a.item.id.cmp(&b.item.id));
         out
