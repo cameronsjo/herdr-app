@@ -421,7 +421,7 @@ fn ask_row(i: usize, ask: &Ask, time: &str) -> AnyElement {
 
 fn made_chip(i: usize, j: usize, m: &Made) -> AnyElement {
     let (word, color) = match m.kind {
-        MadeKind::PullRequest => ("PR opened", crate::settings::color("dim")),
+        MadeKind::PullRequest => ("PR opened", crate::settings::color("foreground")),
         MadeKind::Issue => ("Filed", crate::settings::color("done")),
     };
     let text = chip_text(word, m);
