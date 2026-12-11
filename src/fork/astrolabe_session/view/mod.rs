@@ -232,6 +232,7 @@ impl SessionView {
             self.markdown_cache.clear();
             self.markdown_cache_order.clear();
             self.rendered_row_count = 0;
+            self.motion.reset();
             let new_len = self.store.timeline_len();
             self.list_state.reset(new_len);
             self.rendered_row_count = new_len;
@@ -279,7 +280,10 @@ impl SessionView {
                 let splice_start = self.rendered_row_count.saturating_sub(2);
                 let replaced = self.rendered_row_count - splice_start;
                 self.list_state.splice(splice_start..self.rendered_row_count, replaced + delta);
-                self.motion.rows_added(self.rendered_row_count, new_len);
+                let keys: Vec<String> = (self.rendered_row_count..new_len)
+                    .filter_map(|ix| self.store.timeline_row(ix).map(|row| row.row_key().to_owned()))
+                    .collect();
+                self.motion.rows_added(self.rendered_row_count, new_len, keys);
             } else {
                 self.list_state.reset(new_len);
                 self.motion.reset();

@@ -86,15 +86,19 @@ where
 /// one turn per 900 ms), so "working" looks the same in the chat. It turns
 /// in the scene without re-rendering the view.
 pub fn spinner(size: Pixels, color: gpui::Hsla) -> gpui::Svg {
-    gpui::svg()
+    let svg = gpui::svg()
         .data(include_bytes!("../../defaults/mods/workspace-chrome/spinner.svg"))
         .flex_none()
         .size(size)
-        .text_color(color)
-        .with_timed_transformation(gpui::TimedTransformation::rotation(
-            std::time::Duration::from_millis(SPIN_MS),
-            gpui::Transformation::default(),
-        ))
+        .text_color(color);
+    // Reduce Motion: the spinner holds still (GPUI's own flag is never set from macOS).
+    if crate::fork::a11y::calm() {
+        return svg;
+    }
+    svg.with_timed_transformation(gpui::TimedTransformation::rotation(
+        std::time::Duration::from_millis(SPIN_MS),
+        gpui::Transformation::default(),
+    ))
 }
 
 /// One spinner turn, as the sidebar's `spin(900)`.

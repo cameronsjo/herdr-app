@@ -16,30 +16,33 @@ const SETTLE: Duration = Duration::from_millis(400);
 /// What moves in the chat right now.
 #[derive(Default)]
 pub(super) struct ChatMotion {
-    /// Rows added while the pane was open, and when.
-    fresh: Vec<(usize, Instant)>,
+    /// Rows added while the pane was open, by row key, and when. Keyed by row, not
+    /// index, so a row that reshapes or shifts never inherits another's fade.
+    fresh: Vec<(String, Instant)>,
     /// The step the person last opened, and when.
     opened: Option<(String, Instant)>,
 }
 
 impl ChatMotion {
-    /// Notes rows `old..new` as just added, unless they are the first load or a backlog.
-    pub(super) fn rows_added(&mut self, old: usize, new: usize) {
+    /// Notes the rows `keys` (those at `old..new`) as just added, unless they are the
+    /// first load or a backlog.
+    pub(super) fn rows_added(&mut self, old: usize, new: usize, keys: impl IntoIterator<Item = String>) {
         let now = Instant::now();
-        self.fresh.retain(|(ix, at)| *ix < new && now.duration_since(*at) < SETTLE);
+        self.fresh.retain(|(_, at)| now.duration_since(*at) < SETTLE);
         if old == 0 || new <= old || new - old > LIVE_BATCH {
             return;
         }
-        self.fresh.extend((old..new).map(|ix| (ix, now)));
+        self.fresh.extend(keys.into_iter().map(|key| (key, now)));
     }
 
-    /// Forgets every new row (the list was rebuilt).
+    /// Forgets every new row and opened step (the list was rebuilt).
     pub(super) fn reset(&mut self) {
         self.fresh.clear();
+        self.opened = None;
     }
 
-    pub(super) fn is_fresh(&self, ix: usize) -> bool {
-        self.fresh.iter().any(|(i, at)| *i == ix && at.elapsed() < SETTLE)
+    pub(super) fn is_fresh(&self, row_key: &str) -> bool {
+        self.fresh.iter().any(|(key, at)| key == row_key && at.elapsed() < SETTLE)
     }
 
     pub(super) fn opened(&mut self, row_key: &str) {
@@ -80,14 +83,20 @@ mod tests {
     #[test]
     fn only_live_rows_arrive() {
         let mut m = ChatMotion::default();
-        m.rows_added(0, 30);
-        assert!(!m.is_fresh(29), "the first load appears still");
-        m.rows_added(30, 31);
-        assert!(m.is_fresh(30), "a live reply arrives");
-        m.rows_added(31, 40);
-        assert!(!m.is_fresh(35), "a backlog appears still");
+        let keys = |r: std::ops::Range<usize>| r.map(|ix| format!("text:{ix}")).collect::<Vec<_>>();
+        m.rows_added(0, 30, keys(0..30));
+        assert!(!m.is_fresh("text:29"), "the first load appears still");
+        m.rows_added(30, 31, keys(30..31));
+        assert!(m.is_fresh("text:30"), "a live reply arrives");
+        assert!(!m.is_fresh("text:29"), "only the new row");
+        m.rows_added(31, 40, keys(31..40));
+        assert!(!m.is_fresh("text:35"), "a backlog appears still");
+        m.rows_added(40, 39, keys(39..39));
+        assert!(m.is_fresh("text:30"), "a shrink adds nothing and keeps what is settling");
+        m.opened("a");
         m.reset();
-        assert!(!m.is_fresh(30));
+        assert!(!m.is_fresh("text:30"));
+        assert!(!m.just_opened("a"), "a rebuild forgets the opened step too");
     }
 
     #[test]

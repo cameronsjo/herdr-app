@@ -12,7 +12,8 @@ impl SessionView {
         };
 
         // The person's own message appears at once; what the agent adds arrives.
-        let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(ix);
+        let arrives = !matches!(row, TimelineRow::User { .. }) && self.motion.is_fresh(row.row_key());
+        let arrive_id = ElementId::Name(format!("as-arrive-{}", row.row_key()).into());
         let inner: AnyElement = match row {
             TimelineRow::User { block_index, .. } => self.render_user_block(block_index, cx),
             TimelineRow::AssistantText { block_index, .. } => self.render_assistant_text(block_index, cx),
@@ -28,7 +29,7 @@ impl SessionView {
 
         let row = div().w_full().px(px(12.)).py(px(4.)).child(inner);
         if arrives {
-            tokens::arrive(row.relative(), ("as-arrive", ix)).into_any_element()
+            tokens::arrive(row.relative(), arrive_id).into_any_element()
         } else {
             row.into_any_element()
         }
