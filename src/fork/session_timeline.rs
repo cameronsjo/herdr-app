@@ -366,10 +366,10 @@ impl Reader {
             Some(_) => false,
             None => !meta && (command.is_some() || peer || !injected(raw)),
         };
-        if !typed || raw.is_empty() {
+        let text = command.unwrap_or_else(|| first_line(raw));
+        if !typed || text.is_empty() {
             return;
         }
-        let text = command.unwrap_or_else(|| first_line(raw));
         self.timeline.facts.asks += 1;
         self.timeline.entries.push(Entry::Ask(Ask { at_ms: at, text, from_peer: peer, made: Vec::new() }));
         self.dirty = true;
@@ -478,7 +478,7 @@ fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
 }
 
 fn first_line(s: &str) -> String {
-    cut(s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""))
+    s.lines().map(|l| cut(l.trim())).map(|l| l.trim().to_owned()).find(|l| !l.is_empty()).unwrap_or_default()
 }
 
 fn cut(s: &str) -> String {
@@ -549,7 +549,7 @@ fn github_url(line: &str, kind: MadeKind) -> bool {
         MadeKind::PullRequest => "pull",
         MadeKind::Issue => "issues",
     };
-    let name = |p: &str, max: usize| !p.is_empty() && p.len() <= max && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    let name = |p: &str, max: usize| !p.is_empty() && !p.starts_with('.') && p.len() <= max && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     parts.len() == 4
         && name(parts[0], 39)
         && name(parts[1], 100)
@@ -563,7 +563,7 @@ fn github_url(line: &str, kind: MadeKind) -> bool {
 fn tracker_ref(output: &str) -> Option<String> {
     let made: Value = serde_json::from_str(output.trim()).ok()?;
     let id = [&made["identifier"], &made["id"]].into_iter().filter_map(Value::as_str).find(|id| is_tracker_id(id));
-    let url = made["url"].as_str().filter(|u| u.starts_with("https://") && u.len() <= 2048 && !u.chars().any(hidden));
+    let url = made["url"].as_str().filter(|u| u.starts_with("https://") && u.len() <= 2048 && !u.chars().any(|c| hidden(c) || c.is_whitespace()));
     id.or(url).map(str::to_owned)
 }
 
@@ -888,6 +888,8 @@ mod tests {
         assert!(github_url("https://github.com/o-1/r.x_y/pull/12", MadeKind::PullRequest));
         assert!(!github_url("https://github.com/o\u{1b}[2J/r/pull/1", MadeKind::PullRequest));
         assert!(!github_url(&format!("https://github.com/{}/r/pull/1", "a".repeat(40)), MadeKind::PullRequest));
+        assert!(!github_url("https://github.com/../../pull/1", MadeKind::PullRequest));
+        assert_eq!(first_line("\u{200b}\nreal"), "real");
         assert_eq!(clean("a\u{2028}b\u{061c}c\u{e0041}d\u{ad}e", 10), "abcde");
     }
 
