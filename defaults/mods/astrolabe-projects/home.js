@@ -7,14 +7,11 @@
 
 import { belongs, expandHome, shownField } from "./projects.js";
 
-// "Good morning" before noon, "Good afternoon" before six, else "Good evening".
-export const greeting = (hour) => (hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.");
-
-// The count as the footer shows it, in words.
+// The count as the footer shows it, in words, as the home view's heading: "6 need you".
 export function needsWords(n) {
   const count = Number.isInteger(n) && n > 0 ? Math.min(n, 999) : 0;
-  if (count === 0) return "Nothing needs you.";
-  return count === 1 ? "1 thing needs you." : `${count} things need you.`;
+  if (count === 0) return "Nothing needs you";
+  return count === 1 ? "1 needs you" : `${count} need you`;
 }
 
 // Text on one line: control, format and bidi characters dropped, cut to `n`.
