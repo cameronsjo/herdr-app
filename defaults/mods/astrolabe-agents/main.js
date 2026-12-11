@@ -416,8 +416,9 @@ export default class Agents extends View {
     // helper has no pane to walk to. On the rail each has its own row.
     const listedKids = (address) => (kids.get(address) ?? []).map((k) => k.t.address).filter((k) => nested.has(k) && this.listed.has(k));
     // A crashed row is not a live agent, so the walk skips it (CAM-2391).
-    // The walk follows what is drawn: in the state view, section by section.
-    const walked = sections ? [{ groups: sections.flatMap((sec) => sec.items.map((x) => x.group)) }] : tree;
+    // The walk follows what is drawn: in the state view, run by run, skipping a folded Stale run. A
+    // folded tab's agents are still walked, as a folded project's are.
+    const walked = sections ? [{ groups: sections.filter((r) => r.status !== "stale" || this.sections.stale === false).flatMap((r) => r.items.map((x) => x.group)) }] : tree;
     setAgentOrder(treeOrder(walked, listedKids).filter((x) => this.listed.has(x)));
 
     const tabs = new Map(sp.flatMap((s) => s.tabs ?? []).map((tab) => [tab.id, tab]));
@@ -672,10 +673,10 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))
-        .child(h_flex().flex_none().items_center().gap(2).children(g.members.slice(0, 3).map((a) => icon(a.program, 16, t.foreground)).filter(Boolean)))
+        .child(h_flex().flex_none().items_center().gap(2).children([...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean)))
         .child(div().flex_1().min_w(0).truncate().text_color(g.top === "idle" ? t.muted : t.foreground).child(g.tab.name || label(g.members[0])))
         .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length)))
-        .when(Boolean(g.top), (el) => el.child(this.status(t, { status: g.top })))
+        .when(Boolean(g.top), (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, { status: g.top, address: `grp-${g.tab.id}` }, true))))
         .child(div()
           .id(`open-tab-${g.tab.id}`)
           .size(18)
@@ -697,7 +698,7 @@ export default class Agents extends View {
       for (const [n, run] of sections.entries()) {
         if (n > 0) rows.push(div().id(`rule-${run.status}`).flex_none().h(1).mx(8).my(4).bg(t.border));
         if (run.status === "stale") {
-          // Stale starts folded: one line with how many, a click opens it (remembered).
+          // Stale starts folded (no stored choice reads as folded): one line with how many, a click opens it (remembered).
           const folded = this.sections.stale !== false;
           const count = run.items.reduce((k, x) => k + x.group.members.length, 0);
           rows.push(h_flex()

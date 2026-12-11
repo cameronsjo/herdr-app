@@ -3268,6 +3268,8 @@ test("astrolabe-agents: the header switches to the state view, one list whose wa
   let stale = old.redraw();
   expect(textOf(at(stale.nodes, "run-stale"))).toContain("1 older than 8 h");
   expect(stale.ids).not.toContain("ag-w7");
+  // Folded, the keys skip it too.
+  expect(old.orders.at(-1)).not.toContain("w7");
   at(stale.nodes, "run-stale").handlers.on_click({}, cx);
   stale = old.redraw();
   expect(stale.ids.at(-1)).toBe("ag-w7");
@@ -3764,6 +3766,11 @@ test("astrolabe-agents tree.js: urgencyList puts each tab in its most urgent age
   expect(withPin[0].items.map((i: any) => i.group.members.map((m: any) => m.address))).toEqual([["2"]]);
   expect(withPin.find((x: any) => x.status === "working").items.map((i: any) => i.group.members.map((m: any) => m.address))).toEqual([["1"]]);
   expect(urgencyList([], new Set())).toEqual([]);
+  // The shown tab never goes stale: it stays in Idle.
+  const shownTree = buildTree(spaces.map((sp) => ({ ...sp, tabs: sp.tabs.map((t) => (t.id === "t4" ? { ...t, active: true } : t)) })), list, new Set(), new Set(), { folded: new Set(), sinceOf: () => 0 });
+  const kept = urgencyList(shownTree, new Set(), (a: any) => since[a.address] ?? 0, () => [], { now });
+  expect(kept.some((x: any) => x.status === "stale")).toBe(false);
+  expect(kept.find((x: any) => x.status === "idle").items.map((i: any) => i.group.tab.id)).toContain("t4");
 });
 
 test("astrolabe-agents tree.js: looped finds every terminal in a parent loop and nothing that only leads into one", async () => {

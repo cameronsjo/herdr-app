@@ -105,7 +105,8 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 // The "By state" view as one list (Cameron, 2026-12-11; was five sections with a project label
 // each). Each tab with an agent goes in one run: Pinned, then Needs you (blocked, a crash, or a
 // blocked helper), Working, Idle (done and idle together, done first: done is a finish nobody has
-// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago).
+// looked at), and Stale (a tab whose agents are all idle and last changed over `staleMs` ago,
+// unless it is the shown tab).
 // A tab takes its most urgent agent's run (a sub-agent drawn under its parent counts for the
 // parent's tab; a status the sidebar doesn't know counts as idle); in a run, the more urgent tab
 // first, then the newest status change, then tree order. Pinned agents leave their tab for the
@@ -115,6 +116,7 @@ export function sortGroups(groups, statusOf, sinceOf, kidsOf) {
 export const STALE_MS = 8 * 3600000;
 export const RUNS = ["pinned", "blocked", "working", "idle", "stale"];
 const LIST_RANK = { blocked: 4, crashed: 4, working: 3, done: 2, idle: 1 };
+const RUN_OF = { 4: "blocked", 3: "working", 2: "idle", 1: "idle" };
 export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf = () => [], { now = Date.now(), staleMs = STALE_MS } = {}) {
   const statusOf = (a) => (needsYou(a, urgent) ? "blocked" : a.status);
   // A split group's own top and needing, so a folded tab describes only the agents it holds here.
@@ -141,7 +143,9 @@ export function urgencyList(tree, urgent = new Set(), sinceOf = () => 0, kidsOf 
   }
   items.sort((a, b) => b.rank - a.rank || b.at - a.at || a.i - b.i);
   for (const x of items) {
-    const run = x.rank === 4 ? "blocked" : x.rank === 3 ? "working" : x.rank === 1 && x.at > 0 && now - x.at > staleMs ? "stale" : "idle";
+    // The shown tab never goes stale: it would hide in the folded run.
+    const old = x.rank === LIST_RANK.idle && x.at > 0 && now - x.at > staleMs && x.group.shown !== true;
+    const run = old ? "stale" : RUN_OF[x.rank] ?? "idle";
     runs[run].push({ project: x.project, group: x.group });
   }
   return RUNS.map((status) => ({ status, items: runs[status] })).filter((r) => r.items.length > 0);
