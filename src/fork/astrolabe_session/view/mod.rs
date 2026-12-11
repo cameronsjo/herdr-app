@@ -15,6 +15,7 @@
 //! - `tabs.rs`: the Plan and Files tabs.
 //! - `composer.rs`: everything below the timeline.
 //! - `motion.rs`: new rows arriving and opened steps unfolding.
+//! - `quiet.rs`: the Chat view before its first row (empty, connecting, relay down).
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -53,6 +54,7 @@ mod composer;
 mod header;
 mod message_actions;
 mod motion;
+mod quiet;
 mod rows;
 mod tabs;
 mod timeline;
@@ -594,6 +596,9 @@ impl Render for SessionView {
         let fg = crate::settings::color("foreground");
 
         let body: AnyElement = match self.store.active_tab {
+            SessionTab::Chat if self.store.timeline_len() == 0 => {
+                self.render_empty_chat().map_or_else(|| div().into_any_element(), |el| el.into_any_element())
+            }
             SessionTab::Chat => {
                 let weak = cx.weak_entity();
                 let timeline = list(self.list_state.clone(), move |ix, _window, cx| {

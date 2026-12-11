@@ -28,8 +28,11 @@ impl SessionView {
             .pt(px(4.))
             .pb(px(12.));
 
-        // Connection / error banner when not Live.
+        // Connection / error banner when not Live. An empty chat says it in the middle
+        // of the pane instead (`quiet.rs`).
+        let empty = self.store.timeline_len() == 0;
         match &self.store.connection {
+            _ if empty => {}
             ConnectionState::Reconnecting { attempt, error } => {
                 let msg = error.as_deref().unwrap_or("reconnecting to astrolabe-relay");
                 box_el = box_el.child(

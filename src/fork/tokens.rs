@@ -8,7 +8,7 @@
 // with no native user yet still belongs here.
 #![allow(dead_code)]
 
-use gpui::{AnimationExt as _, Pixels, Styled as _, px};
+use gpui::{AnimationExt as _, Pixels, Styled as _, prelude::FluentBuilder as _, px};
 
 /// Text sizes. Four, held strictly; `META` (12) is the floor.
 pub mod text {
@@ -99,6 +99,33 @@ pub fn spinner(size: Pixels, color: gpui::Hsla) -> gpui::Svg {
 
 /// One spinner turn, as the sidebar's `spin(900)`.
 pub const SPIN_MS: u64 = 900;
+
+/// A pane with nothing to show, as `tokens.js` `quiet` draws it: one centered
+/// line (with a small `blocked` dot for an error) and a dim hint under it.
+pub fn quiet(title: impl Into<gpui::SharedString>, hint: Option<gpui::SharedString>, error: bool) -> gpui::Div {
+    use gpui::{ParentElement as _, div};
+    let line = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(text::BODY)
+        .text_color(crate::settings::color("foreground"))
+        .when(error, |el| el.child(div().size(px(6.)).flex_none().rounded(radius::PILL).bg(crate::settings::color("blocked"))))
+        .child(div().child(title.into()));
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(24.))
+        .child(line)
+        .when_some(hint, |el, hint| {
+            el.child(div().max_w(px(420.)).text_size(text::META).text_color(crate::settings::color("dim")).text_center().child(hint))
+        })
+}
 
 /// The fill a quiet control sinks to while pressed (`tokens.js` `PRESS`).
 pub fn press() -> gpui::Hsla {
