@@ -119,6 +119,9 @@ struct Wk {
     js_dialogs_shown: u32,
     /// User checked "Prevent this page from creating additional dialogs" on this document.
     js_dialogs_suppressed: bool,
+    /// Last container size fitted by `place_page_in`; cleared when zoom/viewport changes so
+    /// steady-state GPUI paint frames skip redundant ObjC `superview`/`pageZoom`/`frame` calls.
+    last_fit_room: Option<NSSize>,
 }
 
 /// An in-flight person-profile download. `WKDownload.delegate` is weak, so we
@@ -545,6 +548,7 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
                 growing: false,
                 js_dialogs_shown: 0,
                 js_dialogs_suppressed: false,
+                last_fit_room: None,
             },
         )
     });
@@ -761,12 +765,22 @@ pub fn set_viewport(id: &str, viewport: Option<Viewport>) -> Result<(), String> 
 
 /// The block shows `id`'s container at `size` this frame (view.rs). GPUI
 /// sizes the container itself, after the frame, so the page goes by `size`.
-pub fn fit(id: &str, size: NSSize, _resized: bool) {
+pub fn fit(id: &str, size: NSSize, resized: bool) {
+    if !resized
+        && STATE.with_borrow(|s| s.pages.get(id).is_some_and(|p| p.last_fit_room == Some(size)))
+    {
+        return;
+    }
     place_page_in(id, Some(size));
 }
 
 /// Puts the page in its container: filling it, or at its viewport's size.
 fn place_page(id: &str) {
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = None;
+        }
+    });
     place_page_in(id, None);
 }
 
@@ -790,6 +804,11 @@ fn place_page_in(id: &str, room: Option<NSSize>) {
     if had.origin != frame.origin || had.size != frame.size {
         web.setFrame(frame);
     }
+    STATE.with_borrow_mut(|s| {
+        if let Some(p) = s.pages.get_mut(id) {
+            p.last_fit_room = Some(room);
+        }
+    });
 }
 
 fn clips(view: &NSView) -> bool {
