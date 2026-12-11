@@ -53,30 +53,32 @@ impl AppWindow {
     /// `agent.dismiss`: puts away an agent's error (until an error in a later
     /// turn) or takes off its attention label, and marks its turn seen, so it
     /// leaves Needs you for Idle. Approvals and questions are refused: they
-    /// are answered in the agent.
+    /// are answered in the agent. The row changes when the core echoes the
+    /// labels; a failed write says so.
     pub(super) fn fork_dismiss(&mut self, a: &Value, cx: &mut Context<Self>) {
         let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
         let Some(rec) = self.live.get(&t) else { return self.fail(format!("no running terminal {t:?}")) };
         let turn = rec.get("turn").and_then(Value::as_u64);
         let mut labels = match attention::dismissal(rec) {
+            // An attention label left under the error would show it blocked again once the error ends.
+            Some(attention::Dismissal::Error(turn)) if attention::attention(rec).is_some() => json!({ (attention::DISMISSED): turn.to_string(), (attention::LABEL): "" }),
             Some(attention::Dismissal::Error(turn)) => json!({ (attention::DISMISSED): turn.to_string() }),
             Some(attention::Dismissal::Attention) => json!({ (attention::LABEL): "" }),
+            None if turn.is_none() && rec.get("status").and_then(Value::as_str) == Some("error") => {
+                return self.fail(format!("agent.dismiss: the core did not say terminal {t}'s turn: this core is too old to dismiss an error"));
+            }
             None => return self.fail(format!("agent.dismiss: terminal {t} has no error or note to dismiss (approvals and questions are answered in the agent)")),
         };
         if let Some(turn) = turn {
             labels["herdr.seen"] = json!(turn.to_string());
-            // Shown as seen now, not after the core's round trip.
-            self.model.set_turn(&t, turn, Some(turn));
-            self.written_seen.insert(t.clone(), turn);
         }
         let core = self.core.clone();
         let params = json!({ "terminal": t, "labels": labels });
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = core.call("terminal.label", params) {
-                    tracing::warn!("dismiss labels: {e:#}");
-                }
-            })
-            .detach();
+        cx.spawn(async move |this, cx| {
+            let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
+            tracing::warn!("dismiss labels for {t}: {e:#}");
+            let _ = this.update(cx, |this, _| this.fail(format!("agent.dismiss: could not label terminal {t}: {e:#}")));
+        })
+        .detach();
     }
 }
