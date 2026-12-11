@@ -15,13 +15,13 @@ The install commands in upstream's README install upstream's app, not this one.
    - **Build it.** Follow [CLAUDE.md § Building](CLAUDE.md#building) (the `vendor/ghostty` submodule and Zig 0.16), run `just browser-build --webkit`, then `bash scripts/browser-daily on` to make it your everyday app ([details](docs/browser-dev.md#as-your-everyday-herdr)).
 3. Switch to the Astrolabe layout with `layout.switch` (`ctrl-shift-l` cycles layouts).
 
-The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/). Each release attaches it as `astrolabe-macos-aarch64.tar.gz`, and the update agent installs it to `~/.local/bin` while no relay is running.
+The Astrolabe relay (the background service behind the Chat pane and approvals) lives in [`astrolabe/`](astrolabe/), with its own build steps in its README. Releases don't ship it yet.
 
 ## Updates
 
 Today the `daily-update` agent keeps the app current. It checks for a new build, verifies where it came from, and installs it. If the app is open, it waits until the Mac has been idle for 5 minutes, then restarts it (your terminals keep running). `daily-update apply` installs right away ([details](docs/browser-dev.md#keeping-it-current-scriptsforkdaily-update)).
 
-Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is in progress.
+Fork builds are moving to the app's own updater, which downloads in the background and shows a **Restart** prompt. CI already publishes the feed; the app side is not merged yet.
 
 ## The Astrolabe layout
 
@@ -64,7 +64,8 @@ if [ -n "${HC_TERMINAL_ID:-}" ]; then
       limit_pct: .rate_limits.five_hour.used_percentage,
       limit_reset: .rate_limits.five_hour.resets_at,
       cache_until: .prompt_cache.expires_at
-    } | to_entries[] | select(.value != null) | "\(.key)=\(.value)"' <<<"$json")
+    } | to_entries[] | select(.value != null)
+      | "\(.key)=\(.value | tostring | gsub("\n"; " "))"' <<<"$json")
   [ ${#labels[@]} -gt 0 ] && hc label "$HC_TERMINAL_ID" "${labels[@]}" >/dev/null 2>&1
 fi
 jq -r '.model.display_name' <<<"$json"
