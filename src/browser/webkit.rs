@@ -816,12 +816,13 @@ pub fn agent_gone(id: &str) {
     open(id, parent, url, agent_profile);
 }
 
-/// Records a page change and tells the window.
+/// Records a page change and tells the window only when a field actually changed.
 fn changed(id: &str, change: impl FnOnce(&mut Page)) {
     let page = STATE.with_borrow_mut(|s| {
         let p = s.pages.get_mut(id)?;
+        let before = p.page.clone();
         change(&mut p.page);
-        Some(p.page.clone())
+        (p.page != before).then(|| p.page.clone())
     });
     if let Some(page) = page {
         send(Event::Page { browser: id.to_owned(), page });
