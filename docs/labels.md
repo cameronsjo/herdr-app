@@ -60,6 +60,14 @@ client's usual order.
 In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and
 read `pinned` from `agents()`; they never write the label themselves.
 
+<!-- FORK(attention) -->
+## `herdr.dismissed=<turn>`: an error put away
+
+The desktop app writes it with `agent.dismiss {terminal}`. While the
+terminal is in `error` and its `turn` equals this value, the app shows it
+idle; an error in a later turn needs the person again. Any other value
+means nothing. The app never removes it.
+
 ## Adding more
 
 Labels suit small values that change at human speed. Use the `herdr.`

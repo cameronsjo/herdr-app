@@ -218,6 +218,8 @@ export interface AgentInfo {
   attention?: string | null;
   /** Working, with no new screen or report for `stall_minutes` (fork.json). */
   stalled?: boolean;
+  /** An error the person put away with `agent.dismiss`: shown idle until an error in a later turn. */
+  dismissed?: boolean;
 }
 
 /** Terminals whose program reports a status (agents), in space, tab, pane order. Live. */
