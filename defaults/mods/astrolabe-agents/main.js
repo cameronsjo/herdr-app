@@ -505,6 +505,8 @@ export default class Agents extends View {
         ))
         .when(Boolean(fold), (el) => el.child(fold))
         // No age on a row (CAM-2610): a finished row with a prompt cache shows its time left, nothing else.
+        // FORK(attention): an error the person put away (agent.dismiss) says so, dim.
+        .when(a.dismissed === true, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child("Error · dismissed")))
         .when(cacheShown(a, when, all, now), (el) => el.child(fork.timeColumn(a, when, now, t, duration, 11, all)))
         // A blocked row says why in words, then the chip (CAM-2610).
         .when(a.status === "blocked" && Boolean(reasonOf(a)), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(TEXT.meta).text_color(t.muted).child(reasonOf(a))))
@@ -941,7 +943,10 @@ function cacheShown(a, when, all, now) {
 
 // The pane's own menu: the layout's terminal menu, with the pane's own props. Sized for
 // astrolabe-menu (its mod.json height); the host's right-click reads that file, a mod can't.
+// FORK(attention): `dismissable` offers Dismiss for an error or attention note (agent.dismiss).
 function paneMenu(a) {
   const name = layout()?.terminal_menu || "menu";
-  openOverlay({ mod: name, kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } });
+  const dismissable = a.status === "blocked" && (a.reason === "error" || a.reason === "attention");
+  const target = { pane: a.pane, terminal: a.address, ...(dismissable ? { dismissable: true } : {}) };
+  openOverlay({ mod: name, kind: "popup", width: 220, height: 373, props: { tab: "pane", target } });
 }

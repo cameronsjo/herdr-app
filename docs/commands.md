@@ -592,6 +592,14 @@ Search the focused terminal's screen and scrollback; the find bar and query stay
 
 No arguments.
 
+## `agent.dismiss`
+
+Put away an agent's error, or the note that it stopped waiting on you, so it leaves Needs you for Idle; an error in a later turn needs you again. Approvals and questions are answered in the agent.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+
 ## `agent.focus`
 
 Show an agent (sub-agents too).

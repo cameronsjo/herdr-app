@@ -3067,7 +3067,7 @@ const nodesOf = (node: any): any[] => (node && typeof node === "object" ? [node,
 // inlined, against a stubbed element chain. `opts.width` sets the sidebar's width (under 160: the rail).
 // `opts.workers`: sub-agents with a pane, each in a tab of its own (CAM-2577); `parent` reaches terminals() only.
 type Worker = { address: string; space: string; tab: string; parent: string; // "" for an agent with no parent
-  status?: string; pinned?: boolean };
+  status?: string; pinned?: boolean; reason?: string; dismissed?: boolean };
 // `opts.folded`: the space ids folded by hand (default ["s2"]: Other folded, Work open).
 async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: object[]; reversed?: boolean; workers?: Worker[]; otherName?: string; projects?: unknown; folded?: string[]; labels?: Record<string, object>; since?: Record<string, number>; sessions?: unknown[]; chatPanes?: object[]; trouble?: unknown; extraPanes?: object[] } = {}) {
   const { inlineForkImports } = await import("./fork/inline-fork-imports");
@@ -3091,7 +3091,7 @@ async function treeScene(opts: { width?: number; outside?: unknown[]; helpers?: 
     agent("p1", "s2", "tP", 6, claude, { pinned: true }),
   ];
   const workers = opts.workers ?? [];
-  workers.forEach((w, i) => list.push(agent(w.address, w.space, w.tab, 10 + i, claude, { status: w.status ?? "working", pinned: w.pinned === true })));
+  workers.forEach((w, i) => list.push(agent(w.address, w.space, w.tab, 10 + i, claude, { status: w.status ?? "working", pinned: w.pinned === true, reason: w.reason ?? null, dismissed: w.dismissed === true })));
   const tab = (id: string, name: string, active: boolean) => ({ id, name, named: true, active });
   const workerTabs = (space: string) => workers.filter((w, i) => w.space === space && workers.findIndex((v) => v.tab === w.tab) === i).map((w) => tab(w.tab, `Worker ${w.address}`, false));
   const sp = [
@@ -3286,7 +3286,7 @@ test("astrolabe-agents: a row has no pin button; a right-click opens its pane's 
   // CAM-2610: no pin button on any row, hovered or not (the stand-in records no hover).
   expect(scene.nodes.some((n) => /^pin-/.test(n.id))).toBe(false);
   scene.nodes.find((n) => n.id === "ag-c1").handlers.on_mouse_down({}, cx);
-  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
+  expect(scene.overlays.at(-1)).toEqual({ mod: "astrolabe-menu", kind: "popup", width: 220, height: 373, props: { tab: "pane", target: { pane: "p-c1", terminal: "c1" } } });
   // h1 has no pane: its row can't focus one, so it peeks at the terminal.
   scene.nodes.find((n) => n.id === "sub-h1").handlers.on_click({}, cx);
   expect(scene.runs.at(-1)).toEqual(["terminal.peek", { terminal: "h1" }]);
@@ -3998,7 +3998,7 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   expect([...main.matchAll(/\bsetShared\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort()).toEqual(['"fork.updated"', '"sidebar.collapsed"', '"space.colors"', "key"]);
   expect(main).toContain('const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]);');
   // The overlays: sheet-side's space menu and the layout's pane menu on a row's right-click (CAM-2610).
-  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 342, props: { tab: "pane", target: { pane: a.pane, terminal: a.address } } }']);
+  expect([...main.matchAll(/\bopenOverlay\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['{ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: p.space.id } }', '{ mod: name, kind: "popup", width: 220, height: 373, props: { tab: "pane", target } }']);
   // fork.js keeps exactly its imports: one native name, approvalCard, called with an id only.
   expect(imports(fork)).toEqual(['import { div } from "gpui-kit";', 'import { h_flex } from "gpui-base";', 'import { props, run, shared } from "herdr";', 'import { approvalCard } from "herdr-native";']);
   expect([...fork.matchAll(/\bapprovalCard\(([^)]*)\)/g)].map((m) => m[1])).toEqual(["m.id"]);
@@ -4120,6 +4120,39 @@ test("astrolabe-menu: an agent's pane menu pins and unpins it; a shell's has no 
   expect((await menuOf({ labels: {}, program: { shell: true } })).map((i: unknown[]) => i[1])).not.toContain("terminal.pin");
 });
 
+// FORK(attention): a row in error or with an attention note opens its menu with Dismiss; an approval
+// doesn't; a dismissed error says so, dim.
+test("astrolabe-agents: an error row's menu offers Dismiss; an approval's doesn't; a dismissed row says so", async () => {
+  const workers = [
+    { address: "e1", space: "s1", tab: "tE", parent: "", status: "blocked", reason: "error" },
+    { address: "n1", space: "s1", tab: "tE", parent: "", status: "blocked", reason: "attention" },
+    { address: "q1", space: "s1", tab: "tE", parent: "", status: "blocked", reason: "permission" },
+    { address: "g1", space: "s1", tab: "tE", parent: "", status: "idle", dismissed: true },
+  ];
+  const scene = await treeScene({ folded: [], workers });
+  const cx = { stop_propagation() {}, notify() {} };
+  const targetOf = (id: string) => {
+    scene.nodes.find((n) => n.id === `ag-${id}`).handlers.on_mouse_down({}, cx);
+    return (scene.overlays.at(-1) as any).props.target;
+  };
+  expect(targetOf("e1")).toEqual({ pane: "p-e1", terminal: "e1", dismissable: true });
+  expect(targetOf("n1")).toEqual({ pane: "p-n1", terminal: "n1", dismissable: true });
+  expect(targetOf("q1")).toEqual({ pane: "p-q1", terminal: "q1" });
+  expect(targetOf("g1")).toEqual({ pane: "p-g1", terminal: "g1" });
+  expect(JSON.stringify(scene.nodes.find((n) => n.id === "ag-g1"))).toContain("Error · dismissed");
+  expect(JSON.stringify(scene.nodes.find((n) => n.id === "ag-e1"))).not.toContain("dismissed");
+});
+
+// FORK(attention): Dismiss shows only when the sidebar row says the agent's error or note can be put away.
+test("astrolabe-menu: a dismissable agent's pane menu starts with Dismiss; others have none", async () => {
+  const menuOf = async (target: object) => (await load("astrolabe-menu", ["items"], {
+    terminals: () => [{ address: "t1", labels: {}, program: { agent: true } }], panes: () => [{ pane: "p1" }],
+  })).items({ tab: "pane", target: { pane: "p1", terminal: "t1", ...target } }, null);
+  expect((await menuOf({ dismissable: true }))[0]).toEqual(["Dismiss", "agent.dismiss", { terminal: "t1" }]);
+  expect((await menuOf({})).map((i: unknown[]) => i[1])).not.toContain("agent.dismiss");
+  expect((await menuOf({ dismissable: "yes" })).map((i: unknown[]) => i[1])).not.toContain("agent.dismiss");
+});
+
 test("astrolabe-menu: a relay-backed terminal pane offers Flip to Chat", async () => {
   const { items } = await load("astrolabe-menu", ["items"], {
     terminals: () => [{ address: "t1", labels: { "astrolabe.session": "sess_abc" } }],
@@ -4153,7 +4186,7 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     return own + 2 * (n.css.my ?? 0);
   };
   const cases = [
-    { tab: "pane", target: { pane: "p1", terminal: "t1" } },
+    { tab: "pane", target: { pane: "p1", terminal: "t1", dismissable: true } },
     { tab: "tab", target: { id: "tab1" } },
     { tab: "space", target: { id: "w1" } },
     { tab: "global", target: {} },
@@ -4165,9 +4198,10 @@ test("astrolabe-menu: overlay.height fits every menu's rendered items", async ()
     const root = menu.render({}).node;
     return { tab: c.tab, items: root.children.length, px: tall(root) };
   });
-  // The pane menu: Rename, two splits, Zoom, Flip to Chat, right-click, Move to, Pin, Send back, Close (one rule).
-  expect(drawn[0].items).toBe(10);
-  expect(drawn[0].px).toBe(10 * 31 + 9 + 10);
+  // The pane menu: Dismiss (a rule after it), Rename, two splits, Zoom, Flip to Chat, right-click,
+  // Move to, Pin, Send back, Close (a rule before it).
+  expect(drawn[0].items).toBe(11);
+  expect(drawn[0].px).toBe(11 * 31 + 2 * 9 + 10);
   // It is the tallest; the global menu has eight items and two rules.
   expect(Math.max(...drawn.map((d) => d.px))).toBe(drawn[0].px);
   expect(drawn[3].px).toBe(8 * 31 + 2 * 9 + 10);
