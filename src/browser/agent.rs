@@ -526,6 +526,10 @@ impl Link {
     /// (`next` is the browser's id counter). `page_url`: the page's
     /// committed main-frame url.
     pub fn from_agent(&mut self, text: &str, next: &mut i64, page_url: &str) -> FromAgent {
+        self.from_agent_with_error(text, next, page_url, None)
+    }
+
+    pub fn from_agent_with_error(&mut self, text: &str, next: &mut i64, page_url: &str, load_error: Option<&str>) -> FromAgent {
         let Ok(Value::Object(mut msg)) = serde_json::from_str::<Value>(text) else {
             return FromAgent::Reply(error(&Value::Null, None, -32700, "herdr: not a JSON object"));
         };
@@ -553,6 +557,9 @@ impl Link {
             return refuse(&format!("herdr: {method} is not allowed for agents"));
         }
         if !allowed_url(page_url) && !navigation(&method) {
+            if let Some(err) = load_error.filter(|e| !e.is_empty()) {
+                return refuse(&format!("herdr: page failed to load ({err}); navigate it to a reachable http or https page"));
+            }
             let scheme = page_url.split(':').next().unwrap_or_default();
             return refuse(&format!("herdr: the page is at {scheme}:, not an http, https or about:blank page: navigate it first"));
         }
@@ -1828,6 +1835,22 @@ mod tests {
         assert_eq!(refused(&r), Some("herdr: the page is at file:, not an http, https or about:blank page: navigate it first".to_owned()));
         let r = link.from_agent(&json!({ "id": 2, "method": "Page.navigate", "params": { "url": "https://a/" } }).to_string(), &mut next, "chrome://version");
         assert!(matches!(r, FromAgent::Forward { .. }));
+    }
+
+    #[test]
+    fn a_failed_load_names_the_load_error_instead_of_blaming_the_url() {
+        let mut link = Link::default();
+        let mut next = 0;
+        let r = link.from_agent_with_error(
+            &json!({ "id": 1, "method": "Runtime.enable" }).to_string(),
+            &mut next,
+            "",
+            Some("untrusted TLS certificate (NSURLErrorDomain -1202)"),
+        );
+        assert_eq!(
+            refused(&r),
+            Some("herdr: page failed to load (untrusted TLS certificate (NSURLErrorDomain -1202)); navigate it to a reachable http or https page".to_owned())
+        );
     }
 
     #[test]

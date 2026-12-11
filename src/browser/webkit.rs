@@ -2574,12 +2574,26 @@ impl Delegate {
             return;
         }
         let text = error.localizedDescription().to_string();
+        let domain = error.domain().to_string();
+        let code = error.code();
         // NSURLErrorCancelled: a newer navigation replaced this load, which is normal.
-        if error.code() == -999 && error.domain().to_string() == "NSURLErrorDomain" {
+        if code == -999 && domain == "NSURLErrorDomain" {
             tracing::debug!("browser: {} load cancelled by a newer one", super::log_safe(id));
         } else {
             // The domain and code, never the description: it can quote the failing url.
-            tracing::warn!("{}", super::agent::webkit_load_error_line(id, &error.domain().to_string(), error.code()));
+            tracing::warn!("{}", super::agent::webkit_load_error_line(id, &domain, code));
+            let reason = if domain == "NSURLErrorDomain" && (-1206..=-1200).contains(&code) {
+                format!("untrusted TLS certificate ({domain} {code})")
+            } else {
+                format!("{domain} error {code}")
+            };
+            proxy::set_load_error(id, &reason);
+            send(Event::Notice {
+                browser: id.to_owned(),
+                title: "Page failed to load".into(),
+                body: reason,
+                error: true,
+            });
         }
         emit(id, &json!({ "method": "Page.frameStoppedLoading", "params": { "frameId": translate::FRAME } }));
         answer_navigations(id, *generation, None, Some(&text));
