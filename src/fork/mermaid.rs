@@ -1,26 +1,30 @@
 //! FORK(mermaid): Mermaid diagrams drawn natively, for mods.
 //!
 //! `mermaidSvg(source, colors?)` in `defaults/herdr.d.ts` reaches [`svg_future`]
-//! through one seam in `src/mods.rs`. The Doc pane swaps each ```mermaid block in
-//! Read for the SVG this returns, as a `data:image/svg+xml` image, which the
-//! markdown view already draws. Drawing runs on one worker thread
+//! through one seam in `src/mods.rs`. It is made for the Doc pane, which shows
+//! each ```mermaid block in Read as the SVG this returns. Drawing runs on one worker thread
 //! (`mermaid-rs-renderer`: pure Rust, no browser or Node), so a large diagram
 //! never holds the window and at most one core is ever busy with diagrams.
 //!
 //! Diagram text comes from documents, and the renderer copies `style`/`linkStyle`
-//! values into the SVG raw, so [`check_markup`] refuses any output that carries
-//! elements or links an image should not (`<image>`, `<script>`, `on*=`, outside
-//! `href`s, `url(` that isn't `#`). The view's SVG loader reads local files for
-//! `<image href>`, which is why this check exists.
+//! values into the SVG raw, so [`check_markup`] parses the output and refuses any
+//! that carries elements or links an image should not (`<image>`, `<script>`,
+//! `on*=`, outside `href`s, `url(` that isn't `#`). GPUI's SVG loader reads local
+//! files for `<image href>`, which is why this check exists. (It also refuses the
+//! C4 Person shape, which the renderer draws as an `<image>`.)
 
 use herdr_shell::{HostError, HostValue};
-use mermaid_rs_renderer::{LayoutConfig, RenderOptions, Theme};
+use mermaid_rs_renderer::{compute_layout, parse_mermaid_strict, render_svg, LayoutConfig, Theme};
 
 /// The longest diagram text drawn; longer text is refused with a note.
 pub const MAX_SOURCE: usize = 16 * 1024;
-/// The most lines drawn. Layout time grows fast with size (a 300-node graph takes
-/// tens of seconds), and a drawing can't be cancelled once started.
+/// The most lines drawn.
 pub const MAX_LINES: usize = 200;
+/// The most shapes and links drawn. Layout time grows fast with links: a dense
+/// 100-link graph takes about 3 s, 150 links about 7 s, and a drawing can't be
+/// cancelled once started. 80 links keeps the worst case near 2 s.
+pub const MAX_NODES: usize = 300;
+pub const MAX_EDGES: usize = 80;
 /// The largest SVG handed back.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Diagrams waiting for the worker; more are refused rather than queued forever.
@@ -121,6 +125,7 @@ fn is_font(f: &str) -> bool {
 }
 
 /// Draws `source` as an SVG document, or says why it can't (the parser's message).
+/// Nothing in here can take the worker down: a panic anywhere is a failed diagram.
 pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("the diagram is over {} KB", MAX_SOURCE / 1024));
@@ -128,29 +133,35 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.lines().count() > MAX_LINES {
         return Err(format!("the diagram is over {MAX_LINES} lines"));
     }
-    let options = RenderOptions {
-        theme: colors.theme(),
-        layout: LayoutConfig::default(),
+    let theme = colors.theme();
+    let draw = || {
+        let parsed = parse_mermaid_strict(source).map_err(|e| first_line(&e.to_string()))?;
+        let graph = &parsed.graph;
+        // Size is checked after parsing: one line can hold many links (`a & b --> c & d`).
+        if graph.nodes.len() > MAX_NODES || graph.edges.len() > MAX_EDGES {
+            return Err(format!(
+                "the diagram has over {MAX_NODES} shapes or {MAX_EDGES} links"
+            ));
+        }
+        let layout_config = LayoutConfig::default();
+        let layout = compute_layout(graph, &theme, &layout_config);
+        let svg = render_svg(&layout, &theme, &layout_config);
+        if svg.len() > MAX_SVG {
+            return Err("the drawing is too large".to_owned());
+        }
+        check_markup(&svg)?;
+        Ok(svg)
     };
-    // A panic in a parser or layout corner is a failed diagram, not a lost mod.
-    let svg = match std::panic::catch_unwind(|| {
-        mermaid_rs_renderer::render_with_options(source, options)
-    }) {
-        Ok(Ok(svg)) => svg,
-        Ok(Err(e)) => return Err(first_line(&e.to_string())),
-        Err(_) => return Err("the diagram couldn't be drawn".to_owned()),
-    };
-    if svg.len() > MAX_SVG {
-        return Err("the drawing is too large".to_owned());
-    }
-    check_markup(&svg)?;
-    Ok(svg)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw))
+        .unwrap_or_else(|_| Err("the diagram couldn't be drawn".to_owned()))
 }
 
 /// Refuses an SVG that does more than draw shapes and text: script or embedding
-/// elements, `on*` handlers, links other than `#id` and http(s), or `url(` that
-/// points outside the document. Diagram text reaches the SVG through the renderer's
-/// unescaped style values, so this checks the output, not the input.
+/// elements, `on*` handlers, links other than `#id` and http(s), `url(` that
+/// points outside the document, or a style import. Diagram text reaches the SVG
+/// through the renderer's unescaped style values, so this checks the output, not
+/// the input, with a real XML parser (entities resolved, quotes respected).
+/// Output that doesn't parse is refused too.
 pub fn check_markup(svg: &str) -> Result<(), String> {
     const ELEMENTS: [&str; 13] = [
         "script",
@@ -172,38 +183,39 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             "the diagram uses {what}, which a drawing can't carry"
         ))
     };
-    let lower = svg.to_ascii_lowercase();
-    if lower.contains("@import") {
-        return refuse("a style import");
-    }
-    let mut rest = lower.as_str();
-    while let Some(open) = rest.find('<') {
-        let after = &rest[open + 1..];
-        let end = after.find('>').unwrap_or(after.len());
-        let tag = &after[..end];
-        rest = &after[end..];
-        if tag.starts_with('!') || tag.starts_with('?') {
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 1_000_000,
+        ..Default::default()
+    };
+    let Ok(doc) = roxmltree::Document::parse_with_options(svg, options) else {
+        return refuse("markup that doesn't parse");
+    };
+    for node in doc.descendants() {
+        if node.is_text() {
+            let in_style = node
+                .parent()
+                .is_some_and(|p| p.tag_name().name().eq_ignore_ascii_case("style"));
+            let text = node.text().unwrap_or_default().to_ascii_lowercase();
+            if in_style && (text.contains("@import") || !local_urls_only(&text)) {
+                return refuse("a style that loads something outside it");
+            }
             continue;
         }
-        let name: String = tag
-            .trim_start_matches('/')
-            .chars()
-            .take_while(|c| is_name_char(*c))
-            .collect();
-        let local = name.rsplit(':').next().unwrap_or("");
-        if ELEMENTS.contains(&local) {
-            return refuse(&format!("a <{local}> element"));
+        if !node.is_element() {
+            continue;
         }
-        for (i, _) in tag.match_indices('=') {
-            let before = tag[..i].trim_end();
-            let attr = &before[before
-                .rfind(|c: char| !is_name_char(c))
-                .map_or(0, |p| p + 1)..];
-            let value = tag[i + 1..].trim_start().trim_start_matches(['"', '\'']);
-            if attr.starts_with("on") {
+        let name = node.tag_name().name().to_ascii_lowercase();
+        if ELEMENTS.contains(&name.as_str()) {
+            return refuse(&format!("a <{name}> element"));
+        }
+        for attr in node.attributes() {
+            let attr_name = attr.name().to_ascii_lowercase();
+            let value = attr.value().trim().to_ascii_lowercase();
+            if attr_name.starts_with("on") {
                 return refuse("an event handler");
             }
-            let link = attr == "href" || attr.ends_with(":href") || attr == "src";
+            let link = attr_name == "href" || attr_name == "src";
             if link
                 && !(value.starts_with('#')
                     || value.starts_with("https://")
@@ -211,16 +223,21 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             {
                 return refuse("a link to something outside it");
             }
-        }
-        if tag.matches("url(").count() != tag.matches("url(#").count() {
-            return refuse("a style that loads something outside it");
+            if !local_urls_only(&value) {
+                return refuse("a style that loads something outside it");
+            }
         }
     }
     Ok(())
 }
 
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')
+/// Every `url(` in `css` points inside the document (`url(#id)`, quotes allowed).
+fn local_urls_only(css: &str) -> bool {
+    css.match_indices("url(").all(|(i, _)| {
+        css[i + 4..]
+            .trim_start_matches([' ', '\t', '"', '\''])
+            .starts_with('#')
+    })
 }
 
 fn first_line(message: &str) -> String {
@@ -250,6 +267,10 @@ fn worker() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
             let run = move || {
                 for (source, colors, reply) in rx {
+                    // Nobody is waiting (the mod closed): skip the drawing.
+                    if reply.is_closed() {
+                        continue;
+                    }
                     let _ = reply.send_blocking(svg(&source, &colors));
                 }
             };
@@ -343,6 +364,19 @@ mod tests {
         assert!(svg(&long, &Colors::default())
             .unwrap_err()
             .contains("lines"));
+        // Two lines, 625 links: refused before layout, not drawn for a minute.
+        let a = (0..25)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let b = (0..25)
+            .map(|i| format!("b{i}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let dense = format!("flowchart TD\n  {a} --> {b}\n");
+        assert!(svg(&dense, &Colors::default())
+            .unwrap_err()
+            .contains("links"));
     }
 
     #[test]
@@ -351,6 +385,10 @@ mod tests {
         for source in [
             "flowchart TD\n  A --> B\n  linkStyle 0 stroke:red\"/><image href=\"file:///etc/hostname\" width=\"9\" height=\"9\"/><path d=\"\n",
             "flowchart TD\n  A --> B\n  style A fill:blue\" onload=\"x\n",
+            "flowchart TD\n  A --> B\n  style A fill:blue\" x=\">\" onload=\"x\n",
+            "flowchart TD\n  A --> B\n  style A fill:blue\" x=\">\" stroke=\"url(file:///x)\n",
+            // A multibyte character before `=` once panicked a hand-rolled scanner.
+            "flowchart TD\n  A --> B\n  style A fill:\u{e9}a=b\" onload=\"x\n",
         ] {
             let err = svg(source, &colors).unwrap_err();
             assert!(err.contains("can't carry"), "{err}");
@@ -364,11 +402,17 @@ mod tests {
 
     #[test]
     fn markup_check_allows_drawing_and_refuses_the_rest() {
-        assert!(check_markup(r##"<svg><style>svg{font-family:Inter}</style><g><a href="https://x.dev"><rect fill="url(#grad)"/></a><text>on=1 url(x)</text></g></svg>"##).is_ok());
+        assert!(check_markup(r##"<svg xmlns="http://www.w3.org/2000/svg"><style>svg{font-family:Inter}</style><g><a href="https://x.dev"><rect fill="url(#grad)" marker-end="url( '#arrow')"/></a><text>on=1 url(x) &lt;image&gt;</text></g></svg>"##).is_ok());
         for bad in [
             r#"<svg><image href="/dev/zero"/></svg>"#,
             r#"<svg><rect onclick="x"/></svg>"#,
-            r#"<svg><a xlink:href="javascript:x"/></svg>"#,
+            r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="javascript:x"/></svg>"#,
+            r#"<svg><use href="/etc/hostname"/></svg>"#,
+            r#"<svg><rect x=">" onload="x"/></svg>"#,
+            r#"<svg><style>rect{fill:url( 'file:///x')}</style></svg>"#,
+            r#"<svg><rect fill="&#117;rl(file:///x)"/></svg>"#,
+            "<svg><rect fill=\"\u{e9}a=b\"/><rect onload=\"x\"/></svg>",
+            "<svg><rect",
             r#"<svg><rect style="fill:url(file:///x)"/></svg>"#,
             r#"<svg><SCRIPT>x</SCRIPT></svg>"#,
             r#"<svg><style>@import "x";</style></svg>"#,
