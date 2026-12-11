@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::diff::{DiffSummary, diff_from_tool_input};
-use super::markdown::{MarkdownChunks, split_markdown_chunks};
+use super::markdown::{IncrementalMarkdownScanner, MarkdownChunks};
 use super::protocol::{
     LoggedEvent, RelayEvent, SessionSocketFrame, SlashCommandInfo, TodoItem,
 };
@@ -73,8 +73,8 @@ pub enum BlockKind {
         message_id: String,
         block_index: usize,
         text: String,
-        /// Byte offset of the already-frozen completed prefix in `text`.
-        frozen_bytes: usize,
+        /// Incremental line scanner cursor keeping per-token Markdown chunking O(delta).
+        scanner: IncrementalMarkdownScanner,
         chunks: MarkdownChunks,
         complete: bool,
     },
@@ -726,7 +726,7 @@ impl ThreadStore {
                         message_id: message_id.clone(),
                         block_index,
                         text: String::new(),
-                        frozen_bytes: 0,
+                        scanner: IncrementalMarkdownScanner::default(),
                         chunks: MarkdownChunks::default(),
                         complete: false,
                     }),
@@ -809,7 +809,7 @@ impl ThreadStore {
                             message_id: mid.clone(),
                             block_index: bix,
                             text: String::new(),
-                            frozen_bytes: 0,
+                            scanner: IncrementalMarkdownScanner::default(),
                             chunks: MarkdownChunks::default(),
                             complete: false,
                         })
@@ -825,9 +825,9 @@ impl ThreadStore {
                         BlockKind::Thinking { text: buf, .. } => {
                             buf.push_str(&text);
                         }
-                        BlockKind::AssistantText { text: buf, frozen_bytes, chunks, .. } => {
+                        BlockKind::AssistantText { text: buf, scanner, chunks, .. } => {
                             buf.push_str(&text);
-                            update_incremental_markdown(buf, frozen_bytes, chunks);
+                            scanner.push_delta(buf, &text, chunks);
                         }
                         _ => {}
                     }
@@ -1105,7 +1105,7 @@ impl ThreadStore {
                     message_id,
                     block_index,
                     text: String::new(),
-                    frozen_bytes: 0,
+                    scanner: IncrementalMarkdownScanner::default(),
                     chunks: MarkdownChunks::default(),
                     complete: false,
                 },
@@ -1175,7 +1175,7 @@ impl ThreadStore {
                         message_id: message_id.unwrap_or_default().to_owned(),
                         block_index: block_index.unwrap_or(0),
                         text: String::new(),
-                        frozen_bytes: 0,
+                        scanner: IncrementalMarkdownScanner::default(),
                         chunks: MarkdownChunks::default(),
                         complete: false,
                     }
@@ -1185,15 +1185,14 @@ impl ThreadStore {
             if let Some(last) = parent.child_blocks.last_mut() {
                 match &mut last.kind {
                     BlockKind::Thinking { text: buf, .. } => buf.push_str(text),
-                    BlockKind::AssistantText { text: buf, frozen_bytes, chunks, .. } => {
+                    BlockKind::AssistantText { text: buf, scanner, chunks, .. } => {
                         buf.push_str(text);
-                        update_incremental_markdown(buf, frozen_bytes, chunks);
+                        scanner.push_delta(buf, text, chunks);
                     }
                     _ => {}
                 }
                 last.version += 1;
             }
-            self.mark_dirty(parent_idx);
         }
     }
 
@@ -1304,24 +1303,6 @@ impl ThreadStore {
             self.live_rows = tail;
         }
     }
-}
-
-/// Incrementally updates `chunks` by only scanning `text[*frozen_bytes..]`.
-/// This keeps per-delta Markdown chunking O(delta + active_chunk_len) instead
-/// of O(entire_message_len), even for 20KB code fences.
-fn update_incremental_markdown(text: &str, frozen_bytes: &mut usize, chunks: &mut MarkdownChunks) {
-    let tail = &text[*frozen_bytes..];
-    let tail_chunks = split_markdown_chunks(tail);
-    if !tail_chunks.completed.is_empty() {
-        let base_idx = chunks.completed.len();
-        for (i, mut c) in tail_chunks.completed.into_iter().enumerate() {
-            c.index = base_idx + i;
-            chunks.completed.push(c);
-        }
-        // Advance `frozen_bytes` to the start of the remaining streaming suffix.
-        *frozen_bytes = text.len().saturating_sub(tail_chunks.streaming.len());
-    }
-    chunks.streaming = tail_chunks.streaming;
 }
 
 fn row_first_block_index(row: &TimelineRow) -> usize {
