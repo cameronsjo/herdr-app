@@ -522,9 +522,9 @@ export default class Diff extends View {
   button(t, id, label, { primary = false, block = null, onClick }) {
     const on = !block;
     return div().id(id).h(36).px(14).flex().items_center().rounded(RADIUS.control).border_1().text_size(TEXT.body).font_medium()
-      .border_color(primary && on ? t.solid : on ? t.accent : t.border)
+      .border_color(primary && on ? t.solid : t.border)
       .when(primary && on, (e) => e.bg(t.solid).text_color(t.solid_foreground))
-      .when(!primary && on, (e) => e.text_color(t.accent).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+      .when(!primary && on, (e) => e.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
       .when(!on, (e) => e.text_color(t.dim).tooltip(block))
       .when(on, (e) => e.cursor_pointer().on_click((_e, cx) => onClick(cx)))
       .child(label);

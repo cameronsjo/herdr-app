@@ -580,8 +580,8 @@ export default class Asks extends View {
     return out;
   }
 
-  // The verb on a row and every other main action: a neutral outline, 12/500, radius 6. Gold is
-  // kept for "needs you" marks and the approval card's one main action, so a row of verbs reads calm.
+  // A row's verb (Review, Fill in, Answer): a neutral outline, 12/500, radius 6. Gold is kept for
+  // needs-you marks; the native approval card draws its own Review, so a list of verbs reads calm.
   button(t, id, label, click) {
     return h_flex().id(id).flex_none().h(28).px(11).rounded(RADIUS.control).items_center().border_1().border_color(t.border)
       .text_color(t.foreground).text_size(TEXT.meta).font_medium().cursor_pointer()

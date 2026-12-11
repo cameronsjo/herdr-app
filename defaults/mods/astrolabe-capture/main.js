@@ -244,7 +244,7 @@ export default class Capture extends View {
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
-        .when(!primary, (el) => el.text_color(t.muted).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+        .when(!primary, (el) => el.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
         .on_click(onClick)
         .child(label)
         .child(key(k));
