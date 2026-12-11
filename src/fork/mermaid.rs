@@ -131,6 +131,8 @@ fn is_color(c: &str) -> bool {
 
 /// Every style string the parser kept: `style`, `classDef`, `linkStyle`, C4 element and
 /// relation colors, sequence box colors. Each goes into an SVG attribute as written.
+/// Re-audit against the renderer's `ir.rs` and `render.rs` on any version bump: a new field
+/// written unescaped needs adding here.
 fn style_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str> {
     let mut values: Vec<&Option<String>> = Vec::new();
     for s in graph
@@ -165,6 +167,33 @@ fn style_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str
     }
     values.extend(graph.sequence_boxes.iter().map(|b| &b.color));
     values.into_iter().filter_map(|v| v.as_deref())
+}
+
+/// Every dash pattern the parser kept (`stroke-dasharray`).
+fn dash_values(graph: &mermaid_rs_renderer::Graph) -> impl Iterator<Item = &str> {
+    let nodes = graph
+        .class_defs
+        .values()
+        .chain(graph.node_styles.values())
+        .chain(graph.subgraph_styles.values());
+    let edges = graph
+        .edge_styles
+        .values()
+        .chain(graph.edge_style_default.iter());
+    nodes
+        .filter_map(|s| s.stroke_dasharray.as_deref())
+        .chain(edges.filter_map(|s| s.dasharray.as_deref()))
+}
+
+/// A dash pattern of numbers each 1 or more (or `none`): tiny dashes make the image renderer
+/// spend seconds on one line.
+fn is_dasharray(v: &str) -> bool {
+    v.trim().eq_ignore_ascii_case("none")
+        || v.split([' ', ',']).filter(|n| !n.is_empty()).all(|n| {
+            n.trim_end_matches("px")
+                .parse::<f32>()
+                .is_ok_and(|n| n >= 1.0)
+        })
 }
 
 /// A style value that can't leave its attribute: letters, digits, spaces and `#.,()%-`
@@ -206,6 +235,12 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
         // The renderer copies style values into SVG attributes unescaped, so a quote or bracket
         // in one writes markup. Checked on the parsed values, so the check reads exactly what
         // the parser kept, however the statement was spelled.
+        if let Some(bad) = dash_values(graph).find(|v| !is_dasharray(v)) {
+            return Err(format!(
+                "the dash pattern {:?} can't be drawn: use dashes of 1 or more",
+                bad.chars().take(40).collect::<String>()
+            ));
+        }
         if let Some(bad) = style_values(graph).find(|v| !is_style_value(v)) {
             return Err(format!(
                 "the style value {:?} can't be drawn: use colors, numbers and plain names",
@@ -297,6 +332,7 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             "the diagram uses {what}, which a drawing can't carry"
         ))
     };
+    let mut styles = 0;
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
         nodes_limit: 1_000_000,
@@ -320,6 +356,17 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             {
                 return refuse("a style that loads something outside it");
             }
+            // The renderer's own stylesheet sets fonts and fills only. One that makes things
+            // see-through or transformed came in through diagram text (label text the renderer
+            // doesn't escape), and each see-through group is a whole layer to paint.
+            if in_style
+                && ISOLATING
+                    .iter()
+                    .chain(["transform"].iter())
+                    .any(|w| text.contains(w))
+            {
+                return refuse("a stylesheet that layers or transforms the drawing");
+            }
             continue;
         }
         if !node.is_element() {
@@ -332,6 +379,14 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
         // The renderer nests shallowly; deep nesting (each group a layer to paint) came from text.
         if node.ancestors().count() > MAX_DEPTH {
             return refuse("deeply nested groups");
+        }
+        if name == "style" && styles > 0 {
+            return refuse("a second stylesheet");
+        }
+        styles += usize::from(name == "style");
+        // A see-through group inside another one doubles the paint layers per level.
+        if isolates(node) && node.ancestors().skip(1).any(isolates) {
+            return refuse("nested see-through groups");
         }
         for attr in node.attributes() {
             let attr_name = attr.name().to_ascii_lowercase();
@@ -353,6 +408,33 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Properties that make the image renderer paint a group as its own layer.
+const ISOLATING: [&str; 6] = [
+    "opacity",
+    "filter",
+    "mask",
+    "clip-path",
+    "mix-blend-mode",
+    "isolation",
+];
+
+/// A group (or other container) painted as its own layer: one of [`ISOLATING`] as an
+/// attribute, or in its `style`. Leaf shapes with `opacity` paint directly.
+fn isolates(node: roxmltree::Node) -> bool {
+    let container = matches!(
+        node.tag_name().name().to_ascii_lowercase().as_str(),
+        "g" | "svg" | "a" | "symbol"
+    );
+    container
+        && node.attributes().any(|a| {
+            let name = a.name().to_ascii_lowercase();
+            let value = a.value().to_ascii_lowercase();
+            ISOLATING
+                .iter()
+                .any(|p| name == *p || (name == "style" && value.contains(p)))
+        })
 }
 
 /// Every `url(` in `css` points inside the document (`url(#id)`, quotes allowed).
@@ -535,7 +617,7 @@ mod tests {
             "flowchart LR\n  A --> B\n  style A fill:url(#p;\"/><style>g{opacity:.5}</style><rect x=\"0\n",
         ] {
             let err = svg(source, &colors).unwrap_err();
-            assert!(err.contains("can't"), "{err}");
+            assert!(err.contains("style value") || err.contains("can't carry"), "{err}");
         }
         assert!(svg(
             "flowchart TD\n  A --> B\n  style A fill:#f9f,stroke:#333\n",
@@ -607,6 +689,31 @@ mod tests {
                 panic!("{}: {e}", source.lines().next().unwrap_or_default());
             }
         }
+    }
+
+    #[test]
+    fn label_text_that_writes_layers_is_refused() {
+        let colors = Colors::default();
+        // Pie outside labels and quadrant axis labels reach the SVG unescaped.
+        let quadrant = "quadrantChart\n  x-axis Low --> High\n  y-axis </tspan></text><style>*{opacity:.5;transform:scale(99)}</style><text><tspan> --> High\n  A: [0.3, 0.6]\n";
+        assert!(svg(quadrant, &colors).unwrap_err().contains("can't carry"));
+        let nested = "<svg><g opacity=\".5\"><g style=\"opacity:.5\"><rect/></g></g></svg>";
+        assert!(check_markup(nested).unwrap_err().contains("see-through"));
+        assert!(check_markup("<svg><g opacity=\".5\"><rect opacity=\".5\"/></g></svg>").is_ok());
+        assert!(check_markup("<svg><style>a{}</style><style>b{}</style></svg>").is_err());
+        assert!(check_markup("<svg><style>*{filter:blur(4px)}</style></svg>").is_err());
+        // Tiny dashes are refused before drawing; ordinary ones draw.
+        assert!(svg(
+            "flowchart TD\n  A --> B\n  style A stroke-dasharray:0.02 0.02\n",
+            &colors
+        )
+        .unwrap_err()
+        .contains("dash"));
+        assert!(svg(
+            "flowchart TD\n  A --> B\n  style A stroke-dasharray:5 5\n",
+            &colors
+        )
+        .is_ok());
     }
 
     #[test]
