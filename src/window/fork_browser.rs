@@ -929,6 +929,17 @@ impl AppWindow {
         Some(strip.into_any_element())
     }
 
+    /// Adds the `"Browser"` key context while a browser pane is focused so `"browser"`
+    /// keybindings (`cmd-shift-c`, `cmd-l`, `cmd-f`, `cmd-p`, `cmd-shift-m`, zoom) also
+    /// work when GPUI (e.g. pane header, tab switch, or find bar) holds focus instead of
+    /// the WKWebView (herdr-app#232).
+    pub(super) fn fork_key_context(&self, mut ctx: gpui::KeyContext) -> gpui::KeyContext {
+        if self.focused_browser().is_some() {
+            ctx.add("Browser");
+        }
+        ctx
+    }
+
     /// The window's tree with the agent-access strip, when one shows, taking
     /// the bottom of the window from the layout.
     pub(super) fn fork_with_agent_watch(&self, tree: AnyElement, cx: &mut Context<Self>) -> AnyElement {
