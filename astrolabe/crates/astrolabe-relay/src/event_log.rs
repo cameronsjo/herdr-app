@@ -1,6 +1,6 @@
 pub use astrolabe_protocol::LoggedEvent;
 use astrolabe_protocol::RelayEvent;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -9,6 +9,52 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+
+/// Per-session broadcast bus so subscribers only wake for their own session, share
+/// `Arc<LoggedEvent>` without cloning payloads per subscriber, and never suffer cross-session
+/// `RecvError::Lagged` storms. Channels with zero receivers are pruned on send.
+#[derive(Clone, Debug)]
+pub struct EventBus {
+    channels: Arc<Mutex<HashMap<String, broadcast::Sender<Arc<LoggedEvent>>>>>,
+    capacity: usize,
+}
+
+impl EventBus {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            channels: Arc::new(Mutex::new(HashMap::new())),
+            capacity: capacity.max(16),
+        }
+    }
+
+    pub fn subscribe(&self, session_id: &str) -> broadcast::Receiver<Arc<LoggedEvent>> {
+        let mut map = self.channels.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(tx) = map.get(session_id) {
+            return tx.subscribe();
+        }
+        let (tx, rx) = broadcast::channel(self.capacity);
+        map.insert(session_id.to_string(), tx);
+        rx
+    }
+
+    pub fn send(&self, event: LoggedEvent) {
+        let mut map = self.channels.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(tx) = map.get(&event.session_id) else {
+            return;
+        };
+        if tx.receiver_count() == 0 {
+            map.remove(&event.session_id);
+            return;
+        }
+        let _ = tx.send(Arc::new(event));
+    }
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new(2048)
+    }
+}
 
 const THIRTY_DAYS_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Maximum number of events retained in RAM by [`EventLog`] before oldest entries are evicted.
@@ -52,9 +98,12 @@ pub struct EventLog {
     path: PathBuf,
     next_seq: u64,
     max_entries: usize,
-    entries: Vec<LoggedEvent>,
-    /// Per-session index into `entries` (sorted by ascending `seq`).
-    by_session: HashMap<String, Vec<usize>>,
+    entries: VecDeque<LoggedEvent>,
+    /// Monotonic logical offset of `entries[0]`, so `by_session` indices remain valid across
+    /// front evictions without rebuilding the index.
+    base_offset: usize,
+    /// Per-session logical indices into `entries` (sorted by ascending `seq`).
+    by_session: HashMap<String, VecDeque<usize>>,
     /// Persistent buffered append handle, opened lazily on first append and reset on rewrite.
     writer: Option<BufWriter<File>>,
     /// Highest sequence number lost due to a failed `append` I/O error. Any reconnecting
@@ -80,13 +129,16 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn build_session_index(entries: &[LoggedEvent]) -> HashMap<String, Vec<usize>> {
-    let mut by_session: HashMap<String, Vec<usize>> = HashMap::new();
+fn build_session_index(
+    entries: &VecDeque<LoggedEvent>,
+    base_offset: usize,
+) -> HashMap<String, VecDeque<usize>> {
+    let mut by_session: HashMap<String, VecDeque<usize>> = HashMap::new();
     for (idx, ev) in entries.iter().enumerate() {
         by_session
             .entry(ev.session_id.clone())
             .or_default()
-            .push(idx);
+            .push_back(base_offset + idx);
     }
     by_session
 }
@@ -105,7 +157,7 @@ impl EventLog {
             fs::create_dir_all(parent)?;
         }
 
-        let mut entries = Vec::new();
+        let mut entries = VecDeque::new();
         let mut max_seq = 0u64;
         if path.exists() {
             // The log holds approval records and tool input; keep it owner-only even if an
@@ -119,17 +171,18 @@ impl EventLog {
                 }
                 if let Ok(ev) = serde_json::from_str::<LoggedEvent>(&line) {
                     max_seq = max_seq.max(ev.seq);
-                    entries.push(ev);
+                    entries.push_back(ev);
                 }
             }
         }
 
-        let by_session = build_session_index(&entries);
+        let by_session = build_session_index(&entries, 0);
         let mut log = Self {
             path,
             next_seq: max_seq + 1,
             max_entries: max_entries.max(1),
             entries,
+            base_offset: 0,
             by_session,
             writer: None,
             last_gap_seq: None,
@@ -153,9 +206,19 @@ impl EventLog {
         let to_drop = excess
             .max(drop_batch)
             .min(self.entries.len().saturating_sub(1));
-        if to_drop > 0 {
-            self.entries.drain(..to_drop);
-            self.by_session = build_session_index(&self.entries);
+        for _ in 0..to_drop {
+            if let Some(ev) = self.entries.pop_front() {
+                let dropped_offset = self.base_offset;
+                self.base_offset += 1;
+                if let Some(indices) = self.by_session.get_mut(&ev.session_id) {
+                    if indices.front() == Some(&dropped_offset) {
+                        indices.pop_front();
+                    }
+                    if indices.is_empty() {
+                        self.by_session.remove(&ev.session_id);
+                    }
+                }
+            }
         }
     }
 
@@ -196,12 +259,12 @@ impl EventLog {
             self.record_gap(entry.seq);
             return Err(e);
         }
-        let idx = self.entries.len();
+        let logical_idx = self.base_offset + self.entries.len();
         self.by_session
             .entry(entry.session_id.clone())
             .or_default()
-            .push(idx);
-        self.entries.push(entry.clone());
+            .push_back(logical_idx);
+        self.entries.push_back(entry.clone());
         self.enforce_memory_cap();
         Ok(entry)
     }
@@ -215,21 +278,23 @@ impl EventLog {
     }
 
     pub fn earliest_seq(&self) -> u64 {
-        self.entries.first().map(|e| e.seq).unwrap_or(0)
+        self.entries.front().map(|e| e.seq).unwrap_or(0)
     }
 
     pub fn latest_seq(&self) -> u64 {
-        self.entries.last().map(|e| e.seq).unwrap_or(0)
+        self.entries.back().map(|e| e.seq).unwrap_or(0)
     }
 
     pub fn replay_since(&self, session_id: &str, last_seq: u64) -> Vec<LoggedEvent> {
         let Some(indices) = self.by_session.get(session_id) else {
             return Vec::new();
         };
-        let start = indices.partition_point(|&idx| self.entries[idx].seq <= last_seq);
-        indices[start..]
+        let base = self.base_offset;
+        let start = indices.partition_point(|&logical| self.entries[logical - base].seq <= last_seq);
+        indices
             .iter()
-            .map(|&idx| self.entries[idx].clone())
+            .skip(start)
+            .map(|&logical| self.entries[logical - base].clone())
             .collect()
     }
 
@@ -276,7 +341,8 @@ impl EventLog {
         self.entries.retain(|e| e.ts_ms >= cutoff_ms);
         let removed = before.saturating_sub(self.entries.len());
         if removed > 0 {
-            self.by_session = build_session_index(&self.entries);
+            self.base_offset = 0;
+            self.by_session = build_session_index(&self.entries, 0);
             self.writer = None;
             self.rewrite_file()?;
         }
@@ -289,16 +355,19 @@ impl EventLog {
 
     fn rewrite_file(&self) -> std::io::Result<()> {
         let tmp = self.path.with_extension("jsonl.tmp");
-        let mut f = OpenOptions::new()
+        let f = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
+        let mut w = BufWriter::new(f);
         for entry in &self.entries {
             let line = serde_json::to_string(entry).unwrap_or_default();
-            writeln!(f, "{line}")?;
+            writeln!(w, "{line}")?;
         }
+        w.flush()?;
+        let f = w.into_inner().map_err(|e| e.into_error())?;
         f.sync_all()?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
@@ -310,7 +379,7 @@ impl EventLog {
 pub fn emit_event(
     log: &Option<Arc<Mutex<EventLog>>>,
     fallback_seq: &AtomicU64,
-    events_tx: &broadcast::Sender<LoggedEvent>,
+    events_tx: &EventBus,
     session_id: &str,
     event: RelayEvent,
 ) -> LoggedEvent {
@@ -355,7 +424,7 @@ pub fn emit_event(
             event,
         }
     };
-    let _ = events_tx.send(logged.clone());
+    events_tx.send(logged.clone());
     logged
 }
 
@@ -551,14 +620,18 @@ mod tests {
 
     #[test]
     fn emit_event_falls_back_to_atomic_seq_when_log_is_disabled() {
-        let (tx, mut rx) = broadcast::channel(16);
+        let bus = EventBus::new(16);
+        let mut rx = bus.subscribe("cc-1");
+        let mut rx_other = bus.subscribe("cc-2");
         let fallback = AtomicU64::new(0);
-        let e1 = emit_event(&None, &fallback, &tx, "cc-1", delta("cc-1", "one"));
-        let e2 = emit_event(&None, &fallback, &tx, "cc-1", delta("cc-1", "two"));
+        let e1 = emit_event(&None, &fallback, &bus, "cc-1", delta("cc-1", "one"));
+        let e2 = emit_event(&None, &fallback, &bus, "cc-1", delta("cc-1", "two"));
         assert_eq!(e1.seq, 1);
         assert_eq!(e2.seq, 2);
         assert_eq!(rx.try_recv().unwrap().seq, 1);
         assert_eq!(rx.try_recv().unwrap().seq, 2);
+        // Other session's subscriber receives nothing (per-session isolation).
+        assert!(rx_other.try_recv().is_err());
     }
 
     #[test]
