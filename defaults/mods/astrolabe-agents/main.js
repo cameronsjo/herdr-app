@@ -12,7 +12,7 @@ import { agents, terminals, focused, spaces, run, theme, shared, setShared, setA
 import * as fork from "./fork.js"; // FORK(agents): the task line, name, pairs, cache timer and Elsewhere rows
 import { buildTree, urgencyList, STALE_MS, projectRows, treeOrder, clickFor, chatActionFor, parkedCount, assignColors, projectMark, looped, strayRoots, markStatus, sharedNames, folderTail, spacelessProjects, relayChats, updatedVersion } from "./tree.js";
 import { crashedAgents, offlineNote } from "./trouble.js"; // FORK(astrolabe-trouble): crashed rows and the offline note
-import { TEXT, RADIUS, calm } from "./tokens.js";
+import { TEXT, RADIUS, calm, lift, liftText, brighten, sink, dimMore } from "./tokens.js";
 import { updateDot, updateLine } from "./update.js"; // FORK(update-line)
 
 // The selected row's outline: the accent at 28 % (Cameron 2026-12-11: no gold left edge), else the border color.
@@ -290,7 +290,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(TEXT.meta)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(() => (this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(7).h(17).mr(2).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -340,7 +340,7 @@ export default class Agents extends View {
       .items_center()
       .gap(9)
       .tooltip(chat.inTerminal ? `${chat.title} · in a terminal` : chat.title)
-      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")).on_click(() => {
+      .when(Boolean(chat.click), (el) => el.cursor_pointer().hover(lift(t)).active(sink).on_click(() => {
         const c = chat.click;
         run("astrolabe-projects.main", {}); // the home view lets go, even when this pane already has focus
         run(c.command, c.args);
@@ -468,7 +468,7 @@ export default class Agents extends View {
         .text_size(TEXT.meta)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(open ? "Fold its helpers" : `${hidden} helper${hidden === 1 ? "" : "s"}`)
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -507,7 +507,7 @@ export default class Agents extends View {
         .when(edge, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
         .when(a.focused && !edge, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         // Pin, move, rename and close are in the pane's menu, here as on the pane (CAM-2610).
         .when(Boolean(a.pane), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); paneMenu(a); }))
@@ -532,7 +532,7 @@ export default class Agents extends View {
             .text_size(TEXT.meta)
             .text_color(t.dim)
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .hover(liftText(t)).active(sink)
             .tooltip(chat.label)
             .on_click((_e, cx) => {
               cx.stop_propagation();
@@ -569,7 +569,7 @@ export default class Agents extends View {
       .text_size(TEXT.meta)
       .cursor_pointer()
       .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(() => go({ kind: "group", id: g.tab.id }))
       .child(div().flex_1().min_w(0).truncate().text_color(g.shown ? t.foreground : t.muted).child(g.tab.name || ""))
       .when(folded, (el) => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(g.members.length))))
@@ -583,7 +583,7 @@ export default class Agents extends View {
         .justify_center()
         .rounded(RADIUS.control)
         .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(folded ? "Open" : "Fold")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -615,7 +615,7 @@ export default class Agents extends View {
       .items_center()
       .gap(8)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       // Showing a project opens it; it never folds another.
       .on_click((_e, cx) => {
         if (!p.open) {
@@ -643,7 +643,7 @@ export default class Agents extends View {
         .justify_center()
         .rounded(RADIUS.control)
         .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+        .hover(liftText(t)).active(sink)
         .tooltip(p.open ? "Fold" : "Open")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -667,7 +667,7 @@ export default class Agents extends View {
         .items_center()
         .gap(4)
         .when(a.focused, (el) => el.bg(t.selected))
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "agent", pane: a.pane }))
         .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
         // The rail draws no helper rows: a parent with a blocked helper takes the blocked mark (CAM-2592).
@@ -689,7 +689,7 @@ export default class Agents extends View {
         .gap(9)
         .cursor_pointer()
         .when(g.shown, (el) => el.bg(t.selected).px(7).border_1().border_color(faintAccent(t)))
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .on_click(() => go({ kind: "group", id: g.tab.id }))
         .when(Boolean(project), (el) => el.child(mark(project, true)))
         .child(h_flex().flex_none().items_center().gap(2).children([...new Map(g.members.map((a) => [a.program?.key ?? a.program?.name, a.program])).values()].slice(0, 3).map((p) => icon(p, 16, t.foreground)).filter(Boolean)))
@@ -705,7 +705,7 @@ export default class Agents extends View {
           .justify_center()
           .rounded(RADIUS.control)
           .text_color(t.dim)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .hover(liftText(t)).active(sink)
           .tooltip(open ? "Fold" : "Show agents")
           .on_click((_e, cx) => {
             cx.stop_propagation();
@@ -729,7 +729,7 @@ export default class Agents extends View {
             .items_center()
             .rounded(RADIUS.card)
             .cursor_pointer()
-            .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+            .hover(lift(t)).active(sink)
             .on_click((_e, cx) => {
               this.sections.stale = !folded;
               localStorage.setItem("sections", JSON.stringify(this.sections));
@@ -781,7 +781,7 @@ export default class Agents extends View {
           .items_center()
           .gap(8)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+          .hover(lift(t)).active(sink)
           .tooltip(`Open ${q.name}`)
           .on_click(() => run(`astrolabe-projects.open:${q.name}`, {}))
           .child(div().size(12).flex_none().rounded(RADIUS.mark).border(1.5).border_color(t.dim))
@@ -807,7 +807,7 @@ export default class Agents extends View {
         .text_size(TEXT.meta)
         .text_color(t.muted)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+        .hover(lift(t)).active(sink)
         .tooltip(open ? "Fold these helpers" : "Helpers whose parent session is gone")
         .on_click((_e, cx) => {
           this.straysOpen = !open;
@@ -868,7 +868,7 @@ export default class Agents extends View {
               .text_size(TEXT.meta)
               .text_color(t.dim)
               .cursor_pointer()
-              .hover((s) => s.bg(t.selected).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+              .hover((s) => s.bg(t.selected).text_color(t.foreground)).active(sink)
               .on_click(() => run("app.palette"))
               .child(svg("mods/workspace-chrome/search.svg").size(14).flex_none())
               .child(div().flex_1().min_w(0).truncate().child("Search or run"))
@@ -900,7 +900,7 @@ export default class Agents extends View {
             .cursor_pointer()
             .when(this.view === view, (el) => el.bg(t.selected).text_color(t.foreground))
             .when(this.view !== view, (el) => el.text_color(t.dim))
-            .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+            .hover(brighten(t)).active(dimMore)
             .tooltip(view === "state" ? "Group agents by state" : "Group agents by project")
             .on_click((_e, cx) => {
               this.setView(view);
@@ -925,7 +925,7 @@ export default class Agents extends View {
           .text_size(TEXT.meta)
           .text_color(t.muted)
           .cursor_pointer()
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+          .hover(liftText(t)).active(sink)
           .on_click(() => go({ kind: "parked" }))
           .child(div().flex_1().child("Parked"))
           .child(div().text_size(TEXT.meta).text_color(t.dim).child(String(parked))),
@@ -942,7 +942,7 @@ export default class Agents extends View {
                 .id("collapse")
                 .text_size(TEXT.body)
                 .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground)).active((s) => s.bg("#0000001f"))
+                .hover(brighten(t)).active(dimMore)
                 .on_click(toggleSidebar)
                 .child("»"),
             ),

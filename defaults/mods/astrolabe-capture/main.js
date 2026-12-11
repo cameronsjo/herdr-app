@@ -14,7 +14,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex, TextareaState, Textarea } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, focused, home, notify, panes, props, readTextFile, run, setShared, shared, theme, window, writeTextFile } from "herdr";
 import { APPEND, DESTINATIONS, HANDOFF_KEY, NEW, agentLabel, clip, entryOf, expandHome, noteOf, settingsOf, targetOf, thoughtCheck, thoughtOf, withoutEnter } from "./capture.js";
-import { TEXT, RADIUS, rise, riseSoon } from "./tokens.js";
+import { TEXT, RADIUS, rise, riseSoon, lift, sink, brighten, dimMore } from "./tokens.js";
 
 const MONO = "JetBrains Mono";
 // Enter is ignored this long after the box opens, so a key still held from opening files nothing.
@@ -213,7 +213,7 @@ export default class Capture extends View {
         .when(!off, (el) =>
           el
             .cursor_pointer()
-            .hover((s) => s.text_color(t.foreground)).active((s) => s.opacity(0.75))
+            .hover(brighten(t)).active(dimMore)
             .on_click((_e, cx) => {
               this.dest = d.id;
               this.problem = null;
@@ -236,7 +236,7 @@ export default class Capture extends View {
         .font_weight(500)
         .cursor_pointer()
         .when(primary, (el) => el.bg(t.accent).text_color(t.accent_foreground))
-        .when(!primary, (el) => el.text_color(t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f")))
+        .when(!primary, (el) => el.text_color(t.foreground).hover(lift(t)).active(sink))
         .on_click(onClick)
         .child(label)
         .child(key(k));

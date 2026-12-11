@@ -6,7 +6,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { TEXT, RADIUS } from "./tokens.js";
+import { TEXT, RADIUS, lift, sink } from "./tokens.js";
 
 // The line, drawn under the tree. `open` shows the notes and clears the line.
 export function updateLine(t, version, open) {
@@ -15,7 +15,7 @@ export function updateLine(t, version, open) {
     .child(div().min_w(0).truncate().child(`Updated to ${version}`))
     .child(div().child("·"))
     .child(div().id("update-line-notes").flex_none().px(4).rounded(RADIUS.control).text_color(t.accent).cursor_pointer()
-      .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+      .hover(lift(t)).active(sink)
       .on_click(open)
       .child("What's new"));
 }
@@ -25,7 +25,7 @@ export function updateLine(t, version, open) {
 export function updateDot(t, version, open) {
   return h_flex().id("update-dot").h(28).flex_none().items_center().justify_center().cursor_pointer()
     .tooltip(`Updated to ${version} · What's new`)
-    .hover((s) => s.bg(t.hover)).active((s) => s.bg("#0000001f"))
+    .hover(lift(t)).active(sink)
     .on_click(open)
     .child(div().size(6).rounded(RADIUS.pill).bg(t.accent));
 }
