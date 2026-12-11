@@ -24,6 +24,13 @@ export function appHome(): string;
  *  (exec and writeTextFile included), so guard process side effects. */
 export function checking(): boolean;
 
+// FORK(mermaid): a Mermaid diagram drawn natively.
+/** Draws Mermaid diagram text (up to 64 KiB) as an SVG document. Runs off the UI thread.
+ *  Rejects with the parser's one-line reason when the text isn't a diagram it can draw.
+ *  `dark` picks the base palette; each color (`#rrggbb`, `#rrggbbaa` or a name) replaces
+ *  its part of it; `font` is a font family name. */
+export function mermaidSvg(source: string, colors?: { dark?: boolean; fill?: string; border?: string; line?: string; text?: string; background?: string; font?: string }): Promise<string>;
+
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;

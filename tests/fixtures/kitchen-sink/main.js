@@ -107,6 +107,7 @@ import {
   run,
   machines,
   browsers, // FORK(browser)
+  mermaidSvg, // FORK(mermaid)
   spaces,
   agents,
   panes,
@@ -486,6 +487,7 @@ export default class KitchenSink extends View {
       await acx.sleep(1);
       await exec("echo", ["ok"], { cwd: "/fixture/project", timeout: 5000 });
       await hc(["version"]);
+      await mermaidSvg("flowchart TD\n  A --> B", { dark: true }); // FORK(mermaid)
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();

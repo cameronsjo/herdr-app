@@ -18,6 +18,7 @@ pub mod harness_alerts;
 pub mod attention;
 pub mod bold;
 pub mod keys_fill;
+pub mod mermaid;
 pub mod proxy;
 pub mod session_timeline;
 pub mod session_timeline_view;
