@@ -5564,7 +5564,7 @@ test("astrolabe-doc: the pane uses only its allowed imports, commands and hc ver
   expect(imports(files["html.js"])).toEqual([]);
   expect(Object.fromEntries(imports(files["link.js"]))).toEqual({ herdr: ["run"] });
   const herdr = Object.fromEntries(imports(files["main.js"])).herdr;
-  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
+  expect(herdr.sort()).toEqual(["agents", "checking", "exec", "hc", "home", "mermaidSvg", "props", "readTextFile", "run", "settings", "terminals", "theme", "watchFolder", "writeTextFile"]);
   const runs = Object.entries(files).flatMap(([f, s]) => [...s.matchAll(/\brun\(\s*"([^"]+)"/g)].map((m) => `${f}:${m[1]}`));
   expect(runs.sort()).toEqual(["link.js:pane.split", "main.js:browser.open", "main.js:pane.split"]);
   expect(files["main.js"].match(/\bhc\(/g)?.length).toBe(1);
@@ -5623,6 +5623,36 @@ test("astrolabe-doc: Read lifts front matter into chips, titles callouts and mar
   expect(forReading("[l](http://a?x==1&y==2) ==m==").text).toBe("[l](http://a?x==1&y==2) <mark>m</mark>");
   expect(forReading("    code ==y==").text).toBe("    code ==y==");
   expect(forReading("---\r\nk: v\r\n---\r\n# T").props).toEqual([{ key: "k", value: "v" }]);
+});
+
+test("astrolabe-doc: Read swaps mermaid blocks for their drawings, and says why one didn't draw", async () => {
+  const { mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, DIAGRAM_ALT } = await docModule();
+  const doc = ["# T", "```mermaid", "flowchart TD", "  A --> B", "```", "", "````md", "```mermaid", "inside", "```", "````", "", "~~~ Mermaid", "bad", "~~~", "```mermaid", "```"].join("\n");
+  // Only top-level mermaid fences with text count; one inside another fence is its text.
+  expect(mermaidBlocks(doc)).toEqual(["flowchart TD\n  A --> B", "bad"]);
+  const url = svgDataUrl("<svg a='(1)'>x!*</svg>");
+  expect(url).toBe("data:image/svg+xml;utf8,%3Csvg%20a%3D%27%281%29%27%3Ex%21%2A%3C%2Fsvg%3E");
+  const drawn = (s) => (s === "bad" ? { error: "unknown *header*\nat line 1." } : s.startsWith("flowchart") ? { url } : null);
+  const out = withDiagrams(doc, drawn).split("\n");
+  expect(out.slice(0, 2)).toEqual(["# T", `![${DIAGRAM_ALT}](${url})`]);
+  expect(out.slice(3, 9)).toEqual(["````md", "```mermaid", "inside", "```", "````", ""]);
+  expect(out.slice(9)).toEqual(["~~~ Mermaid", "bad", "~~~", "", "*⚠ Diagram didn't draw: unknown \\*header\\*. Showing the text.*", "```mermaid", "```"]);
+  // Not drawn yet: the text stays.
+  expect(withDiagrams(doc, () => null)).toBe(doc);
+  // A copied part gets its diagram text back; an image the pane didn't draw is left as is.
+  expect(withoutDiagrams(`a\n![${DIAGRAM_ALT}](${url})\n![x](${url})`, (u) => (u === url ? "flowchart TD\n  A --> B" : null)))
+    .toBe(`a\n\`\`\`mermaid\nflowchart TD\n  A --> B\n\`\`\`\n![x](${url})`);
+  expect(diagramColors({ surface: "#1f2020", raised: "#343843", accent: "#dbbb6f", dim: "#b3ada3", foreground: "#eee" }, "Inter"))
+    .toEqual({ dark: true, fill: "#343843", border: "#dbbb6f", line: "#b3ada3", text: "#eee", background: "#1f2020", font: "Inter" });
+  expect(diagramColors({ surface: "#fafafa" }).dark).toBe(false);
+});
+
+test("astrolabe-doc: copied HTML keeps a diagram drawing as an inline SVG image, and no other data image", async () => {
+  const { inline } = await import(new URL("../defaults/mods/astrolabe-doc/html.js", import.meta.url).href);
+  const svg = "data:image/svg+xml;utf8,%3Csvg%2F%3E";
+  expect(inline(`![d](${svg})`)).toBe(`<img src="${svg}" alt="d">`);
+  // Any other data address is no image and no link: only its text is kept.
+  for (const other of ["data:image/png;base64,AAAA", "data:text/html,x"]) expect(inline(`![d](${other})`)).not.toContain("data:");
 });
 
 test("astrolabe-doc: Copy as HTML turns the doc into safe HTML", async () => {

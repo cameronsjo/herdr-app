@@ -1,7 +1,8 @@
 // FORK(astrolabe-doc): markdown to HTML for the Doc pane's Copy menu. Pure, no dependencies, so
 // it is tested in bun. It covers what the docs here use (headings, paragraphs, lists and task
 // lists, quotes, fenced code, tables, rules, emphasis, code, links, images, ==marks==, wikilinks)
-// and escapes everything else: raw HTML in the doc comes out as text, never as markup.
+// and escapes everything else: raw HTML in the doc comes out as text, never as markup. Images may
+// be inline SVG drawings (`data:image/svg+xml`), which is how Mermaid diagrams are copied.
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 // Only web and mail addresses, and relative paths, become links; anything else stays text.
@@ -16,7 +17,10 @@ export function inline(text) {
   let s = String(text).replace(/\u0000/g, "");
   s = s.replace(/`([^`\n]+)`/g, (_m, c) => hold(`<code>${esc(c)}</code>`));
   s = s.replace(new RegExp(String.raw`!\[([^\]\n]*)\]\(` + URL_PART + String.raw`\)`, "g"), (m, alt, url) => {
-    const u = safeUrl(url.replace(/^<|>$/g, ""));
+    const raw = url.replace(/^<|>$/g, "");
+    // An image may also be a drawing the doc made (a Mermaid diagram): an inline SVG, which an
+    // <img> shows without running anything in it.
+    const u = /^data:image\/svg\+xml[;,]/i.test(raw) ? raw : safeUrl(raw);
     return u ? hold(`<img src="${esc(u)}" alt="${esc(alt)}">`) : m;
   });
   s = s.replace(new RegExp(String.raw`\[([^\]\n]+)\]\(` + URL_PART + String.raw`\)`, "g"), (_m, label, url) => {
