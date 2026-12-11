@@ -617,7 +617,14 @@ impl Link {
     /// id; an event goes out only for this page or its own child sessions,
     /// with cookies stripped. None: drop it.
     pub fn from_page(&mut self, bytes: &[u8]) -> Option<String> {
-        let Ok(Value::Object(mut msg)) = serde_json::from_slice::<Value>(bytes) else { return None };
+        let val = serde_json::from_slice::<Value>(bytes).ok()?;
+        self.from_page_value(val)
+    }
+
+    /// `Value`-native variant of [`from_page`] so WebKit replies avoid an extra
+    /// serialize → parse round-trip on the main thread under the global proxy lock.
+    pub fn from_page_value(&mut self, value: Value) -> Option<String> {
+        let Value::Object(mut msg) = value else { return None };
         if let Some(id) = msg.get("id").and_then(Value::as_i64) {
             let agent = self.pending.remove(&id)?;
             msg.insert("id".into(), agent);

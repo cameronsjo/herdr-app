@@ -505,6 +505,17 @@ pub fn open(id: &str, parent: Retained<NSView>, url: String, agent_profile: bool
         if let Some(rules) = &tracker_rules {
             ucc.addContentRuleList(rules);
         }
+        // Install the CDP helper once per document in the isolated `"herdr-cdp"` world so
+        // individual CDP calls do not re-send and re-parse the 13 KB runtime script over XPC.
+        let cdp_world = isolated_world(mtm);
+        let cdp_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &ns(RUNTIME),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            &cdp_world,
+        );
+        ucc.addUserScript(&cdp_script);
         if agent_profile {
             let page_world = WKContentWorld::pageWorld(mtm);
             let relay = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -879,11 +890,11 @@ pub fn send_devtools(id: &str, message: &[u8]) -> bool {
 }
 
 fn reply(id: &str, pid: i64, result: Result<Value, String>) {
-    proxy::from_page(id, translate::answer(pid, result).to_string().as_bytes());
+    proxy::from_page_value(id, translate::answer(pid, result));
 }
 
 fn emit(id: &str, event: &Value) {
-    proxy::from_page(id, event.to_string().as_bytes());
+    proxy::from_page_value(id, event.clone());
 }
 
 fn run(id: &str, generation: u64, web: &WKWebView, pid: i64, step: Step, params: &Value) {
@@ -1027,15 +1038,20 @@ fn isolated_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
     world
 }
 
-/// The isolated world's call of `__cdp[op](params, got)`, installing the
-/// helper first in a document that doesn't have it yet. The params go in as
-/// a JSON literal; `pre` (agent code, `translate::spliced`) runs first and
-/// leaves `got`.
-fn world_body(op: &str, params: &Value, pre: Option<&str>) -> String {
+/// The isolated world's call of `__cdp[op](params, got)`. When `include_runtime` is false
+/// (the fast path: `WKUserScript` already installed `__cdp` at document start), it omits the
+/// 13 KB runtime and returns `{ __missing_cdp: true }` if a pre-navigation document lacks it.
+fn world_body(op: &str, params: &Value, pre: Option<&str>, include_runtime: bool) -> String {
     let (pre, got) = pre.map_or(("", "undefined"), |p| (p, translate::GOT));
-    format!(
-        "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) {{\n{RUNTIME}\n}}\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
-    )
+    if include_runtime {
+        format!(
+            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) {{\n{RUNTIME}\n}}\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
+        )
+    } else {
+        format!(
+            "{pre}const __herdr_p = {params};\nif (!globalThis.__cdp) return '{{\"__missing_cdp\":true}}';\ntry {{ return JSON.stringify(await globalThis.__cdp[{op:?}](__herdr_p, {got})); }} catch (e) {{ return JSON.stringify({{ __error: String(e && e.message || e) }}); }}"
+        )
+    }
 }
 
 /// What the helper answered: its result, or the error it reported.
@@ -1046,11 +1062,26 @@ fn helper_answer(v: Value) -> Result<Value, String> {
     }
 }
 
-/// `__cdp[op](params)` in the isolated world (`world_body`).
+fn missing_cdp(r: &Result<Value, String>) -> bool {
+    matches!(r, Ok(v) if v.get("__missing_cdp").and_then(Value::as_bool) == Some(true))
+}
+
+/// `__cdp[op](params)` in the isolated world (`world_body`), retrying once with `RUNTIME`
+/// prepended if the document predates the `WKUserScript` injection.
 fn in_world(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOnce(Result<Value, String>) + 'static) {
     let Ok(mtm) = mtm() else { return done(Err("not on the main thread".into())) };
     let world = isolated_world(mtm);
-    call_js(web, &world_body(op, params, None), &world, move |r| done(r.and_then(helper_answer)));
+    let body = world_body(op, params, None, false);
+    let web_ref: Retained<WKWebView> = web.retain();
+    let params_fallback = params.clone();
+    call_js(web, &body, &world.clone(), move |r| {
+        if missing_cdp(&r) {
+            let fallback = world_body(op, &params_fallback, None, true);
+            call_js(&web_ref, &fallback, &world, move |r| done(r.and_then(helper_answer)));
+        } else {
+            done(r.and_then(helper_answer));
+        }
+    });
 }
 
 /// The agent's code in `params[key]`.
@@ -1071,9 +1102,15 @@ fn world_code(web: &WKWebView, op: &'static str, params: &Value, done: impl FnOn
         Err(e) => return done(Err(e)),
     };
     let world = isolated_world(mtm);
-    let body = world_body(op, params, Some(&translate::spliced(&code)));
+    let spliced = translate::spliced(&code);
+    let body = world_body(op, params, Some(&spliced), false);
     let web_ref: Retained<WKWebView> = web.retain();
+    let params_fallback = params.clone();
     call_js(web, &body, &world.clone(), move |r| match r {
+        Ok(v) if v.get("__missing_cdp").and_then(Value::as_bool) == Some(true) => {
+            let fallback = world_body(op, &params_fallback, Some(&spliced), true);
+            call_js(&web_ref, &fallback, &world, move |r| done(r.and_then(helper_answer)));
+        }
         Err(e) if translate::is_syntax_error(&e) && op == "evaluate" => run_script(&web_ref, &code, &world, done),
         Err(e) if translate::is_syntax_error(&e) => done(Ok(translate::thrown(&e))),
         r => done(r.and_then(helper_answer)),
