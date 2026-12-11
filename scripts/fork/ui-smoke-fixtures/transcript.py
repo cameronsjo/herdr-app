@@ -28,7 +28,7 @@ rows = [
     user("Add the backoff and file the 401 question", "2026-12-11T13:46:00Z"),
     tool("b", "Bash", {"command": "gh issue create -t 'Should a 401 retry?' -b x"}, "2026-12-11T13:50:00Z"),
     result("b", "https://github.com/example/alpha/issues/43\n", "2026-12-11T13:50:03Z"),
-    user("/go:timeline", "2026-12-11T13:58:00Z"),
+    user("<command-message>timeline</command-message>\n<command-name>/timeline</command-name>\n<command-args>last hour</command-args>", "2026-12-11T13:58:00Z"),
 ]
 with open(sys.argv[1], "w") as f:
     for r in rows:

@@ -30,9 +30,10 @@ if state:
     report(first, rest)
 if transcript:
     terminal = os.environ.get("HC_TERMINAL_ID", "")
-    subprocess.run(["hc", "label", terminal, f"transcript_path={transcript}"], check=False)
-    with open(transcript + ".terminal", "w") as f:
-        f.write(terminal)
+    # The id file appears only when the label took, so the script can tell a failed label apart.
+    if subprocess.run(["hc", "label", terminal, f"transcript_path={transcript}"], capture_output=True).returncode == 0:
+        with open(transcript + ".terminal", "w") as f:
+            f.write(terminal)
 print(f"ui-smoke stand-in: working on {task}")
 print("  - read 3 files")
 print("  - ran the tests")

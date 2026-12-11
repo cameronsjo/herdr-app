@@ -197,6 +197,8 @@ mkdir -p "$(dirname "$transcript")"
 python3 "$fixtures/transcript.py" "$transcript"
 setup tab.new "{\"name\":\"login fix\",\"folder\":\"$alpha\",\"argv\":[\"claude\",\"@working\",\"--transcript=$transcript\",\"login fix\"]}"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 0.5; done
+# Without the label the pane shows a note, not an error: count it here so the run fails.
+[[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
 
 app ls >"$out/ls.json" 2>&1 || true
