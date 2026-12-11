@@ -28,7 +28,7 @@ On a `claude/*` PR, don't turn auto-merge on by hand: its head has no `auto-merg
 
 - Not the workflow's job token: GitHub starts no workflows from a merge made under it, so master's CI and the Mac build would not run.
 - Not a personal token: it would act as Cameron, who can bypass ruleset 27338965's required checks.
-- The App has no bypass, shows up under its own name, and its key never expires. Its key lives in an environment only `master` may deploy to, and the job runs from `pull_request_target` (master's copy, nothing checked out), so no PR branch can read it. It is a second App: the `sync-paths` App keeps `checks: write` alone.
+- The App has no bypass (never add it to ruleset 27338965's bypass list: the job merges a PR GitHub calls "unstable" directly, and only the ruleset holds that merge to the required checks), shows up under its own name, and its key never expires. Its key lives in an environment only `master` may deploy to, and the job runs from `pull_request_target` (master's copy, nothing checked out), so no PR branch can read it. It is a second App: the `sync-paths` App keeps `checks: write` alone.
 
 ## Setting it up (Cameron, once)
 

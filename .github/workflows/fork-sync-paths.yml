@@ -325,7 +325,7 @@ jobs:
             # ruleset still holds the merge to its required checks.
             if [[ $out == *"clean status"* || $out == *"unstable status"* ]]; then
               gql -f query='mutation($id: ID!, $sha: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: MERGE, expectedHeadOid: $sha}) { pullRequest { number } } }' -f id="$node" -f sha="$sha"
-              echo "the required checks had already passed: merged at $sha (merge commit)"
+              echo "the required checks had already passed (a check the ruleset does not require may be red): merged at $sha (merge commit)"
               exit 0
             fi
             echo "::error::Turning on auto-merge failed: $out"
