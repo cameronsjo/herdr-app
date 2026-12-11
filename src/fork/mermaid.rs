@@ -35,6 +35,8 @@ pub const MAX_LABEL_BYTES: usize = 4 * 1024;
 /// with its own copy of the label, while parsing: unchecked, one line can ask
 /// for gigabytes before any count after parsing runs.
 pub const MAX_FANOUT: usize = 8;
+/// The deepest element nesting in a drawing.
+const MAX_DEPTH: usize = 24;
 /// The most columns (and widest span) in a block diagram.
 pub const MAX_COLUMNS: usize = 64;
 /// The largest SVG handed back.
@@ -145,6 +147,24 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
     if source.lines().count() > MAX_LINES {
         return Err(format!("the diagram is over {MAX_LINES} lines"));
     }
+    // The renderer copies style values into SVG attributes unescaped: a quote or bracket there
+    // writes markup. Plain styles (`fill:#f9f,stroke:#333`) never need one.
+    let styles_markup = source
+        .lines()
+        .flat_map(|line| line.split(';'))
+        .any(|statement| {
+            let statement = statement.trim_start();
+            let keyword = statement
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            matches!(keyword.as_str(), "style" | "classdef" | "linkstyle")
+                && statement.contains(['"', '\'', '<', '>', '&', '\\'])
+        });
+    if styles_markup {
+        return Err("a style uses quotes or brackets, which a drawing can't carry".to_owned());
+    }
     if source
         .lines()
         .any(|line| line.matches('&').count() > MAX_FANOUT)
@@ -212,21 +232,28 @@ pub fn svg(source: &str, colors: &Colors) -> Result<String, String> {
 /// the input, with a real XML parser (entities resolved, quotes respected).
 /// Output that doesn't parse is refused too.
 pub fn check_markup(svg: &str) -> Result<(), String> {
-    const ELEMENTS: [&str; 14] = [
-        "filter",
-        "script",
-        "foreignobject",
-        "image",
-        "img",
-        "iframe",
-        "object",
-        "embed",
-        "feimage",
-        "animate",
-        "set",
-        "handler",
-        "audio",
-        "video",
+    // Only what the renderer draws with. Anything else came in through diagram text.
+    const ELEMENTS: [&str; 20] = [
+        "svg",
+        "g",
+        "rect",
+        "path",
+        "line",
+        "polyline",
+        "polygon",
+        "circle",
+        "ellipse",
+        "text",
+        "tspan",
+        "title",
+        "desc",
+        "defs",
+        "marker",
+        "style",
+        "a",
+        "lineargradient",
+        "stop",
+        "symbol",
     ];
     let refuse = |what: &str| {
         Err(format!(
@@ -262,8 +289,12 @@ pub fn check_markup(svg: &str) -> Result<(), String> {
             continue;
         }
         let name = node.tag_name().name().to_ascii_lowercase();
-        if ELEMENTS.contains(&name.as_str()) {
+        if !ELEMENTS.contains(&name.as_str()) {
             return refuse(&format!("a <{name}> element"));
+        }
+        // The renderer nests shallowly; deep nesting (each group a layer to paint) came from text.
+        if node.ancestors().count() > MAX_DEPTH {
+            return refuse("deeply nested groups");
         }
         for attr in node.attributes() {
             let attr_name = attr.name().to_ascii_lowercase();
@@ -458,6 +489,9 @@ mod tests {
             "flowchart TD\n  A --> B\n  style A fill:blue\" x=\">\" stroke=\"url(file:///x)\n",
             // A multibyte character before `=` once panicked a hand-rolled scanner.
             "flowchart TD\n  A --> B\n  style A fill:\u{e9}a=b\" onload=\"x\n",
+            // A huge pattern aborted the app in the image renderer; one statement after `;` too.
+            "flowchart LR\n  A --> B\n  style A fill:url(#p)\"/><pattern id=\"p\" width=\"1000000\" height=\"1000000\"><rect width=\"5\" height=\"5\"/></pattern><rect x=\"0\n",
+            "flowchart LR\n  A --> B; classDef c fill:red\"/><g opacity=\".9\"><rect x=\"0\n",
         ] {
             let err = svg(source, &colors).unwrap_err();
             assert!(err.contains("can't carry"), "{err}");
@@ -501,6 +535,18 @@ mod tests {
     }
 
     #[test]
+    fn deep_nesting_is_refused() {
+        let deep = format!(
+            "<svg>{}<rect/>{}</svg>",
+            "<g>".repeat(MAX_DEPTH + 1),
+            "</g>".repeat(MAX_DEPTH + 1)
+        );
+        assert!(check_markup(&deep).unwrap_err().contains("nested"));
+        let shallow = format!("<svg>{}<rect/>{}</svg>", "<g>".repeat(8), "</g>".repeat(8));
+        assert!(check_markup(&shallow).is_ok());
+    }
+
+    #[test]
     fn links_other_than_web_links_are_refused() {
         let colors = Colors::default();
         assert!(svg(
@@ -532,6 +578,8 @@ mod tests {
             r#"<svg><rect style="fill:url(file:///x)"/></svg>"#,
             r#"<svg><SCRIPT>x</SCRIPT></svg>"#,
             r#"<svg><style>@import "x";</style></svg>"#,
+            r#"<svg><pattern id="p" width="9" height="9"/></svg>"#,
+            r#"<svg><mask/></svg>"#,
             r#"<svg><filter id="f"><feFlood/></filter></svg>"#,
             r#"<svg><?xml-stylesheet href="file:///x"?><rect/></svg>"#,
             r#"<svg><rect fill="u\72l(file:///x)"/></svg>"#,

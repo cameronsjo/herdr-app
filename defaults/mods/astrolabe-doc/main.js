@@ -187,12 +187,13 @@ export default class Doc extends View {
   drawDiagrams(cx) {
     if (this.drawingDiagrams) return;
     this.drawingDiagrams = true;
-    const file = this.file;
     cx.spawn(async (cx) => {
+      let busy = 0;
       try {
         for (;;) {
           if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
-          if (this.previewed == null || this.file !== file || this.mode === "Edit") return;
+          // Follows whatever the pane shows now: another tab's text, once loaded, is drawn next.
+          if (this.previewed == null || this.mode === "Edit") return;
           const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
           const source = this.wantedDiagram(text, key);
           if (source == null) return;
@@ -200,7 +201,9 @@ export default class Doc extends View {
           try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
           catch (e) {
             const why = String(e?.message ?? e);
-            // A busy or stopped drawer is not this diagram's fault: leave it undrawn, try at the next change.
+            // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again, a
+            // few times; a stopped one is tried again at the next change.
+            if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
             if (/waiting to be drawn|worker/.test(why)) return;
             entry = { error: why };
           }
