@@ -29,6 +29,7 @@ export default class Timeline extends View {
     this.record = null; // { at, lead, items }
     this.running = null; // the session a recap runs for
     this.error = null;
+    this.loads = 0; // bumps with each load and each saved recap, so an older read can't land late
   }
 
   // Loads the session's saved recap once per session shown.
@@ -38,9 +39,10 @@ export default class Timeline extends View {
     this.record = null;
     this.error = null;
     if (!session) return;
+    const load = ++this.loads;
     cx.spawn(async (cx) => {
       const text = await readTextFile(recapFiles(appHome(), session).record).catch(() => null);
-      if (this.session !== session) return;
+      if (this.loads !== load) return;
       this.record = text == null ? null : readRecord(text);
       cx.notify();
     });
@@ -53,21 +55,23 @@ export default class Timeline extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        // Only the session still shown hears how its recap went.
+        const fail = (text) => { if (this.session === session) this.error = text; };
         const config = parseConfig(await readTextFile(configPath(appHome())).catch(() => null));
-        if (config.error) { this.error = config.error; return; }
+        if (config.error) { fail(config.error); return; }
         const argv = fillArgv(config.argv, { transcript, session });
         const at = Date.now();
         const res = await exec(argv[0], argv.slice(1), { cwd: folder ?? undefined, timeout: RECAP_TIMEOUT });
-        if (res.code !== 0) { this.error = `The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`; return; }
+        if (res.code !== 0) { fail(`The recap command failed: ${short(res.stderr || res.stdout) || `exit ${res.code}`}`); return; }
         const card = parseRecap(res.stdout);
-        if (!card) { this.error = "The recap command printed nothing to show."; return; }
+        if (!card) { fail("The recap command printed nothing to show."); return; }
         const files = recapFiles(appHome(), session);
         await save(files.full, res.stdout);
         const record = { at, ...card };
         await save(files.record, `${JSON.stringify(record, null, 2)}\n`);
-        if (this.session === session) this.record = record;
+        if (this.session === session) { this.record = record; this.loads++; }
       } catch (e) {
-        this.error = `The recap didn't run: ${short(e?.message ?? e)}`;
+        if (this.session === session) this.error = `The recap didn't run: ${short(e?.message ?? e)}`;
       } finally {
         this.running = null;
         cx.notify();
@@ -88,7 +92,9 @@ export default class Timeline extends View {
     const stop = blocker({ agent, on: typeof p.on === "string" && p.on ? p.on : null, path });
     const session = stop ? null : sessionOf(path);
     this.load(session, cx);
+    // A recap runs for one session at a time; another session's button waits with it.
     const busy = Boolean(this.running);
+    const mine = this.running === session;
     const head = h_flex().id("timeline-head").h(44).flex_none().px(16).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).font_medium().child(agentName(agent, address)))
       .when(!stop, (el) => el.child(h_flex().flex_none().gap(6).items_center().text_size(TEXT.meta).text_color(t.done)
@@ -98,7 +104,7 @@ export default class Timeline extends View {
         .when(busy, (b) => b.opacity(0.6))
         .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.9)).active((s) => s.opacity(0.75))
           .on_click((_e, cx) => this.recap(cx, { transcript: path, session, folder: typeof p.folder === "string" && p.folder ? p.folder : null })))
-        .child(busy ? "Recapping…" : this.record ? "Recap again" : "Recap")));
+        .child(mine ? "Recapping…" : this.record ? "Recap again" : "Recap")));
     const root = v_flex().id("astrolabe-timeline").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).child(head);
     if (stop) {
       return root.child(v_flex().id("timeline-empty").p(16).gap(6).text_size(TEXT.meta)

@@ -44,17 +44,26 @@ export const utcOffsetMinutes = (date = new Date()) => -date.getTimezoneOffset()
 // The recap command, from `<app home>/astrolabe/timeline.json` `{"recap": [argv...]}`, else this.
 // `{transcript}` and `{session}` in an argument become the transcript path and session id.
 // It resumes a copy of the session (Claude Code's `--fork-session`) that is never saved
-// (`--no-session-persistence`), so the session itself gets no new turn.
+// (`--no-session-persistence`), so the session itself gets no new turn, and with no tools and
+// no configured MCP servers, so the copy can only answer: it can't carry on the session's work.
 export const RECAP_PROMPT =
   "Recap this session for the person who ran it. First line: one plain sentence on where it stands. " +
   "Then at most four bullets, each \"Label: detail\": side quests, detours, findings, what is left. No preamble.";
-export const RECAP_DEFAULT = ["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence", RECAP_PROMPT];
+export const RECAP_DEFAULT = [
+  "claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence",
+  "--tools", "", "--strict-mcp-config", "--", RECAP_PROMPT,
+];
 const MAX_ARGS = 32;
 const MAX_ARG = 8192;
 
-// The session id: the transcript file's stem (a UUID), or null.
+// The session id: the transcript file's stem (a UUID), or null. The same shape the native list
+// takes (`transcript_from_label`): an absolute `.../projects/<folder>/<uuid>.jsonl` with no `..`,
+// so the path can't read as a command-line option where the recap command puts it.
 export function sessionOf(path) {
-  const m = /[\\/]([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(typeof path === "string" ? path : "");
+  if (typeof path !== "string" || !/^(\/|[A-Za-z]:[\\/])/.test(path)) return null;
+  const parts = path.split(/[\\/]/);
+  if (parts.includes("..") || parts.length < 4 || parts.at(-3) !== "projects" || !parts.at(-2)) return null;
+  const m = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$/.exec(parts.at(-1));
   return m ? m[1] : null;
 }
 
@@ -107,7 +116,10 @@ export function parseRecap(text) {
       lead = plain(line, 200);
     }
   }
-  if (!lead && items.length) lead = items.shift().text;
+  if (!lead && items.length) {
+    const first = items.shift();
+    lead = first.label ? `${first.label}: ${first.text}` : first.text;
+  }
   return lead ? { lead, items } : null;
 }
 

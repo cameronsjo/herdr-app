@@ -2556,7 +2556,7 @@ test("astrolabe-timeline: the list is Herdr's native view; no transcript text pa
 
 test("astrolabe-timeline: the recap runs a throwaway copy of the session, from timeline.json when it names one", async () => {
   const { RECAP_DEFAULT, parseConfig, fillArgv, sessionOf, recapFiles } = await timelineModule();
-  expect(RECAP_DEFAULT.slice(0, 6)).toEqual(["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence"]);
+  expect(RECAP_DEFAULT.slice(0, -1)).toEqual(["claude", "-p", "--resume", "{transcript}", "--fork-session", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--"]);
   expect(parseConfig(null)).toEqual({ argv: RECAP_DEFAULT });
   expect(parseConfig("{}")).toEqual({ argv: RECAP_DEFAULT });
   expect(parseConfig('{"recap": ["claude", "-p", "/recap"]}')).toEqual({ argv: ["claude", "-p", "/recap"] });
@@ -2565,7 +2565,7 @@ test("astrolabe-timeline: the recap runs a throwaway copy of the session, from t
   const path = `/u/.claude/projects/-w/${id}.jsonl`;
   expect(sessionOf(path)).toBe(id);
   expect(sessionOf("C:\\u\\projects\\w\\" + id + ".jsonl")).toBe(id);
-  for (const bad of ["", `/u/${id}.json`, `/u/x${id}.jsonl/`, "/u/../x.jsonl", null]) expect(sessionOf(bad), String(bad)).toBeNull();
+  for (const bad of ["", `/u/${id}.json`, `/u/x${id}.jsonl/`, `/u/projects/../w/${id}.jsonl`, `/u/other/w/${id}.jsonl`, `--settings=/u/projects/w/${id}.jsonl`, `u/projects/w/${id}.jsonl`, null]) expect(sessionOf(bad), String(bad)).toBeNull();
   expect(fillArgv(["c", "--resume", "{transcript}", "s={session}"], { transcript: path, session: id })).toEqual(["c", "--resume", path, `s=${id}`]);
   expect(recapFiles("/h", id)).toEqual({ record: `/h/astrolabe/recaps/${id}.json`, full: `/h/astrolabe/recaps/${id}.md` });
 });
@@ -2577,7 +2577,7 @@ test("astrolabe-timeline: a recap's answer becomes a lead line and up to four la
     lead: "Yes, one side quest; one detour.",
     items: [{ label: "Yours", text: "PR link in the toast" }, { label: "Found", text: "the check never ran" }, { label: "", text: "plain item" }, { label: "", text: "four" }],
   });
-  expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "bullets", items: [{ label: "", text: "two" }] });
+  expect(parseRecap("- only: bullets\n- two")).toEqual({ lead: "only: bullets", items: [{ label: "", text: "two" }] });
   expect(parseRecap("")).toBeNull();
   expect(parseRecap("# Heading only")).toBeNull();
   expect(parseRecap("a\u202eb\u0007c")?.lead).toBe("a b c");

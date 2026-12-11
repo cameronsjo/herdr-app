@@ -11,8 +11,8 @@
 //!
 //! A recap: `.since(atMs)` and children pin a card above the list. Herdr draws the card's
 //! frame and its "Recap · HH:MM" line with how many asks came after `atMs`; the children
-//! (the recap's text, drawn by the mod) are its body. The count is taken when the mod draws,
-//! which a new ask causes anyway: the agent's state changes with it.
+//! (the recap's text, drawn by the mod) are its body. That line is its own small view that
+//! redraws whenever the list's view does, so the count follows new asks without a mod draw.
 
 use std::{
     cell::RefCell,
@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Task, Window, WindowId, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::*, px};
 use herdr_shell::{
     ArgumentDescriptor, ArgumentSchema, ComponentArgument, ComponentDescriptor, ComponentMaterializer, ComponentPayload,
     ComponentRegistry, ConstructorDescriptor, MaterializeRequest, MethodDescriptor, RegistryError,
@@ -155,21 +155,28 @@ impl ComponentMaterializer for Materializer {
 }
 
 /// The list, with the recap card pinned above it when the mod gave one.
-fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyElement>, cx: &gpui::App) -> AnyElement {
+fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyElement>, cx: &mut gpui::App) -> AnyElement {
     let Some(Since(at)) = since else {
         return view.into_any_element();
     };
-    let v = view.read(cx);
-    let after = asks_after(&v.shown, at);
-    let dim = crate::settings::color("dim");
-    let mut head = div().flex().flex_row().gap(px(8.)).text_size(px(12.)).text_color(dim).mb(px(6.)).child(
-        div().flex_1().min_w(px(0.)).child(SharedString::from(format!("Recap · {}", clock(at, v.offset_min)))),
-    );
-    if after > 0 {
-        head = head.child(
-            div().flex_none().text_color(crate::settings::color("accent")).child(SharedString::from(format!("{after} {} since", if after == 1 { "ask" } else { "asks" }))),
-        );
-    }
+    // One head per list view, kept on it so it lives and goes with the view.
+    let head = match view.read(cx).head.clone() {
+        Some(head) => {
+            head.update(cx, |h, cx| {
+                if h.at != at {
+                    h.at = at;
+                    cx.notify();
+                }
+            });
+            head
+        }
+        None => {
+            let list = view.clone();
+            let head = cx.new(|cx| RecapHead { _redraw: cx.observe(&list, |_, _, cx| cx.notify()), list: list.downgrade(), at });
+            view.update(cx, |v, _| v.head = Some(head.clone()));
+            head
+        }
+    };
     let card = div()
         .flex_none()
         .flex()
@@ -184,6 +191,29 @@ fn with_recap(view: Entity<TimelineView>, since: Option<Since>, body: Vec<AnyEle
         .child(head)
         .children(body);
     div().size_full().min_h(px(0.)).flex().flex_col().child(card).child(div().flex_1().min_h(px(0.)).child(view)).into_any_element()
+}
+
+/// The recap card's "Recap · HH:MM" line and how many asks came after it.
+struct RecapHead {
+    list: WeakEntity<TimelineView>,
+    at: i64,
+    /// Redraws this line whenever the list's view redraws (a new ask, a new offset).
+    _redraw: Subscription,
+}
+
+impl Render for RecapHead {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (after, offset_min) = self.list.read_with(cx, |v, _| (asks_after(&v.shown, self.at), v.offset_min)).unwrap_or((0, 0));
+        let mut head = div().flex().flex_row().gap(px(8.)).text_size(px(12.)).text_color(crate::settings::color("dim")).mb(px(6.)).child(
+            div().flex_1().min_w(px(0.)).child(SharedString::from(format!("Recap · {}", clock(self.at, offset_min)))),
+        );
+        if after > 0 {
+            head = head.child(
+                div().flex_none().text_color(crate::settings::color("accent")).child(SharedString::from(format!("{after} {} since", if after == 1 { "ask" } else { "asks" }))),
+            );
+        }
+        head
+    }
 }
 
 /// Asks (typed or sent) whose time is after `at`.
@@ -204,6 +234,8 @@ pub struct TimelineView {
     scroll: ScrollHandle,
     /// When this view last drew: polling pauses after [`IDLE`] without a draw.
     drawn: Instant,
+    /// The recap card's head line, made the first time the mod pins a recap.
+    head: Option<Entity<RecapHead>>,
     _poll: Task<()>,
 }
 
@@ -262,7 +294,7 @@ impl TimelineView {
                 }
             }
         });
-        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), _poll: poll }
+        Self { shown: Timeline::default(), error: None, offset_min, scroll: ScrollHandle::new(), drawn: Instant::now(), head: None, _poll: poll }
     }
 
     /// The list shows its last row (within a few pixels), or has never been laid out.
