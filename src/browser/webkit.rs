@@ -1484,6 +1484,26 @@ fn prompt_external_deep_link(web: &WKWebView, scheme: &str, url: &str, log_id: &
 ///   ALWAYS evaluated first and returns `PerformDefaultHandling` immediately
 ///   when valid.
 /// - Every code path invokes `handler` exactly once.
+/// Unwraps a WebKit `WKObject` (`NSProxy`) wrapper to its underlying Foundation target
+/// via `forwardingTargetForSelector:` so `objc2`'s `msg_send_check` (which checks
+/// `class_getInstanceMethod` on the proxy class and panics on `WKObject`) does not abort
+/// on HTTPS authentication challenges.
+fn unwrap_wk_proxy<T: objc2::ClassType + objc2::Message + 'static>(
+    obj: &T,
+    selector: objc2::runtime::Sel,
+) -> Retained<T> {
+    let raw: *const AnyObject = (obj as *const T).cast();
+    // SAFETY: both `WKObject` (`NSProxy`) and `NSObject` implement `forwardingTargetForSelector:`.
+    let target: Option<Retained<AnyObject>> =
+        unsafe { msg_send![raw, forwardingTargetForSelector: selector] };
+    if let Some(target) = target
+        && let Ok(real) = target.downcast::<T>()
+    {
+        return real;
+    }
+    obj.retain()
+}
+
 fn handle_auth_challenge(
     web: &WKWebView,
     challenge: &NSURLAuthenticationChallenge,
@@ -1491,7 +1511,8 @@ fn handle_auth_challenge(
     allow_person_ui: bool,
     log_id: &str,
 ) {
-    let space = challenge.protectionSpace();
+    let challenge = unwrap_wk_proxy(challenge, sel!(protectionSpace));
+    let space = unwrap_wk_proxy(&challenge.protectionSpace(), sel!(authenticationMethod));
     let method = space.authenticationMethod();
     // SAFETY: Apple static NSString authentication method constants.
     let (is_server_trust, is_http_auth) = unsafe {
