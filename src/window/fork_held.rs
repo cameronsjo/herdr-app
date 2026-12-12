@@ -177,6 +177,9 @@ impl AppWindow {
             return;
         }
         let Some(id) = wanted.or(newest) else { return };
+        if let Err(error) = self.require_document(None) {
+            return self.fail(error);
+        }
         let Some(held) = held_close::with_store(|s| { let h = s.take(&id); let changed = h.is_some(); (h, changed) }) else {
             return self.fail(format!("nothing held with id {id:?}"));
         };

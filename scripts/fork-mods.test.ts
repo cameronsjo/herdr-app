@@ -3807,7 +3807,7 @@ test("astrolabe-agents tree.js: parkedCount counts what the parked list shows", 
     { address: "vps/t4", state: "live" }, { terminal: "t5" }, { address: "t6", state: "live", parent: "t1" },
   ];
   const panes = [{ pane: "p1", terminal: "t1" }];
-  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h" };
+  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h", shared: () => null };
   const { parked } = await load("parked", ["parked"], env);
   expect(parkedCount(terminals, panes)).toBe(parked().length);
   expect(parkedCount(terminals, panes)).toBe(3);
@@ -4027,7 +4027,8 @@ test("astrolabe-agents: each file uses only its allowed imports, commands and sh
   // astrolabe.sessions: read only, the relay's live sessions for the Chats section (no approval state).
   // name-sync.kept: read only, tabs named like their program on purpose (display only, CAM-2593).
   // fork.updated: the version just updated to, cleared once "What's new" is clicked (update.js).
-  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated"];
+  // fork.held: read only, the held spaces and tabs whose terminals the parked count leaves out (FORK(held-close)).
+  const KEYS = ["space.colors", "sidebar.width", "sidebar.collapsed", "herdr.pinned", "astrolabe.trouble", "astrolabe.projects", "astrolabe.session", "astrolabe.sessions", "name-sync.kept", "fork.updated", "fork.held"];
   for (const [f, src] of Object.entries({ main, tree })) {
     for (const [, , c] of src.matchAll(/(["'`])([a-z][a-z-]*\.[a-z_]+)\1/g)) expect(`${f}: ${c}`).toBe(`${f}: ${[...COMMANDS, ...KEYS].includes(c) ? c : "<not allowed>"}`);
   }
@@ -4746,7 +4747,7 @@ test("parked lists this computer's terminals by address, and shows a local space
   const { parked, Parked } = await load("parked", ["parked", "Parked"], {
     run: (n: string, a: any) => calls.push([n, a]), notify: (x: any) => notes.push(x), props: () => ({}), closeOverlay: () => {},
     home: () => "/home/me", focused: () => ({ space: focus }), spaces: () => all,
-    panes: () => [{ terminal: "t1" }],
+    panes: () => [{ terminal: "t1" }], shared: () => null,
     // Core records may carry no machine: the address says where a terminal runs.
     terminals: () => [{ address: "t1" }, { address: "t2", cwd: "/home/me/x" }, { address: "vps/t3" }, { address: "t4", state: "exited" }],
   });

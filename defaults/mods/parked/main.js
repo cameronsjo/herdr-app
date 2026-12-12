@@ -10,7 +10,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking } from "herdr";
+import { run, props, closeOverlay, notify, theme, panes, spaces, focused, terminals, home, checking, shared } from "herdr";
 
 const ICONS = "mods/workspace-chrome";
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
@@ -34,9 +34,13 @@ function showLocalSpace() {
 
 function parked() {
   const shown = new Set(panes().map((p) => p.terminal).filter(Boolean));
+  // FORK(held-close): a listed hold's terminals come back with held.reopen; one whose hold
+  // is lost (held.json gone) shows here, so it never runs unseen.
+  const held = shared("fork.held")?.items;
+  const holding = new Set((Array.isArray(held) ? held : []).flatMap((i) => i.terminals ?? []));
   return terminals()
     .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
-    .filter((t) => !t.labels?.["herdr.held"]) // FORK(held-close): a held space's terminals come back with held.reopen
+    .filter((t) => !holding.has(idOf(t)))
     .map((t) => ({
       id: idOf(t),
       program: t.program ?? null,

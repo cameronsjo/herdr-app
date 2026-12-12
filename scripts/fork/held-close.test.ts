@@ -32,18 +32,22 @@ test("the list dialog reads the shared list and counts down to the deadline", as
   expect(detail({ kind: "space", running: 2, agents: 2 })).toBe("space · 2 running, 2 agents");
 });
 
-test("the parked list and the sidebar's parked count leave held terminals out", async () => {
+test("the parked list and the sidebar's parked count leave a listed hold's terminals out", async () => {
   const terminals = [
     { address: "t1", state: "live" },
     { address: "t2", state: "live" },
     { address: "t3", state: "live", labels: { "herdr.held": "space-1", "herdr.space": "" } },
+    { address: "t4", state: "live", labels: { "herdr.held": "space-0", "herdr.space": "" } },
   ];
+  const held = { count: 1, items: [{ id: "space-1", terminals: ["t3"] }] };
   const panes = [{ pane: "p1", terminal: "t1" }];
-  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h" };
+  const env = { terminals: () => terminals, panes: () => panes, home: () => "/h", shared: () => held };
   const { parked } = await load("parked/main.js", ["parked"], env);
-  expect(parked().map((r: any) => r.id)).toEqual(["t2"]);
+  // t4's hold is no longer listed (held.json lost): it shows as parked rather than run unseen.
+  expect(parked().map((r: any) => r.id)).toEqual(["t2", "t4"]);
   const { parkedCount } = await import("../../defaults/mods/astrolabe-agents/tree.js");
-  expect(parkedCount(terminals, panes)).toBe(1);
+  expect(parkedCount(terminals, panes, held)).toBe(2);
+  expect(parkedCount(terminals, panes)).toBe(3);
 });
 
 test("the shipped keys bind held.reopen on a free key", async () => {

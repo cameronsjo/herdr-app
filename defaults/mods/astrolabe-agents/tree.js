@@ -274,11 +274,13 @@ export function chatActionFor(agent, terminals) {
 // (pinned equal by scripts/fork-mods.test.ts): on this computer, live, with no pane showing it.
 const idOf = (t) => t.address ?? t.terminal ?? t.id ?? null;
 const local = (id) => !String(id).includes("/");
-export function parkedCount(terminals, panes) {
+// FORK(held-close): `held` is shared "fork.held"; a listed hold's terminals come back with held.reopen, not as parked.
+export function parkedCount(terminals, panes, held = null) {
+  const holding = new Set((Array.isArray(held?.items) ? held.items : []).flatMap((i) => i.terminals ?? []));
   const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
   return (Array.isArray(terminals) ? terminals : [])
     .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
-    .filter((t) => !t.labels?.["herdr.held"]).length; // FORK(held-close): as the parked list, held terminals aren't parked
+    .filter((t) => !holding.has(idOf(t))).length;
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color

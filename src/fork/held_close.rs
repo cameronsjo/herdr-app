@@ -220,6 +220,8 @@ pub fn restore(model: &mut Model, h: &Held) -> Result<(), String> {
             };
             let at = h.space.index.min(model.spaces.len());
             model.spaces.insert(at, s);
+            // Closing put it in `recent`; open again, it isn't recent.
+            model.recent.retain(|r| !(r.name == h.space.name && r.folder == h.space.folder));
             model.active = Some(h.space.id.clone());
         }
         Kind::Tab => {
