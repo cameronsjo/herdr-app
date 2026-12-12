@@ -31,15 +31,41 @@ function stampIn(toml: string, lock: string, n: string) {
 const TOML = '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "9.9.9"\n\n[package]\nname = "herdr-app"\nversion = "0.1.21"\n\n[dependencies]\nx = { version = "0.1.21" }\n';
 const LOCK = '[[package]]\nname = "herdr-app"\nversion = "0.1.21"\n\n[[package]]\nname = "herdr-helper"\nversion = "0.1.21"\n';
 
-test.skipIf(skip)("stamp-version pads the build number and edits [package] and the lock's herdr-app only", () => {
+test.skipIf(skip)("stamp-version pads the build number (fork.bNNNNNN) and edits [package] and the lock's herdr-app only", () => {
   const r = stampIn(TOML, LOCK, "412");
   expect(r.code).toBe(0);
-  expect(r.stdout).toBe("0.1.21-fork.000412");
-  expect(r.toml).toContain('[package]\nname = "herdr-app"\nversion = "0.1.21-fork.000412"');
+  expect(r.stdout).toBe("0.1.21-fork.b000412");
+  expect(r.toml).toContain('[package]\nname = "herdr-app"\nversion = "0.1.21-fork.b000412"');
   expect(r.toml).toContain('[workspace.package]\nversion = "9.9.9"');
   expect(r.toml).toContain('x = { version = "0.1.21" }');
-  expect(r.lock).toContain('name = "herdr-app"\nversion = "0.1.21-fork.000412"');
+  expect(r.lock).toContain('name = "herdr-app"\nversion = "0.1.21-fork.b000412"');
   expect(r.lock).toContain('name = "herdr-helper"\nversion = "0.1.21"');
+});
+
+// The semver.org 2.0.0 grammar: a numeric pre-release identifier has no leading zero
+// ("000412" is invalid; cargo refuses a Cargo.toml version that has one).
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$/;
+const cargoBin = join(process.env.HOME ?? "", ".cargo/bin");
+const cargoEnv = { ...process.env, PATH: `${cargoBin}:${process.env.PATH}` };
+const noCargo = spawnSync("cargo", ["--version"], { env: cargoEnv }).status !== 0;
+
+test.skipIf(skip)("stamp-version prints valid semver for every build number, and sorts in build order as text", () => {
+  const versions = ["1", "7", "99", "278", "412", "9999", "100000", "999999"].map((n) => stampIn(TOML, LOCK, n).stdout);
+  for (const v of versions) expect(SEMVER.test(v)).toBe(true);
+  // The app's updater compares the prerelease tag as text, so text order must be build order.
+  expect([...versions].sort()).toEqual(versions);
+});
+
+test.skipIf(skip || noCargo)("cargo accepts the stamped version in a Cargo.toml", () => {
+  const v = stampIn(TOML, LOCK, "278").stdout;
+  const d = mkdtempSync(join(tmpdir(), "stamp-cargo-"));
+  mkdirSync(join(d, "src"));
+  writeFileSync(join(d, "src/lib.rs"), "");
+  writeFileSync(join(d, "Cargo.toml"), `[package]\nname = "herdr-app"\nversion = "${v}"\nedition = "2021"\n`);
+  const r = spawnSync("cargo", ["metadata", "--no-deps", "--offline", "--format-version", "1"], { cwd: d, encoding: "utf8", env: cargoEnv });
+  rmSync(d, { recursive: true, force: true });
+  expect(r.stderr).not.toContain("leading zero");
+  expect(r.status).toBe(0);
 });
 
 test.skipIf(skip)("stamp-version refuses a bad number or a file it does not know", () => {
@@ -49,10 +75,20 @@ test.skipIf(skip)("stamp-version refuses a bad number or a file it does not know
   expect(noLock.code).toBe(2);
 });
 
+test("fork-mac-build.yml's publish check reads a Cargo.toml that exists and builds the stamp's version", () => {
+  const wf = readFileSync(join(ROOT, ".github/workflows/fork-mac-build.yml"), "utf8");
+  const file = wf.match(/exit \}' (\S*Cargo\.toml)\)/)?.[1];
+  expect(file).toBeDefined();
+  expect(existsSync(join(ROOT, file!))).toBe(true);
+  const stamp = readFileSync(join(ROOT, "scripts/fork/stamp-version"), "utf8");
+  expect(wf).toContain('want="$base-fork.b$(printf %06d "$GITHUB_RUN_NUMBER")"');
+  expect(stamp).toContain("'%s-fork.b%06d'");
+});
+
 test.skipIf(skip)("the real Cargo.toml and Cargo.lock stamp cleanly", () => {
   const r = stampIn(readFileSync(join(ROOT, "Cargo.toml"), "utf8"), readFileSync(join(ROOT, "Cargo.lock"), "utf8"), "7");
   expect(r.code).toBe(0);
-  expect(r.stdout).toMatch(/^\d+\.\d+\.\d+-fork\.000007$/);
+  expect(r.stdout).toMatch(/^\d+\.\d+\.\d+-fork\.b000007$/);
 });
 
 // ---- app-latest ----
@@ -104,7 +140,7 @@ function ready(sha = SHA, n = 412, over: { runs?: unknown[]; prs?: unknown[]; dr
   api(`repos/${REPO}/commits/${sha}/pulls`, over.prs ?? [{ number: 5, merged_at: "x", base: { ref: "master" }, merge_commit_sha: sha }]);
   api(`repos/${REPO}/actions/runs_${sha}`, { workflow_runs: over.runs ?? green(n) });
   api(`repos/${REPO}/releases/tags/browser-${sha}`, { id: 2, draft: over.draft ?? false });
-  rel(`browser-${sha}`, "app-latest.json", manifest(over.version ?? `0.1.21-fork.${String(n).padStart(6, "0")}`, sha));
+  rel(`browser-${sha}`, "app-latest.json", manifest(over.version ?? `0.1.21-fork.b${String(n).padStart(6, "0")}`, sha));
   rel(`browser-${sha}`, "herdr-browser-webkit.tar.gz", TARBALL);
 }
 function holds(version: string, sha = C) {
@@ -136,8 +172,8 @@ test.skipIf(skip)("a merged, green, attested build becomes app-latest (created o
   ready();
   const r = run();
   expect(r.code).toBe(0);
-  expect(r.out).toContain("now 0.1.21-fork.000412");
-  expect(r.latest).toEqual(manifest("0.1.21-fork.000412"));
+  expect(r.out).toContain("now 0.1.21-fork.b000412");
+  expect(r.latest).toEqual(manifest("0.1.21-fork.b000412"));
   expect(calls()).toContain("release create app-latest");
   expect(calls()).toContain(`--source-digest ${SHA}`);
   expect(calls()).toContain(`--cert-identity https://github.com/${REPO}/.github/workflows/fork-mac-build.yml@refs/heads/master`);
@@ -149,7 +185,7 @@ test.skipIf(skip)("the newest commit not ready yet: it takes the newest older on
   ready(SHA, 412);
   const r = run();
   expect(r.out).toContain("fork-mac-build.yml has not succeeded");
-  expect(r.latest.version).toBe("0.1.21-fork.000412");
+  expect(r.latest.version).toBe("0.1.21-fork.b000412");
 });
 
 test.skipIf(skip)("a failed run of any required workflow holds that commit back, even beside a success", () => {
@@ -178,24 +214,24 @@ test.skipIf(skip)("it never moves backwards or sideways, and stops scanning at w
   master(SHA, B);
   ready(SHA, 99);
   ready(B, 98);
-  holds("0.1.21-fork.000100");
+  holds("0.1.21-fork.b000100");
   let r = run();
   expect(r.out).toContain("is not newer than");
-  expect(r.latest.version).toBe("0.1.21-fork.000100");
+  expect(r.latest.version).toBe("0.1.21-fork.b000100");
   expect(calls()).not.toContain(`commits/${B}/pulls`);
-  holds("0.1.21-fork.000412", SHA);
+  holds("0.1.21-fork.b000412", SHA);
   ready(SHA, 412);
   expect(run().out).toContain("already at");
-  ready(SHA, 101, { version: "0.1.22-fork.000101" });
+  ready(SHA, 101, { version: "0.1.22-fork.b000101" });
   r = run();
-  expect(r.latest.version).toBe("0.1.22-fork.000101");
+  expect(r.latest.version).toBe("0.1.22-fork.b000101");
   expect(calls()).not.toContain("release create");
 });
 
 test.skipIf(skip)("the same version with another sha256 is an error", () => {
   master(SHA);
   ready();
-  rel("app-latest", "latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "d".repeat(64) }));
+  rel("app-latest", "latest.json", manifest("0.1.21-fork.b000412", SHA, { sha256: "d".repeat(64) }));
   api(`repos/${REPO}/releases/tags/app-latest`, { id: 1, draft: false, assets: [{ name: "latest.json" }] });
   expect(run().code).toBe(1);
 });
@@ -203,10 +239,10 @@ test.skipIf(skip)("the same version with another sha256 is an error", () => {
 test.skipIf(skip)("a bad manifest, tarball or attestation fails and moves nothing", () => {
   master(SHA);
   const cases: [string, () => void, Record<string, string>?][] = [
-    ["foreign url", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { url: "https://example.com/x.tar.gz" }))],
-    ["no sha256", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.000412", SHA, { sha256: "" }))],
+    ["foreign url", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.b000412", SHA, { url: "https://example.com/x.tar.gz" }))],
+    ["no sha256", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21-fork.b000412", SHA, { sha256: "" }))],
     ["plain version", () => rel(`browser-${SHA}`, "app-latest.json", manifest("0.1.21", SHA))],
-    ["version not the run number", () => rel(`browser-${SHA}`, "app-latest.json", manifest("999.0.0-fork.999999", SHA))],
+    ["version not the run number", () => rel(`browser-${SHA}`, "app-latest.json", manifest("999.0.0-fork.b999999", SHA))],
     ["tarball differs", () => rel(`browser-${SHA}`, "herdr-browser-webkit.tar.gz", "something else\n")],
     ["no attestation", () => {}, { ATTEST_FAIL: "1" }],
   ];
@@ -240,7 +276,7 @@ test.skipIf(skip)("a newest build that fails a check is skipped, an older one mo
   ready(SHA, 412);
   const r = run();
   expect(r.code).toBe(1);
-  expect(r.latest.version).toBe("0.1.21-fork.000412");
+  expect(r.latest.version).toBe("0.1.21-fork.b000412");
 });
 
 test.skipIf(skip)("it looks at HERDR_APP_LATEST_SCAN commits, 1 to 99", () => {
