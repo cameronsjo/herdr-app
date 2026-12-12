@@ -198,16 +198,27 @@ fn build(id: String, kind: Kind, name: String, space: HeldSpace, tabs: Vec<HeldT
     Held { id, kind, name, space, tabs, terminals, closed_ms: now, deadline_ms: now.saturating_add(hold_s.saturating_mul(1000)) }
 }
 
-/// Puts a held space or tab back in the model, selected. A space whose id is
-/// in use again, or a tab whose id is, is refused (its terminals stay held).
+/// Puts a held space or tab back in the model, selected. A held space whose
+/// id is in use again (a tab closed before it was reopened first, which made
+/// the space again) gets its tabs back in front of the ones open there. A tab
+/// whose id is open again is refused; the caller keeps the hold.
 pub fn restore(model: &mut Model, h: &Held) -> Result<(), String> {
-    if h.tabs.iter().any(|t| model.tab(&t.id).is_some()) {
-        return Err(format!("a tab of {:?} is open again; its terminals stay held", h.name));
+    if let Some(t) = h.tabs.iter().find(|t| model.tab(&t.id).is_some()) {
+        return Err(format!("tab {:?} of {:?} is open again: close it, then reopen {:?}", t.name, h.name, h.name));
     }
     match h.kind {
         Kind::Space => {
-            if model.space(&h.space.id).is_some() {
-                return Err(format!("space {:?} is open again; its terminals stay held", h.name));
+            if let Some(open) = model.space_mut(&h.space.id) {
+                let mut tabs: Vec<Tab> = h.tabs.iter().map(tab_of).collect();
+                tabs.append(&mut open.tabs);
+                open.tabs = tabs;
+                let selected = h.space.active.clone().filter(|a| h.tabs.iter().any(|t| t.id == *a)).or_else(|| h.tabs.first().map(|t| t.id.clone()));
+                if let Some(tab) = selected {
+                    model.select_tab(&tab);
+                }
+                model.recent.retain(|r| !(r.name == h.space.name && r.folder == h.space.folder));
+                model.active = Some(h.space.id.clone());
+                return Ok(());
             }
             let s = Space {
                 id: h.space.id.clone(),
@@ -239,6 +250,12 @@ pub fn restore(model: &mut Model, h: &Held) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a refused reopen adds: the hold stays, and when its terminals end.
+pub fn still_held(h: &Held, now: u64) -> String {
+    let minutes = h.deadline_ms.saturating_sub(now).div_ceil(60_000);
+    format!("; its {} terminal{} stay held and end in {minutes} min unless it is reopened (held.reopen {{\"id\": {:?}}})", h.terminals.len(), if h.terminals.len() == 1 { "" } else { "s" }, h.id)
 }
 
 /// The labels a held terminal gets back on undo: its own from before the hold.
@@ -453,6 +470,30 @@ mod tests {
         let s = m.space("s1").expect("the space is made again");
         assert_eq!(s.tabs.len(), 1);
         assert_eq!(s.active.as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn a_held_space_reopens_after_its_held_tab_made_it_again() {
+        // Close t2 (hold A), then s1 (hold B), then undo A first: A makes s1 again.
+        let mut m = model();
+        let a = capture_tab(&m, "t2", "tab-1".into(), vec![], 5, 600, term).unwrap();
+        m.remove_tab("t2");
+        let b = capture_space(&m, "s1", "space-1".into(), vec![], 6, 600, term).unwrap();
+        m.remove_space("s1");
+        restore(&mut m, &a).unwrap();
+        assert_eq!(m.space("s1").map(|s| s.tabs.len()), Some(1));
+        restore(&mut m, &b).expect("the rest of the space comes back");
+        let s = m.space("s1").unwrap();
+        assert_eq!(s.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t1", "t2"], "one space, its own tabs first");
+        let addresses: Vec<String> = s.tabs.iter().flat_map(|t| crate::model::addresses(&t.root)).collect();
+        assert_eq!(addresses, ["a", "b", "c"]);
+        assert_eq!(m.spaces.iter().filter(|p| p.id == "s1").count(), 1, "not a second s1");
+        assert_eq!((m.active.as_deref(), s.active.as_deref()), (Some("s1"), Some("t1")));
+        // A tab of the hold open again: refused, saying what to do.
+        let err = restore(&mut m, &b).unwrap_err();
+        assert!(err.contains("close it, then reopen"), "{err}");
+        let note = still_held(&b, 6 + 90_000);
+        assert!(note.contains("2 terminals stay held and end in 9 min") && note.contains("space-1"), "{note}");
     }
 
     #[test]

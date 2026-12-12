@@ -1371,7 +1371,9 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   with wall-clock deadlines, so a quit, crash or sleep ends overdue holds at the next start.
   Agents, scripts and mods that pass `confirmed: true` end the terminals at once, as before.
   Only spaces on this computer are held. A held terminal given a pane again (`terminal.keep`)
-  is never ended by its hold.
+  is never ended by its hold. Reopening a held space whose id is open again (one of its tabs,
+  closed before it, was reopened first) puts its tabs back into that space. A refused reopen
+  keeps the hold and says what to do and in how many minutes its terminals end.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one

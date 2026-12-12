@@ -185,9 +185,11 @@ impl AppWindow {
         };
         let shown: Vec<&str> = held.terminals.iter().map(|t| t.address.as_str()).filter(|a| self.model.pane_of(a).is_some()).collect();
         let refusal = if shown.is_empty() { held_close::restore(&mut self.model, &held).err() } else {
-            Some(format!("{} already has a pane again; its hold stays", shown.join(", ")))
+            Some(format!("{} already has a pane again: close that pane, then reopen {:?}", shown.join(", "), held.name))
         };
         if let Some(error) = refusal {
+            let error = error + &held_close::still_held(&held, model::now_ms());
+            tracing::warn!("held-close: reopen refused. hold={} reason={}", held.id, crate::browser::log_safe(&error));
             held_close::with_store(|s| { s.held.push(held); ((), true) });
             return self.fail(error);
         }
