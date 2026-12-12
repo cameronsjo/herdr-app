@@ -1512,7 +1512,7 @@ fn handle_auth_challenge(
     log_id: &str,
 ) {
     let challenge = unwrap_wk_proxy(challenge, sel!(protectionSpace));
-    let space = unwrap_wk_proxy(&challenge.protectionSpace(), sel!(authenticationMethod));
+    let space = unwrap_wk_proxy(&*challenge.protectionSpace(), sel!(authenticationMethod));
     let method = space.authenticationMethod();
     // SAFETY: Apple static NSString authentication method constants.
     let (is_server_trust, is_http_auth) = unsafe {
