@@ -1485,7 +1485,7 @@ fn challenge_protection_space(challenge: &NSURLAuthenticationChallenge) -> Optio
     // SAFETY: `objc_msgSend` takes the receiver and selector, then the
     // method's arguments, and returns what the method returns: `protectionSpace`
     // takes none and returns an autoreleased `NSURLProtectionSpace *`.
-    let send: SendFn = unsafe { std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn()) };
+    let send = unsafe { std::mem::transmute::<unsafe extern "C-unwind" fn(), SendFn>(objc2::ffi::objc_msgSend) };
     let receiver: *const AnyObject = (challenge as *const NSURLAuthenticationChallenge).cast();
     // SAFETY: `receiver` is the live challenge WebKit passed to this callback,
     // on the main thread; the proxy forwards `protectionSpace` to its target.
@@ -1514,7 +1514,9 @@ fn handle_auth_challenge(
     log_id: &str,
 ) {
     let Some(space) = challenge_protection_space(challenge) else {
-        handler.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+        // Unclassifiable: no method to decide on, so cancel on every profile.
+        tracing::warn!("browser: {} auth challenge without a protection space; cancelled", super::log_safe(log_id));
+        handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
         return;
     };
     let method = space.authenticationMethod();
