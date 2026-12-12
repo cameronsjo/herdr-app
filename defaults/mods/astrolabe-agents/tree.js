@@ -277,7 +277,8 @@ const local = (id) => !String(id).includes("/");
 export function parkedCount(terminals, panes) {
   const shown = new Set((Array.isArray(panes) ? panes : []).map((p) => p.terminal).filter(Boolean));
   return (Array.isArray(terminals) ? terminals : [])
-    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t))).length;
+    .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
+    .filter((t) => !t.labels?.["herdr.held"]).length; // FORK(held-close): as the parked list, held terminals aren't parked
 }
 
 // spaces.js rows()' upkeep of `space.colors`: a new space gets the least-used palette color

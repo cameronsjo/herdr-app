@@ -980,7 +980,7 @@ From a shell:
 ```sh
 herdr-app do tab.new --name "fix login" --argv '["claude"]' --task "look at the login bug"
 herdr-app do pane.split:right
-herdr-app ls          # spaces, their tabs and terminals (sub-agents under their parent)
+herdr-app ls          # spaces, their tabs and terminals (sub-agents under their parent); held spaces and tabs under `held` (fork)
 herdr-app status      # what's on screen: layout, focus, overlays, zoom, errors from files and mods
 herdr-app commands    # every command and its arguments
 ```
@@ -1019,6 +1019,7 @@ What's about the user, never a look:
   that goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
   including the Play buttons in Settings > Alerts.
+- `hold_close_s`: seconds a closed space or tab is held before its terminals end (default 600, clamped to 0-1800; 0: end them at once). See Undo for closing a space or tab below. <!-- FORK(held-close) -->
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
   toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
@@ -1356,6 +1357,21 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   keeps running (the toast's Undo keeps it again; a mod or browser pane just closes), and
   `"cmd-shift-t": "mod.open:parked"` lists parked terminals to give one a pane again. No keys
   are bound by default.
+<!-- FORK(held-close): undo for closing a space or tab, in one block. -->
+- Closing a space or tab can be undone. When the person closes a tab (a key, a click, a menu;
+  not `confirmed: true`) or answers the "Close space?" question, the space or tab is **held**:
+  it leaves the window, its terminals keep running at the same addresses (labeled
+  `herdr.held=<hold id>`, with `herdr.space` / `herdr.tab` cleared), and a toast offers Undo
+  for 10 s. The sidebar footer shows "Held n" with the live agents in it while any are held;
+  agents in a held space still alert. `held.reopen {id?}` puts it back with its tab tree
+  (`cmd-alt-t` on macOS, `ctrl-alt-shift-t` elsewhere; no id: the newest, and the person gets a
+  list when several are held); `herdr-app ls` lists them under `held`. After `hold_close_s`
+  (settings.json, seconds, default 600, 0 to 1800; 0 ends them at once as before) the terminals
+  end and the app log names them and their programs. The list is kept in `<app home>/held.json`
+  with wall-clock deadlines, so a quit, crash or sleep ends overdue holds at the next start.
+  Agents, scripts and mods that pass `confirmed: true` end the terminals at once, as before.
+  Only spaces on this computer are held. A held terminal given a pane again (the parked list)
+  is never ended by its hold.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`
   elsewhere, in a new or unedited `keys.json`; also in the palette) opens a box that files one

@@ -36,6 +36,7 @@ function parked() {
   const shown = new Set(panes().map((p) => p.terminal).filter(Boolean));
   return terminals()
     .filter((t) => idOf(t) && local(idOf(t)) && (t.state ?? "live") === "live" && !shown.has(idOf(t)))
+    .filter((t) => !t.labels?.["herdr.held"]) // FORK(held-close): a held space's terminals come back with held.reopen
     .map((t) => ({
       id: idOf(t),
       program: t.program ?? null,
