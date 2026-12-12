@@ -367,6 +367,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     let async_replies: Vec<(&str, Value)> = vec![
         ("exec", json!({ "code": 0, "stdout": "ok\n", "stderr": "" })),
         ("hc", json!({ "code": 0, "stdout": "0.1.22\n", "stderr": "" })),
+        ("mermaidSvg", json!("<svg/>")), // FORK(mermaid): the fork-only call in defaults/herdr.d.ts
         ("readTextFile", json!("{}")),
         ("writeTextFile", Value::Null),
         ("knownAgents", json!([])),

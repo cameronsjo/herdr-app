@@ -3,6 +3,7 @@
 //! seams only (`CLAUDE.md` § Merge-friendly by construction).
 
 pub mod a11y;
+pub mod app_home;
 pub mod approval;
 pub mod arrange;
 pub mod astrolabe;
@@ -18,6 +19,7 @@ pub mod harness_alerts;
 pub mod attention;
 pub mod bold;
 pub mod keys_fill;
+pub mod mermaid;
 pub mod proxy;
 pub mod session_timeline;
 pub mod session_timeline_view;

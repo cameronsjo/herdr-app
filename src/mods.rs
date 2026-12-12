@@ -65,7 +65,7 @@ pub fn note_fonts(cx: &gpui::App) {
 /// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
+    crate::fork::app_home::resolve_app_dir(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config"))) // FORK(brand): own config home with legacy migration
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -1456,6 +1456,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
             Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
         })
+        .async_function("mermaidSvg", |a| Ok(crate::fork::mermaid::svg_future(a.string(0)?.to_owned(), crate::fork::mermaid::Colors::from_host(a.get(1))))) // FORK(mermaid): diagrams drawn natively, src/fork/mermaid.rs
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
             let on = opt_str(a.get(1), "on");
