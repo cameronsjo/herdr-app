@@ -11,6 +11,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
+/// Resolves the app's home: `$ASTROLABE_HOME` -> `$HERDR_APP_HOME` ->
+/// `<config_root>/astrolabe` (performing a one-time non-destructive migration
+/// from `<config_root>/herdr-app` when `<config_root>/astrolabe` does not yet exist).
+pub fn resolve_app_dir(config_root: impl FnOnce() -> PathBuf) -> PathBuf {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = env("ASTROLABE_HOME").or_else(|| env("HERDR_APP_HOME")) {
+        return dir;
+    }
+    default_app_dir(&config_root())
+}
+
 /// Returns `<config_root>/astrolabe`, performing a one-time non-destructive migration
 /// from `<config_root>/herdr-app` when `<config_root>/astrolabe` does not yet exist.
 pub fn default_app_dir(config_root: &Path) -> PathBuf {

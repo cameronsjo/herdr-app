@@ -3,6 +3,7 @@
 //! seams only (`CLAUDE.md` § Merge-friendly by construction).
 
 pub mod a11y;
+pub mod app_home;
 pub mod approval;
 pub mod arrange;
 pub mod astrolabe;
@@ -10,7 +11,6 @@ pub mod astrolabe;
 pub mod astrolabe_autostart;
 pub mod astrolabe_card;
 pub mod astrolabe_context;
-pub mod astrolabe_home;
 pub mod astrolabe_modal;
 pub mod astrolabe_requester;
 pub mod astrolabe_session;
