@@ -45,7 +45,7 @@ use objc2_foundation::{
     NSArray, NSData, NSDataBase64EncodingOptions, NSDictionary, NSError, NSHTTPURLResponse, NSJSONSerialization, NSJSONWritingOptions,
     NSKeyValueObservingOptions, NSNotification, NSObjectNSKeyValueObserverRegistration as _, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
     NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault, NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
-    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLCredentialPersistence, NSURLRequest, NSURLResponse,
+    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLCredentialPersistence, NSURLProtectionSpace, NSURLRequest, NSURLResponse,
     NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
@@ -1472,6 +1472,28 @@ fn prompt_external_deep_link(web: &WKWebView, scheme: &str, url: &str, log_id: &
     });
 }
 
+/// The challenge's protection space, read without objc2's debug-build check.
+///
+/// WebKit passes a `WKNSURLAuthenticationChallenge`, an `NSProxy` subclass
+/// that forwards every message to a real `NSURLAuthenticationChallenge`. The
+/// proxy's class has no `protectionSpace` method of its own, so objc2's
+/// debug-build check (`msg_send_check`) finds none and panics, which aborts
+/// the app on the first HTTPS load. The forwarded send itself works, so send
+/// it through `objc_msgSend` directly.
+fn challenge_protection_space(challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLProtectionSpace>> {
+    type SendFn = unsafe extern "C-unwind" fn(*const AnyObject, objc2::runtime::Sel) -> *mut NSURLProtectionSpace;
+    // SAFETY: `objc_msgSend` takes the receiver and selector, then the
+    // method's arguments, and returns what the method returns: `protectionSpace`
+    // takes none and returns an autoreleased `NSURLProtectionSpace *`.
+    let send = unsafe { std::mem::transmute::<unsafe extern "C-unwind" fn(), SendFn>(objc2::ffi::objc_msgSend) };
+    let receiver: *const AnyObject = (challenge as *const NSURLAuthenticationChallenge).cast();
+    // SAFETY: `receiver` is the live challenge WebKit passed to this callback,
+    // on the main thread; the proxy forwards `protectionSpace` to its target.
+    let space = unsafe { send(receiver, sel!(protectionSpace)) };
+    // SAFETY: an autoreleased (or nil) object returned by the send above.
+    unsafe { Retained::retain_autoreleased(space) }
+}
+
 /// Handles `webView:didReceiveAuthenticationChallenge:completionHandler:` for
 /// both main person-profile pages, person-profile popup windows, and
 /// agent-profile pages.
@@ -1491,7 +1513,12 @@ fn handle_auth_challenge(
     allow_person_ui: bool,
     log_id: &str,
 ) {
-    let space = challenge.protectionSpace();
+    let Some(space) = challenge_protection_space(challenge) else {
+        // Unclassifiable: no method to decide on, so cancel on every profile.
+        tracing::warn!("browser: {} auth challenge without a protection space; cancelled", super::log_safe(log_id));
+        handler.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, std::ptr::null_mut()));
+        return;
+    };
     let method = space.authenticationMethod();
     // SAFETY: Apple static NSString authentication method constants.
     let (is_server_trust, is_http_auth) = unsafe {
