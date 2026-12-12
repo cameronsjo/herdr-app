@@ -114,7 +114,7 @@ step() {
     shift
     "$sandbox" "$@" >"$out/.do.out" 2>&1 || result="$1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   elif (($#)); then
-    app do "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
+    app "do" "$@" >"$out/.do.out" 2>&1 || result="do $1 failed: $(tr '\n' ' ' <"$out/.do.out" | cut -c1-300)"
   fi
   sleep "$settle"
   shot "$file" || result="shot failed"
@@ -126,10 +126,10 @@ step() {
 }
 
 # A setup command whose failure counts against the run, without a shot of its own.
-setup() { app do "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
+setup() { app "do" "$@" >/dev/null 2>&1 || { failed=$((failed + 1)); printf 'setup %s\tfailed\t\n' "$1" >>"$out/steps.tsv"; echo "setup $1 failed" >&2; }; }
 
 # Dismiss whatever opens on first launch (welcome, what's new) without failing.
-close_overlays() { for _ in 1 2 3; do app do overlay.close >/dev/null 2>&1 || break; done; }
+close_overlays() { for _ in 1 2 3; do app "do" overlay.close >/dev/null 2>&1 || break; done; }
 
 # app.theme sets only the layout's dark or light half; which half shows follows settings.json
 # `appearance` (default: the system's, light on CI). The app reloads the file when it changes.
@@ -204,6 +204,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s $transcript.terminal ]] && break; sleep 
 # Without the label the pane shows a note, not an error: count it here so the run fails.
 [[ -s $transcript.terminal ]] || { failed=$((failed + 1)); printf 'setup timeline-label\tfailed\t\n' >>"$out/steps.tsv"; echo "timeline: the stand-in never labeled its terminal" >&2; }
 step timeline-pane pane.split "{\"direction\":\"right\",\"mod\":\"astrolabe-timeline\",\"props\":{\"agent\":\"$(cat "$transcript.terminal" 2>/dev/null)\"}}"
+
+# FORK(held-close): a person closes a space (its last tab: the app asks), it is held with its
+# agent still running, and Undo brings it back. Keys, not `app do`: a script's close ends at once.
+setup space.new "{\"name\":\"gamma\",\"folder\":\"$beta\",\"argv\":[\"claude\",\"@working\",\"held close\"]}"
+step held-close-asks - key w Control_L Shift_L                                 # tab.close on a space's last tab asks
+step held-space - key Return                                                   # held: toast with Undo, "Held 1" in the footer
+step held-undo - key t Control_L Alt_L Shift_L                                 # held.reopen: gamma is back, same terminal
 
 app ls >"$out/ls.json" 2>&1 || true
 app status >"$out/status.json" 2>&1 || true

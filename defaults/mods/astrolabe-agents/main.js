@@ -854,7 +854,7 @@ export default class Agents extends View {
       this.scroll.scroll_to_item(shownAt);
     }
 
-    const parked = collapsed ? 0 : parkedCount(all, panes());
+    const parked = collapsed ? 0 : parkedCount(all, panes(), shared("fork.held")); // FORK(held-close)
     const updated = updatedVersion(shared("fork.updated"), layoutOptions()); // FORK(update-line)
     const openNotes = () => {
       run("app.whats_new");
