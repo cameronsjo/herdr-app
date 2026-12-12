@@ -154,13 +154,16 @@ jobs:
               CLAUDE.md | */CLAUDE.md | CLAUDE.local.md | */CLAUDE.local.md | .claude/* | */.claude/*) hit+=("$f") ;;
               # In scripts/fork/, only the sync scripts, the Mac update and
               # signing scripts (app-* and stamp-version: the app updater's
-              # feed and version), the one that reads a key, and the tests of fork
+              # feed and version), the toolchain lookup the Mac and release builds
+              # source (toolchain.sh) and the installer beside it (bootstrap),
+              # the one that reads a key, and the tests of fork
               # workflows (fork-*). Mod tests, their helpers, ui-smoke and its
               # fixtures run like the mods themselves (never protected): in CI
               # with a read-only token, or in `just test`. A new name here is
               # unprotected until a pattern below covers it.
               scripts/fork/sync-upstream* | scripts/fork/seams | scripts/fork/fork-* | \
               scripts/fork/daily-update* | scripts/fork/bootstrap-download-only | \
+              scripts/fork/toolchain.sh | scripts/fork/bootstrap | \
               scripts/fork/mac-* | scripts/fork/macos-* | scripts/fork/queue-linear* | \
               scripts/fork/app-* | scripts/fork/stamp-version*) hit+=("$f") ;;
             esac
