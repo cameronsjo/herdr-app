@@ -1370,7 +1370,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   end and the app log names them and their programs. The list is kept in `<app home>/held.json`
   with wall-clock deadlines, so a quit, crash or sleep ends overdue holds at the next start.
   Agents, scripts and mods that pass `confirmed: true` end the terminals at once, as before.
-  Only spaces on this computer are held. A held terminal given a pane again (the parked list)
+  Only spaces on this computer are held. A held terminal given a pane again (`terminal.keep`)
   is never ended by its hold.
 <!-- FORK(astrolabe-capture): the Capture box, in one block. -->
 - Capture a thought: `mod.open:astrolabe-capture` (`cmd-shift-k` on macOS, `ctrl-shift-i`

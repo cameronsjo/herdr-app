@@ -3,7 +3,8 @@
 // newest, or lists them when several are held (held.reopen). main.js reaches this
 // from one line marked FORK(held-close).
 
-import { div, h_flex } from "gpui-kit";
+import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
 import { run, shared } from "herdr";
 
 // The chip's words, or null when nothing is held.
