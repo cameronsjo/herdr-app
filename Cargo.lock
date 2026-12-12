@@ -3743,6 +3743,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "cap-std",
+ "data-url",
  "gpui-base",
  "gpui-fps",
  "gpui-pre",

@@ -8,10 +8,11 @@
 // terminal (link.js) open it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Popover } from "gpui-base";
-import { props, home, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
+import { props, home, mermaidSvg, readTextFile, writeTextFile, watchFolder, exec, hc, agents, terminals, theme, settings, checking, run } from "herdr";
 import {
   outline, withWikilinks, linkTarget, noteFile, vaultRoot, upFrom, shown, tilde, inside, isPlan, agentOf,
   sendRefusal, sameAgent, commentMessage, approveMessage, recentDocs, placeTab, dropTab, journalOf, withJournal, forReading,
+  mermaidBlocks, withDiagrams, withoutDiagrams, svgDataUrl, diagramColors, MAX_DIAGRAMS,
 } from "./doc.js";
 import { toHtml } from "./html.js";
 import { TEXT, RADIUS, lift, liftText, brighten, sink, dim, dimMore, STATE, quiet } from "./tokens.js";
@@ -25,6 +26,8 @@ const fromView = (text) => text.replace(/<mark>([\s\S]*?)<\/mark>/g, "==$1==")
     let name = note; try { name = decodeURIComponent(note); } catch { /* as is */ }
     return shown === name ? `[[${name}]]` : `[[${name}|${shown}]]`;
   });
+// Split waits this long after the last keystroke before drawing a changed diagram.
+const DIAGRAM_QUIET_MS = 300;
 const TRANSCRIPT_LABEL = "transcript_path"; // the Timeline pane's label (astrolabe-timeline/timeline.js)
 const ABSOLUTE = /^\//;
 const MODES = ["Read", "Edit", "Split"];
@@ -47,6 +50,8 @@ export default class Doc extends View {
     this.journal = null; // the agent's session journal, once found: the first tab, never closed
     this.menuTab = null; // the tab whose right-click menu is open
     this.copyOpen = false; // the Copy menu
+    // Mermaid drawings by colors + source (newest last, at most MAX_DIAGRAMS), and by image URL.
+    this.diagrams = new Map(); this.diagramSources = new Map(); this.drawingDiagrams = false; this.typedAt = 0;
     this.userPicked = false; // the + list was opened: a journal found later doesn't take the view
     // The left column (outline, links in) folds away; each pane remembers its own choice.
     this.railOpen = localStorage.getItem("rail") !== "closed";
@@ -147,19 +152,80 @@ export default class Doc extends View {
       } else {
         const next = text.length > LIMIT ? text.slice(0, LIMIT) + "\n\n… (file truncated)" : text;
         if (next === this.text && !this.error) return;
-        this.adopt(next); this.error = null;
+        this.adopt(next, cx); this.error = null;
         this.truncated = text.length > LIMIT;
         // An unsaved edit wins over the disk: its save meets the stale check and says so.
         if (this.editor && !this.dirty) { this.saved = next; this.editor.set_value(next); this.dirty = false; }
-        else if (this.dirty) this.preview(this.editor.value());
+        else if (this.dirty) this.preview(this.editor.value(), cx);
       }
       cx.notify();
     });
   }
 
   // The doc's text, and what Read and the outline draw from it.
-  adopt(text) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text); }
-  preview(text) { ({ text: this.view, props: this.props } = forReading(withWikilinks(text))); this.heads = outline(this.view); }
+  adopt(text, cx) { if (text !== this.text) this.selection = null; this.text = text; this.preview(text, cx); }
+  preview(text, cx) {
+    this.previewed = text;
+    const read = forReading(withWikilinks(text));
+    this.props = read.props;
+    const key = this.diagramKey();
+    this.view = withDiagrams(read.text, (source) => this.diagrams.get(key + source));
+    this.heads = outline(this.view);
+    if (cx && this.mode !== "Edit" && this.wantedDiagram(read.text, key) != null) this.drawDiagrams(cx);
+  }
+
+  // The first of the doc's diagrams (at most MAX_DIAGRAMS of them) not drawn yet.
+  wantedDiagram(text, key) {
+    return [...new Set(mermaidBlocks(text))].slice(0, MAX_DIAGRAMS).find((s) => !this.diagrams.has(key + s));
+  }
+
+  // Diagrams follow the theme: a theme change draws them again at the next preview.
+  diagramKey() { this.colors = diagramColors(theme()); return JSON.stringify(this.colors) + "\n"; }
+
+  // Draws the doc's mermaid blocks one at a time, each once (by source and colors). Split
+  // waits for typing to pause; a block edited away while waiting is never drawn.
+  drawDiagrams(cx) {
+    if (this.drawingDiagrams) return;
+    this.drawingDiagrams = true;
+    cx.spawn(async (cx) => {
+      let busy = 0;
+      try {
+        for (;;) {
+          if (this.mode === "Split") while (Date.now() - this.typedAt < DIAGRAM_QUIET_MS) await cx.sleep(DIAGRAM_QUIET_MS);
+          // Follows whatever the pane shows now: another tab's text, once loaded, is drawn next.
+          if (this.previewed == null || this.mode === "Edit") return;
+          const key = this.diagramKey(), text = forReading(withWikilinks(this.previewed)).text;
+          const source = this.wantedDiagram(text, key);
+          if (source == null) return;
+          let entry;
+          try { entry = { url: svgDataUrl(await mermaidSvg(source, this.colors)) }; }
+          catch (e) {
+            const why = String(e?.message ?? e);
+            // A busy drawer (other panes drawing) is not this diagram's fault: wait and try again, a
+            // few times; a stopped one is tried again at the next change.
+            if (/waiting to be drawn/.test(why) && ++busy <= 10) { await cx.sleep(1000); continue; }
+            if (/waiting to be drawn|worker/.test(why)) return;
+            entry = { error: why };
+          }
+          busy = 0;
+          this.diagrams.set(key + source, entry);
+          if (entry.url) this.diagramSources.set(entry.url, source);
+          // Forget drawings this doc no longer shows, oldest first; the doc's own stay.
+          const shown = new Set(mermaidBlocks(text).map((s) => key + s));
+          for (const [k, old] of this.diagrams) {
+            if (this.diagrams.size <= MAX_DIAGRAMS) break;
+            if (shown.has(k)) continue;
+            this.diagrams.delete(k);
+            if (old.url) this.diagramSources.delete(old.url);
+          }
+          // The view's text changed under any highlight: its range no longer points at the same words.
+          this.selection = null;
+          this.preview(this.previewed);
+          cx.notify();
+        }
+      } finally { this.drawingDiagrams = false; }
+    });
+  }
 
   // Finds the vault (a folder up from the file holding `.obsidian`), then the notes linking here.
   locate(cx) {
@@ -232,17 +298,18 @@ export default class Doc extends View {
       this.dirty = value !== this.saved;
       if (this.mode === "Split") {
         this.selection = null;
+        this.typedAt = Date.now();
         if (cx?.timer?.after) {
           const gen = ++this.previewGen;
           if (wasDirty !== this.dirty) cx.notify();
           cx.timer.after(150, (cx) => {
             if (gen !== this.previewGen || this.mode !== "Split" || !this.editor) return;
-            this.preview(this.editor.value());
+            this.preview(this.editor.value(), cx);
             cx.notify();
           });
           return;
         }
-        this.preview(value);
+        this.preview(value, cx);
       }
       cx.notify();
     });
@@ -254,9 +321,10 @@ export default class Doc extends View {
   setMode(mode, cx) {
     if (mode === this.mode) return;
     this.selection = null;
-    if (this.dirty) { this.save(cx); this.preview(this.editor.value()); }
+    if (this.dirty) { this.save(cx); this.preview(this.editor.value(), cx); }
     this.mode = mode;
     if (mode !== "Read" && !this.editor && this.text !== null) this.editor = this.makeEditor();
+    if (mode !== "Edit" && this.previewed != null) this.preview(this.previewed, cx); // draws what Edit skipped
     cx.notify();
   }
 
@@ -276,7 +344,7 @@ export default class Doc extends View {
         const next = this.editor.value();
         try {
           await writeTextFile(file, next, this.saved);
-          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next); this.status = null;
+          this.saved = next; this.dirty = this.editor?.value() !== next; this.adopt(next, cx); this.status = null;
         } catch (e) {
           ok = false;
           if (file === this.file) this.status = { level: "error", text: `Not saved: the file changed on disk. Your edit is still here. (${e})` };
@@ -411,7 +479,7 @@ export default class Doc extends View {
   copySource() {
     if (this.selection?.range && this.view && this.mode !== "Edit") {
       const part = this.view.slice(this.selection.range.start, this.selection.range.end);
-      if (part.trim()) return { markdown: fromView(part), part: true };
+      if (part.trim()) return { markdown: withoutDiagrams(fromView(part), (url) => this.diagramSources.get(url)), part: true };
     }
     return { markdown: this.editor ? this.editor.value() : this.text ?? "", part: false };
   }
@@ -423,8 +491,14 @@ export default class Doc extends View {
     const { markdown, part } = this.copySource();
     const what = part ? "The highlighted part" : "The doc";
     if (how === "markdown") { cx.write_to_clipboard(markdown); this.status = { level: "info", text: `${what} is on the clipboard as markdown.` }; return; }
-    const html = toHtml(markdown);
+    // HTML and formatted copies carry the drawings (formatted only while it fits); markdown keeps
+    // the diagram text.
+    const key = this.diagramKey();
+    const drawn = (source) => { const d = this.diagrams.get(key + source); return d?.url ? d : null; };
+    const isDrawing = (url) => this.diagramSources.has(url);
+    let html = toHtml(withDiagrams(markdown.replace(/\r\n?/g, "\n"), drawn), isDrawing);
     if (how === "html") { cx.write_to_clipboard(html); this.status = { level: "info", text: `${what} is on the clipboard as HTML.` }; return; }
+    if (new TextEncoder().encode(html).length > COPY_LIMIT) html = toHtml(markdown);
     if (new TextEncoder().encode(html).length > COPY_LIMIT) { this.status = { level: "error", text: "Too long to copy as formatted text. Copy as HTML instead." }; return; }
     cx.spawn(async (cx) => {
       let ok = false, why = "";
